@@ -127,7 +127,7 @@ Select the row, and the request opens under a title that says who asks for what,
 The body reads in the order of the decision:
 
 - A box holds the tool, `get-sum`, with the MCP server `demo-tools` in a chip beside it.
-- A folded line, `Parameters · 2 values`, opens a table of what the agent passed to the tool as the server stored it. Secrets are redacted, and the whole preview is cut at 2 KiB.
+- A folded line, `Parameters · 2 values`, opens a table of what the agent passed to the tool as the server stored it. Secrets are redacted, and the preview is cut at 2 KiB. A tool call with arguments over that size keeps its short values whole and shortens the long ones around a mark such as `...[3162 bytes elided]...`. Its folded line then ends in `cut`, as in `Parameters · 3 values · cut`, and `Cut at 2 KiB of 5256 bytes.` stands under the table. A command and arguments that cannot be shortened that way are cut in the middle and shown as text.
 - **JSON and hash**, inside it, shows the same arguments as JSON with the fingerprint the approval binds. For this call that read `sha256 6b604dd458ac…`.
 - One line places the call: `through the MCP gateway · asked 1 m ago · you sponsor it`.
 - The agent's reason comes next, in a box headed `joe-java-developer-agent's reason`, with the chip `unverified` that says `Their own words. Nobody checked them.` This call carried no reason, so it read `The agent gave no reason.`
@@ -292,7 +292,7 @@ The approval leaves three audit records: the `request` phase written when it ope
 ```
 
 
-The retry lands as a record of its own, a `straza.audit.mcp` event with `"effect": "allow"`, next to the record of the first call the rule held. That record carries no approval id, because the decision was made once, on the request above.
+The retry lands as a record of its own, a `straza.audit.mcp` event with `"effect": "allow"`, next to the record of the first call the rule held. That record carries no approval id, because the decision was made once, on the request above. When the retried call ends, its outcome record follows, with the event `tool.post` and the id of the retry's record in `call`.
 
 ## Undo {.nostep}
 

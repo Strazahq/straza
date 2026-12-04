@@ -71,9 +71,11 @@ type demo struct {
 	server *mcp.Server
 }
 
-func newDemo(t tokens, state string) *demo {
+// newDemo makes objects-demo, which sends instructions at initialize when
+// the text is not empty.
+func newDemo(t tokens, state, instructions string) *demo {
 	d := &demo{tokens: t, state: state}
-	d.server = mcp.NewServer(&mcp.Implementation{Name: "objects-demo", Version: "1.0.0"}, nil)
+	d.server = mcp.NewServer(&mcp.Implementation{Name: "objects-demo", Version: "1.0.0"}, &mcp.ServerOptions{Instructions: instructions})
 	d.addTools()
 	return d
 }

@@ -97,8 +97,8 @@ var errNoDecisions = errors.New("strazactl no longer decides requests, because i
 
 // errNoEnroll answers the retired enroll-token.
 var errNoEnroll = errors.New("strazactl no longer enrolls approver phones, because a phone or browser that decides as a person " +
-	"is enrolled only by whoever is signed in as that person on the self-service page. Give the person the role " +
-	"straza-enroll-mobile in your identity manager, and they choose Add a phone on the self-service page")
+	"is enrolled only by whoever is signed in as that person on the self-service page. Assign the person the role " +
+	"straza-enroll-mobile in your IGA tool, or under Roles in the console when no IGA tool feeds Straza, and they choose Add a phone on the self-service page")
 
 // decideWhere is the line approvals list ends with: where a person decides a
 // request at server, in the console, on the self-service page or on the phone.
@@ -143,8 +143,11 @@ func printApprovalsWide(w io.Writer, recs []ctl.ApprovalInfo) {
 // server-side approval package into its binary).
 func honestyLine(scope, prefix string) string {
 	binds := "the exact call"
-	if scope == "tool_identity" {
+	switch scope {
+	case "tool_identity":
 		binds = "tool identity"
+	case "paths":
+		binds = "the tool and these paths and not the content"
 	}
 	return "preview only; this approval covers " + binds + " (sha256:" + prefix + ")"
 }

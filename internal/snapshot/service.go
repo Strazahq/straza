@@ -17,6 +17,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/fxamacker/cbor/v2"
+
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -32,12 +34,14 @@ type Signer interface {
 type Publisher func(ctx context.Context, subject string, data map[string]any)
 
 // Current is an atomically-swappable active snapshot: the compiled Engine
-// plus its wire bytes and id, served without touching the DB.
+// plus its wire bytes and id, served without touching the DB. RegoSets is
+// the number of its sets that carry Rego, counted once when it goes live.
 type Current struct {
-	Engine *policy.Engine
-	ID     string
-	Signed []byte
-	MaxAge int64
+	Engine   *policy.Engine
+	ID       string
+	Signed   []byte
+	MaxAge   int64
+	RegoSets int
 }
 
 // Service compiles, signs, activates, and serves snapshots.
@@ -301,6 +305,7 @@ func (s *Service) publicLookup(ctx context.Context) policy.KeyLookup {
 // wants to see it), the first install at boot and a reload of the same id
 // are Debug. source names the path: "load", "recompile" or "publish".
 func (s *Service) swap(cur *Current, source string) {
+	cur.RegoSets = regoSets(cur.Signed)
 	prev := s.current.Swap(cur)
 	switch {
 	case prev == nil:
@@ -310,4 +315,23 @@ func (s *Service) swap(cur *Current, source string) {
 	default:
 		s.log.Debug("policy snapshot unchanged", "component", "snapshot", "id", cur.ID, "source", source)
 	}
+}
+
+// regoSets answers the number of sets in signed, a snapshot that every
+// caller of swap opened and verified, whose escape block carries Rego. It
+// decodes the bytes again, because the Engine keeps its sets to itself, and
+// answers 0 for bytes that do not decode.
+func regoSets(signed []byte) int {
+	var ss policy.SignedSnapshot
+	var snap policy.Snapshot
+	if cbor.Unmarshal(signed, &ss) != nil || cbor.Unmarshal(ss.Payload, &snap) != nil {
+		return 0
+	}
+	n := 0
+	for _, raw := range snap.Documents {
+		if doc, err := policy.Parse(raw); err == nil && doc.Spec.Escape != nil && doc.Spec.Escape.Rego != "" {
+			n++
+		}
+	}
+	return n
 }

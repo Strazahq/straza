@@ -38,7 +38,7 @@ func startDemo(t *testing.T) (string, string) {
 
 func startDemoOn(t *testing.T, state string) (string, string) {
 	t.Helper()
-	d := newDemo(tokens{app: testApp, listing: testListing}, state)
+	d := newDemo(tokens{app: testApp, listing: testListing}, state, "")
 	srv := httptest.NewServer(d.handler())
 	t.Cleanup(srv.Close)
 	return srv.URL, state
@@ -195,7 +195,7 @@ func TestTokenRulesPerTool(t *testing.T) {
 }
 
 func TestUnknownTokenIsRefusedAtTheDoor(t *testing.T) {
-	d := newDemo(tokens{app: testApp, listing: testListing}, filepath.Join(t.TempDir(), "repos.json"))
+	d := newDemo(tokens{app: testApp, listing: testListing}, filepath.Join(t.TempDir(), "repos.json"), "")
 	for _, h := range []string{"Bearer not-a-known-value", "Basic dXNlcjpwYXNz", testApp} {
 		req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader("{}"))
 		req.Header.Set("Authorization", h)
@@ -203,6 +203,20 @@ func TestUnknownTokenIsRefusedAtTheDoor(t *testing.T) {
 		d.handler().ServeHTTP(rec, req)
 		if rec.Code != http.StatusUnauthorized || !strings.Contains(rec.Body.String(), "objects-demo does not know this token") {
 			t.Errorf("Authorization %q: %d %q, want 401 naming the fix", h, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// TestInstructionsAtInitialize pins that objects-demo sends the text it is
+// given, which main reads from OBJECTS_DEMO_INSTRUCTIONS, as its instructions
+// at initialize, and none without one.
+func TestInstructionsAtInitialize(t *testing.T) {
+	for _, text := range []string{"Call repo_list first.", ""} {
+		d := newDemo(tokens{app: testApp, listing: testListing}, filepath.Join(t.TempDir(), "repos.json"), text)
+		srv := httptest.NewServer(d.handler())
+		t.Cleanup(srv.Close)
+		if got := connect(t, srv.URL, testApp).InitializeResult().Instructions; got != text {
+			t.Errorf("instructions = %q, want %q", got, text)
 		}
 	}
 }

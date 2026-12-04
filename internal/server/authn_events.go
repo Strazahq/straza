@@ -28,6 +28,8 @@ type authnFields struct {
 	Reason  string // failures and session ends
 	// ApprovalID names the request a refused decision tried to decide.
 	ApprovalID string
+	// Device names the approver device of a refused approver token.
+	Device string
 }
 
 // authnPayload assembles the event data. r nil means no client connection
@@ -54,6 +56,9 @@ func authnPayload(action, outcome string, f authnFields, r *http.Request) map[st
 	}
 	if f.ApprovalID != "" {
 		data["approvalId"] = f.ApprovalID
+	}
+	if f.Device != "" {
+		data["device"] = f.Device
 	}
 	if r != nil {
 		// Transport peer only, never X-Forwarded-For: the spoofable header

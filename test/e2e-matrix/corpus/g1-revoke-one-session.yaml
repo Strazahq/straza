@@ -133,6 +133,13 @@ steps:
     want: {refused: true}
     within: 10s
     timer: kill-switch-gateway
+  - name: a gateway call that names no window is refused too, as straza mcp and straza connect send one
+    mcp:
+      as: bob
+      tool: g1-one-tools__echo
+      args: {text: after-revoke-unnamed}
+      unnamed: true
+    want: {refused: true, reasonContains: "revoked"}
   - name: a new session start re-establishes access, because a session revoke is a stand-down
     hook:
       as: bob

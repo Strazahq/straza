@@ -229,7 +229,7 @@ func TestMCPProxyAnswerLost(t *testing.T) {
 		wantRan int64
 		want    string
 	}{
-		{name: "429", status: http.StatusTooManyRequests, wantRan: 1, want: retry},
+		{name: "429", status: http.StatusTooManyRequests, wantRan: 1, want: ". " + busyRetry},
 		{name: "503 from an ingress after the call ran", status: http.StatusServiceUnavailable, wantRan: 1, want: unknown},
 		{name: "503 the service refused before the send", service: refuseBeforeSend, wantRan: 0, want: retry},
 		{name: "502 after the call ran", status: http.StatusBadGateway, wantRan: 1, want: unknown},

@@ -1,6 +1,6 @@
 ---
 title: Your first deny
-description: One role's agents cannot run a recursive force-delete, and each denial tells the agent why.
+description: One role's agents are denied rm -rf, and each denial tells the agent why.
 summary: >-
   A policy set is one YAML document that says what a role's sessions may do. Each rule matches
   an event, such as a shell command, and allows or denies it, and a deny wins over every allow.
@@ -41,7 +41,7 @@ Under the enterprise profile, a session from a machine whose install is not mana
 ## Write the document
 
 
-Save this as `local-tools-guardrails.yaml`. `match.roles` names an application role, the kind that carries the access rows, so every path to the role's tools is governed. The first rule opens the shell and file tools, because the enterprise profile denies a local tool that no rule allows. The second rule denies any command that matches the glob `rm -rf *`. Patterns are anchored and run against the raw command string, the argv joined again with single spaces, and against every single argv token, so quoting tricks do not slip past. The deny always carries its reason, and the session banner tells the agent to tell the user that reason and not to retry the call or work around it.
+Save this as `local-tools-guardrails.yaml`. `match.roles` names an application role, the kind that carries the access rows, so every path to the role's tools is governed. The first rule opens the shell and file tools, because the enterprise profile denies a local tool that no rule allows. The second rule denies any command that matches the glob `rm -rf *`. Patterns are anchored and run against the raw command string, the argv joined again with single spaces, and against every single argv token, so `sh -c 'rm -rf build'` is denied too. The deny always carries its reason, and the session banner tells the agent to tell the user that reason and not to retry the call or work around it.
 
 ```yaml
 apiVersion: straza.dev/v1beta1
@@ -69,7 +69,7 @@ spec:
 ```
 
 
-On a standalone host, leave `match` out so the set applies to every identity, and drop the `local-tools` rule, because the standalone default allows a local tool that no rule matches. The seeded `standalone-starter` set already denies `rm -rf` there, so this deny is a second copy of the same protection until you edit or delete the starter.
+On a standalone host, leave `match` out so the set applies to every identity, and drop the `local-tools` rule, because the standalone default allows a local tool that no rule matches. The seeded `standalone-starter` set already denies `rm -rf` and five other spellings there, so this deny repeats one of its patterns until you edit or delete the starter.
 
 
 {{< cli >}}

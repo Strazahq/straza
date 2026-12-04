@@ -90,7 +90,7 @@ Add the detection rule of the next step, then assign the app to your device grou
 On the Detection rules page, choose a custom detection script and upload the one below, saved as `detect.ps1`. Leave its two options at No: running as a 32-bit process and enforcing a signature check. Write the version from your MSI's file name in `$want`, such as `2.0.0` for `straza_2.0.0_windows_amd64.msi`.
 
 ```powershell
-$want = '2.3.0'
+$want = '2.4.0'
 $exe = 'C:\ProgramData\straza\bin\straza.exe'
 $svc = Get-Service straza-service -ErrorAction SilentlyContinue
 if ($svc.Status -ne 'Running' -or -not (Test-Path $exe)) { exit 1 }
@@ -126,7 +126,7 @@ In the Microsoft Intune admin center, open Apps, then All Apps, and create an ap
 | Field | Value |
 |---|---|
 | Ignore app version | No |
-| Included apps | One entry, with the bundle ID `ai.straza.straza` and the version of the pkg, such as `2.3.0` for `straza_2.3.0_darwin_universal.pkg`. Delete any other entry. |
+| Included apps | One entry, with the bundle ID `ai.straza.straza` and the version of the pkg, such as `2.4.0` for `straza_2.4.0_darwin_universal.pkg`. Delete any other entry. |
 
 The pkg installs no app bundle, so `ai.straza.straza` is the identifier of its package receipt. A post on Microsoft's Intune blog says that the agent reads package receipts too, and no tenant has shown yet that Intune reports this app as installed. With Ignore app version set to No, Intune installs a pkg whose version differs from the one on the Mac, which is how a later release reaches the fleet.
 
@@ -191,7 +191,7 @@ Intune has no uninstall for a macOS PKG app. To take Straza off a Mac, remove th
 exec /opt/straza/bin/straza installer uninstall
 ```
 
-The uninstall stops the service and removes the managed wiring, the package's files and its receipt, and keeps the keys in `/var/db/straza-service` for a reinstall. On a Mac you retire, add `--purge`, which also deletes the keys and the _straza-service account, and then revoke the Mac's devices at the Straza server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md#remove-straza-from-a-client-machine" >}}) shows.
+The uninstall stops the service and removes the managed wiring, the package's files and its receipt, and keeps the keys in `/var/db/straza-service` for a reinstall, and the service's log in `/opt/straza/log`. On a Mac you retire, add `--purge`, which also deletes the keys, the log and the _straza-service account, and then revoke the Mac's devices at the Straza server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md#remove-straza-from-a-client-machine" >}}) shows.
 
 ## What was tested {.nostep}
 

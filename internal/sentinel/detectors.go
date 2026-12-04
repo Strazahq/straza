@@ -201,7 +201,9 @@ func (e *engine) captureContent(s *session, ev event) []Verdict {
 // Coarse counts first. Baselines live since boot and are keyed by USER
 // because the audit payload has no role field.
 func (e *engine) toolMix(s *session, ev event) []Verdict {
-	if ev.User == "" {
+	// A gateway call's outcome record follows the decision that counted
+	// already. A client's tool record counts whatever members it carries.
+	if ev.User == "" || (ev.Kind == "mcp" && ev.Outcome != "") {
 		return nil
 	}
 	key := ev.Tool

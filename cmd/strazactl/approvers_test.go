@@ -28,8 +28,11 @@ func (s *approversServer) start(t *testing.T) *httptest.Server {
 			_, _ = w.Write([]byte(`[]`))
 			return
 		}
-		_, _ = w.Write([]byte(`[{"id":"apd_1","user_id":"u-kim","username":"kim","name":"kim-pixel","platform":"android","key_security_level":"strongbox","attestation":"play-integrity","enrolled_at":"2026-07-01T10:00:00Z","last_seen":"2026-07-29T08:30:00Z","push_routes":2},` +
-			`{"id":"apd_2","user_id":"u-bob","username":"bob","name":"bob-iphone","platform":"ios","key_security_level":"secure-enclave","attestation":"none","enrolled_at":"2026-07-02T09:00:00Z","push_routes":0}]`))
+		_, _ = w.Write([]byte(`[{"id":"apd_1","user_id":"u-kim","username":"kim","name":"kim-pixel","platform":"android","key_security_level":"strongbox","attestation":"play-integrity","enrolled_at":"2026-07-01T10:00:00Z","last_seen":"2026-07-29T08:30:00Z","push_routes":2,"app_version":"0.1.27","app_build":29},` +
+			`{"id":"apd_2","user_id":"u-bob","username":"bob","name":"bob-iphone","platform":"ios","key_security_level":"secure-enclave","attestation":"none","enrolled_at":"2026-07-02T09:00:00Z","push_routes":0},` +
+			`{"id":"apd_3","user_id":"u-kim","username":"kim","name":"kim-firefox","platform":"browser","key_security_level":"software","attestation":"none","enrolled_at":"2026-07-03T09:00:00Z","push_routes":1},` +
+			`{"id":"apd_4","user_id":"u-lee","username":"lee","name":"lee-pixel","platform":"android","key_security_level":"tee","attestation":"play-integrity","enrolled_at":"2026-07-04T09:00:00Z","push_routes":1,"app_build":29},` +
+			`{"id":"apd_5","user_id":"u-ann","username":"ann","name":"ann-iphone","platform":"ios","key_security_level":"secure-enclave","attestation":"app-attest","enrolled_at":"2026-07-05T09:00:00Z","push_routes":1,"app_version":"0.1.27"}]`))
 	})
 	mux.HandleFunc("DELETE /v1/admin/approvers/{id}", func(w http.ResponseWriter, r *http.Request) {
 		s.mu.Lock()
@@ -62,12 +65,41 @@ func TestApproversList(t *testing.T) {
 		t.Fatalf("approvers list: %v", err)
 	}
 	for _, want := range []string{
-		"ID", "USER", "NAME", "PLATFORM", "KEY", "ATTESTATION", "PUSH", "ENROLLED", "LAST SEEN",
+		"ID", "USER", "NAME", "PLATFORM", "APP", "KEY", "ATTESTATION", "PUSH", "ENROLLED", "LAST SEEN",
 		"apd_1", "kim", "kim-pixel", "android", "strongbox", "play-integrity",
 		"apd_2", "bob", "bob-iphone", "ios", "secure-enclave",
 	} {
 		if !strings.Contains(stdout, want) {
 			t.Errorf("stdout missing %q:\n%s", want, stdout)
+		}
+	}
+
+	// The APP column follows PLATFORM and shows the version and build the
+	// app reported, or "-" when the device reported no pair of them.
+	lines := strings.Split(strings.TrimRight(stdout, "\n"), "\n")
+	header := lines[0]
+	platformAt, appAt, keyAt := strings.Index(header, "PLATFORM"), strings.Index(header, "APP"), strings.Index(header, "KEY")
+	if platformAt < 0 || appAt < platformAt || keyAt < appAt {
+		t.Fatalf("header = %q, want PLATFORM, then APP, then KEY", header)
+	}
+	appCell := func(id string) string {
+		for _, l := range lines[1:] {
+			if strings.HasPrefix(l, id+" ") && len(l) >= keyAt {
+				return strings.TrimSpace(l[appAt:keyAt])
+			}
+		}
+		t.Fatalf("no row for %s:\n%s", id, stdout)
+		return ""
+	}
+	for _, tc := range []struct{ name, id, want string }{
+		{"a phone that reported its version and build", "apd_1", "0.1.27 (29)"},
+		{"a phone that reported nothing", "apd_2", "-"},
+		{"a browser, which never reports", "apd_3", "-"},
+		{"a phone that reported a build and no version", "apd_4", "-"},
+		{"a phone that reported a version and no build", "apd_5", "-"},
+	} {
+		if got := appCell(tc.id); got != tc.want {
+			t.Errorf("%s: APP = %q, want %q", tc.name, got, tc.want)
 		}
 	}
 	// A phone with no push route is flagged inline, not just counted: it can

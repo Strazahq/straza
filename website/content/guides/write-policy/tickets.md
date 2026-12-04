@@ -89,7 +89,11 @@ published deploy-ticket, it is live now; new snapshot 79e36f8967f7a06b60cf226f46
 ```
 {{< /cli >}}
 
-`class: ticket` replaces the blocking wait with two clocks. `ticketTTLSeconds` is the decision window, 24 hours by default and at most 30 days. `grantTTLSeconds` is how long an approved grant stays consumable after the decision, one hour by default and at most 24 hours. [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) lists both beside the other approval windows. The hold knobs `timeoutSeconds` and `retryTTLSeconds` are rejected under this class, because a ticket never blocks. The grant binds the exact call by its fingerprint, so an argument that changes after approval, even a nonce or a timestamp, makes a new request.
+`class: ticket` replaces the blocking wait with two clocks. `ticketTTLSeconds` is the decision window, 24 hours by default and at most 30 days. `grantTTLSeconds` is how long an approved grant stays consumable after the decision, one hour by default and at most 24 hours. [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) lists both beside the other approval windows. The hold knobs `timeoutSeconds` and `retryTTLSeconds` are rejected under this class, because a ticket never blocks.
+
+The grant binds the exact call and the id of the rule that asked for it. If an argument changes after approval, even a nonce or a timestamp, the call makes a new request. A file, web fetch or subagent call must keep the same tool, the same path or address and the same content or prompt. A ticket for a write of `x.txt` does not run a write of `y.txt`. For a Python kit call, or a call whose harness sent no input, only the tool and the path count.
+
+The rule's id counts too. If a rule with another id gates the identical call, that rule opens its own ticket. A rule with the same id in another policy set shares the ticket.
 
 ## Raise the ticket
 
@@ -160,7 +164,7 @@ strazactl does not decide, because a decision must name the person who made it a
 
 {{< only form="cli" >}}The call comes from dana's enrolled machine.{{< /only >}}
 
-The grant follows the person and the exact call, so a fresh session can cash it. An approved grant must be consumed inside its grant window. Start a new session and run the same command. It is allowed, and the audit record says which ticket was consumed.
+The grant follows the person, the exact call and the rule's id, so a fresh session can cash it. An approved grant must be consumed inside its grant window. Start a new session and run the same command. It is allowed, and the audit record says which ticket was consumed.
 
 {{< command terminal="dana's machine" purpose="client" >}}
 ```sh

@@ -201,7 +201,7 @@ midPoint answers with no body and sends the change to Straza over SCIM, where St
 
 On **Users**, set the **Status** filter to `disabled`, open `sam-sre-agent`, and press **Audit chain of sam-sre-agent** at the foot of the **Access** tab.
 
-{{< see >}}sam's row reads `disabled`, and sam's page carries a strip that says `by your identity manager` beside **Enable**. The audit trail holds `user.killed` with the reason `deactivated via SCIM`, and the refused `login` with `user is disabled`.{{< /see >}}
+{{< see >}}sam's row reads `disabled`, and sam's page carries a strip that says `by your identity manager` beside **Enable**. The audit trail holds `Cut off a user's access` with the reason `deactivated via SCIM`, and `Sign-in failed` with `user is disabled`.{{< /see >}}
 {{< /console >}}
 
 {{< cli >}}

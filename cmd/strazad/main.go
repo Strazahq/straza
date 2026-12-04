@@ -109,6 +109,9 @@ func serveCmd() *cobra.Command {
 				return err
 			}
 			log := logging.New(cfg.Log, os.Stderr)
+			// Before the store, the bus and the relay are built: the relay's
+			// budget is read from the Go memory limit this sets.
+			setMemoryLimit(log, "/proc/self/cgroup", "/sys/fs/cgroup")
 			if cfg.Store.Driver == config.DriverSQLite {
 				if err := store.OwnerOnly(cfg.SQLitePath(), log); err != nil {
 					return err

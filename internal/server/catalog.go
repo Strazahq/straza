@@ -197,7 +197,7 @@ func (a *App) buildCatalog(roles []string) *sessionCatalog {
 		}
 		sort.SliceStable(heldBindings, func(i, j int) bool { return heldBindings[i].Role < heldBindings[j].Role })
 		c.holdings[view.Name] = compileHoldings(heldBindings)
-		sc := &serverCatalog{viewsOn: view.ViewsOn, views: view.Views}
+		sc := &serverCatalog{viewsOn: view.ViewsOn, views: view.Views, instructions: view.Instructions}
 		for _, t := range view.Tools {
 			grant, ok := grantingBinding(heldBindings, t.Name)
 			if !ok {

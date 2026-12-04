@@ -33,6 +33,8 @@ const ATTESTATIONS = ["none", "advisory", "managed"];
 // UNSET is the attestation item that sends nothing: a Radix item cannot
 // carry an empty value, so the word stands in and the request omits it.
 const UNSET = "unset";
+// REPLAY_PAGES is the most audit pages the replay reads.
+const REPLAY_PAGES = 5;
 
 const CAPS = "text-caption font-semibold uppercase tracking-[.06em] text-muted-foreground";
 const HINT = "text-caption leading-relaxed text-muted-foreground";
@@ -120,6 +122,8 @@ function replayRows(rows: AuditRow[], name: string): Replay[] {
     try { ce = JSON.parse(r.ce); } catch { continue; }
     if (!ce || ce.type !== "straza.audit.mcp") continue;
     const d = ce.data || {};
+    // The record of how a call ended carries no effect and is no call.
+    if (!d.effect) continue;
     const about = aboutServer(d, name);
     if (!about.mine) continue;
     // A value the record cut is not the value the call named, so it fills
@@ -349,7 +353,18 @@ function Body({ app, tools }: { app: { id: string; name: string }; tools: string
     try {
       const o = await overview();
       const head = (o && o.audit && o.audit.head_seq) || 0;
-      const rows = await listAudit("after=" + Math.max(0, head - 200) + "&limit=1000");
+      // The server cuts a page at its size bound, so the read goes on from
+      // the last record of a page while that record is below the head,
+      // five pages at most.
+      const rows: AuditRow[] = [];
+      let after = Math.max(0, head - 200);
+      for (let n = 0; n < REPLAY_PAGES; n++) {
+        const page = (await listAudit("after=" + after + "&limit=1000")) || [];
+        if (!page.length) break;
+        rows.push(...page);
+        after = page[page.length - 1].seq;
+        if (after >= head) break;
+      }
       setReplay({ kind: "ready", rows: replayRows(rows, app.name) });
     } catch (e) {
       const err = e as ApiError;

@@ -3,7 +3,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { TestACall, simulationOutcome } from "./test-a-call";
-import { type ObjectsAnswer, appObjects, listAudit, listRoles, overview, simulate } from "@/lib/api";
+import { type AuditRow, type ObjectsAnswer, appObjects, listAudit, listRoles, overview, simulate } from "@/lib/api";
 import { TEST_VERIFICATION_OPTION, TEST_WHO } from "@/lib/policy-words";
 import { version } from "@/lib/public";
 
@@ -28,6 +28,9 @@ const roles = [
 const app = { id: "a-demo", name: "demo-tools" };
 const ce = (type: string, data: Record<string, unknown>) => JSON.stringify({ specversion: "1.0", type, time: "2026-09-11T09:35:24Z", data });
 const failure = (message: string, status: number, unreachable = false) => Object.assign(new Error(message), { status, unreachable });
+// audited answers the replay's audit reads the way the route does, with
+// the records after the cursor, so a read past the last one gets none.
+const audited = (rows: AuditRow[]) => vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(rows.filter((r) => r.seq > Number(new URLSearchParams(q).get("after")))));
 
 const mount = (tools: string[] = ["echo", "get-sum"]) => render(<TooltipProvider><TestACall open onOpenChange={() => {}} app={app} tools={tools} /></TooltipProvider>);
 const ready = () => screen.findByRole("button", { name: "dev-tools" });
@@ -168,7 +171,7 @@ describe("the Test a call sheet", () => {
 
   it("replays a recent call to this server from the audit window", async () => {
     vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 1500 } });
-    vi.mocked(listAudit).mockResolvedValue([
+    audited([
       { seq: 1489, username: "sam-sre-agent", ce: ce("straza.audit.mcp", { app: "demo-tools", tool: "mcp.call", toolName: "get-sum", effect: "approve", user: "sam-sre-agent" }) },
       { seq: 1490, username: "joe-java-developer-agent", ce: ce("straza.audit.mcp", { app: "midpoint", tool: "mcp.call", toolName: "midpoint__search", effect: "allow" }) },
       { seq: 1491, username: "sam-sre-agent", ce: ce("straza.audit.mcp", { app: "demo-tools", tool: "mcp.call", toolName: "echo", effect: "allow" }) },
@@ -194,6 +197,25 @@ describe("the Test a call sheet", () => {
     expect(lastBody()).toEqual({ event: { kind: "tool.pre", tool: "mcp.call", app: "demo-tools", toolName: "get-sum" }, subject: { user: "sam-sre-agent" } });
   });
 
+  // The record of how a call ended carries no effect and is no call to
+  // replay. The deny record of a withheld reply stays a refusal.
+  it.each([
+    ["the end of an ok call", { outcome: "ok", durationMs: 212 }, ["#1491sam-sre-agentechoallow"]],
+    ["the end of a failed call", { outcome: "error", durationMs: 48, errorClass: "not_running" }, ["#1491sam-sre-agentechoallow"]],
+    ["a withheld reply of the old shape", { call: undefined, effect: "deny", reason: "Straza: the reply was withheld." }, ["#1492sam-sre-agentechodeny", "#1491sam-sre-agentechoallow"]],
+  ])("offers no replay of %s", async (_, end, want) => {
+    vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 1500 } });
+    audited([
+      { seq: 1491, username: "sam-sre-agent", ce: ce("straza.audit.mcp", { app: "demo-tools", tool: "mcp.call", toolName: "echo", effect: "allow" }) },
+      { seq: 1492, username: "sam-sre-agent", ce: ce("straza.audit.mcp", { event: "tool.post", app: "demo-tools", tool: "mcp.call", toolName: "echo", call: "ce-1491", ...end }) },
+    ]);
+    mount();
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Replay a call" }));
+    const list = await screen.findByText("#1491");
+    expect(within(list.closest("[data-replay-list]") as HTMLElement).getAllByRole("button").map((b) => b.textContent)).toEqual(want);
+  });
+
   it("says when the window holds no call to this server", async () => {
     vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 12 } });
     vi.mocked(listAudit).mockResolvedValue([]);
@@ -202,6 +224,30 @@ describe("the Test a call sheet", () => {
     await userEvent.click(screen.getByRole("button", { name: "Replay a call" }));
     expect(await screen.findByText("No call to this server in the recent audit window.")).toBeTruthy();
     expect(listAudit).toHaveBeenCalledWith("after=0&limit=1000");
+  });
+
+  // The server cuts a page at its size bound, so the replay reads on from
+  // the last record of a page while that record is below the head, five
+  // pages at most, and lists the calls of every page it read.
+  const recheck = (seq: number): AuditRow => ({ seq, username: "admin", ce: ce("straza.audit.admin", { app: "demo-tools", action: "apps.recheck", status: "running" }) });
+  const echo = (seq: number): AuditRow => ({ seq, username: "sam-sre-agent", ce: ce("straza.audit.mcp", { app: "demo-tools", tool: "mcp.call", toolName: "echo", effect: "allow" }) });
+  it.each<[string, (after: number) => AuditRow[], number[], string[]]>([
+    ["finds the call in the second page", (after) => (after === 1300 ? [recheck(1301)] : after === 1301 ? [echo(1495)] : []), [1300, 1301, 1495], ["#1495sam-sre-agentechoallow"]],
+    ["stops at the page whose last record reaches the head", (after) => (after === 1300 ? [echo(1450), recheck(1500)] : [echo(1501)]), [1300], ["#1450sam-sre-agentechoallow"]],
+    ["stops after five pages", (after) => [recheck(after + 1)], [1300, 1301, 1302, 1303, 1304], []],
+  ])("%s", async (_name, serve, afters, want) => {
+    vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 1500 } });
+    vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(Number(new URLSearchParams(q).get("after")))));
+    mount();
+    await ready();
+    await userEvent.click(screen.getByRole("button", { name: "Replay a call" }));
+    if (want.length) {
+      const list = await screen.findByText(want[0].slice(0, 5));
+      expect(within(list.closest("[data-replay-list]") as HTMLElement).getAllByRole("button").map((b) => b.textContent)).toEqual(want);
+    } else {
+      expect(await screen.findByText("No call to this server in the recent audit window.")).toBeTruthy();
+    }
+    expect(vi.mocked(listAudit).mock.calls.map((c) => c[0])).toEqual(afters.map((a) => "after=" + a + "&limit=1000"));
   });
 
   it("hides the form when the server has no simulate endpoint", async () => {
@@ -381,7 +427,7 @@ describe("Test a call on a server that pins repos", () => {
     ["cut the repo it named", { type: "repo", reach: "argument", value: "x".repeat(512), valueTruncated: true, valueSha256: "0f1e" }],
   ])("drops an earlier pick when the replayed record %s", async (_, object) => {
     vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 40 } });
-    vi.mocked(listAudit).mockResolvedValue([
+    audited([
       { seq: 38, username: "sam-sre-agent", ce: ce("straza.audit.mcp", { app: "ghapp", tool: "mcp.call", toolName: "pr_create", effect: "deny", ...(object ? { object } : {}) }) },
     ]);
     mountGh();
@@ -408,7 +454,7 @@ describe("Test a call on a server that pins repos", () => {
 
   it("replays a recorded call with the repo it named", async () => {
     vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 40 } });
-    vi.mocked(listAudit).mockResolvedValue([
+    audited([
       { seq: 39, username: "sam-sre-agent", ce: ce("straza.audit.mcp", { app: "ghapp", tool: "mcp.call", toolName: "pr_create", effect: "deny", object: { type: "repo", reach: "argument", value: "Strazahq/site", id: "9012331" } }) },
     ]);
     mountGh();

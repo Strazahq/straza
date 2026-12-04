@@ -42,9 +42,10 @@ const cutMark = "... (%d bytes, sha256 %s)"
 // cannot bring it under MaxRecordBytes: who acted, on what, with what
 // outcome and reason, and the command, workspace and arguments it ran.
 var keptKeys = []string{
-	"action", "actor", "actorId", "actorVia", "agentId", "agentType", "app", "approvalId", "arguments",
-	"command", "decidedBy", "device", "effect", "event", "harness", "outcome", "phase", "reason", "ruleId",
-	"session", "setName", "snapshot", "state", "target", "tool", "toolName", "user", "userId", "via", "workspace",
+	"action", "actor", "actorId", "actorVia", "agentId", "agentType", "app", "approvalId", "arguments", "call",
+	"command", "decidedBy", "device", "durationMs", "effect", "errorClass", "event", "harness", "outcome", "phase",
+	"reason", "ruleId", "session", "setName", "snapshot", "state", "target", "tool", "toolName", "user", "userId",
+	"via", "workspace",
 }
 
 // envelopeKeys are the CloudEvents attributes a record whose data is
@@ -56,8 +57,9 @@ var envelopeKeys = []string{"specversion", "id", "type", "source", "time"}
 // transaction opens.
 var boundRecord = boundCE
 
-// boundCE answers ce whole when it holds at most MaxRecordBytes, so a
-// record under the bound is stored byte for byte as its producer wrote it.
+// boundCE answers ce with its NUL escapes spelled as text by visibleNULs,
+// and whole when it then holds at most MaxRecordBytes, so a record under the
+// bound that holds no NUL is stored byte for byte as its producer wrote it.
 // A longer record is decoded, and its longest strings inside data are cut
 // to one common length, the largest that brings the record under the
 // bound, each to a prefix on a character boundary followed by cutMark.
@@ -68,6 +70,7 @@ var boundRecord = boundCE
 // gets its data omitted without being decoded. A ce that is not a JSON
 // object, which no producer writes, is answered whole.
 func boundCE(ce string) string {
+	ce = visibleNULs(ce)
 	if len(ce) <= MaxRecordBytes {
 		return ce
 	}
@@ -92,6 +95,40 @@ func boundCE(ce string) string {
 // writer every record shares. The write's own bound then finds the record
 // within MaxRecordBytes and keeps it whole.
 func BoundCE(ce string) string { return boundCE(ce) }
+
+// nulEscape is the JSON escape of the NUL character. A jsonb string cannot
+// hold a NUL, so Postgres refuses to cast a record that holds the escape.
+const nulEscape = `\u0000`
+
+// visibleNULs answers ce with each \u0000 escape in its JSON spelled as the
+// text \u0000, one backslash longer, so the record shows that a NUL was
+// there and Postgres can still cast it to jsonb. An escape counts only
+// after an even number of backslashes, so the text \u0000 that ce already
+// holds stays as it is. A ce without such an escape is answered as it is,
+// without a copy.
+func visibleNULs(ce string) string {
+	if !strings.Contains(ce, nulEscape) {
+		return ce
+	}
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(ce); i++ {
+		if ce[i] != '\\' {
+			continue
+		}
+		if strings.HasPrefix(ce[i:], nulEscape) {
+			b.WriteString(ce[last:i])
+			b.WriteByte('\\')
+			last = i
+		}
+		i++ // a backslash escapes the byte after it
+	}
+	if b.Len() == 0 {
+		return ce
+	}
+	b.WriteString(ce[last:])
+	return b.String()
+}
 
 // CountValues answers an upper bound of the JSON values in ce: one more
 // than the commas, brackets and braces outside its strings. It reads ce

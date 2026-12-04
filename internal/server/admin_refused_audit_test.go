@@ -118,6 +118,11 @@ func TestAdminRefusedChangeLogsAndRecordsOnce(t *testing.T) {
 			refused: byErin("POST /v1/admin/apps/{id}/health", "otherapp"),
 		},
 		{
+			name: "a server admin's change of its server's git address", bearer: erinTok, method: http.MethodPost, path: "/v1/admin/apps",
+			body: echoManifest(up.URL) + gitBlocks("https://git.example.com", "https://github.com", "{fetch: git_fetch, push: git_push}"),
+			code: http.StatusForbidden, says: gitAddressRefusal, refused: byErin("POST /v1/admin/apps", ""),
+		},
+		{
 			name: "a coding harness session", bearer: coding, method: http.MethodPost, path: "/v1/admin/users", body: `{}`,
 			code: http.StatusForbidden, says: fmt.Sprintf(codingHarnessRefusal, "claude-code"), refused: byKim("POST /v1/admin/users", ""),
 		},

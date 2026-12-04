@@ -95,7 +95,7 @@ func TestDeciderReadFaultFailsClosed(t *testing.T) {
 			if tc.arm != "" {
 				fs.arm(tc.arm, pgDown)
 			}
-			dec, id := app.resolveApproveHook(reqCtx, claims, policy.Subject{User: u.Username}, ev, bareApproveDecision(rule))
+			dec, id := app.resolveApproveHook(reqCtx, claims, policy.Subject{User: u.Username}, ev, nil, bareApproveDecision(rule))
 			fs.disarm()
 			if dec.Effect != policy.EffectDeny || id != "" {
 				t.Fatalf("resolve = %+v id=%q, want a deny with no record", dec, id)

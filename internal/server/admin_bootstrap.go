@@ -412,10 +412,13 @@ func (a *App) bootstrapStarterPolicy(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	a.log.Info("starter policy seeded. Recursive force-delete (rm -rf) is denied with a reason; " +
-		"edit or delete PolicySet standalone-starter to change this")
+	a.log.Info("starter policy seeded. It denies six spellings of rm -rf with a reason. Edit or delete PolicySet standalone-starter to change this")
 	return nil
 }
+
+// reasonBootstrapAdmin is the reason on the roles.assign record of the
+// grant that oidc.bootstrapAdmin makes at sign-in.
+const reasonBootstrapAdmin = "first admin from oidc.bootstrapAdmin at sign-in"
 
 // maybeBootstrapAdmin breaks the enterprise first-admin circle:
 // with `oidc.bootstrapAdmin` set, an IdP-verified login matching it is
@@ -461,12 +464,15 @@ func (a *App) maybeBootstrapAdmin(r *http.Request, u store.User) {
 		}
 		return // a real admin already exists, so the knob is inert
 	}
-	if _, err := a.store.Roles().Assign(ctx, store.RoleAssignment{
+	created, err := a.store.Roles().Assign(ctx, store.RoleAssignment{
 		SubjectKind: store.SubjectUser, SubjectID: u.ID, RoleID: role.ID, Origin: "admin",
-	}); err != nil {
+	})
+	if err != nil {
 		a.log.Error("bootstrap admin: assign", "err", err)
 		return
 	}
+	// A sign-in is nobody's admin request, so the record names no actor.
+	a.auditAssignment(noActor(ctx), actionRolesAssign, created, reasonBootstrapAdmin)
 	a.identityChanged(r, "straza.identity.updated", u.ID)
 	a.pushRolesNudge(u.ID)
 	a.log.Warn("assigned straza-admin via oidc.bootstrapAdmin. Remove the knob once your identity manager manages the role",

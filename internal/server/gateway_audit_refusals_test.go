@@ -445,7 +445,7 @@ spec:
 			if !row.wantServed && !strings.Contains(string(raw), row.wantReason) {
 				t.Fatalf("refusal = %s, want %q", raw, row.wantReason)
 			}
-			rec := awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["app"] == "clsapp" })[0]
+			rec := awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["app"] == "clsapp" && d["outcome"] == nil })[0]
 			want := map[string]any{"effect": row.wantEffect, "ruleId": "classify-echo", "setName": "cls-policy", "granted": true, "default": false}
 			if row.wantReason != "" {
 				want["reason"] = row.wantReason
@@ -490,7 +490,7 @@ spec:
 	if !strings.Contains(string(raw), "echo: hi") {
 		t.Fatalf("call = %s, want the upstream answer", raw)
 	}
-	rec := awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["app"] == "oblapp" })[0]
+	rec := awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["app"] == "oblapp" && d["outcome"] == nil })[0]
 	if rec["ruleId"] != "watch-echo" || rec["effect"] != "allow" {
 		t.Errorf("record = %v, want an allow by watch-echo", rec)
 	}

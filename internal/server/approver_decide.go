@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/strazahq/straza/internal/approval"
+	"github.com/strazahq/straza/internal/store"
 )
 
 // --- decide ---
@@ -22,11 +23,33 @@ type approverDecideRequest struct {
 	// the 5th line); clients that omit it sign the canonical 4-line
 	// reason-less string.
 	Reason string `json:"reason,omitempty"`
+	// RenewToken asks for a fresh approver token in the answer of a
+	// decision that succeeds. It is not part of the signed message: only a
+	// holder of the device key gets this far, and a client that drops it
+	// only goes without the fresh token.
+	RenewToken bool `json:"renew_token,omitempty"`
 }
+
+// The Warn lines of a decision whose fresh approver token strazad holds
+// back: the mint failed, or the write of the token's id did, which would
+// make requireApprover refuse the token at its first use.
+const (
+	renewNotMintedLog = "approver decide: the decision is recorded, and the fresh approver token could not be minted, " +
+		"so the device keeps its current one. No action is needed. The device renews with its key when that token expires."
+	renewNotRecordedLog = "approver decide: the decision is recorded, and the id of the fresh approver token could not be recorded, " +
+		"so the token was not handed out and the device keeps its current one. No action is needed. " +
+		"The device renews with its key when that token expires."
+)
 
 // handleApproverDecide serves POST /v1/approver/decide: a hardware-signed,
 // single-use, idempotent verdict. A resolved-conflict returns 409 with the
-// final state (the app renders server state, never a stale button).
+// final state (the app renders server state, never a stale button). A
+// decision that succeeds with renew_token answers a fresh approver token as
+// device_token with expires_in and the project, and the token replaces the
+// device's current one.
+// When strazad cannot issue it, or the bearer is not the device's current
+// token, the answer is 200 with the state alone, because the decision is
+// recorded and a 500 would make the app retry into a 409.
 func (a *App) handleApproverDecide(w http.ResponseWriter, r *http.Request, deviceID, userID string) {
 	var req approverDecideRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -66,7 +89,25 @@ func (a *App) handleApproverDecide(w http.ResponseWriter, r *http.Request, devic
 		}
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"state": string(rec.State)})
+	resp := map[string]any{"state": string(rec.State)}
+	if req.RenewToken {
+		held, _ := r.Context().Value(approverTokenKey{}).(string)
+		token, ttl, err := a.issueApproverToken(r.Context(), userID, deviceID, held)
+		switch {
+		case errors.Is(err, store.ErrTokenNotCurrent):
+			// The bearer is the replaced token, or another request replaced
+			// it first. The device goes on with its bearer.
+		case err != nil && token == "":
+			a.log.Warn(renewNotMintedLog, "device", deviceID, "user", userID, "err", err)
+		case err != nil:
+			a.log.Warn(renewNotRecordedLog, "device", deviceID, "user", userID, "err", err)
+		default:
+			resp["device_token"] = token
+			resp["expires_in"] = int(ttl.Seconds())
+			resp["project"] = a.projectRef()
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // nonPersonDeciderRefusal is the 403 sentence of a signed decision whose user

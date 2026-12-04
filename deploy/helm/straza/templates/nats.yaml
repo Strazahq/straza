@@ -39,6 +39,13 @@ spec:
           image: {{ .Values.nats.image }}
           args: ["-js", "-sd", "/data"]
           ports: [{ containerPort: 4222 }]
+          # The NATS server takes its Go memory limit from this variable. With
+          # none it collects memory late and is killed at the limit below under
+          # a burst of large audit records. Keep it at about four fifths of
+          # that limit.
+          env:
+            - name: GOMEMLIMIT
+              value: 200MiB
           volumeMounts:
             - name: data
               mountPath: /data

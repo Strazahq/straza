@@ -1,11 +1,13 @@
 package spool
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -235,7 +237,8 @@ func TestSpoolLossRecordLeavesOnlyOnAccept(t *testing.T) {
 			}
 			want := map[string]any{
 				"droppedRecords": float64(12), "oversizeRecords": float64(3), "evictedFiles": float64(2),
-				"evictedRecords": float64(9), "dropEvents": float64(2), "firstDrop": ts1, "lastDrop": ts2,
+				"evictedRecords": float64(9), "refusedCalls": float64(0), "unwrittenRecords": float64(0),
+				"dropEvents": float64(2), "firstDrop": ts1, "lastDrop": ts2,
 			}
 			for k, v := range want {
 				if ce.Data[k] != v {
@@ -519,6 +522,313 @@ func TestSpoolRefusedCallsInTheLedger(t *testing.T) {
 	if !ok || ce.Data["refusedCalls"] != float64(3) || ce.Data["droppedRecords"] != float64(3) ||
 		!strings.Contains(reason, "refused 3 decide or capture calls") {
 		t.Fatalf("loss record = %s, want the 3 refused calls named", srv.accepted[0][0])
+	}
+}
+
+// TestSpoolUnwrittenInTheLedger pins the ledger line of records the service
+// could not write to its spool. The count and the times of the first and
+// the last land in one line, a compaction keeps them, and an older client
+// reads the line with the same total. A folder that refuses writes gets no
+// line and returns the error, so the service keeps its count. The loss
+// record names the count beside the three other kinds, and droppedRecords
+// is the sum of the four.
+func TestSpoolUnwrittenInTheLedger(t *testing.T) {
+	first, _ := time.Parse(time.RFC3339, "2026-11-04T10:00:00Z")
+	last, _ := time.Parse(time.RFC3339, "2026-11-04T10:05:00Z")
+	rows := []struct {
+		name     string
+		others   bool // the three other kinds noted beside it
+		compact  bool // the ledger compacted before the drain
+		readOnly bool // the folder refuses writes
+		lost     int
+	}{
+		{name: "alone", lost: 40},
+		{name: "after a compaction", compact: true, lost: 40},
+		{name: "beside the three other kinds", others: true, lost: 55},
+		{name: "beside the three other kinds after a compaction", others: true, compact: true, lost: 55},
+		{name: "in a folder that refuses writes", readOnly: true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if row.readOnly && (runtime.GOOS != "linux" && runtime.GOOS != "darwin" || os.Getuid() == 0) {
+				t.Skip("a read-only mode stops writes into a folder only on Linux and macOS, and not for root")
+			}
+			dir := t.TempDir()
+			sp := NewSpool(filepath.Join(dir, "spool.jsonl"))
+			path := filepath.Join(dir, DroppedMarkerName)
+			if row.others {
+				noteDropped(dir, "1 oversize record(s)")
+				noteDropped(dir, "2 parked file(s) holding 11 record(s) over the 33554432-byte spool cap")
+				for range 3 {
+					sp.NoteRefused("decide")
+				}
+			}
+			if row.readOnly {
+				if err := os.Chmod(dir, 0o500); err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- a test's own folder
+				if err := sp.NoteUnwritten(40, first, last); err == nil {
+					t.Fatal("the ledger took a line in a folder that refuses writes")
+				}
+				if st := Dropped(dir); st.Events != 0 {
+					t.Fatalf("ledger = %+v after a refused line, want nothing", st)
+				}
+				return
+			}
+			if err := sp.NoteUnwritten(40, first, last); err != nil {
+				t.Fatal(err)
+			}
+			if row.compact {
+				claim := path + DroppedCompactingSuffix + "test"
+				if err := os.Rename(path, claim); err != nil {
+					t.Fatal(err)
+				}
+				foldOneClaim(path, claim)
+			}
+			st := Dropped(dir)
+			if st.Unwritten != 40 || st.Lost() != row.lost || !st.First.Equal(first) || (!row.others && (st.Events != 40 || !st.Last.Equal(last))) {
+				t.Fatalf("ledger = %+v, want 40 unwritten records of %d lost, from %s to %s", st, row.lost, first, last)
+			}
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if older := olderParseDroppedMarker(raw); older.Lost() != row.lost || older.Events != st.Events || !older.First.Equal(st.First) {
+				t.Fatalf("an older client reads %q as %+v, want the %d lost records kept", raw, older, row.lost)
+			}
+			srv := &orderedServer{}
+			if _, err := sp.Drain(context.Background(), srv, "tok"); err != nil {
+				t.Fatal(err)
+			}
+			ce, ok := lossOf(t, srv.accepted[0][0])
+			if !ok || ce.Data["unwrittenRecords"] != float64(40) || ce.Data["droppedRecords"] != float64(row.lost) {
+				t.Fatalf("loss record = %s, want 40 unwritten records of %d lost", srv.accepted[0][0], row.lost)
+			}
+			sum := 0.0
+			for _, k := range []string{"oversizeRecords", "evictedRecords", "refusedCalls", "unwrittenRecords"} {
+				n, _ := ce.Data[k].(float64)
+				sum += n
+			}
+			if ce.Data["droppedRecords"] != sum {
+				t.Errorf("droppedRecords = %v, want the sum of the four kinds %v", ce.Data["droppedRecords"], sum)
+			}
+			reason, _ := ce.Data["reason"].(string)
+			if !strings.Contains(reason, " It could not write 40 records to its spool on this machine. A tool call whose record it could not write was decided with no record, and a captured turn it could not write was never recorded. That audit is lost.") {
+				t.Errorf("reason %q does not name the 40 unwritten records before the closing sentences", reason)
+			}
+		})
+	}
+}
+
+// TestLossRecordMatchesTheSpecExample pins the loss record example of
+// spec/events to what the client writes for the same counts and times,
+// field for field and the reason word for word. The example shows a stored
+// record, which carries the session and the user the reference producer
+// binds at upload.
+func TestLossRecordMatchesTheSpecExample(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "events", "examples", "valid-audit-tool-audit-dropped.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ce struct {
+		Data map[string]any `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &ce); err != nil {
+		t.Fatal(err)
+	}
+	want := ce.Data
+	n := func(k string) int { f, _ := want[k].(float64); return int(f) }
+	at := func(k string) time.Time { s, _ := want[k].(string); ts, _ := time.Parse(time.RFC3339, s); return ts }
+	st := DroppedStats{Events: n("dropEvents"), Records: n("oversizeRecords"), Files: n("evictedFiles"), FileRecords: n("evictedRecords"),
+		Refused: n("refusedCalls"), Unwritten: n("unwrittenRecords"), First: at("firstDrop"), Last: at("lastDrop")}
+	if st.Records == 0 || st.FileRecords == 0 || st.Refused == 0 || st.Unwritten == 0 {
+		t.Fatalf("positive control: the example pins %+v, want all four kinds", st)
+	}
+	b, err := json.Marshal(lossData(st))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(b, &got); err != nil {
+		t.Fatal(err)
+	}
+	got["session"], got["user"] = want["session"], want["user"]
+	for k, v := range want {
+		if got[k] != v {
+			t.Errorf("%s: the client writes %v, the example has %v", k, got[k], v)
+		}
+	}
+	for k := range got {
+		if _, ok := want[k]; !ok {
+			t.Errorf("%s: the client writes it, the example lacks it", k)
+		}
+	}
+}
+
+// fillDisk makes the spool's and the ledger's writes stop half way, or
+// their syncs fail after the write landed, as a full disk does, until the
+// returned func restores both.
+func fillDisk(t *testing.T, tornWrite bool) (restore func()) {
+	t.Helper()
+	oldWrite, oldSync := writeSpoolLine, syncSpoolFile
+	full := errors.New("no space left on device")
+	if tornWrite {
+		writeSpoolLine = func(f *os.File, line []byte) error {
+			_, _ = f.Write(line[:len(line)/2])
+			return full
+		}
+	} else {
+		syncSpoolFile = func(*os.File) error { return full }
+	}
+	restore = func() { writeSpoolLine, syncSpoolFile = oldWrite, oldSync }
+	t.Cleanup(restore)
+	return restore
+}
+
+// marshalServer is an orderedServer that marshals each upload first, as the
+// real client does, so a record that is not JSON fails its upload.
+type marshalServer struct{ orderedServer }
+
+func (s *marshalServer) AuditBatch(ctx context.Context, tok string, events []json.RawMessage) (int, error) {
+	if _, err := json.Marshal(map[string]any{"events": events}); err != nil {
+		return 0, err
+	}
+	return s.orderedServer.AuditBatch(ctx, tok, events)
+}
+
+// TestSpoolFailedAppendLeavesNoTornLine pins a spool append on a full disk.
+// A write that stops part way, or a sync that fails after the write, leaves
+// the spool byte for byte as it was, so the next record is a whole line and
+// the drain carries the records around the failed one. A line a crash tore
+// cannot stall the drain: it is skipped and counted once as a record no
+// upload can carry, together with the record the next append merged into
+// it, and the drain carries the records around it.
+func TestSpoolFailedAppendLeavesNoTornLine(t *testing.T) {
+	rows := []struct {
+		name string
+		fail string // "write" or "sync" on a full disk, "" for a line a crash tore
+	}{
+		{"a write that stops part way", "write"},
+		{"a sync that fails after the write", "sync"},
+		{"a line a crash tore", ""},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "spool.jsonl")
+			sp := NewSpool(path)
+			if err := sp.AppendCE("straza.audit.tool", toolRecord("alpha", "allow", "s1", "snap")); err != nil {
+				t.Fatal(err)
+			}
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.fail != "" {
+				restore := fillDisk(t, row.fail == "write")
+				if err := sp.AppendCE("straza.audit.tool", toolRecord("bravo", "allow", "s1", "snap")); err == nil {
+					t.Fatal("positive control: an append on a full disk succeeded")
+				}
+				restore()
+				if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
+					t.Fatalf("the failed append left %q, want the spool as it was, %q", after, before)
+				}
+			} else {
+				// What a crash in the middle of a write leaves: part of a line with no newline.
+				f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = f.WriteString(`{"data":{"command":"bravo"},"id":"0197`)
+				_ = f.Close()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, cmd := range []string{"charlie", "delta"} {
+				if err := sp.AppendCE("straza.audit.tool", toolRecord(cmd, "allow", "s1", "snap")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.fail != "" {
+				raw, _ := os.ReadFile(path)
+				lines := strings.Split(strings.TrimSuffix(string(raw), "\n"), "\n")
+				if len(lines) != 3 || !strings.HasSuffix(string(raw), "\n") {
+					t.Fatalf("spool after the failed append = %q, want 3 whole lines", raw)
+				}
+				for _, l := range lines {
+					if !json.Valid([]byte(l)) {
+						t.Fatalf("spool line %q is not a whole record", l)
+					}
+				}
+			}
+			srv := &marshalServer{}
+			if _, err := sp.Drain(context.Background(), srv, "tok"); err != nil {
+				t.Fatalf("drain: %v", err)
+			}
+			want := map[string]bool{"alpha": true, "bravo": false, "charlie": row.fail != "", "delta": true}
+			for cmd, sent := range want {
+				if srv.sentAny(`"`+cmd+`"`) != sent {
+					t.Errorf("record %s sent = %v, want %v", cmd, !sent, sent)
+				}
+			}
+			lost := 0
+			if row.fail == "" {
+				lost = 1
+			}
+			if st := Dropped(dir); st.Records != lost || st.Lost() != lost {
+				t.Fatalf("ledger = %+v, want %d oversize record and nothing else", st, lost)
+			}
+			if p, _ := sp.Pending(); p != 0 {
+				t.Fatalf("pending after the drain = %d, want 0", p)
+			}
+		})
+	}
+}
+
+// TestSpoolLedgerFailedWriteCountsOnce pins a ledger write of unwritten
+// records on a full disk. A write that stops part way leaves the ledger
+// byte for byte as it was and returns the error, so the service keeps its
+// count, and the good write after it is counted once and reported once.
+func TestSpoolLedgerFailedWriteCountsOnce(t *testing.T) {
+	first, _ := time.Parse(time.RFC3339, "2026-11-04T10:00:00Z")
+	last, _ := time.Parse(time.RFC3339, "2026-11-04T10:05:00Z")
+	for _, failures := range []int{0, 1, 3} {
+		t.Run(strconv.Itoa(failures)+" failed writes, then a good one", func(t *testing.T) {
+			dir := t.TempDir()
+			sp := NewSpool(filepath.Join(dir, "spool.jsonl"))
+			path := filepath.Join(dir, DroppedMarkerName)
+			sp.NoteRefused("decide")
+			before, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range failures {
+				restore := fillDisk(t, true)
+				if sp.NoteUnwritten(40, first, last) == nil {
+					t.Fatal("positive control: a ledger write on a full disk succeeded")
+				}
+				restore()
+				if after, _ := os.ReadFile(path); !bytes.Equal(after, before) {
+					t.Fatalf("the failed write left %q, want the ledger as it was, %q", after, before)
+				}
+			}
+			if err := sp.NoteUnwritten(40, first, last); err != nil {
+				t.Fatal(err)
+			}
+			if st := Dropped(dir); st.Unwritten != 40 || st.FileRecords != 0 || st.Lost() != 41 || st.Events != 41 {
+				t.Fatalf("ledger = %+v, want 40 unwritten records and 1 refused call, each once", st)
+			}
+			srv := &orderedServer{}
+			if _, err := sp.Drain(context.Background(), srv, "tok"); err != nil {
+				t.Fatal(err)
+			}
+			ce, ok := lossOf(t, srv.accepted[0][0])
+			if !ok || ce.Data["unwrittenRecords"] != float64(40) || ce.Data["droppedRecords"] != float64(41) {
+				t.Fatalf("loss record = %s, want 40 unwritten records of 41 lost", srv.accepted[0][0])
+			}
+		})
 	}
 }
 

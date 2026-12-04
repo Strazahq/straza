@@ -67,6 +67,9 @@ const (
 	outcomeDenied = "Straza denied this call"
 	outcomeNotRun = "Straza did not run this command"
 	outcomeNoMCP  = "the Straza MCP server did not start"
+	// outcomeMCPWaits is for a failure at start that heals, while
+	// `straza mcp` stays up.
+	outcomeMCPWaits = "the Straza tools are not here yet" // #nosec G101 -- a sentence, not a credential
 )
 
 // notRunningSentence is the deny every thin client gives when the service
@@ -102,7 +105,7 @@ const windowsWhy = "On Windows, `Get-Service straza-service` shows whether it ru
 // macWhy tells a person on macOS where to see whether the service runs and
 // why it stopped.
 const macWhy = "On macOS, `sudo launchctl print system/ai.straza.service` shows whether it runs, " +
-	"and /var/log/straza-service/service.log shows why it stopped"
+	"and /opt/straza/log/service.log shows why it stopped"
 
 // sessionHarness names the harness a caller that does not know its window
 // uses: the override, then the STRAZA_HARNESS environment variable, then
@@ -152,13 +155,29 @@ func serviceHTTPClient(svc *localapi.Client, harness string) *http.Client {
 // SessionAPI calls strazad's /v1/connect routes as the enrolled caller,
 // through the service, which adds the caller's session.
 type SessionAPI struct {
-	http *http.Client
+	http    *http.Client
+	svc     *localapi.Client
+	harness string
 }
 
 // NewSessionAPI returns the caller's API client for `straza connect` and
 // `straza disconnect`.
 func NewSessionAPI() *SessionAPI {
-	return &SessionAPI{http: serviceHTTPClient(NewServiceClient(), sessionHarness(""))}
+	svc, harness := NewServiceClient(), sessionHarness("")
+	return &SessionAPI{http: serviceHTTPClient(svc, harness), svc: svc, harness: harness}
+}
+
+// Start starts or reuses the caller's session of the harness the calls
+// name, before the first call, as `straza mcp` and `straza exec` do, so a
+// session the server revoked is checked in again. A failure comes back as
+// the service's sentence.
+func (a *SessionAPI) Start(ctx context.Context) error {
+	cwd, _ := os.Getwd()
+	h := localapi.Harness{Name: a.harness, Version: proxyHarnessVersion}
+	if _, err := a.svc.StartSession(ctx, localapi.SessionRequest{Harness: h, Folder: sessionFolder(cwd)}); err != nil {
+		return errors.New(ServiceSentence(err))
+	}
+	return nil
 }
 
 // Do sends one JSON request and decodes the answer into out. path is a

@@ -12,15 +12,15 @@ import { FetchError, RefusedError } from "@/components/error-state";
 import { PageHead } from "@/components/page-head";
 import { Marked } from "@/components/code-lines";
 import { RecordSheet } from "@/components/record-sheet";
-import { Chip, OutcomeChip, Pill } from "@/components/chip";
+import { Chip, OutcomeChip, Pill, Tag } from "@/components/chip";
 import { Segmented } from "@/components/segmented";
 import { type PickedUser, UserPicker } from "@/components/user-picker";
-import { type ApiError, type AuditRow, listAudit, overview, query, revokeSession } from "@/lib/api";
+import { type ApiError, type AuditRow, listAudit, listAuditPage, overview, query, revokeSession } from "@/lib/api";
 import {
   ANY_OUTCOME, CHAIN_TIP, CHAIN_UNVERIFIED, CHAIN_WORD, CHECKING_TEXT, CHECKING_WORD, EMPTY_CHAIN, EMPTY_LENS, EMPTY_LOADING, EMPTY_SEARCH, EMPTY_UNREAD, LENSES, LENS_LABEL,
   OUTCOME_COLUMN, type Row, SEARCH_PLACEHOLDER, SEARCH_TIP, SEARCH_WORD, TAIL_KEEP, TAIL_WINDOW, UNREAD_TEXT, UNREAD_WORD, UNVERIFIED_WORD,
-  ceRow, chainBroken, chainVerified, csvOf, effectOutcome, effectTone, effectWord, foldAdjacent, jsonlOf, loadedWords,
-  matchWords, recordMissing, revokeBody, revokedWords, rowLabel, searchLine, sentinelWhat, sevTone, shortType, shownWords, typeMatches, typeWord,
+  actionNames, callOutcomeTone, callOutcomeWord, ceRow, chainBroken, chainVerified, csvOf, effectOutcome, effectTone, effectWord, errorClassWord, foldAdjacent, joinCallEnds, jsonlOf, loadedWords,
+  matchWords, quiet, recordMissing, recordOutcome, revokeBody, revokedWords, rowLabel, rowType, searchLine, sentinelWhat, sevTone, shownReason, shownWords, systemActor, typeMatches,
 } from "@/lib/audit-words";
 import { canHash, verifyChain } from "@/lib/chain";
 import { OUTCOME_LABEL } from "@/lib/chip-words";
@@ -60,9 +60,11 @@ const LABEL: Record<string, string> = { seq: "Seq", time: "Time", who: "Who", ty
 // WIDTHS fixes the columns, so the table fits a 1280 px viewport and the
 // header boxes stay put while rows arrive. Action and Reason have no width,
 // so they share what is left equally and a long value wraps in its cell.
-// FLOOR keeps both of them about 240 px wide in a narrow window, where the
-// table scrolls inside its box.
-const WIDTHS: Record<string, string> = { seq: "68px", time: "84px", who: "196px", type: "80px", effect: "96px" };
+// FLOOR keeps both of them about 190 px wide in a narrow window, where the
+// table scrolls inside its box. Outcome holds the widest chip that carries a
+// wait, "tool error", beside the widest wait callDuration writes below
+// 10,000 s, "9,999 ms", on one line.
+const WIDTHS: Record<string, string> = { seq: "68px", time: "84px", who: "196px", type: "80px", effect: "192px" };
 const FLOOR = "1000px";
 
 const EFFECTS: { key: string; label: string }[] = [
@@ -73,11 +75,13 @@ const EFFECTS: { key: string; label: string }[] = [
 
 // Tail is the verified window: the records in ascending order, the head of
 // the chain the count reads, and the first record that failed re-hashing.
+// Hits are the search's page, and cut says the server cut it at its size
+// bound.
 type Tail = { rows: AuditRow[]; head: number; broken: number; lastRead: Date | null; problem: string | null };
-type Hits = { rows: AuditRow[]; lastRead: Date | null; problem: string | null };
+type Hits = { rows: AuditRow[]; cut: boolean; lastRead: Date | null; problem: string | null };
 
 const NO_TAIL: Tail = { rows: [], head: 0, broken: 0, lastRead: null, problem: null };
-const NO_HITS: Hits = { rows: [], lastRead: null, problem: null };
+const NO_HITS: Hits = { rows: [], cut: false, lastRead: null, problem: null };
 
 // clockTime is the wall clock part of a stamp in the active zone.
 const clockTime = (iso: string) => absTime(iso).slice(11, 19);
@@ -122,11 +126,6 @@ function StatusLine({ tone, word, text, tip }: { tone: "ok" | "unknown"; word: s
   );
 }
 
-// quiet says a record decided nothing: a prompt, a reply, an admin action
-// or a sign-in. Its row sits back in the muted tone, so a decision is the
-// brightest thing in the table.
-const quiet = (r: Row) => !r.sentinel && !r.effect;
-
 // CommandLine is a shell record's command on one line: its commands joined
 // by their operators, a here-document as its opener, and the count of the
 // lines the one line leaves out. The record sheet shows all of it.
@@ -140,6 +139,18 @@ function CommandLine({ tool, command, cut }: { tool: string; command: string; cu
       {one.lines > 1 && <Pill className="shrink-0">{moreLines(one.lines - 1)}</Pill>}
       {cut && <Pill className="shrink-0">{CUT_CHIP}</Pill>}
     </span>
+  );
+}
+
+// ActionNames are the names an action is about, each as a name tag, and the
+// count of a list read as a pill, after the action's label.
+function ActionNames({ row }: { row: Row }) {
+  const { names, count } = actionNames(row);
+  return (
+    <>
+      {names.map((name, i) => <Tag key={i} className="ml-1.5 max-w-full font-normal whitespace-normal [overflow-wrap:anywhere]" data-name>{name}</Tag>)}
+      {count && <Pill className="ml-1.5 font-normal" data-count>{count}</Pill>}
+    </>
   );
 }
 
@@ -181,13 +192,17 @@ function columnsOf(cells: Cells): ColumnDef<Row>[] {
       id: "who",
       header: plain("Who"),
       cell: ({ row }) => {
+        // Entra is no user to filter by, so it is no link.
+        const system = systemActor(row.original);
+        if (system) return <span className="font-mono text-caption text-muted-foreground">{system}</span>;
         const name = row.original.username;
         if (!name) return <span className="text-muted-foreground">{NONE}</span>;
+        // A call's end decided nothing, and its name is still the link of the call's other rows.
         return (
           <Button
             variant="link"
             size="sm"
-            className={cn("h-auto max-w-full justify-start p-0 text-left font-mono text-caption whitespace-normal [overflow-wrap:anywhere]", quiet(row.original) ? "text-muted-foreground" : "text-link")}
+            className={cn("h-auto max-w-full justify-start p-0 text-left font-mono text-caption whitespace-normal [overflow-wrap:anywhere]", quiet(row.original) && !row.original.outcome ? "text-muted-foreground" : "text-link")}
             title="Filter by this user"
             onClick={(e) => { e.stopPropagation(); cells.onUser(name); }}
           >
@@ -199,7 +214,7 @@ function columnsOf(cells: Cells): ColumnDef<Row>[] {
     {
       id: "type",
       header: plain("Type"),
-      cell: ({ row }) => <span className="font-mono text-caption whitespace-normal text-muted-foreground [overflow-wrap:anywhere]">{typeWord(shortType(row.original.type))}</span>,
+      cell: ({ row }) => <span className="font-mono text-caption whitespace-normal text-muted-foreground [overflow-wrap:anywhere]">{rowType(row.original)}</span>,
     },
     {
       id: "effect",
@@ -207,9 +222,35 @@ function columnsOf(cells: Cells): ColumnDef<Row>[] {
       cell: ({ row }) => {
         const r = row.original;
         if (r.sentinel) return <Chip tone={sevTone(r.severity)}>{r.severity}</Chip>;
+        // A call's end shows how the call ended, with the wait beside it.
+        if (r.outcome) {
+          return (
+            <span className="flex flex-wrap items-center gap-1">
+              <Chip tone={callOutcomeTone(r.outcome)} className="min-w-15 whitespace-normal" data-call-outcome={r.outcome}>{callOutcomeWord(r.outcome)}</Chip>
+              {r.duration && <Pill data-duration>{r.duration}</Pill>}
+            </span>
+          );
+        }
         const outcome = effectOutcome(r.effect);
         // The chip may wrap, so "needs approval" stays inside its column.
-        if (outcome) return <OutcomeChip outcome={outcome} className="min-w-15 whitespace-normal" />;
+        const chip = outcome && <OutcomeChip outcome={outcome} className="min-w-15 whitespace-normal" />;
+        // An allow row that took over the ok end of its call shows the wait beside its chip.
+        if (chip && r.end?.duration) {
+          return (
+            <span className="flex flex-wrap items-center gap-1">
+              {chip}
+              <Pill data-duration>{r.end.duration}</Pill>
+            </span>
+          );
+        }
+        if (chip) return chip;
+        // A record that decided nothing shows how it went, and an empty cell when it carries no outcome.
+        if (!r.effect) {
+          const state = recordOutcome(r);
+          if (!state) return null;
+          if (state.tone === "plain") return <span className="text-muted-foreground">{state.word}</span>;
+          return <Chip tone={state.tone} className="min-w-15 whitespace-normal">{state.word}</Chip>;
+        }
         const tone = effectTone(r.effect);
         if (tone === "plain") return <span className="text-muted-foreground">{effectWord(r.effect)}</span>;
         return <Chip tone={tone} className="min-w-15 whitespace-normal">{effectWord(r.effect)}</Chip>;
@@ -230,8 +271,10 @@ function columnsOf(cells: Cells): ColumnDef<Row>[] {
             ) : (
               r.command ? <CommandLine tool={r.tool} command={r.command} cut={r.commandCut} /> : (
                 <>
-                  {r.tool && <span className="font-mono text-caption font-normal text-muted-foreground">{r.tool + " "}</span>}
+                  {/* An object listing names the server it read, so its listing tool is left out. */}
+                  {r.tool && r.data.action !== "apps.objects.list" && <span className="font-mono text-caption font-normal text-muted-foreground">{r.tool + " "}</span>}
                   {rowLabel(r)}
+                  <ActionNames row={r} />
                 </>
               )
             )}
@@ -257,7 +300,8 @@ function columnsOf(cells: Cells): ColumnDef<Row>[] {
         const critical = r.sentinel && r.severity === "critical" && !!r.session;
         return (
           <div className="max-w-[44ch] whitespace-normal text-muted-foreground [overflow-wrap:anywhere]">
-            {r.reason}
+            {shownReason(r)}
+            {r.errorClass && <Tag data-error-class>{errorClassWord(r.errorClass)}</Tag>}
             {critical && (cells.revoked.has(r.session)
               ? <Chip tone="danger" className="ml-1.5">session revoked</Chip>
               : (
@@ -457,13 +501,13 @@ export function Audit({ preset }: Props) {
     let alive = true;
     const read = async () => {
       try {
-        const batch = await listAudit(query({ order: "desc", limit: TAIL_WINDOW, q, effect, user: user?.username, type: oneType(lens) }));
+        const page = await listAuditPage(query({ order: "desc", limit: TAIL_WINDOW, q, effect, user: user?.username, type: oneType(lens) }));
         if (!alive) return;
-        const rows = batch || [];
+        const rows = page.rows || [];
         hitsReadAt.current = new Date();
         // An answer that matches the one on screen keeps the same state, so
         // the repeat read every three seconds draws nothing.
-        setHits((h) => (h.lastRead && !h.problem && sameRecords(h.rows, rows) ? h : { rows, lastRead: hitsReadAt.current, problem: null }));
+        setHits((h) => (h.lastRead && !h.problem && h.cut === page.cut && sameRecords(h.rows, rows) ? h : { rows, cut: page.cut, lastRead: hitsReadAt.current, problem: null }));
       } catch (e) {
         if (alive) fail(e, "The search", "hits");
       }
@@ -501,11 +545,22 @@ export function Audit({ preset }: Props) {
     setOlder(true);
     const oldest = cur.rows[0];
     // The window ends right before the oldest record held and starts no
-    // earlier than seq 1, so it never holds a record already on screen.
+    // earlier than seq 1, so it never holds a record already on screen. A
+    // page the server cut at its size bound ends early, so the read goes on
+    // from the last record it got until the window is whole or a page
+    // brings nothing before its end.
     const limit = Math.min(TAIL_WINDOW, oldest.seq - 1);
+    const end = oldest.seq - 1;
     try {
-      const batch = await listAudit(query({ after: oldest.seq - 1 - limit, limit }));
-      const rows = batch || [];
+      const rows: AuditRow[] = [];
+      let after = end - limit;
+      for (;;) {
+        const page = ((await listAudit(query({ after, limit: end - after }))) || []).filter((r) => r.seq <= end);
+        if (!page.length) break;
+        rows.push(...page);
+        after = page[page.length - 1].seq;
+        if (after >= end) break;
+      }
       let broken = await checked(rows, null);
       // The older window is contiguous with itself. Its join to the window
       // already held is the last hash against the oldest record's link.
@@ -561,20 +616,35 @@ export function Audit({ preset }: Props) {
   }, [searching, hits.rows, tail.rows]);
   const shown = React.useMemo(() => base.filter((r) => typeMatches(r.type, lens)), [base, lens]);
   // The table holds back the tail records the reveal has not reached. The
-  // counts of loaded records and the export read every loaded one.
+  // counts of loaded records and the export read every loaded one. An allow
+  // row that took over the same end keeps its object.
+  const takers = React.useRef(new Map<number, { base: Row | undefined; row: Row }>());
+  const joined = React.useMemo(() => {
+    const next = new Map<number, { base: Row | undefined; row: Row }>();
+    const out = joinCallEnds(searching ? shown : shown.filter((r) => r.seq <= seen)).map((r) => {
+      if (!r.end) return r;
+      const base = built.current.get(r.seq)?.row;
+      const was = takers.current.get(r.seq);
+      const row = was && was.base === base && was.row.end === r.end ? was.row : r;
+      next.set(r.seq, { base, row });
+      return row;
+    });
+    takers.current = next;
+    return out;
+  }, [shown, searching, seen]);
   const folded = React.useMemo(() => {
     const next = new Map<number, { base: Row | undefined; head: Row }>();
-    const out = foldAdjacent(searching ? shown : shown.filter((r) => r.seq <= seen), open).map((r) => {
+    const out = foldAdjacent(joined, open).map((r) => {
       if (!r.foldN) return r;
       const base = built.current.get(r.seq)?.row;
       const was = heads.current.get(r.seq);
-      const head = was && was.base === base && was.head.foldN === r.foldN && was.head.foldOpen === r.foldOpen && was.head.foldEnd === r.foldEnd ? was.head : r;
+      const head = was && was.base === base && was.head.end === r.end && was.head.foldN === r.foldN && was.head.foldOpen === r.foldOpen && was.head.foldEnd === r.foldEnd ? was.head : r;
       next.set(r.seq, { base, head });
       return head;
     });
     heads.current = next;
     return out;
-  }, [shown, open, searching, seen]);
+  }, [joined, open]);
 
   // Every callback here only sets state, so the columns are rebuilt when
   // the revoked set or the time zone moves and at no other time. The zone
@@ -589,7 +659,7 @@ export function Audit({ preset }: Props) {
   }), [revoked, zone]);
 
   const status: { tone: "ok" | "unknown"; word: string; text: string; tip: string } | null = searching
-    ? { tone: "unknown", word: SEARCH_WORD, text: searchLine(q, effect, user?.username || "", hits.rows.length >= TAIL_WINDOW), tip: SEARCH_TIP }
+    ? { tone: "unknown", word: SEARCH_WORD, text: searchLine(q, effect, user?.username || "", hits.cut || hits.rows.length >= TAIL_WINDOW ? hits.rows.length : 0), tip: SEARCH_TIP }
     : !tail.lastRead
       ? { tone: "unknown", word: tail.problem ? UNREAD_WORD : CHECKING_WORD, text: tail.problem ? UNREAD_TEXT : CHECKING_TEXT, tip: "" }
       : !canHash
@@ -693,6 +763,8 @@ export function Audit({ preset }: Props) {
           onRevoke={(r) => { setRefusal(null); setAsk(r); }}
           revoked={revoked.has(record.session)}
           verified={!searching && canHash && !!tail.lastRead && tail.broken === 0 && tail.rows.some((r) => r.seq === record.seq)}
+          callRecord={record.call ? joined.find((r) => r.id === record.call) : undefined}
+          onOpen={setRecord}
         />
       )}
 

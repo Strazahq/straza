@@ -28,7 +28,9 @@ export class ApiError extends Error {
 // text, authed false sends no bearer, and oauth returns a 4xx that carries
 // an RFC 6749 error body as the answer instead of throwing. timeoutMs
 // replaces the hard timeout for a call the server itself bounds longer.
-export type RequestOptions = { form?: boolean; yaml?: boolean; authed?: boolean; oauth?: boolean; text?: boolean; timeoutMs?: number };
+// headers is handed the headers of a JSON answer that succeeded, for the
+// one reader that needs one, the audit page's cut mark.
+export type RequestOptions = { form?: boolean; yaml?: boolean; authed?: boolean; oauth?: boolean; text?: boolean; timeoutMs?: number; headers?: (h: Headers) => void };
 
 // retryAfterOf reads a Retry-After header in seconds, or 0.
 function retryAfterOf(resp: Response): number {
@@ -50,7 +52,7 @@ function errorOf(data: unknown): string {
 // an authed call loses the session before the error reaches the caller.
 // text answers the body as text, for a document the server serves as a
 // file, such as a role's export.
-export async function request<T>(method: string, path: string, body?: unknown, { form = false, yaml = false, authed = true, oauth = false, text = false, timeoutMs = TIMEOUT_MS }: RequestOptions = {}): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, { form = false, yaml = false, authed = true, oauth = false, text = false, timeoutMs = TIMEOUT_MS, headers: onHeaders }: RequestOptions = {}): Promise<T> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const headers: Record<string, string> = {};
@@ -93,6 +95,7 @@ export async function request<T>(method: string, path: string, body?: unknown, {
     throw new ApiError(message, 401);
   }
   if (!resp.ok) throw new ApiError(message, resp.status, false, retryAfterOf(resp), data ?? undefined);
+  if (onHeaders) onHeaders(resp.headers);
   return data as T;
 }
 
@@ -406,6 +409,16 @@ export const userPreview = (username: string) => get<PreviewAnswer>("/v1/admin/c
 // listAudit takes the query string as the caller builds it (q, type, order,
 // after, limit), since the readers differ in what they filter on.
 export const listAudit = (query: string) => get<AuditRow[]>("/v1/admin/audit?" + query);
+// listAuditPage reads the same route and says whether the server cut the
+// page short of its limit at the size bound, which it marks with
+// X-Straza-Page-Cut: true. Only an empty page means nothing more follows.
+export const listAuditPage = async (query: string): Promise<{ rows: AuditRow[]; cut: boolean }> => {
+  let cut = false;
+  const rows = await request<AuditRow[]>("GET", "/v1/admin/audit?" + query, undefined, {
+    headers: (h) => { cut = !!h && typeof h.get === "function" && h.get("X-Straza-Page-Cut") === "true"; },
+  });
+  return { rows, cut };
+};
 // DeniedTool is one tool that was denied because no rule covers it, and
 // DefaultDenials lists them: the tools of each MCP server Straza has not
 // registered, and the harness tools Straza does not classify. A harness
@@ -416,22 +429,47 @@ export type DefaultDenials = { since: string; truncated?: boolean; servers: Deni
 export const listDefaultDenials = () => get<DefaultDenials>("/v1/admin/default-denials");
 export const listChanges = (types: string, limit: number) => get<{ changes: ChangeRow[] }>("/v1/admin/changes?types=" + enc(types) + "&limit=" + limit);
 export const simulate = (body: SimulateRequest) => post<SimulateAnswer>("/v1/admin/policies/simulate", body);
-// DecisionBucket is one hour of the decisions block: how many calls the
-// engine allowed, held for a person or denied in that hour. catalog is the
+// DecisionBucket is one hour of the decisions block: how many calls were
+// allowed, wait for a person or were denied in that hour. Since openapi
+// 0.187.0 a held call counts by how its hold ended, and only one whose hold
+// has no resolution yet counts in approval. catalog is the
 // hour's catalog reads, the answers to tools/list and resources/list, which
 // allowed leaves out since openapi 0.139.0. An older server sends no
 // catalog and counts those reads in allowed.
 export type DecisionBucket = { start: string; allowed: number; approval: number; denied: number; catalog?: number };
 // StoppedRow is one of the tools stopped most in the window, with the
-// reason that fired most often for it and seq, the newest record that
-// carries that reason (openapi 0.153.0). app is "" for a hook-lane tool.
+// newest recorded reason for it and seq, the record that carries that
+// reason (openapi 0.153.0). app is "" for a hook-lane tool.
 export type StoppedRow = { app: string; tool: string; outcome: "denied" | "approval"; count: number; reason: string; seq: number };
-// DecisionsBlock is the server's count of the last 24 hour-aligned hours
-// (openapi 0.102.0): since is the start of the oldest bucket, buckets are
-// oldest first and always 24, stopped is at most five rows by count.
-// minutes is the last hour, 60 buckets of one minute ending with the current
-// one, sent only on a read that asks for the hour window (openapi 0.140.0).
-export type DecisionsBlock = { since: string; buckets: DecisionBucket[]; stopped: StoppedRow[]; minutes?: DecisionBucket[] };
+// ServerCalls is one of the MCP servers with the most tool calls in the
+// window. app is "" for the harness tools, which have no failed count.
+export type ServerCalls = { app: string; calls: number; denied: number; failed: number };
+// DecisionsBlock is the server's count of the asked window (openapi
+// 0.102.0): since is the start of the oldest bucket, and buckets are hourly
+// and oldest first: 24 for the 24 hours and for the hour, 168 for 7 days and
+// 720 for 30 days. minutes is the last hour, 60 buckets of one minute ending
+// with the current one, sent only on a read that asks for the hour window
+// (openapi 0.140.0). stopped, approvals and servers describe the asked
+// window, the last 60 minutes for the hour: stopped is at most five rows by
+// count and servers at most six. before is the period of the same length
+// before, absent for the hour and while it is not counted in full, and
+// approvalsBefore is the approvals of that period, present whenever before
+// is. counting is present while older records are still counted, oldest
+// first, up to through, which is absent until the count has stored its
+// first position. namesCut says an hour in the window had more than 500
+// names.
+export type DecisionsBlock = {
+  since: string;
+  buckets: DecisionBucket[];
+  minutes?: DecisionBucket[];
+  stopped: StoppedRow[];
+  approvals: { approved: number; denied: number; expired: number };
+  servers: ServerCalls[];
+  before?: { allowed: number; approval: number; denied: number };
+  approvalsBefore?: { approved: number; denied: number; expired: number };
+  counting?: { through?: string };
+  namesCut?: boolean;
+};
 export type CountPair = { total?: number; active?: number };
 export type AppCounts = { total?: number; running?: number; degraded?: number; pending?: number; stopped?: number; failed?: number };
 // OverviewAnswer is GET /v1/admin/overview: the counts, the chain head,
@@ -450,8 +488,9 @@ export type OverviewAnswer = {
   decisions?: DecisionsBlock;
 };
 // overview reads the last 24 hours. window "hour" also asks for the
-// decisions block's minutes.
-export const overview = (window?: "hour") => get<OverviewAnswer>("/v1/admin/overview" + (window ? "?window=" + window : ""));
+// decisions block's minutes, and "7d" and "30d" ask for the hours of 7 and
+// 30 days.
+export const overview = (window?: "hour" | "7d" | "30d") => get<OverviewAnswer>("/v1/admin/overview" + (window ? "?window=" + window : ""));
 // ConfigAnswer is GET /v1/admin/config, the redacted effective
 // configuration: values and presence booleans, never a connection string.
 export type ConfigAnswer = {
@@ -797,7 +836,8 @@ export const decideApproval = (id: string, verdict: "approve" | "deny", reason: 
 
 // ApproverDeviceRow is one enrolled approver device, a phone or a browser,
 // as GET /v1/admin/approvers answers it. push_routes 0 means no push
-// notification reaches it.
+// notification reaches it. app_version and app_build are absent until the
+// phone's app reports them, and a browser never does.
 export type ApproverDeviceRow = {
   id: string;
   user_id: string;
@@ -809,6 +849,8 @@ export type ApproverDeviceRow = {
   enrolled_at: string;
   last_seen?: string | null;
   push_routes: number;
+  app_version?: string;
+  app_build?: number;
 };
 export const listApproverDevices = () => get<ApproverDeviceRow[]>("/v1/admin/approvers");
 export const revokeApproverDevice = (id: string) => del<{ status: string }>("/v1/admin/approvers/" + enc(id));

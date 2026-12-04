@@ -70,7 +70,7 @@ func (s *credStore) session(ctx context.Context, c Caller, h localapi.Harness, s
 	if _, _, err := a.ready(); err != nil {
 		return Session{}, err
 	}
-	hs := a.find(h)
+	hs := a.find(h, s.now())
 	switch {
 	case hs == nil && !start:
 		return Session{}, &Refused{Status: http.StatusConflict, Sentence: noSessionSentence}
@@ -96,9 +96,8 @@ func (s *credStore) session(ctx context.Context, c Caller, h localapi.Harness, s
 }
 
 // find returns the held session of h: the window h.Session names, or for an
-// empty h.Session the newest session of h.Name, one that is not revoked
-// first.
-func (a *account) find(h localapi.Harness) *heldSession {
+// empty h.Session the session of h.Name that preferred ranks first at now.
+func (a *account) find(h localapi.Harness, now time.Time) *heldSession {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if h.Session != "" {
@@ -106,20 +105,26 @@ func (a *account) find(h localapi.Harness) *heldSession {
 	}
 	var best *heldSession
 	for k, hs := range a.sessions {
-		if k.name == h.Name && (best == nil || preferred(hs, best)) {
+		if k.name == h.Name && (best == nil || preferred(hs, best, now)) {
 			best = hs
 		}
 	}
 	return best
 }
 
-// preferred reports whether x is a better pick than y for a caller that
-// names no window: a live session over a revoked one, then the newer.
-func preferred(x, y *heldSession) bool {
-	if (x.revoked == "") != (y.revoked == "") {
-		return x.revoked == ""
+// preferred reports whether x is a better pick than y at now for a caller
+// that names no window: a live session, not revoked and unexpired, over
+// any other, then the one that expires later, revoked or not. A window
+// revoked while live expires later than every window that lapsed before
+// the revoke, so the revoke of the window in use is not undone by one of
+// those. The expiry ranks and not the issue time, which a refresh never
+// moves, so a long conversation would lose to a short one opened after it.
+func preferred(x, y *heldSession, now time.Time) bool {
+	xLive, yLive := x.revoked == "" && now.Before(x.s.ExpiresAt), y.revoked == "" && now.Before(y.s.ExpiresAt)
+	if xLive != yLive {
+		return xLive
 	}
-	return x.s.IssuedAt.After(y.s.IssuedAt)
+	return x.s.ExpiresAt.After(y.s.ExpiresAt)
 }
 
 // held returns the account and held session of ses, or the refusal when
@@ -214,7 +219,7 @@ func (s *credStore) checkin(ctx context.Context, a *account, h localapi.Harness,
 // maxWindows is refused before the check-in.
 func (s *credStore) start(ctx context.Context, a *account, h localapi.Harness, folder string) (Session, error) {
 	return s.underKey(ctx, a, func(rctx context.Context, release func()) (Session, error) {
-		if hs := a.find(h); hs != nil && a.revocation(hs) == "" {
+		if hs := a.find(h, s.now()); hs != nil && a.revocation(hs) == "" {
 			if ses := a.copyOf(hs); s.now().Before(ses.ExpiresAt) {
 				ses.Reused = true
 				return ses, nil

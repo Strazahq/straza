@@ -104,6 +104,8 @@ type approverDevicePayload struct {
 	EnrolledAt       time.Time  `json:"enrolled_at"`
 	LastSeen         *time.Time `json:"last_seen,omitempty"`
 	PushRoutes       int        `json:"push_routes"`
+	AppVersion       string     `json:"app_version,omitempty"`
+	AppBuild         int        `json:"app_build,omitempty"`
 }
 
 // handleApproversList serves GET /v1/admin/approvers (?user= filters by
@@ -149,6 +151,7 @@ func (a *App) handleApproversList(w http.ResponseWriter, r *http.Request) {
 			Name: d.Name, Platform: d.Platform,
 			KeySecurityLevel: d.KeySecurityLevel, Attestation: d.AttestationKind,
 			EnrolledAt: d.CreatedAt, LastSeen: d.LastSeenAt, PushRoutes: d.PushRoutes,
+			AppVersion: d.AppVersion, AppBuild: d.AppBuild,
 		}
 	}
 	writeJSON(w, http.StatusOK, out)

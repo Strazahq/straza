@@ -83,9 +83,16 @@ func NewOCIRuntime(name string, spec OCISpec, injectEnv *EnvVar, ring *Ring) (*O
 	}
 	cmdSpec := CommandSpec{Exec: DefaultDockerBin, Args: dockerRunArgs(spec, injectName, name, cidfile), Env: procEnv}
 	rt := &OCIRuntime{CommandRuntime: NewCommandRuntime(name, cmdSpec, nil, ring), dir: dir, cidfile: cidfile}
-	// docker refuses to start when the cidfile exists, so each restart
-	// clears the previous one.
-	rt.preSpawn = func() { _ = os.Remove(cidfile) }
+	// A restart may follow a docker CLI that ended and left its container
+	// running, as when a line over the cap broke the CLI's pipe and not the
+	// server's, so the container the cidfile names is killed first, and no
+	// old server keeps running with its credential beside the new one.
+	// docker refuses to start when the cidfile exists, so the restart then
+	// clears it.
+	rt.preSpawn = func() {
+		rt.killContainer()
+		_ = os.Remove(cidfile)
+	}
 	// The docker CLI reads DOCKER_HOST, DOCKER_CONTEXT, DOCKER_CONFIG,
 	// DOCKER_CERT_PATH and DOCKER_TLS_VERIFY from its own environment, so a
 	// rootless or remote daemon needs them passed through. The container
@@ -108,6 +115,10 @@ func (r *OCIRuntime) Stop() {
 }
 
 // killContainer kills the container named by the cidfile, when there is one.
+// A container that is already gone, as after every normal exit under --rm,
+// writes no ring line. The docker CLI exits 1 for a container that is gone
+// as for other failures, so only its text tells them apart: the daemon
+// answers "No such container: <id>" for a container it does not know.
 func (r *OCIRuntime) killContainer() {
 	raw, err := os.ReadFile(r.cidfile)
 	if err != nil {
@@ -119,7 +130,8 @@ func (r *OCIRuntime) killContainer() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), dockerKillTimeout)
 	defer cancel()
-	if out, err := exec.CommandContext(ctx, DefaultDockerBin, "kill", id).CombinedOutput(); err != nil { // #nosec G204 -- the id came from docker's own cidfile
+	out, err := exec.CommandContext(ctx, DefaultDockerBin, "kill", id).CombinedOutput() // #nosec G204 -- the id came from docker's own cidfile
+	if err != nil && !strings.Contains(string(out), "No such container") {
 		r.ring.Append(fmt.Sprintf("docker kill %s: %v %s", id, err, strings.TrimSpace(string(out))))
 	}
 }

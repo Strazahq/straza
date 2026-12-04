@@ -28,6 +28,8 @@ function firstOf(rows: AuditRow[], app: string, since: number): FirstCallRecord 
     }
     const d = (ce && ce.data) || {};
     if (d.app !== app) continue;
+    // The record of how a call ended carries no effect and is no call.
+    if (!d.effect) continue;
     const at = Date.parse(String(ce?.time || ""));
     if (since && (Number.isNaN(at) || at < since)) continue;
     return {

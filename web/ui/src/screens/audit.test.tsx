@@ -5,7 +5,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { Audit } from "./audit";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { type AuditRow, listAudit, listUsers, overview, revokeSession } from "@/lib/api";
+import { type AuditRow, listAudit, listAuditPage, listUsers, overview, revokeSession } from "@/lib/api";
 import { chainBroken, chainVerified, loadedWords, policyQuery, recordMissing, revokeBody, searchLine } from "@/lib/audit-words";
 import { notify } from "@/lib/notify";
 import { absTime } from "@/lib/words";
@@ -68,6 +68,7 @@ const HEAD = 4219;
 vi.mock("@/lib/api", async (orig) => ({
   ...(await orig<typeof import("@/lib/api")>()),
   listAudit: vi.fn(),
+  listAuditPage: vi.fn(),
   listUsers: vi.fn(),
   overview: vi.fn(),
   revokeSession: vi.fn(),
@@ -84,6 +85,11 @@ const serve = (q: string, hits: AuditRow[] = []) => {
   if (p.get("q") || p.get("effect") || p.get("user") || p.get("type")) return hits;
   return WINDOW.slice().reverse();
 };
+
+// The search reads its page with listAuditPage, which answers here what
+// the listAudit mock serves, uncut, so each test's serve applies to the
+// search too. A test of a page the server cut sets its own.
+const uncut = (q: string) => vi.mocked(listAudit)(q).then((rows) => ({ rows, cut: false }));
 
 const failure = (message: string, status: number, unreachable = false) => Object.assign(new Error(message), { status, unreachable });
 
@@ -103,6 +109,7 @@ const SEQ = 0, TIME = 1, WHO = 2, TYPE = 3, EFFECT = 4, WHAT = 5, REASON = 6;
 describe("the Audit screen", () => {
   beforeEach(() => {
     vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(q)));
+    vi.mocked(listAuditPage).mockImplementation(uncut);
     vi.mocked(listUsers).mockResolvedValue({ items: [], next_cursor: "" });
     vi.mocked(overview).mockResolvedValue({ audit: { head_seq: HEAD } });
     vi.mocked(revokeSession).mockResolvedValue({ status: "revoked" });
@@ -158,7 +165,7 @@ describe("the Audit screen", () => {
     mount();
     await screen.findByRole("button", { name: "Open 4219" });
     expect(document.querySelector("table")?.className).toContain("table-fixed");
-    expect([...document.querySelectorAll("colgroup col")].map((c) => (c as HTMLElement).style.width)).toEqual(["68px", "84px", "196px", "80px", "96px", "", ""]);
+    expect([...document.querySelectorAll("colgroup col")].map((c) => (c as HTMLElement).style.width)).toEqual(["68px", "84px", "196px", "80px", "192px", "", ""]);
   });
 
   it.each([
@@ -186,7 +193,7 @@ describe("the Audit screen", () => {
     await screen.findByRole("button", { name: "Open 4219" });
     const row = document.querySelector("[data-seq=\"" + seq + "\"]") as HTMLElement;
     expect(row.querySelector("[data-column=\"effect\"] [data-tone]")).toBeNull();
-    expect(cell(seq, EFFECT)).toBe("none");
+    expect(cell(seq, EFFECT)).toBe("");
     for (const column of ["seq", "what"]) expect(row.querySelector("[data-column=\"" + column + "\"] div")?.className).toContain("text-muted-foreground");
     const who = row.querySelector("[data-column=\"who\"] button") as HTMLElement;
     expect(who.className).toContain("text-muted-foreground");
@@ -335,6 +342,52 @@ describe("the Audit screen", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   }, 20000);
 
+  // A page the server cut at its size bound ends before the window does,
+  // so Load older reads on from the last record it got until the window
+  // reaches the oldest record held, and checks the join on what it joined.
+  it.each<[string, AuditRow[], (after: number) => AuditRow[] | null, string[], number]>([
+    ["joins a window that came in one full page after one read", OLDER, () => null, ["after=4010&limit=200"], 0],
+    ["joins a window that came in two pages with no break", OLDER, (after) => (after === 4010 ? [OLDER[0]] : null), ["after=4010&limit=200", "after=4208&limit=2"], 0],
+    ["joins a window that came in three pages with no break", OLDER, (after) => (after === 4010 ? [OLDER[0]] : after === 4208 ? [OLDER[1]] : null), ["after=4010&limit=200", "after=4208&limit=2", "after=4209&limit=1"], 0],
+    ["raises the break at the oldest record held when the record before it is missing", [...OLDER.slice(0, 2), ...WINDOW], () => null, ["after=4010&limit=200", "after=4209&limit=1"], 4211],
+  ])("%s", async (_name, chainHeld, cutAt, want, broken) => {
+    vi.mocked(listAudit).mockImplementation((q: string) => {
+      const p = new URLSearchParams(q);
+      if (p.get("limit") === "1000") return Promise.resolve([]);
+      if (p.get("order") === "desc") return Promise.resolve(WINDOW.slice().reverse());
+      const after = Number(p.get("after")), limit = Number(p.get("limit"));
+      return Promise.resolve(cutAt(after) || chainHeld.filter((r) => r.seq > after).slice(0, limit));
+    });
+    mount();
+    await screen.findByRole("button", { name: "Open 4211" });
+    await userEvent.click(screen.getByRole("button", { name: "Load older" }));
+    await screen.findByRole("button", { name: "Open 4209" });
+    expect(vi.mocked(listAudit).mock.calls.map((c) => c[0]).filter((q) => q.startsWith("after=") && !q.endsWith("limit=1000"))).toEqual(want);
+    if (broken) {
+      expect((await screen.findByRole("alert")).textContent).toBe(chainBroken(broken));
+      expect(rows().slice(-2)).toEqual(["4209", "4208"]);
+    } else {
+      expect(rows().slice(-3)).toEqual(["4210", "4209", "4208"]);
+      await waitFor(() => expect(screen.getByText(loadedWords(12, HEAD))).toBeTruthy());
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+  });
+
+  // A search page the server cut holds fewer rows than the window, and is
+  // still not every match, so the status line counts the rows it holds.
+  it.each<[string, AuditRow[], boolean, number]>([
+    ["counts the rows of a search page the server cut", WINDOW.filter((r) => r.seq === 4213 || r.seq === 4214), true, 2],
+    ["adds no count to a search page that holds every match", WINDOW.filter((r) => r.seq === 4213 || r.seq === 4214), false, 0],
+    ["counts a full search window", chain(1, Array.from({ length: 200 }, () => read("2026-09-12T09:00:00Z"))).reverse(), false, 200],
+  ])("%s", async (_name, hits, cut, shown) => {
+    vi.mocked(listAuditPage).mockImplementation((q: string) => (new URLSearchParams(q).get("q") ? Promise.resolve({ rows: hits, cut }) : uncut(q)));
+    mount();
+    await screen.findByRole("button", { name: "Open 4219" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Search the chain" }), "rm");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Whole-chain search" + searchLine("rm", "", "", shown)));
+    expect(vi.mocked(listAuditPage).mock.calls.some((c) => c[0] === "order=desc&limit=200&q=rm")).toBe(true);
+  });
+
   it("switches to the server search on what is typed and on the effect, and returns to the tail when both are cleared", async () => {
     const hit = WINDOW.filter((r) => r.seq === 4214);
     vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(q, hit)));
@@ -344,7 +397,7 @@ describe("the Audit screen", () => {
     await userEvent.type(box, "rm -rf");
     await waitFor(() => expect(rows()).toEqual(["4214"]));
     expect(vi.mocked(listAudit).mock.calls.some((c) => c[0] === "order=desc&limit=200&q=rm%20-rf")).toBe(true);
-    expect(screen.getByRole("status").textContent).toBe("Whole-chain search" + searchLine("rm -rf", "", "", false));
+    expect(screen.getByRole("status").textContent).toBe("Whole-chain search" + searchLine("rm -rf", "", "", 0));
     expect(screen.getByRole("status").getAttribute("data-chain-line")).toBe("unknown");
     expect(screen.queryByText(/Chain verified/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
@@ -360,6 +413,234 @@ describe("the Audit screen", () => {
     expect(screen.getByRole("status").textContent).toBe("Chain verified" + chainVerified(HEAD));
   });
 
+  it("renders each record of how a gateway call ended as its own row, with its outcome, duration and error class", async () => {
+    const call = { session: SESSION, user: USER_ID, harness: "claude-code/2.1.0", tool: "mcp.call", app: "billing-api", toolName: "get_invoice", ruleId: "allow-billing-reads", setName: "finance", snapshot: "sha256:44f0be1c" };
+    const ended = (time: string, end: Record<string, unknown>): Seed => ({ ce: { type: "straza.audit.mcp", time, data: { ...call, event: "tool.post", call: "019a54d2-7e31-7c40-8d11-2a3b4c5d6f01", ...end } }, username: JOE });
+    const hits = chain(5001, [
+      { ce: { type: "straza.audit.mcp", time: "2026-11-29T10:00:00Z", data: { ...call, event: "tool.pre", effect: "allow" } }, username: JOE },
+      ended("2026-11-29T10:00:01Z", { outcome: "ok", durationMs: 212 }),
+      ended("2026-11-29T10:00:02Z", { outcome: "tool_error", durationMs: 9999 }),
+      ended("2026-11-29T10:00:33Z", { outcome: "timeout", durationMs: 30000 }),
+      ended("2026-11-29T10:00:34Z", { outcome: "error", durationMs: 48, errorClass: "credential_rejected" }),
+      ended("2026-11-29T10:00:35Z", { outcome: "unknown", durationMs: 10000, errorClass: "no_answer" }),
+    ]).reverse();
+    vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(q, hits)));
+    mount();
+    await screen.findByRole("button", { name: "Open 4219" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Search the chain" }), "get_invoice");
+    await waitFor(() => expect(rows()).toEqual(["5006", "5005", "5004", "5003", "5002", "5001"]));
+    const part = (seq: number, index: number, attr: string) => (document.querySelector("[data-seq=\"" + seq + "\"]") as HTMLElement).children[index].querySelector("[" + attr + "]") as HTMLElement | null;
+    for (const [seq, word, tone, duration, cls] of [
+      [5002, "ok", "ok", "212 ms", null],
+      [5003, "tool error", "warn", "9,999 ms", null],
+      [5004, "timeout", "warn", "30.0 s", null],
+      [5005, "error", "danger", "48 ms", "credential rejected"],
+      [5006, "unknown", "warn", "10.0 s", "no answer"],
+    ] as const) {
+      expect(part(seq, EFFECT, "data-call-outcome")?.textContent).toBe(word);
+      expect(part(seq, EFFECT, "data-call-outcome")?.getAttribute("data-tone")).toBe(tone);
+      expect(part(seq, EFFECT, "data-duration")?.textContent).toBe(duration);
+      expect(part(seq, EFFECT, "data-duration")?.className).toContain("rounded-pill");
+      expect(part(seq, REASON, "data-error-class")?.textContent ?? null).toBe(cls);
+      expect(cell(seq, REASON)).toBe(cls ?? "");
+      expect(cell(seq, WHAT)).toBe("mcp.call billing-api.get_invoice");
+      // A call's end is no decision, so even an error wears no refusal edge or tint.
+      expect(document.querySelector("[data-seq=\"" + seq + "\"]")?.className).not.toMatch(/border-l-danger|bg-danger-bg/);
+    }
+    expect(cell(5001, EFFECT)).toBe("allowed");
+    expect(part(5001, EFFECT, "data-call-outcome")).toBeNull();
+  });
+
+  // A gateway call as its allow record under its CloudEvents id, and the
+  // record of how it ended, which names that id in call.
+  const GATEWAY = { session: SESSION, user: USER_ID, harness: "claude-code/2.1.0", tool: "mcp.call", app: "billing-api", toolName: "get_invoice", ruleId: "allow-billing-reads", setName: "finance", snapshot: "sha256:44f0be1c" };
+  const CALLS = ["019a54d2-0001-7c40-8d11-2a3b4c5d6f01", "019a54d2-0002-7c40-8d11-2a3b4c5d6f01", "019a54d2-0003-7c40-8d11-2a3b4c5d6f01", "019a54d2-0004-7c40-8d11-2a3b4c5d6f01", "019a54d2-0005-7c40-8d11-2a3b4c5d6f01"];
+  const allowSeed = (id: string, args = "{\"invoice\":\"INV-1\"}"): Seed => ({ ce: { id, type: "straza.audit.mcp", time: "2026-11-29T10:00:00Z", data: { ...GATEWAY, event: "tool.pre", arguments: args, effect: "allow", reason: "allowed by role access" } }, username: JOE });
+  const endSeed = (call: string, end: Record<string, unknown>): Seed => ({ ce: { id: call.replace("7c40", "7e00"), type: "straza.audit.mcp", time: "2026-11-29T10:00:01Z", data: { ...GATEWAY, event: "tool.post", call, ...end } }, username: JOE });
+  // inCell reads the element of one cell that carries attr.
+  const inCell = (seq: number, index: number, attr: string) => (document.querySelector("[data-seq=\"" + seq + "\"]") as HTMLElement).children[index].querySelector("[" + attr + "]") as HTMLElement | null;
+
+  // JOINED is a call that ended ok and a call whose end failed, as the
+  // search for the tool answers them.
+  const JOINED = chain(5001, [
+    allowSeed(CALLS[0]),
+    endSeed(CALLS[0], { outcome: "ok", durationMs: 42 }),
+    allowSeed(CALLS[1], "{\"invoice\":\"INV-2\"}"),
+    endSeed(CALLS[1], { outcome: "error", durationMs: 66, errorClass: "credential_rejected" }),
+  ]).reverse();
+
+  it("shows a call that ended ok as one row with its duration beside the allowed chip, and keeps the end of a failed call as a row", async () => {
+    vi.mocked(listAudit).mockImplementation((q: string) => {
+      const p = new URLSearchParams(q);
+      if (p.get("effect") === "allow") return Promise.resolve(JOINED.filter((r) => r.ce.includes("\"effect\":\"allow\"")));
+      return Promise.resolve(serve(q, JOINED));
+    });
+    mount();
+    await screen.findByRole("button", { name: "Open 4219" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Search the chain" }), "get_invoice");
+    await waitFor(() => expect(rows()).toEqual(["5004", "5003", "5001"]));
+    expect(screen.getByText("3 matches")).toBeTruthy();
+    // The call that worked: the allowed chip and its wait, and no ok chip.
+    expect(cell(5001, EFFECT)).toBe("allowed42 ms");
+    expect(inCell(5001, EFFECT, "data-outcome")?.getAttribute("data-tone")).toBe("ok");
+    expect(inCell(5001, EFFECT, "data-duration")?.className).toContain("rounded-pill");
+    expect(inCell(5001, EFFECT, "data-call-outcome")).toBeNull();
+    // The call that failed: its allow row unjoined, its end on a row of its own.
+    expect(cell(5003, EFFECT)).toBe("allowed");
+    expect(inCell(5003, EFFECT, "data-duration")).toBeNull();
+    expect(inCell(5004, EFFECT, "data-call-outcome")?.textContent).toBe("error");
+    expect(inCell(5004, EFFECT, "data-duration")?.textContent).toBe("66 ms");
+    expect(inCell(5004, REASON, "data-error-class")?.textContent).toBe("credential rejected");
+    // Who is the same link on the end's row as on every other row.
+    const who = inCell(5004, WHO, "data-slot") as HTMLElement;
+    expect(who.textContent).toBe(JOE);
+    expect(who.className).toContain("text-link");
+    expect(who.className).not.toContain("text-muted-foreground");
+
+    // An outcome filter that leaves only allow rows joins nothing.
+    await userEvent.click(screen.getByRole("button", { name: "Allowed" }));
+    await waitFor(() => expect(vi.mocked(listAudit).mock.calls.some((c) => c[0] === "order=desc&limit=200&q=get_invoice&effect=allow")).toBe(true));
+    await waitFor(() => expect(rows()).toEqual(["5003", "5001"]));
+    expect(cell(5001, EFFECT)).toBe("allowed");
+    expect(inCell(5001, EFFECT, "data-duration")).toBeNull();
+  });
+
+  it("opens the end of a call from its allow record's sheet, and the allow record from the end's", async () => {
+    vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(q, JOINED)));
+    mount();
+    await screen.findByRole("button", { name: "Open 4219" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Search the chain" }), "get_invoice");
+    await userEvent.click(await screen.findByRole("button", { name: "Open 5001" }));
+    const sheet = await screen.findByRole("dialog");
+    expect(within(sheet).getByRole("heading", { name: "Record 5001 MCP call" })).toBeTruthy();
+    const facts = () => [...sheet.querySelectorAll("[data-facts] dt")].map((dt) => [dt.textContent, (dt.nextElementSibling as HTMLElement).textContent]);
+    expect(facts()).toEqual([["Harness", "claude-code/2.1.0"], ["Outcome", "ok"], ["Duration", "42 ms"], ["Call end", "5002"]]);
+    await userEvent.click(within(sheet).getByRole("button", { name: "5002" }));
+    await waitFor(() => expect(within(sheet).getByRole("heading", { name: "Record 5002 MCP call" })).toBeTruthy());
+    expect(facts()).toEqual([["Outcome", "ok"], ["Duration", "42 ms"], ["Call", "5001"]]);
+    const back = within(sheet).getByRole("button", { name: "5001" });
+    expect(back.getAttribute("title")).toBe(CALLS[0]);
+    await userEvent.click(back);
+    await waitFor(() => expect(within(sheet).getByRole("heading", { name: "Record 5001 MCP call" })).toBeTruthy());
+
+    // The end of the failed call opens its allow record too, which took over no end.
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Open 5004" }));
+    const failed = await screen.findByRole("dialog");
+    await userEvent.click(within(failed).getByRole("button", { name: "5003" }));
+    await waitFor(() => expect(within(failed).getByRole("heading", { name: "Record 5003 MCP call" })).toBeTruthy());
+    expect([...failed.querySelectorAll("[data-facts] dt")].map((dt) => dt.textContent)).toEqual(["Harness"]);
+  });
+
+  it("folds five identical calls that worked into one row with the newest call's wait, and opens each with its own", async () => {
+    let blob: Blob | null = null;
+    Object.defineProperty(URL, "createObjectURL", { configurable: true, value: (b: Blob) => { blob = b; return "#"; } });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: () => {} });
+    const waits = [42, 0, 1, 4, 2];
+    const records = chain(1, waits.flatMap((ms, i) => [allowSeed(CALLS[i]), endSeed(CALLS[i], { outcome: "ok", durationMs: ms })]));
+    vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 10 } });
+    vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(new URLSearchParams(q).get("order") === "desc" ? records.slice().reverse() : []));
+    mount();
+    await screen.findByRole("button", { name: "Open 9" });
+    expect(rows()).toEqual(["9"]);
+    expect(cell(9, WHAT)).toContain("5 identical · Show");
+    expect(cell(9, EFFECT)).toBe("allowed2 ms");
+    expect(screen.getByText("1 row shown")).toBeTruthy();
+    expect(screen.getByText(loadedWords(10, 10))).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "5 identical · Show" }));
+    expect(rows()).toEqual(["9", "7", "5", "3", "1"]);
+    expect(["9", "7", "5", "3", "1"].map((seq) => cell(Number(seq), EFFECT))).toEqual(["allowed2 ms", "allowed4 ms", "allowed1 ms", "allowed0 ms", "allowed42 ms"]);
+    // The export reads the records, each end on its own line.
+    await userEvent.click(screen.getByRole("button", { name: "Export loaded rows" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "CSV" }));
+    await waitFor(() => expect(blob).not.toBeNull());
+    const lines = (await (blob as unknown as Blob).text()).trim().split("\n");
+    expect(lines.slice(1).map((l) => l.split(",")[0])).toEqual(["10", "9", "8", "7", "6", "5", "4", "3", "2", "1"]);
+  });
+
+  // NAMED is one record of each kind that decided nothing and that the table
+  // names, linked from seq 1.
+  const NAMED = chain(1, [
+    { ce: { type: "straza.audit.authn", time: "2026-11-29T07:15:22Z", data: { action: "login", outcome: "failure", reason: "session token rejected", via: "session-token" } } },
+    { ce: { type: "straza.audit.authn", time: "2026-11-29T08:40:00Z", data: { action: "session.end", outcome: "revoked-self", reason: "revoked by session owner (logout)", userId: USER_ID } }, username: "alice" },
+    { ce: { type: "straza.audit.admin", time: "2026-11-29T09:59:56Z", data: { action: "scim.refused", actor: "midpoint", actorVia: "api-token", httpStatus: 403, reason: "Straza did not accept this agent.", route: "PATCH /scim/v2/Users/{id}" } }, username: "midpoint" },
+    { ce: { type: "straza.audit.admin", time: "2026-11-29T03:10:36Z", data: { action: "entra.read.stale", reason: "Straza got no answer from graph.microsoft.com." } } },
+    { ce: { type: "straza.audit.admin", time: "2026-11-29T07:10:00Z", data: { action: "roles.assign", actor: "alice", actorVia: "session", origin: "admin", role: "notes-tools", user: USER_ID } }, username: "alice" },
+    { ce: { type: "straza.audit.mcp", time: "2026-11-29T09:51:07Z", data: { session: SESSION, user: USER_ID, event: "tools.list", app: "midpoint", tool: "", toolName: "", effect: "allow", ruleId: "", setName: "", reason: "catalog served", count: 26 } }, username: JOE },
+    { ce: { type: "straza.audit.tool", time: "2026-11-26T21:18:25Z", data: { event: "audit.dropped", droppedRecords: 2, reason: "The Straza background service on this machine lost 2 audit records of this user before they reached strazad.", user: USER_ID } }, username: JOE },
+    { ce: { type: "straza.audit.admin", time: "2026-11-07T16:48:53Z", data: { action: "apps.objects.list", app: "objects-demo", count: 10, joined: 10, left: 0, outcome: "ok", target: "0198b2c1-eeee-7f00-8e12-3c4d5e6f7a81", tool: "repo_list", type: "repo", version: 1 } } },
+    { ce: { type: "straza.audit.admin", time: "2026-11-20T03:39:39Z", data: { action: "entra.sponsor.unresolved", state: "none", reason: "Entra lists no sponsor for this agent.", user: USER_ID, username: "entra-agent" } }, username: "entra-agent" },
+  ]).map((r) => (r.seq === 5 ? { ...r, about: JOE } : r));
+
+  it("names what a record that decided nothing did, how it went, and who acted, and mutes only what went well", async () => {
+    vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 9 } });
+    vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(new URLSearchParams(q).get("order") === "desc" ? NAMED.slice().reverse() : []));
+    mount();
+    await screen.findByRole("button", { name: "Open 9" });
+    expect(rows()).toEqual(["9", "8", "7", "6", "5", "4", "3", "2", "1"]);
+    const row = (seq: number) => document.querySelector("[data-seq=\"" + seq + "\"]") as HTMLElement;
+    const chip = (seq: number) => row(seq).querySelector("[data-column=\"effect\"] [data-tone]") as HTMLElement | null;
+    const muted = (seq: number) => (row(seq).querySelector("[data-column=\"seq\"] div") as HTMLElement).className.includes("text-muted-foreground");
+    const names = (seq: number) => [...row(seq).querySelectorAll("[data-column=\"what\"] [data-name]")].map((e) => e.textContent);
+    // A sign-in that failed: its words, a danger chip, and a bright row.
+    expect([cell(1, TYPE), cell(1, WHAT), cell(1, WHO)]).toEqual(["sign-in", "Sign-in failed", "none"]);
+    expect([chip(1)?.textContent, chip(1)?.getAttribute("data-tone")]).toEqual(["failed", "danger"]);
+    expect(chip(1)?.className).toContain("min-w-15");
+    expect(muted(1)).toBe(false);
+    // A session its owner ended: a session, its end in plain words, and muted.
+    expect([cell(2, TYPE), cell(2, WHAT), cell(2, EFFECT)]).toEqual(["session", "Session ended", "signed out"]);
+    expect(chip(2)).toBeNull();
+    expect(muted(2)).toBe(true);
+    // A refused SCIM write stands out with its chip.
+    expect([chip(3)?.textContent, chip(3)?.getAttribute("data-tone")]).toEqual(["refused", "danger"]);
+    expect(muted(3)).toBe(false);
+    // Entra's sync acted on a record with no actor, and Entra is no user to filter by.
+    expect(cell(4, WHO)).toBe("Entra");
+    expect(row(4).querySelector("[data-column=\"who\"] button")).toBeNull();
+    expect([cell(4, WHAT), cell(4, EFFECT)]).toEqual(["Could not read Entra", ""]);
+    // A role assigned names the role and the user it went to.
+    expect(names(5)).toEqual(["notes-tools", JOE]);
+    expect(row(5).querySelector("[data-column=\"what\"] [data-name]")?.className).toContain("border-border");
+    // A tool list read names its server and counts the tools, and says nothing an allow does not.
+    expect(names(6)).toEqual(["midpoint"]);
+    expect(row(6).querySelector("[data-column=\"what\"] [data-count]")?.textContent).toBe("26 tools");
+    expect(row(6).querySelector("[data-column=\"what\"] [data-count]")?.className).toContain("rounded-pill");
+    expect(cell(6, REASON)).toBe("");
+    // A client's lost records stand out.
+    expect([cell(7, TYPE), cell(7, WHAT)]).toEqual(["audit loss", "Audit records lost"]);
+    expect(muted(7)).toBe(false);
+    // An object listing reads as its label and its server, with no listing tool before it.
+    expect(cell(8, WHAT)).toBe("Read an MCP server's object listobjects-demo");
+    expect(names(8)).toEqual(["objects-demo"]);
+    // An Entra action whose record names its user keeps that user as Who.
+    expect(cell(9, WHO)).toBe("entra-agent");
+    expect(row(9).querySelector("[data-column=\"who\"] button")).not.toBeNull();
+    // The sheet's title says the type the row says.
+    await userEvent.click(screen.getByRole("button", { name: "Open 2" }));
+    expect(within(await screen.findByRole("dialog")).getByRole("heading", { name: "Record 2 session" })).toBeTruthy();
+  });
+
+  it("joins an end that went ok to its allow row once the older window holds the allow row", async () => {
+    const records = chain(1, [allowSeed(CALLS[0]), read("2026-11-29T10:00:00Z"), endSeed(CALLS[0], { outcome: "ok", durationMs: 42 })]);
+    vi.mocked(overview).mockResolvedValue({ audit: { head_seq: 3 } });
+    vi.mocked(listAudit).mockImplementation((q: string) => {
+      const p = new URLSearchParams(q);
+      if (p.get("limit") === "1000") return Promise.resolve([]);
+      if (p.get("order") === "desc") return Promise.resolve(records.slice(1).reverse());
+      const after = Number(p.get("after")), limit = Number(p.get("limit"));
+      return Promise.resolve(records.filter((r) => r.seq > after).slice(0, limit));
+    });
+    mount();
+    await screen.findByRole("button", { name: "Open 3" });
+    expect(rows()).toEqual(["3", "2"]);
+    expect(inCell(3, EFFECT, "data-call-outcome")?.textContent).toBe("ok");
+    await userEvent.click(screen.getByRole("button", { name: "Load older" }));
+    await waitFor(() => expect(rows()).toEqual(["2", "1"]));
+    expect(cell(1, EFFECT)).toBe("allowed42 ms");
+    expect(screen.getByText(loadedWords(3, 3))).toBeTruthy();
+  });
+
   it("sets the user filter from a name in the Who column and sends it to the server", async () => {
     vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(q, WINDOW.filter((r) => r.seq === 4219))));
     mount();
@@ -369,7 +650,7 @@ describe("the Audit screen", () => {
     await waitFor(() => expect(rows()).toEqual(["4219"]));
     expect(vi.mocked(listAudit).mock.calls.some((c) => c[0] === "order=desc&limit=200&user=alice")).toBe(true);
     expect(screen.getByRole("button", { name: "Clear the user filter" })).toBeTruthy();
-    expect(screen.getByRole("status").textContent).toBe("Whole-chain search" + searchLine("", "", "alice", false));
+    expect(screen.getByRole("status").textContent).toBe("Whole-chain search" + searchLine("", "", "alice", 0));
   });
 
   it("revokes the session a critical sentinel flagged, and leaves the refusal on the confirm when the server refuses", async () => {
@@ -546,6 +827,7 @@ describe("the Audit tail", () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.mocked(listAudit).mockReset().mockImplementation((q: string) => Promise.resolve(serve(q)));
+    vi.mocked(listAuditPage).mockReset().mockImplementation(uncut);
     vi.mocked(listUsers).mockResolvedValue({ items: [], next_cursor: "" });
     vi.mocked(overview).mockResolvedValue({ audit: { head_seq: HEAD } });
   });

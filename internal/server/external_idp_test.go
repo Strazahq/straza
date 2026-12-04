@@ -2,9 +2,11 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -198,6 +200,230 @@ func TestEnterpriseBootstrapAdmin(t *testing.T) {
 		if a.RoleID == role.ID && a.SubjectID == kim.ID {
 			t.Fatal("revoked bootstrap admin was resurrected by re-login")
 		}
+	}
+}
+
+// bootstrapRecordStore wraps a platform's store for
+// TestEnterpriseBootstrapAdminRecord. While failAssign is set every role
+// assignment fails. While hold is set each reader of all assignments waits
+// until a second one has arrived, so two sign-ins both find no admin before
+// either assigns, and missed says a reader waited for the second in vain.
+type bootstrapRecordStore struct {
+	store.Store
+	mu         sync.Mutex
+	failAssign bool
+	hold       chan struct{}
+	readers    int
+	missed     bool
+}
+
+func (s *bootstrapRecordStore) Roles() store.RoleRepo {
+	return bootstrapRecordRoles{s.Store.Roles(), s}
+}
+
+type bootstrapRecordRoles struct {
+	store.RoleRepo
+	s *bootstrapRecordStore
+}
+
+func (r bootstrapRecordRoles) Assign(ctx context.Context, as store.RoleAssignment) (store.RoleAssignment, error) {
+	r.s.mu.Lock()
+	fail := r.s.failAssign
+	r.s.mu.Unlock()
+	if fail {
+		return store.RoleAssignment{}, errors.New("the database refused the write")
+	}
+	return r.RoleRepo.Assign(ctx, as)
+}
+
+func (r bootstrapRecordRoles) ListAllAssignments(ctx context.Context) ([]store.RoleAssignment, error) {
+	r.s.mu.Lock()
+	hold := r.s.hold
+	if hold != nil {
+		r.s.readers++
+		if r.s.readers == 2 {
+			close(hold)
+		}
+	}
+	r.s.mu.Unlock()
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-time.After(10 * time.Second):
+			r.s.mu.Lock()
+			r.s.missed = true
+			r.s.mu.Unlock()
+		}
+	}
+	return r.RoleRepo.ListAllAssignments(ctx)
+}
+
+// TestEnterpriseBootstrapAdminRecord pins the audit record of the grant that
+// oidc.bootstrapAdmin makes at sign-in: the grant chains exactly one
+// roles.assign record that names the assignment, the person, straza-admin,
+// origin admin and the reason, and no actor, because a sign-in is nobody's
+// admin request. A sign-in that grants nothing chains no record.
+func TestEnterpriseBootstrapAdminRecord(t *testing.T) {
+	t.Parallel()
+	const reason = "first admin from oidc.bootstrapAdmin at sign-in"
+	idpApp, idpBase := testApp(t)
+	seedIdentity(t, idpApp) // kim exists at the IdP only
+	checkin := func(base, idToken string) int {
+		code, _ := postJSON(t, base+"/v1/checkin", map[string]any{
+			"id_token":    idToken,
+			"harness":     map[string]string{"name": "console", "version": "dev"},
+			"attestation": map[string]any{"managed": false, "hashes": map[string]string{}},
+		})
+		return code
+	}
+	adminPlane := func(base, idToken string) int {
+		var out any
+		return adminReq(t, http.MethodGet, base+"/v1/admin/users", idToken, nil, &out)
+	}
+	cases := []struct {
+		name      string
+		bootstrap string // oidc.bootstrapAdmin
+		jit       bool
+		setup     func(t *testing.T, app *App, s *bootstrapRecordStore)
+		lane      func(base, idToken string) int
+		signIns   int
+		together  bool // the sign-ins run at once, after both read the store
+		wantCode  int
+		wantGrant bool // kim holds one straza-admin row afterwards
+		records   int  // roles.assign records the sign-ins chain
+	}{
+		{name: "the first sign-in of the named person chains one record", bootstrap: "kim",
+			lane: checkin, signIns: 1, wantCode: http.StatusOK, wantGrant: true, records: 1},
+		{name: "a second sign-in chains no second record", bootstrap: "kim",
+			lane: checkin, signIns: 2, wantCode: http.StatusOK, wantGrant: true, records: 1},
+		{name: "two first sign-ins that race leave one row and one record", bootstrap: "kim",
+			setup: func(t *testing.T, app *App, s *bootstrapRecordStore) {
+				// The person exists before the first sign-in, as a row a
+				// provisioning lane wrote, so both sign-ins reach the grant.
+				if _, err := app.store.Users().Create(context.Background(), store.User{Username: "kim", Email: "kim@x.io"}); err != nil {
+					t.Fatal(err)
+				}
+				s.mu.Lock()
+				s.hold = make(chan struct{})
+				s.mu.Unlock()
+			},
+			lane: checkin, signIns: 2, together: true, wantCode: http.StatusOK, wantGrant: true, records: 1},
+		{name: "the first sign-in on the admin plane chains one record", bootstrap: "kim",
+			lane: adminPlane, signIns: 1, wantCode: http.StatusOK, wantGrant: true, records: 1},
+		{name: "a sign-in when a real admin exists chains no record", bootstrap: "kim",
+			setup: func(t *testing.T, app *App, _ *bootstrapRecordStore) {
+				ctx := context.Background()
+				role, err := app.store.Roles().GetByName(ctx, AdminRole)
+				if err != nil {
+					t.Fatal(err)
+				}
+				other, err := app.store.Users().Create(ctx, store.User{Username: "real-admin"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := app.store.Roles().Assign(ctx, store.RoleAssignment{
+					SubjectKind: store.SubjectUser, SubjectID: other.ID, RoleID: role.ID,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			},
+			lane: checkin, signIns: 1, wantCode: http.StatusOK},
+		{name: "a sign-in of another person chains no record", bootstrap: "ada", jit: true,
+			lane: checkin, signIns: 1, wantCode: http.StatusOK},
+		{name: "a failed assignment chains no record", bootstrap: "kim",
+			setup: func(_ *testing.T, _ *App, s *bootstrapRecordStore) {
+				s.mu.Lock()
+				s.failAssign = true
+				s.mu.Unlock()
+			},
+			lane: checkin, signIns: 1, wantCode: http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := &bootstrapRecordStore{}
+			platform, base := testAppPreRun(t, []func(*App){func(a *App) { s.Store = a.store; a.store = s }}, func(cfg *config.Config) {
+				cfg.Profile = config.ProfileEnterprise
+				cfg.OIDC.Issuer = idpBase
+				cfg.OIDC.ClientID = "straza"
+				cfg.OIDC.JITProvision = tc.jit
+				cfg.OIDC.BootstrapAdmin = tc.bootstrap
+			})
+			if tc.setup != nil {
+				tc.setup(t, platform, s)
+			}
+			since := outboxSince(t, platform)
+			tokens := make([]string, tc.signIns)
+			for i := range tokens {
+				tokens[i] = loginDeviceFlow(t, idpBase, "kim", "hunter2!")
+			}
+			codes := make([]int, tc.signIns)
+			if tc.together {
+				var wg sync.WaitGroup
+				for i := range tokens {
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						codes[i] = tc.lane(base, tokens[i])
+					}()
+				}
+				wg.Wait()
+				s.mu.Lock()
+				missed := s.missed
+				s.mu.Unlock()
+				if missed {
+					t.Fatal("setup: the two sign-ins did not both read the assignments before either assigned")
+				}
+			} else {
+				for i := range tokens {
+					codes[i] = tc.lane(base, tokens[i])
+				}
+			}
+			for i, code := range codes {
+				if code != tc.wantCode {
+					t.Fatalf("sign-in %d = %d, want %d", i+1, code, tc.wantCode)
+				}
+			}
+
+			kim, err := platform.store.Users().GetByUsername(ctx, "kim")
+			if err != nil {
+				t.Fatalf("kim after the sign-in: %v", err)
+			}
+			role, err := platform.store.Roles().GetByName(ctx, AdminRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var held []store.RoleAssignment
+			for _, as := range mustAssignments(t, platform) {
+				if as.RoleID == role.ID && as.SubjectID == kim.ID {
+					held = append(held, as)
+				}
+			}
+			if want := map[bool]int{true: 1, false: 0}[tc.wantGrant]; len(held) != want {
+				t.Fatalf("straza-admin rows of kim = %+v, want %d", held, want)
+			}
+			got := since("straza.audit.admin", func(d map[string]any) bool { return d["action"] == actionRolesAssign })
+			if len(got) != tc.records {
+				t.Fatalf("roles.assign records = %v, want %d", got, tc.records)
+			}
+			if tc.records == 0 {
+				return
+			}
+			rec := got[0]
+			for key, want := range map[string]any{
+				"target": held[0].ID, "user": kim.ID, "role": AdminRole,
+				"roleId": role.ID, "origin": "admin", "reason": reason,
+			} {
+				if rec[key] != want {
+					t.Errorf("record %s = %v, want %v", key, rec[key], want)
+				}
+			}
+			for _, key := range []string{"actor", "actorId", "actorVia"} {
+				if v, ok := rec[key]; ok {
+					t.Errorf("record %s = %v, want no actor on a sign-in's grant", key, v)
+				}
+			}
+		})
 	}
 }
 

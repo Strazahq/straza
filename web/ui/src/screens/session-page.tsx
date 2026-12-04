@@ -8,7 +8,7 @@ import { SessionHead } from "@/components/session-head";
 import { SessionHealth } from "@/components/session-health";
 import { SessionRecording } from "@/components/session-recording";
 import { SessionRevoke } from "@/components/session-revoke";
-import { type ApiError, type SessionRow, getSession, listApprovals, listApps, listAudit, listUsers, query, sessionTranscript } from "@/lib/api";
+import { type ApiError, type AuditRow, type SessionRow, getSession, listApprovals, listApps, listAuditPage, listUsers, query, sessionTranscript } from "@/lib/api";
 import { navigate } from "@/lib/router";
 import { RELOAD_NOW } from "@/lib/role-words";
 import { routeByKey } from "@/lib/routes";
@@ -16,7 +16,7 @@ import { readFailed } from "@/lib/say";
 import { adminAreas, snapshot } from "@/lib/session";
 import { ACTIVITY_LIMIT, type ActivityFilter, countOf, ofSession, sessionActivity, sessionQuery } from "@/lib/session-activity";
 import { BACK_TO_SESSIONS, NO_SUCH_SESSION, READING_SESSION, SUBJECT_ACTIVITY, SUBJECT_RECORDING, SUBJECT_SESSION, cutID } from "@/lib/session-words";
-import { dataOf, useRead } from "@/lib/user-read";
+import { type Read, dataOf, useRead } from "@/lib/user-read";
 
 // The page of one session at sessions/<id>: the head with Revoke session,
 // the glance tiles, the activity on the left, and the Health and Recording
@@ -56,7 +56,7 @@ export function SessionPage({ id }: { id: string }) {
   const sponsor = row ? row.sponsor || "" : "";
   // Both nonces only grow, so their sum moves whenever either does.
   const activityNonce = nonce + reloads;
-  const audit = useRead(!!row && may("audit"), () => listAudit(query({ q: sessionQuery(id), limit: ACTIVITY_LIMIT, order: "desc" })), SUBJECT_ACTIVITY, activityNonce);
+  const audit = useRead(!!row && may("audit"), () => listAuditPage(query({ q: sessionQuery(id), limit: ACTIVITY_LIMIT, order: "desc" })), SUBJECT_ACTIVITY, activityNonce);
   const pending = useRead(!!row && may("approvals"), () => listApprovals("pending"), SUBJECT_ACTIVITY, activityNonce);
   // The registered servers tell a server on a person's machine apart only
   // when the list is whole, which it is for a full seat alone.
@@ -64,7 +64,11 @@ export function SessionPage({ id }: { id: string }) {
   const transcript = useRead(!!row && may("transcripts"), () => sessionTranscript(id), SUBJECT_RECORDING, nonce);
   const sponsorRead = useRead(!!sponsor && may("identity"), () => listUsers(query({ q: sponsor, limit: 20 })), SUBJECT_SESSION, 0);
 
-  const records = dataOf(audit);
+  // A page the server cut at its size bound holds the newest records only.
+  const auditPage = dataOf(audit);
+  const records = auditPage ? auditPage.rows : null;
+  const cut = !!auditPage && auditPage.cut;
+  const auditRead: Read<AuditRow[]> = audit.kind === "ready" ? { kind: "ready", data: audit.data.rows } : audit;
   const pendingRows = dataOf(pending);
   const mine = React.useMemo(() => (records ? ofSession(records, id) : null), [records, id]);
   const rows = React.useMemo(() => (records ? sessionActivity(records, pendingRows ? pendingRows.approvals || [] : null, id) : null), [records, pendingRows, id]);
@@ -87,7 +91,7 @@ export function SessionPage({ id }: { id: string }) {
   const own = snapshot()?.sessionID === row.id;
   const sponsorID = (dataOf(sponsorRead)?.items || []).find((u) => u.username === sponsor)?.id || null;
   // The allowed and denied counts stand only for a whole read.
-  const whole = rows && records && records.length < ACTIVITY_LIMIT ? rows : null;
+  const whole = rows && records && !cut && records.length < ACTIVITY_LIMIT ? rows : null;
   const turns = dataOf(transcript);
   const apps = dataOf(appsRead);
 
@@ -110,10 +114,10 @@ export function SessionPage({ id }: { id: string }) {
               id={id}
               allowed={may("audit")}
               approvals={may("approvals")}
-              read={audit}
+              read={auditRead}
               rows={rows}
               records={mine ? mine.length : 0}
-              full={!!records && records.length >= ACTIVITY_LIMIT}
+              full={!!records && (cut || records.length >= ACTIVITY_LIMIT)}
               filter={filter}
               onFilter={setFilter}
               onReload={() => setReloads((n) => n + 1)}

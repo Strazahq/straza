@@ -428,10 +428,13 @@ type ApproverClaims struct {
 	JTI     string
 }
 
-// DefaultApproverTokenTTL is the mobile approver device-token lifetime, 30
-// days. Rotation is a re-enroll. Revocation is an admin deleting the approver
-// device row, and the row-backed verification fails at once.
-const DefaultApproverTokenTTL = 30 * 24 * time.Hour
+// DefaultApproverTokenTTL is the approver device-token lifetime, 7 days, so
+// a copied token dies within a week. A renewal with the device key mints a
+// new token, and the server refuses the one it replaced once the device
+// has used the new one. Revocation is
+// an admin deleting the approver device row, and the row-backed
+// verification fails at once.
+const DefaultApproverTokenTTL = 7 * 24 * time.Hour
 
 // MintApproverToken issues the mobile approver device credential, as
 // MintDeviceToken does for an enrolled machine: a purpose-scoped token

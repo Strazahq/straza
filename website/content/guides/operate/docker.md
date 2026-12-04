@@ -35,8 +35,8 @@ The release image is `ghcr.io/strazahq/straza`, built from `deploy/Dockerfile` i
 
 {{< command terminal="Terminal" purpose="on the Docker host" >}}
 ```sh
-docker pull ghcr.io/strazahq/straza:2.3.0
-docker inspect --format 'user={{.Config.User}} entrypoint={{json .Config.Entrypoint}} cmd={{json .Config.Cmd}} volumes={{json .Config.Volumes}} exposed={{json .Config.ExposedPorts}} env={{json .Config.Env}}' ghcr.io/strazahq/straza:2.3.0
+docker pull ghcr.io/strazahq/straza:2.4.0
+docker inspect --format 'user={{.Config.User}} entrypoint={{json .Config.Entrypoint}} cmd={{json .Config.Cmd}} volumes={{json .Config.Volumes}} exposed={{json .Config.ExposedPorts}} env={{json .Config.Env}}' ghcr.io/strazahq/straza:2.4.0
 ```
 {{< /command >}}
 
@@ -74,7 +74,7 @@ Start the container with the volume, the port published on the loopback address 
 
 {{< command terminal="Terminal" purpose="on the Docker host" >}}
 ```sh
-docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 ghcr.io/strazahq/straza:2.3.0 serve --profile standalone --listen 0.0.0.0:8420
+docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 ghcr.io/strazahq/straza:2.4.0 serve --profile standalone --listen 0.0.0.0:8420
 docker logs straza
 ```
 {{< /command >}}
@@ -115,7 +115,7 @@ docker run --rm -v straza-data:/v:ro busybox:1.36 ls -ln /v
 
 {{< see >}}The image's version with the profile `standalone`, the process running as UID 65532, and every entry of the volume owned by 65532.{{< /see >}}
 
-The volume holds `approver-tls`, `apps`, `nats`, `secret.key`, and `straza.db` with its `-shm` and `-wal` files. Those are the approver certificate pair, the empty apps directory, the embedded event bus's storage, the key-encryption key for stored credentials, and the SQLite store with its write-ahead log. Back up the volume as a whole and you have the standalone server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) shows.
+The volume holds `approver-tls`, `apps`, `nats`, `secret.key`, and `straza.db` with its `-shm` and `-wal` files and its `-tmp` folder. Those are the approver certificate pair, the empty apps directory, the embedded event bus's storage, the key-encryption key for stored credentials, and the SQLite store with its write-ahead log and a folder for its temporary files. Back up the volume as a whole and you have the standalone server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) shows.
 
 ## Run the enterprise profile {.nostep}
 

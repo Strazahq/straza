@@ -23,6 +23,10 @@ var (
 	// ErrInvalidData is a row the database refuses on its values (Postgres
 	// SQLSTATE class 22, data exception); a retry cannot help.
 	ErrInvalidData = errors.New("store: invalid data (the database refuses the row's values)")
+	// ErrEnrollTokenUsed is an approver enroll token that was used already.
+	ErrEnrollTokenUsed = errors.New("store: the approver enroll token was used already")
+	// ErrTokenNotCurrent is SetDeviceTokenID's answer to a held token that is not current.
+	ErrTokenNotCurrent = errors.New("store: the approver token the device holds is not its current one")
 )
 
 // Store is the control-plane persistence interface, grouped per aggregate.
@@ -42,6 +46,7 @@ type Store interface {
 	Snapshots() SnapshotRepo
 	Outbox() OutboxRepo
 	Audit() AuditRepo
+	AuditHourly() AuditHourlyRepo
 	Revocations() RevocationRepo
 	SigningKeys() SigningKeyRepo
 	Settings() SettingsRepo
@@ -222,55 +227,6 @@ type OutboxRepo interface {
 	Head(ctx context.Context) (string, error)
 }
 
-// AuditRepo is the append-only hash-chained audit mirror. ceID is the
-// CloudEvent id, uniquely indexed so the consumer can dedupe at-least-once
-// redeliveries.
-type AuditRepo interface {
-	Append(ctx context.Context, ceID, ce, prevHash, hash string) (AuditRecord, error)
-	ExistsCE(ctx context.Context, ceID string) (bool, error)
-	Last(ctx context.Context) (AuditRecord, error)
-	// LastHash returns the newest chain row's seq and hash WITHOUT reading
-	// the CE body, which Last() drags across the wire on every append.
-	LastHash(ctx context.Context) (int64, string, error)
-	// AppendChained appends a deduped batch to the chain in one transaction
-	// under the store's single-writer guarantee (Postgres advisory
-	// lock / SQLite single connection), the batching that lifts the chain
-	// ceiling without giving up linearity. genesis and link come from
-	// internal/audit.
-	AppendChained(ctx context.Context, events []ChainEvent, genesis string, link func(prevHash, ce string) string) (int, error)
-	List(ctx context.Context, afterSeq int64, limit int) ([]AuditRecord, error)
-	// ListRecent returns the newest rows newest-first: the browsing seam
-	// behind `strazactl audit tail` (outbox ListRecent precedent). Chain
-	// verification must NOT use it: verify pages List ascending so the
-	// hash chain links check in order.
-	ListRecent(ctx context.Context, limit int) ([]AuditRecord, error)
-	// ListFiltered / ListRecentFiltered are List / ListRecent with an
-	// AuditFilter applied in SQL before the limit, so a page is a page of
-	// matches and the seq cursor walks matches (the console archaeology
-	// seam; a full-chain scan bounded by LIMIT is the accepted cost on
-	// this admin surface).
-	ListFiltered(ctx context.Context, f AuditFilter, afterSeq int64, limit int) ([]AuditRecord, error)
-	ListRecentFiltered(ctx context.Context, f AuditFilter, limit int) ([]AuditRecord, error)
-	// ListSince pages rows written at or after since, ascending by seq: the
-	// overview decision window. No type column, so the caller filters the CE.
-	ListSince(ctx context.Context, since time.Time, afterSeq int64, limit int) ([]AuditRecord, error)
-}
-
-// AuditFilter narrows chain reads server-side. Q is a case-insensitive
-// substring over the raw CE text (LIKE metacharacters in the needle mean
-// themselves); Effect narrows to records whose data.effect equals it
-// ("allow"|"deny"), and records carrying no decision effect are excluded
-// whenever it is set. The zero value narrows nothing.
-type AuditFilter struct {
-	Q      string
-	Effect string
-	// UserID and Username narrow the page to one principal's records: rows
-	// whose data.user, data.userId or data.actorId equals UserID, or whose
-	// data.user or data.actor equals Username. Both empty means no filter.
-	UserID   string
-	Username string
-}
-
 // ConversationRepo is the conversation-capture read model: captured turns,
 // written by the spine consumer, read by the admin transcript/search
 // surfaces, purged by the retention janitor. Insert dedupes by CE id
@@ -377,11 +333,11 @@ type ApprovalRepo interface {
 	// ErrNotFound when none; the use itself is MarkConsumed by id.
 	FindConsumableHold(ctx context.Context, userID, sessionID, ruleID, argvHash string, now time.Time) (Approval, error)
 	// FindConsumableGrant resolves the live ticket grant bound to (userID,
-	// argvHash) for the retry/plan-gate path: an approved, unconsumed ticket
-	// still inside its consume window. Grants follow the requester + fingerprint
-	// (session-agnostic), so a fresh session can find one an earlier session
-	// raised. ErrNotFound when none.
-	FindConsumableGrant(ctx context.Context, userID, argvHash string, now time.Time) (Approval, error)
+	// ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
+	// ticket still inside its consume window. Grants follow the requester, the
+	// rule and the fingerprint (session-agnostic), so a fresh session can find
+	// one an earlier session raised. ErrNotFound when none.
+	FindConsumableGrant(ctx context.Context, userID, ruleID, argvHash string, now time.Time) (Approval, error)
 	// FindLatestTicketByKey returns the most recent ticket-class row for
 	// (userID, ruleID, argvHash) regardless of state (ErrNotFound when none);
 	// the terminal deny-final lookup: a still-in-window denial blocks a fresh
@@ -435,10 +391,26 @@ type ApproverRepo interface {
 	DeleteDevice(ctx context.Context, id string) error
 	// TouchDevice updates last_seen_at (best-effort liveness; ignores absence).
 	TouchDevice(ctx context.Context, id string, at time.Time) error
+	// SetDeviceTokenID records tokenID as the device's current approver
+	// token in one statement. With heldID, the token the device proved it
+	// holds, it records only while heldID is current or the row names none,
+	// and heldID becomes the replaced one, else ErrTokenNotCurrent. Without
+	// heldID the current token becomes the replaced one, unless a replaced
+	// token is recorded already, which stays. ErrNotFound when the device
+	// is gone.
+	SetDeviceTokenID(ctx context.Context, id, tokenID, heldID string) error
+	// ClearDevicePrevToken empties the device's replaced token while tokenID
+	// is its current one. A device that is gone answers no error.
+	ClearDevicePrevToken(ctx context.Context, id, tokenID string) error
+	// SetDeviceApp records the app version and build the device reported
+	// last. ErrNotFound when the device is gone.
+	SetDeviceApp(ctx context.Context, id, version string, build int) error
 
 	InsertEnrollToken(ctx context.Context, t ApproverEnrollToken) (ApproverEnrollToken, error)
 	// ConsumeEnrollToken atomically marks an unused, unexpired token used and
-	// returns it (ErrNotFound when missing/expired/already used); one-time.
+	// returns it; one-time. ErrEnrollTokenUsed when it was used already, also
+	// past its expiry until the purge removes it, and ErrNotFound when it is
+	// unknown or expired unused.
 	ConsumeEnrollToken(ctx context.Context, tokenHash string, now time.Time) (ApproverEnrollToken, error)
 	// PurgeEnrollTokensBefore deletes tokens whose expiry is before cutoff.
 	PurgeEnrollTokensBefore(ctx context.Context, cutoff time.Time) (int64, error)
@@ -456,6 +428,11 @@ type ApproverRepo interface {
 	// RegisteredAt: the timestamp means "the app last confirmed this token"
 	// (the guarded-prune input), not first-seen.
 	UpsertPush(ctx context.Context, p ApproverPush) error
+	// ReplacePush stores p as the device's one row of its kind, for every
+	// kind: in one transaction it deletes the device's other rows of p.Kind
+	// and then upserts p as UpsertPush does. It returns how many rows it
+	// deleted.
+	ReplacePush(ctx context.Context, p ApproverPush) (int64, error)
 	// DeletePush removes one registration by its dedupe triple (idempotent).
 	DeletePush(ctx context.Context, deviceID, kind, tokenOrEndpoint string) error
 	// DeletePushBefore removes one registration by its dedupe triple iff its

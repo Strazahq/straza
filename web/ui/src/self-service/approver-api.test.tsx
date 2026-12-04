@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ApproverError, bindDevice, decide, pending, selfUnenroll } from "./approver-api";
+import { type Enrollment, storedToken } from "./store";
+
+// The stored record storedToken reads, set per case.
+const idb = vi.hoisted(() => ({ record: undefined as Partial<Enrollment> | undefined }));
+vi.mock("./idb", async (orig) => ({ ...(await orig<typeof import("./idb")>()), readRecord: async () => idb.record }));
 
 type Call = { method: string; path: string; bearer: string; body: unknown };
 
@@ -20,11 +25,12 @@ function server(answers: Record<string, (c: Call) => { status: number; body?: un
   return calls;
 }
 
-function device(overrides: Partial<{ onToken: (t: string, e: number) => Promise<void>; onRevoked: () => Promise<void> }> = {}) {
+function device(overrides: Partial<{ stored: () => Promise<string>; onToken: (t: string, e: number) => Promise<void>; onRevoked: () => Promise<void> }> = {}) {
   const d = {
     id: "dev_1",
     token: "tok_old",
     sign: vi.fn(async (m: string) => "sig(" + m + ")"),
+    stored: vi.fn(async (): Promise<string> => d.token),
     onToken: vi.fn(async () => undefined),
     onRevoked: vi.fn(async () => undefined),
     ...overrides,
@@ -33,7 +39,10 @@ function device(overrides: Partial<{ onToken: (t: string, e: number) => Promise<
   return d;
 }
 
-beforeEach(() => bindDevice(null));
+beforeEach(() => {
+  bindDevice(null);
+  idb.record = undefined;
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the device-token lane", () => {
@@ -128,5 +137,316 @@ describe("the device-token lane", () => {
     expect(await selfUnenroll()).toBe(false);
     bindDevice(null);
     expect(await selfUnenroll()).toBe(false);
+  });
+});
+
+// A signed decision asks for a fresh device token, and a fresh token in the
+// answer is stored and used exactly as a renewed one: the tab sends it from
+// then on and onToken writes it to the record the other tabs read.
+describe("a decision that hands back a fresh token", () => {
+  const body = { request_id: "apr_1", verdict: "approve" as const, challenge: "c", signature: "s", ts: 1, reason: "on call" };
+  type Row = { name: string; status: number; answer: unknown; onToken: [string, number] | null; refused?: string };
+  const rows: Row[] = [
+    { name: "an answer with a fresh token stores it with its life", status: 200, answer: { state: "approved", device_token: "tok_fresh", expires_in: 604800 }, onToken: ["tok_fresh", 604800] },
+    { name: "an answer without a token stores nothing", status: 200, answer: { state: "approved" }, onToken: null },
+    { name: "an answer with an empty token stores nothing", status: 200, answer: { state: "denied", device_token: "", expires_in: 604800 }, onToken: null },
+    { name: "an answer whose token is not a string stores nothing", status: 200, answer: { state: "approved", device_token: 7, expires_in: 604800 }, onToken: null },
+    { name: "an answer with a token and no life stores it as a renewal would", status: 200, answer: { state: "approved", device_token: "tok_fresh" }, onToken: ["tok_fresh", 0] },
+    { name: "a decision already made stores nothing", status: 409, answer: { state: "approved", device_token: "tok_fresh", expires_in: 604800 }, onToken: null, refused: "" },
+    { name: "a decider without the right stores nothing", status: 403, answer: { code: "not_authorized", error: "not yours" }, onToken: null, refused: "not_authorized" },
+    { name: "a signature that does not verify stores nothing", status: 401, answer: { code: "challenge_rejected", error: "stale" }, onToken: null, refused: "challenge_rejected" },
+  ];
+
+  it.each(rows)("$name", async (row) => {
+    const calls = server({ "POST /v1/approver/decide": () => ({ status: row.status, body: row.answer }) });
+    const d = device();
+    if (row.refused !== undefined) {
+      await expect(decide(body)).rejects.toMatchObject({ status: row.status, code: row.refused });
+    } else {
+      expect(await decide(body)).toEqual(row.answer);
+    }
+    // The signed fields travel as they were, with the ask for a fresh token.
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toEqual({ ...body, renew_token: true });
+    expect(calls[0].bearer).toBe("tok_old");
+    if (row.onToken) {
+      expect(d.onToken).toHaveBeenCalledTimes(1);
+      expect(d.onToken).toHaveBeenCalledWith(...row.onToken);
+      expect(d.token).toBe(row.onToken[0]);
+    } else {
+      expect(d.onToken).not.toHaveBeenCalled();
+      expect(d.token).toBe("tok_old");
+    }
+    expect(d.onRevoked).not.toHaveBeenCalled();
+  });
+
+  it("stores the decision's token before it answers, so the next call carries it", async () => {
+    let stored = false;
+    const calls = server({
+      "POST /v1/approver/decide": () => ({ status: 200, body: { state: "approved", device_token: "tok_fresh", expires_in: 604800 } }),
+      "GET /v1/approver/pending": () => ({ status: 200, body: [] }),
+    });
+    const d = device({ onToken: vi.fn(async () => { await Promise.resolve(); stored = true; }) });
+    await decide(body);
+    expect(stored).toBe(true);
+    await pending("mine");
+    expect(calls[1].bearer).toBe("tok_fresh");
+    expect(d.sign).not.toHaveBeenCalled();
+  });
+
+  it("a decision whose fresh token cannot be stored still answers its state, and the tab sends the fresh token next", async () => {
+    // The record keeps the old token, because its write fails.
+    const record = "tok_old";
+    const calls = server({
+      "POST /v1/approver/decide": () => ({ status: 200, body: { state: "approved", device_token: "tok_fresh", expires_in: 604800 } }),
+      "GET /v1/approver/pending": () => ({ status: 200, body: [] }),
+    });
+    const d = device({ stored: vi.fn(async () => record), onToken: vi.fn(async () => { throw new Error("QuotaExceededError"); }) });
+    expect(await decide<{ state: string }>(body)).toEqual({ state: "approved", device_token: "tok_fresh", expires_in: 604800 });
+    expect(d.onToken).toHaveBeenCalledWith("tok_fresh", 604800);
+    expect(d.token).toBe("tok_fresh");
+    await pending("mine");
+    expect(calls.map((c) => c.method + " " + c.path.split("?")[0] + " " + c.bearer)).toEqual([
+      "POST /v1/approver/decide tok_old",
+      "GET /v1/approver/pending tok_fresh",
+    ]);
+    expect(d.sign).not.toHaveBeenCalled();
+    expect(d.onRevoked).not.toHaveBeenCalled();
+  });
+
+  it("a renewal whose token cannot be stored still fails the call that needed it", async () => {
+    server({
+      "GET /v1/approver/pending": () => ({ status: 401, body: { code: "token_expired", error: "expired" } }),
+      "POST /v1/approver/refresh/challenge": () => ({ status: 200, body: { challenge: "chal_r" } }),
+      "POST /v1/approver/refresh": () => ({ status: 200, body: { device_token: "tok_new", expires_in: 604800 } }),
+    });
+    const quota = new Error("QuotaExceededError");
+    device({ onToken: vi.fn(async () => { throw quota; }) });
+    await expect(pending("mine")).rejects.toBe(quota);
+  });
+
+  it("a decision on an expired token renews with the key, then stores the decision's token", async () => {
+    const calls = server({
+      "POST /v1/approver/decide": (c) => (c.bearer === "tok_old"
+        ? { status: 401, body: { code: "token_expired", error: "expired" } }
+        : { status: 200, body: { state: "approved", device_token: "tok_fresh", expires_in: 604800 } }),
+      "POST /v1/approver/refresh/challenge": () => ({ status: 200, body: { challenge: "chal_r" } }),
+      "POST /v1/approver/refresh": () => ({ status: 200, body: { device_token: "tok_new", expires_in: 604800 } }),
+    });
+    const d = device();
+    await decide(body);
+    expect(calls.map((c) => c.method + " " + c.path + " " + c.bearer)).toEqual([
+      "POST /v1/approver/decide tok_old",
+      "POST /v1/approver/refresh/challenge ",
+      "POST /v1/approver/refresh ",
+      "POST /v1/approver/decide tok_new",
+    ]);
+    expect(vi.mocked(d.onToken).mock.calls).toEqual([["tok_new", 604800], ["tok_fresh", 604800]]);
+    expect(d.token).toBe("tok_fresh");
+  });
+});
+
+// Another tab of this browser may have renewed the device's token, which
+// ends the one this tab holds. The stored record decides between taking
+// that token and renewing with the key: it is read before each call, and
+// again after a refusal.
+describe("a token another tab renewed", () => {
+  const trail = (calls: Call[]) => calls.map((c) => c.method + " " + c.path.split("?")[0] + " " + c.bearer);
+  const renewal = ["POST /v1/approver/refresh/challenge ", "POST /v1/approver/refresh "];
+  // answers is a stored read that answers in turn and then keeps its last
+  // answer. An Error is a read that throws.
+  const answers = (...xs: (string | Error)[]) => {
+    let n = 0;
+    return async () => {
+      const x = xs[Math.min(n++, xs.length - 1)];
+      if (x instanceof Error) throw x;
+      return x;
+    };
+  };
+  const jammed = new Error("another tab is holding it open");
+  const quota = new Error("QuotaExceededError");
+  // polls is the number of calls the row makes, one by default. unwritable
+  // is a record the tab can read and not write, so the write of a renewed
+  // token fails and the first call throws that failure. reads overrides the
+  // count of stored reads.
+  type Row = {
+    name: string; code: string; stored?: () => Promise<string>; record?: Partial<Enrollment>; opens: string[]; want: string[]; token: string; refused?: boolean;
+    polls?: number; unwritable?: boolean; reads?: number;
+  };
+  const rows: Row[] = [
+    {
+      name: "a tab whose stored token differs sends its first call with the stored token, without a refused call or a renewal",
+      code: "token_expired", stored: answers("tok_other"), opens: ["tok_other"],
+      want: ["GET /v1/approver/pending tok_other"], token: "tok_other",
+    },
+    {
+      name: "takes the token of a stored record of this device before the call",
+      code: "token_expired", stored: () => storedToken("dev_1"), record: { deviceId: "dev_1", deviceToken: "tok_other" }, opens: ["tok_other"],
+      want: ["GET /v1/approver/pending tok_other"], token: "tok_other",
+    },
+    {
+      name: "a stored read that throws before the call uses the tab's own token",
+      code: "token_expired", stored: answers(jammed), opens: ["tok_old"],
+      want: ["GET /v1/approver/pending tok_old"], token: "tok_old",
+    },
+    {
+      name: "an empty stored record before the call leaves the tab's own token in use",
+      code: "token_expired", stored: answers(""), opens: ["tok_old"],
+      want: ["GET /v1/approver/pending tok_old"], token: "tok_old",
+    },
+    {
+      name: "a stored record of another device before the call leaves the tab's own token in use",
+      code: "token_expired", stored: () => storedToken("dev_1"), record: { deviceId: "dev_2", deviceToken: "tok_other" }, opens: ["tok_old"],
+      want: ["GET /v1/approver/pending tok_old"], token: "tok_old",
+    },
+    {
+      name: "takes a token another tab renewed from the stored record, without renewing",
+      code: "token_expired", stored: answers("tok_old", "tok_other"), opens: ["tok_other"],
+      want: ["GET /v1/approver/pending tok_old", "GET /v1/approver/pending tok_other"], token: "tok_other",
+    },
+    {
+      name: "takes a token another tab renewed when the failed one does not verify, without renewing",
+      code: "token_invalid", stored: answers("tok_old", "tok_other"), opens: ["tok_other"],
+      want: ["GET /v1/approver/pending tok_old", "GET /v1/approver/pending tok_other"], token: "tok_other",
+    },
+    {
+      name: "renews with the key when the stored token is the one that failed",
+      code: "token_expired", opens: ["tok_new"],
+      want: ["GET /v1/approver/pending tok_old", ...renewal, "GET /v1/approver/pending tok_new"], token: "tok_new",
+    },
+    {
+      name: "renews with the key when no record is stored",
+      code: "token_expired", stored: answers(""), opens: ["tok_new"],
+      want: ["GET /v1/approver/pending tok_old", ...renewal, "GET /v1/approver/pending tok_new"], token: "tok_new",
+    },
+    {
+      name: "renews with the key when the stored record cannot be read",
+      code: "token_invalid", stored: answers(jammed), opens: ["tok_new"],
+      want: ["GET /v1/approver/pending tok_old", ...renewal, "GET /v1/approver/pending tok_new"], token: "tok_new",
+    },
+    {
+      name: "renews with the key when the stored record is another device's, and takes nothing from it",
+      code: "token_expired", stored: () => storedToken("dev_1"), record: { deviceId: "dev_2", deviceToken: "tok_other" }, opens: ["tok_new"],
+      want: ["GET /v1/approver/pending tok_old", ...renewal, "GET /v1/approver/pending tok_new"], token: "tok_new",
+    },
+    {
+      name: "renews with the key when the stored token it took is refused too",
+      code: "token_expired", stored: answers("tok_other"), opens: ["tok_new"],
+      want: ["GET /v1/approver/pending tok_other", ...renewal, "GET /v1/approver/pending tok_new"], token: "tok_new",
+    },
+    {
+      name: "tries a token taken after a refusal once and hands its refusal to the caller, without renewing",
+      code: "token_expired", stored: answers("tok_old", "tok_other"), opens: [],
+      want: ["GET /v1/approver/pending tok_old", "GET /v1/approver/pending tok_other"], token: "tok_other", refused: true,
+    },
+    {
+      name: "a record that never changes after the tab's own renewal costs one refusal and one renewal over five polls",
+      code: "token_expired", stored: answers("tok_old"), opens: ["tok_new"], unwritable: true, polls: 5, reads: 6,
+      want: ["GET /v1/approver/pending tok_old", ...renewal, ...Array<string>(4).fill("GET /v1/approver/pending tok_new")], token: "tok_new",
+    },
+  ];
+
+  it.each(rows)("$name", async (row) => {
+    const calls = server({
+      "GET /v1/approver/pending": (c) => (row.opens.includes(c.bearer) ? { status: 200, body: [] } : { status: 401, body: { code: row.code, error: "replaced" } }),
+      "POST /v1/approver/refresh/challenge": () => ({ status: 200, body: { challenge: "chal_r" } }),
+      "POST /v1/approver/refresh": () => ({ status: 200, body: { device_token: "tok_new", expires_in: 60 } }),
+    });
+    idb.record = row.record;
+    const d = device({
+      ...(row.stored ? { stored: vi.fn(row.stored) } : {}),
+      ...(row.unwritable ? { onToken: vi.fn(async () => { throw quota; }) } : {}),
+    });
+    for (let i = 0; i < (row.polls ?? 1); i++) {
+      if (i === 0 && row.unwritable) await expect(pending("mine")).rejects.toBe(quota);
+      else if (row.refused) await expect(pending("mine")).rejects.toMatchObject({ status: 401, code: row.code });
+      else await pending("mine");
+    }
+    expect(trail(calls)).toEqual(row.want);
+    // One read before the call, and one more after a refusal.
+    expect(d.stored).toHaveBeenCalledTimes(row.reads ?? (row.want.length > 1 ? 2 : 1));
+    expect(d.token).toBe(row.token);
+    const renewed = row.want.includes(renewal[1]);
+    expect(d.sign).toHaveBeenCalledTimes(renewed ? 1 : 0);
+    if (renewed) expect(d.onToken).toHaveBeenCalledWith("tok_new", 60);
+    else expect(d.onToken).not.toHaveBeenCalled();
+    expect(d.onRevoked).not.toHaveBeenCalled();
+  });
+
+  it("a decision's fresh token reaches the other tab through the record, without a refused call", async () => {
+    // The decision mints a fresh token and ends the one it replaced, so the
+    // stub opens every route to the newest token alone.
+    let current = "tok_old";
+    let refused = 0;
+    const calls = server({
+      "GET /v1/approver/pending": (c) => {
+        if (c.bearer === current) return { status: 200, body: [] };
+        refused++;
+        return { status: 401, body: { code: "token_expired", error: "replaced" } };
+      },
+      "POST /v1/approver/decide": (c) => {
+        if (c.bearer !== current) {
+          refused++;
+          return { status: 401, body: { code: "token_expired", error: "replaced" } };
+        }
+        current = "tok_fresh";
+        return { status: 200, body: { state: "approved", device_token: current, expires_in: 604800 } };
+      },
+    });
+    let record = "tok_old";
+    const tab = () => device({ stored: vi.fn(async () => record), onToken: vi.fn(async (t: string) => { record = t; }) });
+    const [a, b] = [tab(), tab()];
+    // Both tabs have read the record before the decision.
+    bindDevice(b);
+    await pending("mine");
+    bindDevice(a);
+    await pending("mine");
+    await decide({ request_id: "apr_1", verdict: "approve", challenge: "c", signature: "s", ts: 1 });
+    expect(a.onToken).toHaveBeenCalledWith("tok_fresh", 604800);
+    expect(record).toBe("tok_fresh");
+    // Tab B polls after tab A decided and sends no replaced token.
+    bindDevice(b);
+    for (let i = 0; i < 3; i++) await pending("mine");
+    expect(refused).toBe(0);
+    expect(calls.slice(-3).map((c) => c.bearer)).toEqual(["tok_fresh", "tok_fresh", "tok_fresh"]);
+    expect(calls.filter((c) => c.path.startsWith("/v1/approver/refresh"))).toHaveLength(0);
+    expect(b.onToken).not.toHaveBeenCalled();
+    expect(b.sign).not.toHaveBeenCalled();
+    expect([a.token, b.token]).toEqual(["tok_fresh", "tok_fresh"]);
+  });
+
+  it("two tabs over one record settle after one renewal", async () => {
+    // tok_old has expired, so the stub opens the list to the token it minted
+    // last and refuses everything older.
+    let current = "";
+    let minted = 0;
+    let refused = 0;
+    const calls = server({
+      "GET /v1/approver/pending": (c) => {
+        if (current !== "" && c.bearer === current) return { status: 200, body: [] };
+        refused++;
+        return { status: 401, body: { code: "token_expired", error: "replaced" } };
+      },
+      "POST /v1/approver/refresh/challenge": () => ({ status: 200, body: { challenge: "chal_r" } }),
+      "POST /v1/approver/refresh": () => {
+        current = "tok_" + ++minted;
+        return { status: 200, body: { device_token: current, expires_in: 60 } };
+      },
+    });
+    let record = "tok_old";
+    const tab = () => device({ stored: vi.fn(async () => record), onToken: vi.fn(async (t: string) => { record = t; }) });
+    const [a, b] = [tab(), tab()];
+    // Tab A's expired token is the one refusal, and it brings the renewal.
+    bindDevice(a);
+    await pending("mine");
+    expect(refused).toBe(1);
+    bindDevice(b);
+    for (let i = 0; i < 10; i++) await pending("mine");
+    expect(refused).toBe(1);
+    expect(calls.filter((c) => c.path === "/v1/approver/refresh")).toHaveLength(1);
+    expect(calls.slice(-10).map((c) => c.bearer)).toEqual(Array(10).fill("tok_1"));
+    expect(b.onToken).not.toHaveBeenCalled();
+    expect([a.token, b.token]).toEqual(["tok_1", "tok_1"]);
+    expect(record).toBe("tok_1");
   });
 });

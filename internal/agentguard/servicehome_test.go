@@ -103,7 +103,7 @@ func TestServiceSentence(t *testing.T) {
 				"On Windows, `Get-Service straza-service` shows whether it runs, and the Application event log under straza-service shows why it stopped."},
 		{"macOS service unreachable", "darwin", "", fmt.Errorf("%w: no such file", localapi.ErrUnreachable),
 			"Straza's background service isn't running on this machine, so this command can't reach your Straza session. Run `straza doctor` to see why, or ask IT to reinstall Straza. " +
-				"On macOS, `sudo launchctl print system/ai.straza.service` shows whether it runs, and /var/log/straza-service/service.log shows why it stopped."},
+				"On macOS, `sudo launchctl print system/ai.straza.service` shows whether it runs, and /opt/straza/log/service.log shows why it stopped."},
 		{"neither Linux, macOS nor Windows", "freebsd", "", fmt.Errorf("%w: refused", localapi.ErrUnreachable),
 			"`straza service` runs only on Linux, macOS and Windows in this version of Straza, so this machine cannot hold Straza sessions yet."},
 		{"unreadable answer", "linux", "", errors.New("read the service's answer to /local/v1/decide: unexpected EOF"),
@@ -133,7 +133,7 @@ func TestServiceDownHint(t *testing.T) {
 		{"Windows", "windows", "", "ask IT to reinstall Straza. On Windows, `Get-Service straza-service` shows whether it runs, " +
 			"and the Application event log under straza-service shows why it stopped"},
 		{"macOS", "darwin", "", "ask IT to reinstall Straza. On macOS, `sudo launchctl print system/ai.straza.service` shows whether it runs, " +
-			"and /var/log/straza-service/service.log shows why it stopped"},
+			"and /opt/straza/log/service.log shows why it stopped"},
 		{"neither Linux, macOS nor Windows", "freebsd", "/home/kim/.straza-ci",
 			"`straza service` runs only on Linux, macOS and Windows in this version of Straza, so this machine cannot hold Straza sessions yet"},
 	}

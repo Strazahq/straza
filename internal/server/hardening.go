@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/subtle"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -43,10 +44,11 @@ func selfCapped(path string) bool {
 
 // bodyCap bounds every request body at limit bytes (0 = disabled). Reads
 // past the cap fail, so an oversize body surfaces as the handler's own
-// malformed-body 400. The point is that a giant unauthenticated POST can
-// no longer balloon memory, not a prettier status code. A self-capped
-// route takes no byte cap here and keeps the server's bodyReadTimeout, and
-// its handler extends the read itself once the session verified.
+// malformed-body 400, and on /v1/decide and /v1/checkin as a 413 that names
+// the cap. The cap keeps a large unauthenticated POST from filling memory.
+// A self-capped route takes no byte cap here and keeps the server's
+// bodyReadTimeout, and its handler extends the read itself once the session
+// verified.
 func bodyCap(limit int64, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if limit > 0 && r.Body != nil && !selfCapped(r.URL.Path) {
@@ -68,6 +70,26 @@ func bodyCap(limit int64, next http.Handler) http.Handler {
 // under it. TestReadTimeoutSparesLongReplies pins that on HTTP/1.1 and
 // HTTP/2.
 const bodyReadTimeout = 30 * time.Second
+
+// maxHeaderBytes is the most bytes of request line and headers that both
+// servers read. A token or a proof in a header is parsed before it is
+// verified, and Go's default of 1 MiB lets one request cost tens of
+// megabytes. net/http answers a larger header with 431 itself.
+const maxHeaderBytes = 64 << 10
+
+// newHTTPServer answers a server for h with the timeouts and the header
+// limit that the main and the approver listener share. It sets no
+// WriteTimeout, because streams and long polls outlive any bound.
+func (a *App) newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       bodyReadTimeout,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    maxHeaderBytes,
+		ErrorLog:          slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
+	}
+}
 
 // bulkBodyReadTimeout is the time the body of a self-capped route gets to
 // arrive. bodyReadTimeout is sized to the 1 MiB default cap of the other

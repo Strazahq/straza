@@ -340,7 +340,7 @@ func TestNativeApprovalRequestArgsConverge(t *testing.T) {
 		Kind: policy.EventToolPre, Tool: policy.ToolMCPCall, App: "midpoint", ToolName: "disable_user",
 		Args: []byte("{ \"force\" : true, \"_straza_justification\": \"approved ticket\", \"user\" : \"temp-x\" }"),
 	}
-	key, err := approval.EventKeyV2(gwEv, policy.ApproveBindingCall)
+	key, err := approval.EventKeyV2(gwEv, policy.ApproveBindingCall, approval.Input{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -686,4 +686,105 @@ func TestApproverRowTicketFields(t *testing.T) {
 			t.Errorf("hold approver row should omit %q\n got %s", absent, rawHold)
 		}
 	}
+}
+
+// TestApprovalRequestRefusesLocalKinds pins that approval_request opens
+// tickets for MCP calls and shell commands only. A described call of any
+// other tool, with a command or without one, is refused with the sentence
+// that sends the model to the real call, because the real call carries
+// paths and an input that no described call has, and nothing opens. Shell
+// and MCP keep their answers.
+func TestApprovalRequestRefusesLocalKinds(t *testing.T) {
+	t.Parallel()
+	app, requester, sub := seedNativeToolsApp(t)
+	ctx := context.Background()
+	claims := authn.Claims{Session: "sess-req", Subject: requester.ID}
+	const wantLocal = "Straza: approval_request opens tickets for MCP calls and shell commands only. For any other tool, make the real call: a person is asked then."
+	type row struct {
+		name   string
+		action map[string]any
+		want   string // "" opens a ticket
+	}
+	var rows []row
+	for _, tool := range []string{"file.write", "file.read", "file.edit", "net.fetch", "task.spawn", "other"} {
+		rows = append(rows,
+			row{tool + " with a command", map[string]any{"tool": tool, "command": "deploy-prod --now"}, wantLocal},
+			row{tool + " without a command", map[string]any{"tool": tool}, wantLocal})
+	}
+	rows = append(rows,
+		row{"a tool no kind names", map[string]any{"tool": "file.delete", "command": "x"}, wantLocal},
+		row{"shell.exec without a command", map[string]any{"tool": "shell.exec"},
+			"Straza: a concrete call is required. approval_request needs action.tool plus an app+tool_name, a command, or argv (free-text requests are rejected)"},
+		row{"mcp.call without a tool", map[string]any{"tool": "mcp.call"}, wantMCPNotConcrete},
+		row{"shell.exec with a command opens a ticket", map[string]any{"tool": "shell.exec", "command": "deploy-prod --now"}, ""})
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			before, _ := app.approval.List(ctx, "")
+			res := requestTicket(ctx, app, mustJSON(map[string]any{"action": r.action, "reason": "x"}), claims, sub)
+			after, _ := app.approval.List(ctx, "")
+			if r.want == "" {
+				if m := nativeStruct(t, res); m["state"] != string(approval.StatePending) {
+					t.Errorf("ticket = %v, want pending", m)
+				}
+				return
+			}
+			if !res.IsError || toolErrText(res) != r.want {
+				t.Errorf("answer = %q, want %q", toolErrText(res), r.want)
+			}
+			if len(after) != len(before) {
+				t.Errorf("approvals %d before and %d after, want nothing opened", len(before), len(after))
+			}
+		})
+	}
+}
+
+// TestApprovalRequestTicketUsedUnderItsRule pins that a ticket
+// approval_request opens is used by the later real call under the rule that
+// decided it: a shell command's ticket by the hook lane's call, which
+// carries a folder and the harness tool, and an MCP ticket by the gateway's
+// call. Each runs once.
+func TestApprovalRequestTicketUsedUnderItsRule(t *testing.T) {
+	t.Parallel()
+	app, requester, sub := seedNativeToolsApp(t)
+	sub = seedNativeToolsServers(t, app, sub)
+	ctx := context.Background()
+	change := seedApprover(t, app, "cora", "change")
+	sec := seedApprover(t, app, "sam", "sec")
+	planning := authn.Claims{Session: "sess-plan", Subject: requester.ID}
+	later := authn.Claims{Session: "sess-later", Subject: requester.ID}
+	approve := func(t *testing.T, action map[string]any, decider string) string {
+		t.Helper()
+		m := nativeStruct(t, requestTicket(ctx, app, mustJSON(map[string]any{"action": action, "reason": "x"}), planning, sub))
+		ref, _ := m["ref"].(string)
+		if _, err := app.approval.Decide(ctx, ref, "approved", decider, "console", "", ""); err != nil {
+			t.Fatalf("approve %s: %v", ref, err)
+		}
+		return ref
+	}
+
+	t.Run("a shell command's ticket on the hook lane", func(t *testing.T) {
+		ref := approve(t, map[string]any{"tool": "shell.exec", "command": "deploy-prod --now"}, change.ID)
+		ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod --now", Workspace: "/w", NativeTool: "Bash"}
+		in := &ToolInput{Text: `{"command":"deploy-prod --now","description":"ship"}`}
+		d := app.snapshots.Current().Engine.Evaluate(ev, sub)
+		if d.RuleID != "deploy-ticket" || d.Approve == nil {
+			t.Fatalf("real call decided by %q, want the ticket rule deploy-ticket", d.RuleID)
+		}
+		if dec, got := app.resolveApproveHook(ctx, later, sub, ev, in, d); dec.Effect != policy.EffectAllow || got != ref {
+			t.Errorf("real call = %s ref %q (%s), want allow on %s", dec.Effect, got, dec.Reason, ref)
+		}
+		if dec, got := app.resolveApproveHook(ctx, later, sub, ev, in, d); dec.Effect != policy.EffectDeny || got == ref {
+			t.Errorf("second real call = %s ref %q, want a new ticket", dec.Effect, got)
+		}
+	})
+	t.Run("an MCP ticket on the gateway", func(t *testing.T) {
+		ref := approve(t, map[string]any{"tool": "mcp.call", "app": "midpoint", "tool_name": "disable_user", "args": map[string]any{"user": "temp-x"}}, sec.ID)
+		call := gatewayCall{claims: later, sub: sub, name: "midpoint__disable_user", args: json.RawMessage(`{"user":"temp-x"}`)}
+		if v := app.decideCall(ctx, call); v.refusal != "" || !v.approval.run || v.approval.ref != ref || v.decision.RuleID != "mp-ticket" {
+			t.Errorf("real call = %q run %v ref %q rule %q, want a run on %s under mp-ticket", v.refusal, v.approval.run, v.approval.ref, v.decision.RuleID, ref)
+		}
+		if v := app.decideCall(ctx, call); v.refusal == "" {
+			t.Errorf("second real call ran, want a new ticket")
+		}
+	})
 }

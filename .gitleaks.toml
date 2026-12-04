@@ -346,3 +346,13 @@ paths = ['''internal/entragraph/helpers_test\.go''']
 regexes = ['''eyJhbGciOiJSUzI1NiIsIng1dCNTMjU2IjoidGh1bWIifQ\.eyJzdWIiOiJzZXJ2aWNlIn0\.Y2VydC1zaWduYXR1cmU''']
 regexTarget = "match"
 condition = "AND"
+
+[[allowlists]]
+description = """AWS's documented example access key id AKIAIOSFODNN7EXAMPLE with \
+its last letter changed from E to F. A redaction test names two arguments by \
+the two forms, so that both become the mask and collide. AWS issued neither, \
+and an access key id is an identifier, not a secret."""
+paths = ['''internal/redact/previewjson_test\.go''']
+regexes = ['''AKIAIOSFODNN7EXAMPLF''']
+regexTarget = "match"
+condition = "AND"

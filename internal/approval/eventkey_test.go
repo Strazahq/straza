@@ -1,6 +1,9 @@
 package approval
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,9 +14,28 @@ import (
 
 func mustKeyV2(t *testing.T, ev policy.Event, binding string) string {
 	t.Helper()
-	k, err := EventKeyV2(ev, binding)
+	k, err := EventKeyV2(ev, binding, Input{})
 	if err != nil {
 		t.Fatalf("EventKeyV2: %v", err)
+	}
+	return k
+}
+
+// digestOf is the input digest of a tool input sent whole: "sha256:" and
+// the hex SHA-256 of its text.
+func digestOf(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// shown is the Input of a tool input sent whole, whose digest is d.
+func shown(d string) Input { return Input{Shown: d} }
+
+func mustKeyInput(t *testing.T, ev policy.Event, binding string, input Input) string {
+	t.Helper()
+	k, err := EventKeyV2(ev, binding, input)
+	if err != nil {
+		t.Fatalf("EventKeyV2(%+v, %q): %v", ev, input, err)
 	}
 	return k
 }
@@ -155,7 +177,7 @@ func TestEventKeyV2UnclassifiedToolBindsArgs(t *testing.T) {
 func TestEventKeyV2MalformedArgs(t *testing.T) {
 	for _, raw := range []string{`{"a":1,"a":2}`, `{"a":`, `[1]`} {
 		ev := policy.Event{Tool: policy.ToolMCPCall, App: "x", ToolName: "y", Args: []byte(raw)}
-		if _, err := EventKeyV2(ev, policy.ApproveBindingCall); err == nil {
+		if _, err := EventKeyV2(ev, policy.ApproveBindingCall, Input{}); err == nil {
 			t.Errorf("args %q: want error", raw)
 		}
 	}
@@ -165,6 +187,7 @@ func TestBindingScopeForKey(t *testing.T) {
 	tests := []struct{ key, want string }{
 		{"v2:call:sha256:" + strings.Repeat("a", 64), BindingCall},
 		{"v2:tool:sha256:" + strings.Repeat("a", 64), BindingToolIdentity},
+		{"v2:paths:sha256:" + strings.Repeat("a", 64), BindingPaths},
 		{"sha256:" + strings.Repeat("a", 64), ""},
 		{"", ""},
 	}
@@ -178,7 +201,7 @@ func TestBindingScopeForKey(t *testing.T) {
 // TestHashPrefixV2: the visible 12-hex tag parses from both key formats.
 func TestHashPrefixV2(t *testing.T) {
 	hexs := strings.Repeat("ab", 32)
-	for _, key := range []string{"sha256:" + hexs, "v2:call:sha256:" + hexs, "v2:tool:sha256:" + hexs} {
+	for _, key := range []string{"sha256:" + hexs, "v2:call:sha256:" + hexs, "v2:tool:sha256:" + hexs, "v2:paths:sha256:" + hexs} {
 		if got := HashPrefix(key); got != hexs[:12] {
 			t.Errorf("HashPrefix(%q) = %q, want %q", key, got, hexs[:12])
 		}
@@ -190,24 +213,42 @@ func TestHashPrefixV2(t *testing.T) {
 
 // TestEventKeyGolden pins today's key bytes: a key without an object, from
 // EventKeyV2 or from EventKeyObject with a zero Object, never changes, so every
-// stored grant keeps matching after the object joins the preimage.
+// stored grant keeps matching after the object joins the preimage. The keys
+// of mcp.call, other and a shell call with a command also ignore an input
+// digest, the harness tool name and the folder. The file.write rows pin the
+// key of a call bound with its input sent whole, and with its input sent
+// shortened under the client's hash, and that no call of the five kinds
+// binds its input to one fixed key.
 func TestEventKeyGolden(t *testing.T) {
 	pr := policy.Event{Tool: policy.ToolMCPCall, App: "ghapp", ToolName: "pr_create", Args: []byte(`{"repo":"Strazahq/pay-api","title":"x"}`)}
+	refund := policy.Event{Tool: policy.ToolOther, ToolName: "refund_order", Args: []byte(`{"order":"A-1","amount":5}`), NativeTool: "refund_order", Workspace: "/w"}
+	refundBare := policy.Event{Tool: policy.ToolOther, ToolName: "refund_order", NativeTool: "refund_order", Workspace: "/w"}
+	write := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolFileWrite, Paths: []string{"/w/b.txt"}, Workspace: "/w", NativeTool: "Write"}
+	d1 := digestOf(`{"content":"bravo","file_path":"/w/b.txt"}`)
+	whole := digestOf(`{"content":"bravo and more","file_path":"/w/b.txt"}`)
 	tests := []struct {
 		name    string
 		ev      policy.Event
 		binding string
+		input   Input
 		want    string
 	}{
-		{"mcp call scope", pr, policy.ApproveBindingCall, "v2:call:sha256:7d41176bdd23be741183dd8f0e898f513a07071709d28dde9e0d38b60250c731"},
-		{"mcp tool scope", pr, policy.ApproveBindingTool, "v2:tool:sha256:07ba99c0dd68fba3e2f692252777c5c99f9635077efdbd9d2d758a1aefe1c100"},
-		{"mcp unobserved args", policy.Event{Tool: policy.ToolMCPCall, App: "ghapp", ToolName: "pr_create"}, policy.ApproveBindingCall, "v2:tool:sha256:07ba99c0dd68fba3e2f692252777c5c99f9635077efdbd9d2d758a1aefe1c100"},
-		{"shell", policy.Event{Tool: policy.ToolShellExec, Command: "deploy prod", Argv: []string{"deploy", "prod"}}, policy.ApproveBindingCall, "v2:call:sha256:76b1e41b4388e821ea7772227199f0f723d294997d2a7897d29eda038c6d7caf"},
+		{"mcp call scope", pr, policy.ApproveBindingCall, Input{}, "v2:call:sha256:7d41176bdd23be741183dd8f0e898f513a07071709d28dde9e0d38b60250c731"},
+		{"mcp tool scope", pr, policy.ApproveBindingTool, Input{}, "v2:tool:sha256:07ba99c0dd68fba3e2f692252777c5c99f9635077efdbd9d2d758a1aefe1c100"},
+		{"mcp unobserved args", policy.Event{Tool: policy.ToolMCPCall, App: "ghapp", ToolName: "pr_create"}, policy.ApproveBindingCall, Input{}, "v2:tool:sha256:07ba99c0dd68fba3e2f692252777c5c99f9635077efdbd9d2d758a1aefe1c100"},
+		{"shell", policy.Event{Tool: policy.ToolShellExec, Command: "deploy prod", Argv: []string{"deploy", "prod"}}, policy.ApproveBindingCall, Input{}, "v2:call:sha256:76b1e41b4388e821ea7772227199f0f723d294997d2a7897d29eda038c6d7caf"},
+		{"other with arguments", refund, policy.ApproveBindingCall, Input{}, "v2:call:sha256:93b9ba9c0df23aa46efddc017f59e1bd71ddfa4a647a90e9e5440dc5c561223c"},
+		{"other with no arguments", refundBare, policy.ApproveBindingCall, Input{}, "v2:call:sha256:f0afe51eb5a0ea629133b4623e6513c7586c97d9a1d70ac10810c78218cdd76b"},
+		{"file.write with paths and input", write, policy.ApproveBindingCall, shown(d1), "v2:call:sha256:55468ac160907d887d088bf0602b7cfeb2ae2a3edbd327cc4add8ae1e4d7289f"},
+		{"file.write with a shortened input and its hash", write, policy.ApproveBindingCall, Input{Shown: d1, Hash: whole}, "v2:call:sha256:fef4dd3cf0c812176394fd8a58e9a69d842b0276879d75c78ee7c04d937840a2"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := mustKeyV2(t, tc.ev, tc.binding); got != tc.want {
+			if got := mustKeyInput(t, tc.ev, tc.binding, tc.input); got != tc.want {
 				t.Errorf("EventKeyV2 = %q, want %q", got, tc.want)
+			}
+			if tc.input != (Input{}) {
+				return
 			}
 			got, err := EventKeyObject(tc.ev, tc.binding, Object{})
 			if err != nil {
@@ -215,6 +256,255 @@ func TestEventKeyGolden(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("EventKeyObject zero = %q, want %q", got, tc.want)
+			}
+			for _, in := range []Input{shown(d1), {Shown: d1, Hash: whole}} {
+				if got := mustKeyInput(t, tc.ev, tc.binding, in); got != tc.want {
+					t.Errorf("EventKeyV2 with the input %+v = %q, want %q", in, got, tc.want)
+				}
+			}
+		})
+	}
+
+	pre := `{"v":2,"binding":"call","tool":"file.write","app":"","toolName":"","command":"","argv":null,"args":{}}`
+	fire := "v2:call:sha256:e2df39757bca6b84ac832d36c10d7b69ec3ec7aa9fc9d19c7643b2ce8cf9dc51"
+	if got := "v2:call:" + digestOf(pre); got != fire {
+		t.Fatalf("the constant file key is %q, want %q", got, fire)
+	}
+	for _, kind := range []string{policy.ToolFileRead, policy.ToolFileWrite, policy.ToolFileEdit, policy.ToolNetFetch, policy.ToolTaskSpawn} {
+		for _, ev := range []policy.Event{
+			{Tool: kind},
+			{Kind: policy.EventToolPre, Tool: kind, Paths: []string{"/w/b.txt"}, Workspace: "/w", NativeTool: "Write"},
+		} {
+			if got := mustKeyInput(t, ev, policy.ApproveBindingCall, shown(d1)); got == fire {
+				t.Errorf("%+v with an input keys to the constant file key %q", ev, got)
+			}
+		}
+	}
+}
+
+// TestEventKeyLocalToolBindsCall pins the key of a held file, fetch or
+// subagent call from a client that sent its input: it binds the bound paths
+// or the folder, the harness tool and the input digest, so an approval of
+// one call is never spent on another file, other content or another tool.
+func TestEventKeyLocalToolBindsCall(t *testing.T) {
+	d1 := digestOf(`{"content":"bravo","file_path":"/w/b.txt"}`)
+	d2 := digestOf(`{"content":"bravo2","file_path":"/w/b.txt"}`)
+	dp := digestOf(`{"pattern":"x"}`)
+	type call struct {
+		ev      policy.Event
+		input   Input
+		binding string
+	}
+	ev := func(tool, native, ws, command string, paths ...string) policy.Event {
+		return policy.Event{Kind: policy.EventToolPre, Tool: tool, NativeTool: native, Workspace: ws, Command: command, Paths: paths}
+	}
+	write := func(p, ws, native string) policy.Event { return ev(policy.ToolFileWrite, native, ws, "", p) }
+	base := call{ev: write("/w/b.txt", "/w", "Write"), input: shown(d1)}
+	rows := []struct {
+		name string
+		a, b call
+		same bool
+	}{
+		{"the identical call", base, call{ev: write("/w/b.txt", "/w", "Write"), input: shown(d1)}, true},
+		{"another file", base, call{ev: write("/w/c.txt", "/w", "Write"), input: shown(d1)}, false},
+		{"other content", base, call{ev: write("/w/b.txt", "/w", "Write"), input: shown(d2)}, false},
+		{"another harness tool of the kind", base, call{ev: write("/w/b.txt", "/w", "EnterWorktree"), input: shown(d1)}, false},
+		{"a relative path resolved in its folder", base, call{ev: write("b.txt", "/w", "Write"), input: shown(d1)}, true},
+		{"an absolute path from another folder", base, call{ev: write("/w/b.txt", "/v", "Write"), input: shown(d1)}, true},
+		{"binding tool does not widen it", base, call{ev: write("/w/b.txt", "/w", "Write"), input: shown(d1), binding: policy.ApproveBindingTool}, true},
+		{"a relative path in two folders", call{ev: write("b.txt", "/w", "Write"), input: shown(d1)}, call{ev: write("b.txt", "/v", "Write"), input: shown(d1)}, false},
+		{"a Grep with no path in two folders", call{ev: ev(policy.ToolFileRead, "Grep", "/w", ""), input: shown(dp)}, call{ev: ev(policy.ToolFileRead, "Grep", "/v", ""), input: shown(dp)}, false},
+		{"a WebFetch of two addresses", call{ev: ev(policy.ToolNetFetch, "WebFetch", "/w", "", "https://a"), input: shown(d1)}, call{ev: ev(policy.ToolNetFetch, "WebFetch", "/w", "", "https://b"), input: shown(d1)}, false},
+		{"a WebFetch of one address from two folders", call{ev: ev(policy.ToolNetFetch, "WebFetch", "/w", "", "https://a"), input: shown(d1)}, call{ev: ev(policy.ToolNetFetch, "WebFetch", "/v", "", "https://a"), input: shown(d1)}, true},
+		{"a WebSearch with two inputs", call{ev: ev(policy.ToolNetFetch, "WebSearch", "/w", ""), input: shown(d1)}, call{ev: ev(policy.ToolNetFetch, "WebSearch", "/w", ""), input: shown(d2)}, false},
+		{"a Task with two prompts", call{ev: ev(policy.ToolTaskSpawn, "Task", "/w", "general-purpose"), input: shown(d1)}, call{ev: ev(policy.ToolTaskSpawn, "Task", "/w", "general-purpose"), input: shown(d2)}, false},
+		{"a shortened input against the same text sent whole", base, call{ev: write("/w/b.txt", "/w", "Write"), input: Input{Shown: d1, Hash: d2}}, false},
+		{"a shortened input whose hash equals its text's digest", base, call{ev: write("/w/b.txt", "/w", "Write"), input: Input{Shown: d1, Hash: d1}}, false},
+		{"one hash under two shortened texts", call{ev: write("/w/b.txt", "/w", "Write"), input: Input{Shown: d1, Hash: d2}}, call{ev: write("/w/b.txt", "/w", "Write"), input: Input{Shown: dp, Hash: d2}}, false},
+		{"one text under two hashes", call{ev: write("/w/b.txt", "/w", "Write"), input: Input{Shown: d1, Hash: d2}}, call{ev: write("/w/b.txt", "/w", "Write"), input: Input{Shown: d1, Hash: dp}}, false},
+		{"a Task against a SendMessage", call{ev: ev(policy.ToolTaskSpawn, "Task", "/w", "general-purpose"), input: shown(d1)}, call{ev: ev(policy.ToolTaskSpawn, "SendMessage", "/w", ""), input: shown(d1)}, false},
+	}
+	key := func(c call) string {
+		t.Helper()
+		b := c.binding
+		if b == "" {
+			b = policy.ApproveBindingCall
+		}
+		k := mustKeyInput(t, c.ev, b, c.input)
+		if !strings.HasPrefix(k, "v2:call:sha256:") {
+			t.Errorf("key %q of %+v lost the call prefix", k, c.ev)
+		}
+		return k
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			a, b := key(row.a), key(row.b)
+			if (a == b) != row.same {
+				t.Errorf("keys %q and %q, want equal=%v", a, b, row.same)
+			}
+		})
+	}
+}
+
+// TestEventKeyLocalToolInputScope pins the tag of a call of the five kinds:
+// v2:call with an input digest, v2:paths with paths or a folder and no input,
+// and v2:tool with neither. A digest that is not "sha256:" and 64 lowercase
+// hex digits has no key, so the caller denies.
+func TestEventKeyLocalToolInputScope(t *testing.T) {
+	hex64 := strings.Repeat("ab", 32)
+	kitWrite := func(ws string, paths ...string) policy.Event {
+		return policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolFileWrite, NativeTool: "save_file", Workspace: ws, Paths: paths}
+	}
+	rows := []struct {
+		name  string
+		ev    policy.Event
+		input Input
+		want  string // the key's tag, "" for an error
+	}{
+		{"file.read with no input", policy.Event{Tool: policy.ToolFileRead, NativeTool: "Read", Workspace: "/w", Paths: []string{"/w/a.txt"}}, Input{}, "v2:paths:sha256:"},
+		{"file.write with no input", policy.Event{Tool: policy.ToolFileWrite, NativeTool: "Write", Workspace: "/w", Paths: []string{"/w/a.txt"}}, Input{}, "v2:paths:sha256:"},
+		{"file.edit with no input", policy.Event{Tool: policy.ToolFileEdit, NativeTool: "Edit", Workspace: "/w", Paths: []string{"/w/a.txt"}}, Input{}, "v2:paths:sha256:"},
+		{"net.fetch with no input", policy.Event{Tool: policy.ToolNetFetch, NativeTool: "WebFetch", Workspace: "/w", Paths: []string{"https://a"}}, Input{}, "v2:paths:sha256:"},
+		{"task.spawn with no input", policy.Event{Tool: policy.ToolTaskSpawn, NativeTool: "Task", Workspace: "/w", Command: "general-purpose"}, Input{}, "v2:paths:sha256:"},
+		{"a kit write of /x", kitWrite("", "/x"), Input{}, "v2:paths:sha256:"},
+		{"a kit write with the folder only", kitWrite("/w"), Input{}, "v2:paths:sha256:"},
+		{"no paths and no folder", kitWrite(""), Input{}, "v2:tool:sha256:"},
+		{"the digest of an empty input", kitWrite("", "/x"), shown(digestOf("{}")), "v2:call:sha256:"},
+		{"a digest one hex digit short", kitWrite("", "/x"), shown("sha256:" + hex64[:63]), ""},
+		{"an md5 digest", kitWrite("", "/x"), shown("md5:" + hex64[:32]), ""},
+		{"a digest one hex digit long", kitWrite("", "/x"), shown("sha256:" + hex64 + "a"), ""},
+		{"a digest in capitals", kitWrite("", "/x"), shown("sha256:" + strings.ToUpper(hex64)), ""},
+		{"a shortened input with its hash", kitWrite("", "/x"), Input{Shown: digestOf("{}"), Hash: "sha256:" + hex64}, "v2:call:sha256:"},
+		{"a hash one hex digit short", kitWrite("", "/x"), Input{Shown: digestOf("{}"), Hash: "sha256:" + hex64[:63]}, ""},
+		{"a hash in capitals", kitWrite("", "/x"), Input{Shown: digestOf("{}"), Hash: "sha256:" + strings.ToUpper(hex64)}, ""},
+		{"a hash with no text", kitWrite("", "/x"), Input{Hash: "sha256:" + hex64}, ""},
+		{"a digest with a letter that is not hex", kitWrite("", "/x"), shown("sha256:" + hex64[:63] + "g"), ""},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			k, err := EventKeyV2(row.ev, policy.ApproveBindingCall, row.input)
+			if row.want == "" {
+				if err == nil {
+					t.Fatalf("key %q, want an error", k)
+				}
+				return
+			}
+			if err != nil || !strings.HasPrefix(k, row.want) || len(k) != len(row.want)+64 {
+				t.Errorf("key %q, %v, want the tag %q", k, err, row.want)
+			}
+		})
+	}
+	if w, v := mustKeyV2(t, kitWrite("/w"), policy.ApproveBindingCall), mustKeyV2(t, kitWrite("/v"), policy.ApproveBindingCall); w == v {
+		t.Errorf("a kit write with the folder only keys %q in /w and in /v, want the folder bound", w)
+	}
+	if x, y := mustKeyV2(t, kitWrite("", "/x"), policy.ApproveBindingCall), mustKeyV2(t, kitWrite("", "/y"), policy.ApproveBindingCall); x == y {
+		t.Errorf("a kit write keys %q for /x and for /y, want the paths bound", x)
+	}
+}
+
+// TestEventKeyShellNoCommandBindsTool pins the one shell exception: a shell
+// event with no command and no argv binds the harness tool and the input as
+// the five kinds do, and a shell call with a command keeps its key.
+func TestEventKeyShellNoCommandBindsTool(t *testing.T) {
+	d1, d2 := shown(digestOf(`{"bash_id":"1"}`)), shown(digestOf(`{"bash_id":"2"}`))
+	shell := func(native string) policy.Event {
+		return policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, NativeTool: native, Workspace: "/w"}
+	}
+	rows := []struct {
+		name         string
+		a, b         policy.Event
+		inA, inB     Input
+		same         bool
+		wantA, wantB string // the keys' tags
+	}{
+		{"BashOutput against KillShell", shell("BashOutput"), shell("KillShell"), d1, d1, false, "v2:call:", "v2:call:"},
+		{"BashOutput against KillShell with no input", shell("BashOutput"), shell("KillShell"), Input{}, Input{}, false, "v2:tool:", "v2:tool:"},
+		{"BashOutput with two inputs", shell("BashOutput"), shell("BashOutput"), d1, d2, false, "v2:call:", "v2:call:"},
+		{"BashOutput with the same input", shell("BashOutput"), shell("BashOutput"), d1, d1, true, "v2:call:", "v2:call:"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			a := mustKeyInput(t, row.a, policy.ApproveBindingCall, row.inA)
+			b := mustKeyInput(t, row.b, policy.ApproveBindingCall, row.inB)
+			if (a == b) != row.same || !strings.HasPrefix(a, row.wantA) || !strings.HasPrefix(b, row.wantB) {
+				t.Errorf("keys %q and %q, want equal=%v and tags %q, %q", a, b, row.same, row.wantA, row.wantB)
+			}
+		})
+	}
+	bash := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy prod", Argv: []string{"deploy", "prod"}, NativeTool: "Bash", Workspace: "/w"}
+	golden := "v2:call:sha256:76b1e41b4388e821ea7772227199f0f723d294997d2a7897d29eda038c6d7caf"
+	for _, in := range []Input{{}, d1, {Shown: d1.Shown, Hash: d2.Shown}} {
+		if got := mustKeyInput(t, bash, policy.ApproveBindingCall, in); got != golden {
+			t.Errorf("Bash with a command and input %+v keys %q, want its golden %q", in, got, golden)
+		}
+	}
+}
+
+// TestBindsInput pins which events bind the harness tool and the input: the
+// five kinds and a shell event with no command and no argv.
+func TestBindsInput(t *testing.T) {
+	rows := []struct {
+		ev   policy.Event
+		want bool
+	}{
+		{policy.Event{Tool: policy.ToolFileRead}, true},
+		{policy.Event{Tool: policy.ToolFileWrite}, true},
+		{policy.Event{Tool: policy.ToolFileEdit}, true},
+		{policy.Event{Tool: policy.ToolNetFetch}, true},
+		{policy.Event{Tool: policy.ToolTaskSpawn, Command: "general-purpose"}, true},
+		{policy.Event{Tool: policy.ToolShellExec}, true},
+		{policy.Event{Tool: policy.ToolShellExec, Command: "ls"}, false},
+		{policy.Event{Tool: policy.ToolShellExec, Argv: []string{"ls"}}, false},
+		{policy.Event{Tool: policy.ToolMCPCall, App: "a", ToolName: "b"}, false},
+		{policy.Event{Tool: policy.ToolOther, ToolName: "b"}, false},
+	}
+	for _, row := range rows {
+		if got := BindsInput(row.ev); got != row.want {
+			t.Errorf("BindsInput(%+v) = %v, want %v", row.ev, got, row.want)
+		}
+		if got, want := LocalCallKind(row.ev.Tool), row.want && row.ev.Tool != policy.ToolShellExec; got != want {
+			t.Errorf("LocalCallKind(%q) = %v, want %v", row.ev.Tool, got, want)
+		}
+	}
+	for _, tool := range []string{"", "file.delete"} {
+		if LocalCallKind(tool) {
+			t.Errorf("LocalCallKind(%q) = true, want false", tool)
+		}
+	}
+}
+
+// TestBoundPaths pins the paths a key binds: a file path resolved against the
+// folder when it is relative, with slashes, a lowercase drive letter and
+// . and .. cleaned, and a fetch address kept as sent.
+func TestBoundPaths(t *testing.T) {
+	file := func(ws string, paths ...string) policy.Event {
+		return policy.Event{Tool: policy.ToolFileWrite, Workspace: ws, Paths: paths}
+	}
+	rows := []struct {
+		name string
+		ev   policy.Event
+		want []string
+	}{
+		{"an absolute path is kept", file("/v", "/w/b.txt"), []string{"/w/b.txt"}},
+		{"a relative path is joined to the folder", file("/w", "b.txt"), []string{"/w/b.txt"}},
+		{"a ./ path is joined and cleaned", file("/w", "./b.txt"), []string{"/w/b.txt"}},
+		{".. is cleaned", file("", "/w/x/../b.txt"), []string{"/w/b.txt"}},
+		{".. of a relative path is cleaned after the join", file("/w/x", "../b.txt"), []string{"/w/b.txt"}},
+		{"a Windows path", file("", `C:\w\b.txt`), []string{"c:/w/b.txt"}},
+		{"a relative path with no folder stays relative", file("", "b.txt"), []string{"b.txt"}},
+		{"a net.fetch address is kept as sent", policy.Event{Tool: policy.ToolNetFetch, Workspace: "/w", Paths: []string{"https://Example.com/a/../b?x=1"}}, []string{"https://Example.com/a/../b?x=1"}},
+		{"a relative Windows path in a Windows folder", file(`C:\w`, `sub\b.txt`), []string{"c:/w/sub/b.txt"}},
+		{".. above a drive root stays at the root", file("", `C:\..\b.txt`), []string{"c:/b.txt"}},
+		{"a UNC path keeps its two leading slashes", file("", `\\srv\share\b.txt`), []string{"//srv/share/b.txt"}},
+		{"a relative path in the root folder", file("/", "b.txt"), []string{"/b.txt"}},
+		{"a relative path in a folder with a trailing slash", file(`C:\w\`, "b.txt"), []string{"c:/w/b.txt"}},
+		{"several paths keep their order", file("/w", "/w/b.txt", "a.txt"), []string{"/w/b.txt", "/w/a.txt"}},
+		{"no paths", file("/w"), nil},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if got := BoundPaths(row.ev); !slices.Equal(got, row.want) {
+				t.Errorf("BoundPaths = %q, want %q", got, row.want)
 			}
 		})
 	}

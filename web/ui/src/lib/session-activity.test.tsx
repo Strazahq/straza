@@ -43,6 +43,9 @@ const gatewayAllow = (seq: number, s: number) => mcp(seq, s, { app: "objects-dem
 const gatewayDeny = (seq: number, s: number) =>
   mcp(seq, s, { app: "objects-demo", toolName: "repo_read", effect: "deny", granted: false, ruleId: "deny-repo-read", setName: "agent-guardrails", reason: "Reading this repo is refused." });
 const REPO_READ = { kind: "mcp" as const, server: "objects-demo", tool: "repo_read" };
+// ended is the gateway's record of how a call ended: no effect, no reason.
+const ended = (seq: number, s: number, end: Record<string, unknown>) =>
+  mcp(seq, s, { event: "tool.post", app: "objects-demo", toolName: "repo_read", role: "objects-demo-tools", call: "ce-1", ...end });
 
 const SHELL_PUSH = { kind: "shell" as const, command: "git push origin main" };
 const GITHUB_DELETE = { kind: "mcp" as const, server: "github", tool: "delete_branch" };
@@ -101,6 +104,16 @@ const CASES: [string, AuditRow[], ApprovalRow[] | null, Want[]][] = [
     [{ seq: 2, outcome: "approval", line: deniedBy("alice") }]],
   ["a hook call nobody decided", [hookRequest(1, 10, "apr-h"), hookHold(2, 10), resolution(3, 100, "apr-h", "expired", "hook")], [],
     [{ seq: 2, outcome: "approval", line: NOBODY_DECIDED }]],
+
+  ["an allowed MCP call and the record of how it ended, as the call alone", [gatewayAllow(1, 10), ended(2, 11, { outcome: "ok", durationMs: 212 })], null,
+    [{ seq: 1, outcome: "allowed", call: REPO_READ, line: "", note: throughRole("objects-demo-tools") }]],
+  ["an allowed MCP call that failed, as the call alone", [gatewayAllow(1, 10), ended(2, 11, { outcome: "error", durationMs: 48, errorClass: "credential_rejected" })], null,
+    [{ seq: 1, outcome: "allowed", call: REPO_READ }]],
+  ["a call's end with no allow record in the window", [ended(2, 11, { outcome: "timeout", durationMs: 30000 })], null, []],
+  ["a gateway call approved, then its end", [gateRequest(1, 10, "apr-g"), resolution(2, 40, "apr-g", "approved", "gateway"), gateCall(3, 41, "allow"), mcp(4, 42, { event: "tool.post", app: "github", toolName: "delete_branch", ruleId: GATE.rule, setName: GATE.set, call: "ce-3", outcome: "ok", durationMs: 212 })], [],
+    [{ seq: 3, outcome: "approval", call: GITHUB_DELETE, line: approvedBy("alice"), waiting: false }]],
+  ["a withheld reply of the old shape, as a denied call", [gatewayAllow(1, 10), mcp(2, 11, { event: "tool.post", app: "objects-demo", toolName: "repo_read", effect: "deny", ruleId: "allow-repo-read", setName: "agent-guardrails", reason: "Straza: the reply was withheld." })], null,
+    [{ seq: 2, outcome: "denied", line: "Straza: the reply was withheld.", note: ruleLine("allow-repo-read", "agent-guardrails") }, { seq: 1, outcome: "allowed" }]],
 
   ["a decision past the window, which stays a call of its own", [hookRequest(1, 10, "apr-h"), hookHold(2, 10 + 11 * 60)], null,
     [{ seq: 2, outcome: "denied", line: "Straza: approval pending" }, { seq: 1, outcome: "approval", call: SHELL_PUSH, waiting: true }]],

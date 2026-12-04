@@ -32,12 +32,14 @@ import (
 // approval.push.relay.url means this (zero-means-default, resolved here).
 const defaultRelayURL = "https://push.straza.ai"
 
-// relayResult is the downstream verdict of one completed forward.
+// relayResult is the downstream verdict of one completed forward. apnsID is
+// Apple's apns-id when the relay sends one, and empty otherwise.
 type relayResult struct {
 	delivered        bool
 	downstreamStatus int
 	reason           string
 	prune            bool
+	apnsID           string
 }
 
 // relaySender forwards envelopes to the relay under the anonymous
@@ -249,10 +251,14 @@ func (r *relaySender) post(ctx context.Context, token, platform, route, kind, re
 		DownstreamStatus int    `json:"downstream_status"`
 		Reason           string `json:"reason"`
 		Prune            bool   `json:"prune"`
+		ApnsID           any    `json:"apns_id"`
 	}
 	if err := json.Unmarshal(raw, &out); err != nil {
 		return relayResult{}, resp.StatusCode, fmt.Errorf("relay: malformed verdict: %w", err)
 	}
+	// apns_id only feeds a log line, so a value that is not a string is
+	// dropped and never fails a verdict that delivered or prunes.
+	apnsID, _ := out.ApnsID.(string)
 	return relayResult{delivered: out.Delivered, downstreamStatus: out.DownstreamStatus,
-		reason: out.Reason, prune: out.Prune}, resp.StatusCode, nil
+		reason: out.Reason, prune: out.Prune, apnsID: apnsID}, resp.StatusCode, nil
 }

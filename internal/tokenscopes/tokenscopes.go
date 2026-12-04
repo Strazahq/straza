@@ -17,7 +17,7 @@ import (
 // `full` is the deliberate root word (a root credential should say so in one
 // honest token). The bare word `read` is REJECTED at mint AND at verify,
 // because it would admit every admin GET, transcript search included. The
-// verb derives from the HTTP method at enforcement time (GET = read,
+// verb derives from the HTTP method at enforcement time (GET and HEAD = read,
 // everything else = write), so a grant list reads exactly like what it
 // admits: `identity:read,changes:read` is a pull connector's whole
 // credential. The finer form `area/qualifier:verb` is reserved and not
@@ -82,9 +82,11 @@ func (ts Scope) String() string {
 	return strings.Join(out, ",")
 }
 
-// scopeVerb is the enforcement-side verb for a request method.
+// scopeVerb is the enforcement-side verb for a request method. HEAD is a
+// read, because the mux serves it on every GET route and its answer tells
+// the length of the GET's body.
 func scopeVerb(method string) string {
-	if method == http.MethodGet {
+	if method == http.MethodGet || method == http.MethodHead {
 		return "read"
 	}
 	return "write"

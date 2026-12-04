@@ -29,7 +29,7 @@ func ticketDecision() policy.Decision {
 // binding, so a seeded grant is one the lanes can find.
 func v2Key(t *testing.T, ev policy.Event) string {
 	t.Helper()
-	k, err := approval.EventKeyV2(ev, "")
+	k, err := approval.EventKeyV2(ev, "", approval.Input{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestResolveApproveHookTicketDenyWithTicket(t *testing.T) {
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
 	d := ticketDecision()
 
-	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, d)
+	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("ticket miss = %+v id=%q, want deny + id", dec, id)
 	}
@@ -93,7 +93,7 @@ func TestResolveApproveHookTicketDenyWithTicket(t *testing.T) {
 	}
 
 	// Dedupe: a repeated denied call attaches to the SAME open ticket.
-	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ev, d)
+	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 	if dec2.Effect != policy.EffectDeny || id2 != id {
 		t.Errorf("dedupe: dec2=%+v id2=%q, want deny + %q", dec2, id2, id)
 	}
@@ -120,14 +120,14 @@ func TestResolveApproveHookTicketDedupesAcrossSessions(t *testing.T) {
 	d := ticketDecision()
 
 	first, id := app.resolveApproveHook(ctx,
-		authn.Claims{Session: "planning-sess", Subject: requester.ID}, sub, ev, d)
+		authn.Claims{Session: "planning-sess", Subject: requester.ID}, sub, ev, nil, d)
 	if first.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("first ticket = %+v id=%q, want deny + a ticket ref", first, id)
 	}
 
 	// A FRESH session of the same user, same call.
 	second, id2 := app.resolveApproveHook(ctx,
-		authn.Claims{Session: "fresh-sess", Subject: requester.ID}, sub, ev, d)
+		authn.Claims{Session: "fresh-sess", Subject: requester.ID}, sub, ev, nil, d)
 	if second.Effect != policy.EffectDeny {
 		t.Fatalf("fresh session = %+v, want deny (a ticket never self-grants)", second)
 	}
@@ -153,7 +153,7 @@ func TestResolveApproveHookTicketDedupesAcrossSessions(t *testing.T) {
 		t.Fatalf("create second user: %v", err)
 	}
 	other, otherID := app.resolveApproveHook(ctx,
-		authn.Claims{Session: "dana-sess", Subject: otherUser.ID}, sub, ev, d)
+		authn.Claims{Session: "dana-sess", Subject: otherUser.ID}, sub, ev, nil, d)
 	if other.Effect != policy.EffectDeny || otherID == "" || otherID == id {
 		t.Errorf("another user must get their own ticket: %+v id=%q", other, otherID)
 	}
@@ -179,7 +179,7 @@ func TestResolveApproveHookTicketConsumes(t *testing.T) {
 	d := ticketDecision()
 	seedTicketGrant(t, app, requester.ID, d.RuleID, ev)
 
-	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, d)
+	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 	if dec.Effect != policy.EffectAllow {
 		t.Fatalf("ticket consume = %+v, want allow", dec)
 	}
@@ -188,7 +188,7 @@ func TestResolveApproveHookTicketConsumes(t *testing.T) {
 	}
 
 	// Single-use: a second retry no longer finds the grant → deny (new ticket).
-	dec2, _ := app.resolveApproveHook(ctx, claims, sub, ev, d)
+	dec2, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 	if dec2.Effect != policy.EffectDeny {
 		t.Errorf("grant must be single-use; second retry = %+v", dec2)
 	}
@@ -228,7 +228,7 @@ func TestTicketBindPredicateBindsExactCall(t *testing.T) {
 				seedTicketGrant(t, app, requester.ID, d.RuleID, lane.approved)
 				allowed := func(ev policy.Event) bool {
 					if lane.name == "hook" {
-						dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, d)
+						dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 						return dec.Effect == policy.EffectAllow
 					}
 					_, ok := app.resolveApprove(ctx, app.approval, claims, sub, ev, d, "", ev.Args)
@@ -277,7 +277,7 @@ func TestResolveApproveHookTicketDeniedFinal(t *testing.T) {
 		t.Fatalf("seed denied ticket: %v", err)
 	}
 
-	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, d)
+	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("deny-final = %+v id=%q, want deny + the denied ref", dec, id)
 	}
@@ -302,7 +302,7 @@ func TestResolveApproveHookTicketServiceError(t *testing.T) {
 
 	claims := authn.Claims{Session: "sess-2", Subject: requester.ID}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
-	dec, id := app.resolveApproveHook(ctx, claims, policy.Subject{}, ev, ticketDecision())
+	dec, id := app.resolveApproveHook(ctx, claims, policy.Subject{}, ev, nil, ticketDecision())
 	if dec.Effect != policy.EffectDeny {
 		t.Fatalf("ticket service error = %+v, want deny", dec)
 	}
@@ -468,7 +468,7 @@ spec:
 	// The server (online) half: with no consumable grant, the ticket DENIES;
 	// it never self-grants. Offline the client cannot reach here at all ⇒ deny.
 	claims := authn.Claims{Session: "s", Subject: requester.ID}
-	out, _ := app.resolveApproveHook(ctx, claims, policy.Subject{Roles: []string{"dev"}}, ev, dec)
+	out, _ := app.resolveApproveHook(ctx, claims, policy.Subject{Roles: []string{"dev"}}, ev, nil, dec)
 	if out.Effect != policy.EffectDeny {
 		t.Fatalf("ticket without a grant must deny (never grant), got %+v", out)
 	}

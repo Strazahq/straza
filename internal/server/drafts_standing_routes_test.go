@@ -53,6 +53,23 @@ func TestStandingMatchesTheDirectRoutes(t *testing.T) {
 	}
 	echo := install("echoapp")
 	install("delapp")
+	// gitapp serves git for https://github.com, and gina administers it.
+	ghapp := startGitUpstream(t)
+	const gitURL, gitBoth = "https://git.example.com", "{fetch: git_fetch, push: git_push}"
+	gitDoc := func(url, upstream, ops string) string {
+		return manifest("gitapp", ghapp.URL, "") + gitBlocks(url, upstream, ops)
+	}
+	if code := rawReq(t, http.MethodPost, base+"/v1/admin/apps", kimLogin, "application/yaml", []byte(gitDoc(gitURL, "https://github.com", gitBoth)), nil); code != http.StatusCreated {
+		t.Fatalf("install gitapp = %d", code)
+	}
+	waitAppStatus(t, base, kimLogin, "gitapp", "running")
+	gitRow, err := app.store.Apps().GetByName(ctx, "gitapp")
+	must(err)
+	gitMoved := gitDoc("https://elsewhere.example.com", "https://github.com", gitBoth)
+	gitRehosted := gitDoc(gitURL, "https://gitlab.example.com", gitBoth)
+	gitGone := gitDoc("", "", "")
+	gitFetchOnly := gitDoc(gitURL, "https://github.com", "{fetch: git_fetch}")
+	gitAdded := manifest("echoapp", up.URL, "") + gitBlocks(gitURL, "https://github.com", gitBoth)
 	other, err := app.store.Apps().Create(ctx, store.App{Name: "otherapp", RuntimeKind: "remote",
 		Manifest: appFactsOf(t, appDoc("otherapp", "https://other.example.com/mcp", "", "")).Manifest})
 	must(err)
@@ -68,6 +85,7 @@ func TestStandingMatchesTheDirectRoutes(t *testing.T) {
 	mkHuman(t, app, "ida", "id-admins")
 	mkHuman(t, app, "erin", echoAdmin)
 	mkHuman(t, app, "jo", adminRoleOf(other))
+	mkHuman(t, app, "gina", adminRoleOf(gitRow))
 	mkHuman(t, app, "nell")
 	hana := mkHuman(t, app, "hana")
 	hold := func(ro store.Role) {
@@ -136,7 +154,7 @@ func TestStandingMatchesTheDirectRoutes(t *testing.T) {
 		return minted.Token
 	}
 	bearers := map[string]string{"kim": kimLogin, "apps-token": mint("apps-token", "apps:write"), "identity-token": mint("identity-token", "identity:write")}
-	for _, name := range []string{"max", "ida", "erin", "jo", "nell"} {
+	for _, name := range []string{"max", "ida", "erin", "jo", "nell", "gina"} {
 		bearers[name] = loginDeviceFlow(t, base, name, "hunter2!")
 	}
 
@@ -257,6 +275,24 @@ spec:
 			remove(drafts.KindApp, "echoapp"), http.StatusForbidden, noGrants},
 		{"the global MCP admin removes a server", "max", "DELETE", "/v1/admin/apps/delapp", nil,
 			remove(drafts.KindApp, "delapp"), http.StatusOK, ""},
+		{"a server admin changes its server's git url", "gina", "POST", "/v1/admin/apps",
+			func() (string, []byte) { return yamlBody(gitMoved) },
+			appPut("gitapp", gitMoved), http.StatusForbidden, gitAddressRefusal},
+		{"a server admin changes its server's git upstream", "gina", "POST", "/v1/admin/apps",
+			func() (string, []byte) { return yamlBody(gitRehosted) },
+			appPut("gitapp", gitRehosted), http.StatusForbidden, gitAddressRefusal},
+		{"a server admin removes its server's git block", "gina", "POST", "/v1/admin/apps",
+			func() (string, []byte) { return yamlBody(gitGone) },
+			appPut("gitapp", gitGone), http.StatusForbidden, gitAddressRefusal},
+		{"a server admin adds a git block to its server", "erin", "POST", "/v1/admin/apps",
+			func() (string, []byte) { return yamlBody(gitAdded) },
+			appPut("echoapp", gitAdded), http.StatusForbidden, gitAddressRefusal},
+		{"a server admin changes its server's git ops", "gina", "POST", "/v1/admin/apps",
+			func() (string, []byte) { return yamlBody(gitFetchOnly) },
+			appPut("gitapp", gitFetchOnly), http.StatusCreated, ""},
+		{"the global MCP admin changes a server's git url", "max", "POST", "/v1/admin/apps",
+			func() (string, []byte) { return yamlBody(gitMoved) },
+			appPut("gitapp", gitMoved), http.StatusCreated, ""},
 
 		{"an identity admin creates a global role", "ida", "POST", "/v1/admin/roles",
 			func() (string, []byte) { return jsonBody(map[string]any{"name": "g-new-ida", "kind": "application"}) },

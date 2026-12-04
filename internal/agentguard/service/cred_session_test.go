@@ -872,6 +872,106 @@ func TestCredLapsedBounceKeepsTheRefusal(t *testing.T) {
 	}
 }
 
+// TestCredUnnamedLookupAfterARevoke pins which window a caller that names
+// no window gets, as `straza mcp`, `straza connect` and a git helper outside
+// Claude Code and Codex send: a live window first, then the newest window,
+// revoked or not. So the revoke of the window in use stays a refusal beside
+// an older window that lapsed, which every earlier conversation of the
+// harness leaves for seven days, and only a start checks in again. A live
+// window beside it is still used, a limit that stays. A named window is looked
+// up by its name alone. Windows that are not live rank by their expiry, so
+// a long conversation that is revoked still beats a short one that lapsed
+// before the revoke, and a window that was used after the revoke of another
+// comes back once it lapsed.
+func TestCredUnnamedLookupAfterARevoke(t *testing.T) {
+	rows := []struct {
+		name    string
+		steps   []string // "start w0", "revoke w0", "tick" of 10 s, "wait" of 190 s, "lapse" of an hour, "use w0": 200 s pass and w0's own hook asks
+		ask     string   // the window the caller names, "" for none
+		start   bool     // the lookup may start a session
+		refused bool     // the answer is the revoked refusal
+		want    string   // the window whose session comes back
+		checkin bool     // that session came from a new key check-in
+	}{
+		{name: "a revoked newest window beside an older lapsed one is refused",
+			steps: []string{"start w0", "lapse", "start w1", "revoke w1"}, refused: true},
+		{name: "a lapsed newest window beside an older revoked one is renewed",
+			steps: []string{"start w0", "revoke w0", "lapse", "start w1", "lapse"}, want: "w1", checkin: true},
+		{name: "a live older window beside a revoked newer one is used",
+			steps: []string{"start w0", "tick", "start w1", "revoke w1"}, want: "w0"},
+		{name: "two revoked windows are refused",
+			steps: []string{"start w0", "revoke w0", "tick", "start w1", "revoke w1"}, refused: true},
+		{name: "a named lapsed window beside a revoked newer one is renewed",
+			steps: []string{"start w0", "lapse", "start w1", "revoke w1"}, ask: "w0", want: "w0", checkin: true},
+		{name: "a long conversation that is revoked beats a later one that lapsed before the revoke",
+			steps: []string{"start w0", "tick", "start w1", "use w0", "wait", "revoke w0"}, refused: true},
+		{name: "a window used after the revoke of another is renewed once it lapsed",
+			steps: []string{"start w0", "tick", "start w1", "revoke w1", "use w0", "lapse"}, want: "w0", checkin: true},
+		{name: "a window idle since before the revoke of a newer one is refused once it lapsed",
+			steps: []string{"start w0", "tick", "start w1", "revoke w1", "lapse"}, refused: true},
+		{name: "and its own hook brings it back for the caller that names no window",
+			steps: []string{"start w0", "tick", "start w1", "revoke w1", "lapse", "use w0"}, want: "w0"},
+		{name: "a start beside a revoked newest window checks in a window of its own",
+			steps: []string{"start w0", "lapse", "start w1", "revoke w1"}, start: true, want: "", checkin: true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			r := newCredRig(t)
+			r.s.pushCheck = 20 * time.Millisecond
+			r.enroll(alice)
+			a := r.s.account(alice.UID)
+			ids, windows := map[string]string{}, map[string]localapi.Harness{}
+			for _, st := range row.steps {
+				verb, id, _ := strings.Cut(st, " ")
+				switch verb {
+				case "start":
+					ses, err := r.start(alice, id)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids[id], windows[id] = ses.ID, ses.Harness
+					r.waitStream(t, alice, id)
+				case "use":
+					r.clock.Advance(200 * time.Second)
+					ses, err := r.s.Session(context.Background(), alice, windows[id], false)
+					if err != nil {
+						t.Fatal(err)
+					}
+					ids[id] = ses.ID
+				case "revoke":
+					a.mu.Lock()
+					hs := a.sessions[sessKey{"claude-code", id}]
+					a.mu.Unlock()
+					r.s.revoke(a, hs, ids[id], "kill-switch push from the server")
+				case "tick":
+					r.clock.Advance(10 * time.Second)
+				case "wait":
+					r.clock.Advance(190 * time.Second)
+				case "lapse":
+					r.clock.Advance(time.Hour)
+				}
+			}
+			before, _ := r.checkins()
+			got, err := r.s.Session(context.Background(), alice, localapi.Harness{Name: "claude-code", Version: "mcp", Session: row.ask}, row.start)
+			after, _ := r.checkins()
+			var refused *Refused
+			if row.refused {
+				if !errors.As(err, &refused) || refused.Status != http.StatusForbidden || refused.Sentence != revokedSentence("kill-switch push from the server") {
+					t.Fatalf("the lookup answered session %q of window %q and %v, want the revoked refusal", got.ID, got.Harness.Session, err)
+				}
+			} else if err != nil || got.Harness.Session != row.want || !got.ExpiresAt.After(r.clock.Now()) {
+				t.Fatalf("the lookup answered session %q of window %q and %v, want a live session of window %q", got.ID, got.Harness.Session, err, row.want)
+			}
+			if checkin := after > before; checkin != row.checkin {
+				t.Errorf("the lookup made %d key check-ins, want a check-in %v", after-before, row.checkin)
+			}
+			if !row.refused && !row.checkin && got.ID != ids[row.want] {
+				t.Errorf("the lookup answered session %q, want the held session %q of window %q", got.ID, ids[row.want], row.want)
+			}
+		})
+	}
+}
+
 // TestUnanswered pins which renewal failures count as getting no answer:
 // a transport failure, a timeout, a server error, an answer cut short and
 // the wait after a lost answer, as the refresh path classes them. A

@@ -10,11 +10,11 @@ import (
 
 // TestApprovalRequestCutsLongNames pins that approval_request quotes a long
 // name it was asked about cut, under the deny local default: the server of
-// a described mcp.call, the tool of a described call that is not one, and
-// the tool name of a described other tool, which the engine's sentence
-// names twice. The answer stays small, and the one record carries the same
-// sentence as its reason (boundedRecord). The sentence of the other tool
-// quotes two names, so its bound is 8 KiB, not 4.
+// a described mcp.call. A described call of a long tool that is not one, and
+// of an other tool with a long tool name, meets the refusal of every tool
+// but MCP calls and shell commands, which quotes neither name. The answer
+// stays small, and the one record carries the same sentence as its reason
+// (boundedRecord).
 func TestApprovalRequestCutsLongNames(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t, func(c *config.Config) { c.Governance.LocalToolDefault = config.EffectDeny })
@@ -44,9 +44,9 @@ spec:
 		{"a long server of an mcp.call", map[string]any{"tool": "mcp.call", "app": long, "tool_name": "echo", "args": map[string]any{}},
 			[]string{unknownTool(cut, "echo")}, 4 << 10},
 		{"a long tool that is not an mcp.call", map[string]any{"tool": long, "app": "a", "tool_name": "b"},
-			[]string{`Straza: denied by policy. The described call would be denied (Straza: denied, because the tool "` + cut + `" is not one Straza knows`}, 4 << 10},
+			[]string{nativeLocalKindMsg}, 4 << 10},
 		{"a long tool name of an other tool", map[string]any{"tool": "other", "app": "a", "tool_name": long},
-			[]string{"would be denied (Straza: " + cut + " is a harness tool Straza does not classify", "toolNames: {allow: [" + cut + "]}"}, 8 << 10},
+			[]string{nativeLocalKindMsg}, 4 << 10},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

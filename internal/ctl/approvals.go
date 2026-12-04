@@ -66,6 +66,8 @@ type ApproverDeviceInfo struct {
 	EnrolledAt       string `json:"enrolled_at"`
 	LastSeen         string `json:"last_seen"`
 	PushRoutes       int    `json:"push_routes"`
+	AppVersion       string `json:"app_version"` // "" when the app reported none
+	AppBuild         int    `json:"app_build"`   // 0 when the app reported none
 }
 
 // ApproverDevices lists enrolled mobile approver devices; user (username or

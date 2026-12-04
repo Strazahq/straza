@@ -37,11 +37,19 @@ const (
 // leaving does not cancel, bounded by adminWriteBound, so a copy's holder
 // who hangs up cannot cancel the revoke its own check-in set off.
 func (a *App) revokeDevice(r *http.Request, d store.Device, reason, outcome string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), adminWriteBound)
+	defer cancel()
+	return a.revokeDeviceOn(ctx, r, d, reason, outcome)
+}
+
+// revokeDeviceOn is revokeDevice on ctx, which the caller bounds, for r,
+// the request that set the revoke off, or nil when it runs without one, as
+// the SCIM deactivation of a leaver's machine devices does. A session.end
+// record then carries no client address.
+func (a *App) revokeDeviceOn(ctx context.Context, r *http.Request, d store.Device, reason, outcome string) error {
 	// Payload carries ONLY the device id: the spine consumer keys the denylist
 	// scope off which field is set, so a user id riding along would lock the
 	// whole user (spine/revocation.go apply).
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), adminWriteBound)
-	defer cancel()
 	ev, err := a.cloudEvent(ctx, "straza.revocation.device", map[string]any{"device": d.ID})
 	var ended []store.ClosedSession
 	if err == nil {

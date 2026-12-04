@@ -241,7 +241,7 @@ func (s *credStore) fetchAndAdopt(ctx context.Context, a *account, token, curren
 		return held.id, nil
 	}
 	if err := writeFileAtomic(filepath.Join(a.dir, snapshotFile), body); err != nil {
-		return currentID, fmt.Errorf("%w: %w", errSnapshotNotKept, err)
+		return currentID, fmt.Errorf("%w: %s: %w", errSnapshotNotKept, a.dir, writeCause(err))
 	}
 	a.adoptSnap(s, snap)
 	return snap.id, nil
@@ -296,14 +296,31 @@ func (a *account) refuseAll(s *credStore, id string, err error) {
 var errSnapshotUnverified = errors.New("refusing unverified snapshot")
 
 // errSnapshotNotKept marks a snapshot the server sent with a 200 that this
-// machine could not keep.
+// machine could not keep, which settlePolicy counts as a refusal of the
+// newer policy, as it counts an unverified one.
 var errSnapshotNotKept = errors.New("straza could not check or store the snapshot on this machine")
+
+// writeCause is the cause of a failed file write without the path, which
+// names a temporary file under a random name. The caller names the folder,
+// so the reason of a refusal reads the same at every renewal.
+func writeCause(err error) error {
+	var pe *os.PathError
+	var le *os.LinkError
+	switch {
+	case errors.As(err, &pe):
+		return pe.Err
+	case errors.As(err, &le):
+		return le.Err
+	}
+	return err
+}
 
 // refusalReason words why a fetch of a newer policy failed, when the
 // failure counts as a refusal: a server answer below 500, a redirect the
 // client would not follow, a redirect loop, a snapshot the pinned keys
-// cannot verify, or a managed config that cannot be read to check it. It
-// returns "" for a transport failure or a 5xx.
+// cannot verify, a managed config that cannot be read to check it, or a
+// snapshot this machine could not keep. It returns "" for a transport
+// failure or a 5xx.
 func refusalReason(err error) string {
 	var refuse *agentguard.StatusError
 	var redirect *sameorigin.RedirectError
@@ -328,6 +345,8 @@ func refusalReason(err error) string {
 			"Either the server's snapshot signing key changed, or something in front of strazad answered in its place. " +
 			"After a key change, run `straza enroll` again, or on a machine set up with `straza install --managed` ask an administrator " +
 			"to run that install again with `--server <server-url>`, and then restart the session. Otherwise tell an administrator."
+	case errors.Is(err, errSnapshotNotKept):
+		return "The server sent the newer policy, but " + endSentence(err.Error())
 	}
 	return ""
 }

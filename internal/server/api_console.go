@@ -275,11 +275,13 @@ type overviewPayload struct {
 // counts are fine at admin-dashboard scale and keep the store interface
 // unchanged; revisit with dedicated count queries if an instance ever hosts
 // enough rows to notice. window=hour adds the last hour's minutes to the
-// decisions block, and any other window is refused with 400.
+// decisions block and makes its stopped calls, approvals and servers the
+// last hour's, window=7d and window=30d read the last 7 and 30 days, and
+// any other window is refused with 400.
 func (a *App) handleOverviewGet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	window := r.URL.Query().Get("window")
-	if window != "" && window != overviewWindowHour {
+	if _, counted := countedHours[window]; !counted && window != overviewWindowHour {
 		apiError(w, http.StatusBadRequest, overviewWindowMsg)
 		return
 	}
@@ -363,18 +365,12 @@ func (a *App) handleOverviewGet(w http.ResponseWriter, r *http.Request) {
 	// without any grant on the audit area. It reads the chain mirror, which
 	// is a control-plane read like the counts above and never a decision
 	// path.
-	decisions, err := a.decisionsBlock(ctx)
+	decisions, err := a.overviewDecisions(ctx, window)
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "overview: decisions unavailable", err)
 		return
 	}
 	out.Decisions = decisions
-	if window == overviewWindowHour {
-		if out.Decisions.Minutes, err = a.minutesBlock(ctx); err != nil {
-			a.fail(w, r, http.StatusInternalServerError, "overview: decisions unavailable", err)
-			return
-		}
-	}
 
 	writeJSON(w, http.StatusOK, out)
 }

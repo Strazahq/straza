@@ -50,6 +50,7 @@ type macLayout struct {
 	docDir    string   // the license files
 	folders   []string // the package's folders, innermost first, removed once empty
 	logDir    string   // the folder of the log launchd writes for the service
+	oldLogDir string   // the log folder of an earlier package, which postinstall empties
 }
 
 // pkgLayout is the layout on a Mac. Tests use one in a temporary folder.
@@ -62,7 +63,8 @@ var pkgLayout = macLayout{
 	stateDir:  localapi.SystemStateDir,
 	docDir:    "/opt/straza/share/doc",
 	folders:   []string{"/opt/straza/bin", "/opt/straza/share", "/opt/straza"},
-	logDir:    "/var/log/straza-service",
+	logDir:    "/opt/straza/log",
+	oldLogDir: "/var/log/straza-service",
 }
 
 // macSystem is what the uninstall asks of the Mac besides its files: the
@@ -116,7 +118,8 @@ func installerCmd() *cobra.Command {
 // never leaves a running service beside unwired harnesses. Each step skips
 // what is already gone, and only the package's empty folders come after the
 // binary, so a rerun after a failure finishes the job. Without purge the
-// state folder and the account stay, so a new install finds its enrollment.
+// state folder and the account stay, so a new install finds its enrollment,
+// and the log folder stays, which keeps /opt/straza.
 func installerUninstall(sys macSystem, l macLayout, purge bool, args []string, w io.Writer) error {
 	if len(args) > 0 {
 		return fmt.Errorf("`straza installer uninstall` takes no operands, and it was given %q, so it changed nothing. "+ //nolint:staticcheck // ST1005: the operator-facing sentence is printed as it is
@@ -153,12 +156,16 @@ func installerUninstall(sys macSystem, l macLayout, purge bool, args []string, w
 		}
 	}
 	if purge {
-		// Both folders belong to the account, so they go before it does.
+		// The folders belong to the account, so they go before it does. An
+		// earlier package kept the log in oldLogDir, which postinstall empties
+		// only when it can.
 		if err := purgeFolder(l.stateDir, "the state folder of the Straza background service, with this Mac's key and sessions", rerun, w); err != nil {
 			return err
 		}
-		if err := purgeFolder(l.logDir, "the log folder of the Straza background service", rerun, w); err != nil {
-			return err
+		for _, dir := range []string{l.logDir, l.oldLogDir} {
+			if err := purgeFolder(dir, "the log folder of the Straza background service", rerun, w); err != nil {
+				return err
+			}
 		}
 		for _, rec := range []struct{ path, what string }{
 			{"/Users/" + localapi.ServiceAccount, "the account " + localapi.ServiceAccount},
@@ -211,8 +218,12 @@ func installerUninstall(sys macSystem, l macLayout, purge bool, args []string, w
 		}
 	}
 	if _, err := os.Lstat(l.stateDir); !purge && err == nil {
-		fmt.Fprintf(w, "kept %s, with this Mac's key and sessions, and the account %s, so a new install of the Straza package finds its enrollment. "+
-			"To delete them too, install the package again and run `sudo straza installer uninstall --purge`.\n", l.stateDir, localapi.ServiceAccount)
+		log := ""
+		if _, err := os.Lstat(l.logDir); err == nil {
+			log = " The service's log stays in " + l.logDir + "."
+		}
+		fmt.Fprintf(w, "kept %s, with this Mac's key and sessions, and the account %s, so a new install of the Straza package finds its enrollment.%s "+
+			"To delete them too, install the package again and run `sudo straza installer uninstall --purge`.\n", l.stateDir, localapi.ServiceAccount, log)
 	}
 	return nil
 }

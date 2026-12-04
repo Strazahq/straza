@@ -12,7 +12,8 @@ label=ai.straza.service
 plist=/Library/LaunchDaemons/$label.plist
 state=/var/db/straza-service
 run=/opt/straza/run
-logs=/var/log/straza-service
+logs=/opt/straza/log
+old_logs=/var/log/straza-service
 bin=/opt/straza/bin/straza
 pathdir=/usr/local/bin
 
@@ -36,13 +37,24 @@ own_folder() {
 
 # start_failed stops the script over the launchctl command $1.
 start_failed() {
-	echo "Straza installed its files, but launchd did not start its background service ($1 failed), so every governed tool call on this Mac is refused until it runs. Check \`sudo launchctl print system/$label\` and /var/log/straza-service/service.log, then run the installer again." >&2
+	echo "Straza installed its files, but launchd did not start its background service ($1 failed), so every governed tool call on this Mac is refused until it runs. Check \`sudo launchctl print system/$label\` and /opt/straza/log/service.log, then run the installer again." >&2
 	exit 1
 }
 
 own_folder "$state" 0700
 own_folder "$run" 0755
 own_folder "$logs" 0755
+
+# An earlier package kept the log in $old_logs, where a macOS upgrade can
+# remove it. Its files move to $logs and the old folder goes, only when it
+# is a real folder the account owns. Anything else stays where it is, and a
+# move that fails leaves the old folder without stopping the install. The
+# old service writes on into its moved log until the bootout below.
+if [ -d "$old_logs" ] && [ ! -L "$old_logs" ] &&
+	[ "$(stat -f '%Su' "$old_logs")" = "$account" ]; then
+	find "$old_logs" -mindepth 1 -maxdepth 1 -exec mv -n {} "$logs"/ \; || true
+	rmdir "$old_logs" || true
+fi
 
 # A sticky exclusion keeps the key out of every backup. It also keeps a
 # restore on this Mac from bringing back an old counter, which the server

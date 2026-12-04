@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
@@ -20,17 +21,54 @@ const drainTimeout = 20 * time.Second
 const forgetAfter = 7 * 24 * time.Hour
 
 // Record appends one audit record of type ceType to c's spool and starts a
-// drain.
+// drain. A record the spool could not take is counted in memory, and the
+// drain moves the count into the loss ledger once it can be written.
 func (s *credStore) Record(c Caller, ceType string, data map[string]any) error {
 	a := s.account(c.UID)
-	if err := os.MkdirAll(a.dir, 0o700); err != nil {
-		return err
+	err := os.MkdirAll(a.dir, 0o700)
+	if err == nil {
+		err = a.spool.AppendCE(ceType, data)
 	}
-	if err := a.spool.AppendCE(ceType, data); err != nil {
-		return err
+	if err != nil {
+		a.unwritten.add(s.now())
 	}
 	a.kickDrain()
-	return nil
+	return err
+}
+
+// unwrittenCount is the count of records an account's spool could not take,
+// with the times of the first and the last. It lives in memory because the
+// loss ledger beside the spool cannot be written either, so a restart of the
+// service before a drain moved it loses it. mu also spans the move into the
+// ledger and the status read, so neither sees a count twice or not at all.
+type unwrittenCount struct {
+	mu          sync.Mutex
+	n           int
+	first, last time.Time
+}
+
+// add counts one record the spool could not take at at.
+func (u *unwrittenCount) add(at time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.n == 0 {
+		u.first = at
+	}
+	u.n++
+	u.last = at
+}
+
+// moveUnwritten moves a's count of unwritten records into its loss ledger,
+// and clears the count only once the ledger holds it, so a drain that fails
+// after the move reports it once from the ledger.
+func (a *account) moveUnwritten() {
+	u := &a.unwritten
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.n == 0 || os.MkdirAll(a.dir, 0o700) != nil || a.spool.NoteUnwritten(u.n, u.first, u.last) != nil {
+		return
+	}
+	u.n, u.first, u.last = 0, time.Time{}, time.Time{}
 }
 
 // The service's accounts keep the ledger the API half notes refusals in.
@@ -98,8 +136,11 @@ func (s *credStore) forgetLapsed(a *account) {
 
 // drainOnce uploads a's spooled records with any live session of a. With no
 // live session the records wait for the next one. A failed drain keeps
-// every record, and the server dedupes a record sent twice.
+// every record, and the server dedupes a record sent twice. It first moves
+// the count of unwritten records into the loss ledger, so every tick tries
+// that again while the count is above zero.
 func (s *credStore) drainOnce(a *account) {
+	a.moveUnwritten()
 	if !spoolHasRecords(a.dir) {
 		return
 	}
@@ -149,11 +190,14 @@ func spoolHasRecords(dir string) bool {
 	return len(parked) > 0 || spool.Dropped(dir).Events > 0
 }
 
-// spoolStatus is a's spool as status shows it.
+// spoolStatus is a's spool as status shows it. Dropped counts the loss
+// ledger and the unwritten records still only in memory.
 func (a *account) spoolStatus(drainErr string) localapi.SpoolStatus {
 	st := localapi.SpoolStatus{LastError: drainErr}
 	st.Pending, _ = a.spool.Pending()
-	st.Dropped = spool.Dropped(a.dir).Lost()
+	a.unwritten.mu.Lock()
+	st.Dropped = spool.Dropped(a.dir).Lost() + a.unwritten.n
+	a.unwritten.mu.Unlock()
 	if fi, err := os.Stat(filepath.Join(a.dir, spool.LastDrainMarkerName)); err == nil {
 		st.LastDrain = fi.ModTime()
 	}

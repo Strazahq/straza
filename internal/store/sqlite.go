@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/golang-migrate/migrate/v4/database"
 	migratesqlite "github.com/golang-migrate/migrate/v4/database/sqlite"
@@ -34,10 +35,14 @@ func openSQLite(path string) (Store, error) {
 	if err := f.Close(); err != nil {
 		return nil, fmt.Errorf("store: create sqlite %s: %w", path, err)
 	}
+	temp, err := sqliteTempPragma(path, sqliteTempDirs())
+	if err != nil {
+		return nil, err
+	}
 	// WAL + busy_timeout make concurrent control-plane access sane; foreign
 	// keys are off by default in sqlite and the schema relies on them.
 	dsn := "file:" + url.PathEscape(filepath.ToSlash(path)) +
-		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)"
+		"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)" + temp
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, fmt.Errorf("store: open sqlite %s: %w", path, err)
@@ -55,6 +60,26 @@ func openSQLite(path string) (Store, error) {
 			return migratesqlite.WithInstance(db, &migratesqlite.Config{})
 		},
 	}, nil
+}
+
+// sqliteTempPragma returns the DSN part that gives sqlite a temp folder of
+// the store's own, or nothing when one of tempDirs is usable. sqlite writes
+// a temp file when a statement journal outgrows its 64 KiB in memory, as
+// the drain's mark of a batch of large audit rows does, and without a
+// folder every drain fails with SQLITE_IOERR_GETTEMPPATH, as on the image,
+// which has no /tmp. The folder is <path>-tmp, owner-only as the database
+// is, and temp_store_directory names it, which sqlite asks first. That
+// setting holds for the whole process, so it is set only where the host
+// has no folder, and anywhere else the host and SQLITE_TMPDIR decide.
+func sqliteTempPragma(path string, tempDirs []string) (string, error) {
+	if hostTempUsable(tempDirs) {
+		return "", nil
+	}
+	tmp := path + "-tmp"
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return "", fmt.Errorf("store: create data dir: %w", err)
+	}
+	return "&_pragma=" + url.QueryEscape("temp_store_directory('"+strings.ReplaceAll(tmp, "'", "''")+"')"), nil
 }
 
 // OwnerOnly narrows the sqlite database at path, and the WAL and SHM files

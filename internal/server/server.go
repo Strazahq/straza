@@ -70,11 +70,15 @@ type App struct {
 	harnessCfgHooks map[string]map[string]bool
 	subjects        *subjectCache
 	denylist        *denylist
-	// approverRefused holds the approver tokens whose user_inactive refusal
-	// is already on the chain (approver_authn.go).
+	// approverSuperseded holds, per approver device, the id of the last
+	// replaced approver token whose refusal is on the chain (approver_authn.go).
+	approverSuperseded sync.Map
+	// approverRefused holds, per approver device, the token and reason of the
+	// last user_inactive or app_outdated refusal on the chain (approver_authn.go).
 	approverRefused sync.Map
 	audit           *auditSpool
 	metrics         *metrics.Set
+	mem             *memBudget        // memory budget of requests in flight at /mcp and /v1/decide
 	classifier      policy.Classifier // mode: classify backend (the embedded heuristic)
 	approval        *approval.Service // mode: approve workflow; always constructed (console channel #0)
 	relay           *spine.Relay
@@ -235,7 +239,7 @@ func (a *App) routeTable() []route {
 	serverAdmin := a.requireServerAdmin
 	return append([]route{
 		{"GET", "/healthz", handleHealthz},
-		{"GET", "/readyz", handleReadyz(map[string]Pinger{"store": a.store, "bus": a.bus})},
+		{"GET", "/readyz", handleReadyz(a.log, map[string]Pinger{"store": a.store, "bus": a.bus})},
 		{"GET", "/version", a.handleVersion},
 		{"GET", "/.well-known/straza/jwks.json", a.handleJWKS},
 		{"GET", "/.well-known/straza/snapshot-keys.json", a.handleSnapshotKeys},
@@ -383,11 +387,11 @@ func (a *App) routeTable() []route {
 		// is the credential.
 		{"POST", "/v1/approver/refresh/challenge", a.handleApproverRefreshChallenge},
 		{"POST", "/v1/approver/refresh", a.handleApproverRefresh},
-		{"GET", "/v1/approver/pending", a.requireApprover(a.handleApproverPending)},
-		{"POST", "/v1/approver/decide", a.requireApprover(a.handleApproverDecide)},
+		{"GET", "/v1/approver/pending", a.requireCurrentApp(a.handleApproverPending)},
+		{"POST", "/v1/approver/decide", a.requireCurrentApp(a.handleApproverDecide)},
 		{"PUT", "/v1/approver/push", a.requireApprover(a.handleApproverPushPut)},
 		{"DELETE", "/v1/approver/push", a.requireApprover(a.handleApproverPushDelete)},
-		{"GET", "/v1/approver/history", a.requireApprover(a.handleApproverHistory)},
+		{"GET", "/v1/approver/history", a.requireCurrentApp(a.handleApproverHistory)},
 		// Self-unenroll (0.66.0): the device's own bearer retires the calling
 		// enrollment; same effect as the admin revoke below, attributed via=self.
 		{"DELETE", "/v1/approver/enrollment", a.requireApprover(a.handleApproverSelfUnenroll)},

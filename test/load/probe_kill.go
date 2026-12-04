@@ -5,6 +5,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -134,6 +135,8 @@ func probeKillSwitch(ctx context.Context, dataDir, natsDir string, clients, revo
 
 	arrivals := sync.Map{} // session id → chan time.Time (buffered 1)
 	var ready, fleetErrs atomic.Int64
+	// firstErr keeps why the first subscription failed, for the probe's error.
+	var firstErr atomic.Value
 	streamCtx, stopStreams := context.WithCancel(ctx)
 	defer stopStreams()
 	var streams sync.WaitGroup
@@ -143,15 +146,28 @@ func probeKillSwitch(ctx context.Context, dataDir, natsDir string, clients, revo
 		streams.Add(1)
 		go func(m member, ch chan time.Time) {
 			defer streams.Done()
-			req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, m.pod.base+"/v1/push", nil)
-			req.Header.Set("Authorization", "Bearer "+m.tok)
-			resp, err := sseClient.Do(req)
+			// The fleet connects in one burst, which can overflow the listen
+			// queue, and the kernel then resets the connection. A client
+			// connects again, so the probe does too before it counts a failure.
+			var resp *http.Response
+			var err error
+			for try := 0; try < 5; try++ {
+				req, _ := http.NewRequestWithContext(streamCtx, http.MethodGet, m.pod.base+"/v1/push", nil)
+				req.Header.Set("Authorization", "Bearer "+m.tok)
+				if resp, err = sseClient.Do(req); err == nil || streamCtx.Err() != nil {
+					break
+				}
+				time.Sleep(time.Duration(try+1) * 50 * time.Millisecond)
+			}
 			if err != nil {
+				firstErr.CompareAndSwap(nil, err.Error())
 				fleetErrs.Add(1)
 				return
 			}
 			defer func() { _ = resp.Body.Close() }()
 			if resp.StatusCode != http.StatusOK {
+				body, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+				firstErr.CompareAndSwap(nil, fmt.Sprintf("status %d: %s", resp.StatusCode, body))
 				fleetErrs.Add(1)
 				return
 			}
@@ -173,7 +189,7 @@ func probeKillSwitch(ctx context.Context, dataDir, natsDir string, clients, revo
 	deadline := time.Now().Add(60 * time.Second)
 	for int(ready.Load()) < clients {
 		if fleetErrs.Load() > 0 {
-			return failed(name, fmt.Errorf("%d fleet subscriptions failed", fleetErrs.Load()))
+			return failed(name, fmt.Errorf("%d fleet subscriptions failed, the first with: %v", fleetErrs.Load(), firstErr.Load()))
 		}
 		if time.Now().After(deadline) {
 			return failed(name, fmt.Errorf("fleet not ready: %d/%d subscribed", ready.Load(), clients))

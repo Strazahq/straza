@@ -88,6 +88,126 @@ func TestParseDroppedMarker(t *testing.T) {
 	}
 }
 
+// TestParseDroppedMarkerUnwritten pins the ledger grammar of records the
+// service could not write to its spool, alone and in a compacted summary,
+// and what an older client reads in the same lines: it has no unwritten
+// kind, so it must count them as records of evicted files, with the same
+// total, events and times, and lose no count on a downgrade.
+func TestParseDroppedMarkerUnwritten(t *testing.T) {
+	ts1 := "2026-11-26T10:00:00Z"
+	ts2 := "2026-11-26T10:05:00Z"
+	cases := []struct {
+		name                                             string
+		raw                                              string
+		events, records, fileRecords, refused, unwritten int
+		first, last                                      string
+	}{
+		{"unwritten records with their first drop",
+			ts2 + " dropped 40 record(s) unwritten to the spool spanning 40 drop event(s) since " + ts1 + "\n",
+			40, 0, 0, 0, 40, ts1, ts2},
+		{"compacted summary with all four kinds",
+			ts2 + " dropped 1 oversize record(s) and 2 parked file(s) holding 11 record(s) and 3 refused call(s) and 40 record(s) unwritten spanning 46 drop event(s) since " + ts1 + " [compacted]\n",
+			46, 1, 11, 3, 40, ts1, ts2},
+		{"compacted summary of an older client",
+			ts2 + " dropped 1 oversize record(s) and 2 parked file(s) holding 11 record(s) and 3 refused call(s) spanning 6 drop event(s) since " + ts1 + " [compacted]\n",
+			6, 1, 11, 3, 0, ts1, ts2},
+		{"unwritten records beside an evicted file",
+			ts1 + " dropped 2 parked file(s) holding 9 record(s) over the 33554432-byte spool cap\n" +
+				ts2 + " dropped 4 record(s) unwritten to the spool spanning 4 drop event(s) since " + ts1 + "\n",
+			5, 0, 9, 0, 4, ts1, ts2},
+		{"a record count at the end of a line",
+			ts1 + " dropped 1 parked file(s) holding 5 record(s)\n",
+			1, 0, 5, 0, 0, ts1, ts1},
+		{"a negative unwritten count is not read",
+			ts1 + " dropped -40 record(s) unwritten to the spool spanning -40 drop event(s) since " + ts1 + "\n",
+			1, 0, 0, 0, 0, ts1, ts1},
+		{"the unwritten word with no count",
+			ts1 + " dropped record(s) unwritten\n",
+			1, 0, 0, 0, 0, ts1, ts1},
+	}
+	at := func(s string) time.Time {
+		ts, _ := time.Parse(time.RFC3339, s)
+		return ts
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			st := ParseDroppedMarker([]byte(tc.raw))
+			if st.Events != tc.events || st.Records != tc.records || st.FileRecords != tc.fileRecords || st.Refused != tc.refused || st.Unwritten != tc.unwritten {
+				t.Fatalf("events/oversize/fileRecords/refused/unwritten = %d/%d/%d/%d/%d, want %d/%d/%d/%d/%d",
+					st.Events, st.Records, st.FileRecords, st.Refused, st.Unwritten, tc.events, tc.records, tc.fileRecords, tc.refused, tc.unwritten)
+			}
+			if !st.First.Equal(at(tc.first)) || !st.Last.Equal(at(tc.last)) {
+				t.Fatalf("first/last = %v/%v, want %s/%s", st.First, st.Last, tc.first, tc.last)
+			}
+			older := olderParseDroppedMarker([]byte(tc.raw))
+			if older.Lost() != st.Lost() || older.Events != st.Events || older.FileRecords != st.FileRecords+st.Unwritten ||
+				!older.First.Equal(st.First) || !older.Last.Equal(st.Last) {
+				t.Fatalf("an older client reads %+v, want the %d lost records of %+v with the unwritten ones as records of evicted files",
+					older, st.Lost(), st)
+			}
+		})
+	}
+}
+
+// olderParseDroppedMarker is ParseDroppedMarker as clients before the
+// unwritten kind run it, kept unchanged so a test can read the current
+// ledger lines as a downgraded client does.
+func olderParseDroppedMarker(raw []byte) DroppedStats {
+	var st DroppedStats
+	seen := func(ts time.Time) {
+		if st.First.IsZero() || ts.Before(st.First) {
+			st.First = ts
+		}
+		if ts.After(st.Last) {
+			st.Last = ts
+		}
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		st.LastLine = line
+		fields := strings.Fields(line)
+		if ts, err := time.Parse(time.RFC3339, fields[0]); err == nil {
+			seen(ts)
+		}
+		lineEvents, files, fileRecords, counted := 1, 0, 0, false
+		for i, f := range fields[:len(fields)-1] {
+			next := fields[i+1]
+			if f == "since" {
+				if ts, err := time.Parse(time.RFC3339, next); err == nil {
+					seen(ts)
+				}
+				continue
+			}
+			n, err := strconv.Atoi(f)
+			if err != nil || n < 0 {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(next, "oversize"):
+				st.Records += n
+			case strings.HasPrefix(next, "parked"):
+				files += n
+			case strings.HasPrefix(next, "record"):
+				fileRecords, counted = fileRecords+n, true
+			case strings.HasPrefix(next, "refused"):
+				st.Refused += n
+			case strings.HasPrefix(next, "drop"):
+				lineEvents = max(n, 1)
+			}
+		}
+		if !counted {
+			fileRecords = files
+		}
+		st.Events += lineEvents
+		st.Files += files
+		st.FileRecords += fileRecords
+	}
+	return st
+}
+
 // TestCompactionKeepsRecordsAndFirstDrop pins what a compacted summary
 // carries beyond the counts: the records in evicted files and the time of
 // the first drop, so a loss record sent after a compaction still names the

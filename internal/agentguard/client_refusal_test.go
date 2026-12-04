@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/strazahq/straza/internal/oidcflow"
+	"github.com/strazahq/straza/internal/policy"
 )
 
 // TestRefusalCarriesTheReason pins how a refused request reaches the
@@ -49,6 +51,43 @@ func TestRefusalCarriesTheReason(t *testing.T) {
 			}
 			if refused.Status != tc.status || refused.Msg != tc.wantMsg {
 				t.Errorf("StatusError = %d %q, want %d %q", refused.Status, refused.Msg, tc.status, tc.wantMsg)
+			}
+		})
+	}
+}
+
+// TestRefusalCarriesRetryAfter pins the wait a refusal's Retry-After names
+// in whole seconds, and 0 for no header, a date, a negative count and a
+// count past 32 bits, which a Duration could not hold.
+func TestRefusalCarriesRetryAfter(t *testing.T) {
+	cases := []struct {
+		name   string
+		header string
+		want   time.Duration
+	}{
+		{"seconds", "2", 2 * time.Second},
+		{"a minute", "60", time.Minute},
+		{"no header", "", 0},
+		{"a date", "Wed, 21 Oct 2026 07:28:00 GMT", 0},
+		{"a negative count", "-1", 0},
+		{"a count past 32 bits", "99999999999", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.header != "" {
+					w.Header().Set("Retry-After", tc.header)
+				}
+				w.WriteHeader(http.StatusTooManyRequests)
+			}))
+			t.Cleanup(srv.Close)
+			_, err := NewClient(srv.URL).Decide(context.Background(), "tok", policy.Event{Kind: policy.EventToolPre}, "", "", nil)
+			var refused *StatusError
+			if !errors.As(err, &refused) || refused.Status != http.StatusTooManyRequests {
+				t.Fatalf("Decide error = %v, want a 429 *StatusError", err)
+			}
+			if refused.RetryAfter != tc.want {
+				t.Errorf("RetryAfter = %v, want %v", refused.RetryAfter, tc.want)
 			}
 		})
 	}

@@ -60,7 +60,7 @@ strazad serve --profile standalone
 
 The output is trimmed to the lines that matter, and the lines for the harness-config hashes, the apps watcher and the approver listener are left out. Both passwords are masked to their first four characters here.
 
-{{< now title="Store both passwords now" >}}The first boot prints them once and never again. `admin` is your first administrator. `break-glass` is the standing emergency account, which the server refuses to deactivate, lock or delete, so that no mistake in an identity manager can lock you out.{{< /now >}}
+{{< now title="Store both passwords now" >}}The first boot prints them once and never again. `admin` is your first administrator. `break-glass` is the standing emergency account, which the server refuses to deactivate, lock or delete, so that no mistake in an IGA tool can lock you out.{{< /now >}}
 
 
 The first boot created the data directory and everything in it. List it from a second terminal in the same directory:
@@ -90,6 +90,7 @@ data/approver-tls:
 | Entry | What it is |
 |---|---|
 | `straza.db`, with `-shm` and `-wal` | The SQLite store, with its write-ahead log beside it. Only its owner can read it, and strazad narrows an older database to that mode when it starts. |
+| `straza.db-tmp` | A folder for the store's temporary files, which only its owner can open. strazad creates it when it starts on a host with no temp folder it may write, as the container image is. It is often empty, and a backup does not need it. The listing above was recorded before strazad made it. |
 | `nats` | The storage of the embedded event bus. |
 | `apps` | The directory the server watches for declarative MCP server manifests. |
 | `secret.key` | The 32-byte key-encryption key that seals stored credentials. |

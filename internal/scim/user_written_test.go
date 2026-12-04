@@ -28,6 +28,7 @@ func userWrittenServer(t *testing.T, st store.Store) (*http.ServeMux, *[]userWri
 		Authenticate:    func(r *http.Request, _ string) (context.Context, int, string) { return r.Context(), 0, "" },
 		Deactivate:      deactivateIn(st),
 		Reactivate:      func(context.Context, string) {},
+		Deprovision:     deprovisionNothing,
 		IdentityChanged: func(context.Context, string, string) {},
 		UserWritten: func(_ context.Context, action string, u store.User, changed []string) {
 			writes = append(writes, userWrite{action, u.ID, changed})
@@ -54,6 +55,10 @@ func deactivateIn(st store.Store) func(context.Context, string, string) (store.U
 		return st.Users().Update(ctx, u)
 	}
 }
+
+// deprovisionNothing is a Deps.Deprovision for a user that holds no key
+// and no device, so a revive goes on.
+func deprovisionNothing(context.Context, store.User, string) error { return nil }
 
 // seedSCIMUser stores a SCIM-born user with every writable field set.
 func seedSCIMUser(t *testing.T, st store.Store, username string) store.User {

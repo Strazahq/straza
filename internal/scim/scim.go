@@ -73,6 +73,12 @@ type Deps struct {
 	// admin/external lock survives IdM enables. Sessions already revoked stay
 	// revoked; the user re-enrolls.
 	Reactivate func(ctx context.Context, userID string)
+	// Deprovision removes what the deactivated user u still holds and a
+	// newcomer must not get, the agent key and the approver and machine
+	// devices, each with its record and reason, and answers an error when
+	// any is left or a read cannot tell. A revive runs it before it hands
+	// the row on, and an error stops the revive.
+	Deprovision func(ctx context.Context, u store.User, reason string) error
 	// IdentityChanged bumps role-resolution caches and emits the
 	// straza.identity.* event.
 	IdentityChanged func(ctx context.Context, subject, id string)

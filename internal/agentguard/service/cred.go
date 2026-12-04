@@ -190,6 +190,7 @@ type account struct {
 	nonces    *nonceCache
 	spool     *spool.Spool
 	kick      chan struct{}
+	unwritten unwrittenCount
 
 	mu       sync.Mutex
 	rec      *enrollment

@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -160,13 +161,13 @@ func build(ctx context.Context, cfg config.Config, log *slog.Logger, st store.St
 	return a, nil
 }
 
-// buildStore migrates the already-opened store.
+// buildStore migrates the already-opened store and files its audit records.
 func (a *App) buildStore(ctx context.Context, cfg config.Config, log *slog.Logger, st store.Store) error {
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
 	log.Info("store ready", "driver", cfg.Store.Driver)
-	return nil
+	return a.fileAuditTypes(ctx)
 }
 
 // buildIdentity wires the token and DPoP proof services, the role resolver,
@@ -282,7 +283,8 @@ func (a *App) buildPolicySnapshots(ctx context.Context, cfg config.Config, log *
 }
 
 // buildPDP constructs the in-memory decision-path state: subject cache,
-// denylist, audit spool, metrics and the classify backend.
+// denylist, audit spool, metrics, the memory budget and the classify
+// backend.
 func (a *App) buildPDP(cfg config.Config, st store.Store) {
 	a.subjects = newSubjectCache()
 	a.denylist = newDenylist(a.log)
@@ -296,6 +298,7 @@ func (a *App) buildPDP(cfg config.Config, st store.Store) {
 	}
 	a.metrics = metrics.New(func() float64 { return float64(a.audit.dropped.Load()) },
 		func() float64 { return float64(a.audit.lost.Load()) })
+	a.mem = newMemBudget(debug.SetMemoryLimit(-1), a.log, a.metrics)
 	// The mode:classify verdict backend: always the embedded heuristic, with
 	// no config surface.
 	a.classifier = classifier.NewHeuristic()
@@ -317,7 +320,7 @@ func (a *App) buildApproval(cfg config.Config, log *slog.Logger, st store.Store,
 	// check alone would let a locked user's phone keep minting capability.
 	a.approval.UserBlocked = a.denylist.userBlocked
 	a.approval.OnRecordLost = a.recordLost
-	a.relay = spine.NewRelay(st, bus, log, a.metrics.OutboxSetAside)
+	a.relay = spine.NewRelay(st, bus, log, a.metrics.OutboxSetAside, spine.RelayBudget(debug.SetMemoryLimit(-1)))
 	return nil
 }
 
@@ -517,13 +520,7 @@ func (a *App) buildMainListener(cfg config.Config) error {
 	a.ln = ln
 	// No WriteTimeout: streams and long polls outlive any bound, and
 	// bodyReadTimeout says why ReadTimeout spares them.
-	a.http = &http.Server{
-		Handler:           a.routes(),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       bodyReadTimeout,
-		IdleTimeout:       120 * time.Second,
-		ErrorLog:          slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
-	}
+	a.http = a.newHTTPServer(a.routes())
 	// The event streams end when Shutdown starts, so Shutdown waits only for
 	// real requests and the audit spool's drain (run.go) starts in time.
 	a.http.RegisterOnShutdown(a.gateway.streams.close)
@@ -577,16 +574,10 @@ func (a *App) buildApproverListener(cfg config.Config, autoMinted bool) error {
 		// Chain, outermost first: per-IP limit (floods and scanners burn
 		// their budget before any work happens), then the surface guard,
 		// then the shared routes (which already carry the body caps).
-		a.approverHTTP = &http.Server{
-			Handler:           perIPLimit(ratelimit.New(), at.PerIPRPS, approverSurfaceOnly(a.http.Handler)),
-			ReadHeaderTimeout: 5 * time.Second,
-			ReadTimeout:       bodyReadTimeout,
-			IdleTimeout:       120 * time.Second,
-			ErrorLog:          slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
-			TLSConfig: &tls.Config{
-				MinVersion:   tls.VersionTLS12,
-				Certificates: []tls.Certificate{cert},
-			},
+		a.approverHTTP = a.newHTTPServer(perIPLimit(ratelimit.New(), at.PerIPRPS, approverSurfaceOnly(a.http.Handler)))
+		a.approverHTTP.TLSConfig = &tls.Config{
+			MinVersion:   tls.VersionTLS12,
+			Certificates: []tls.Certificate{cert},
 		}
 		pin, err := automint.SPKIPinFromCertFile(at.CertFile)
 		if err != nil {

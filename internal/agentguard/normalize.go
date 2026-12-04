@@ -44,8 +44,8 @@ type Normalized struct {
 	NativeTool string
 	// ToolInput is the input of a classified local tool, shortened to
 	// ArgumentsMax by CutArguments, and nil when the harness sent none. It
-	// travels beside the event as NativeTool does, for the audit record
-	// alone.
+	// travels beside the event as NativeTool does, for the audit record and
+	// for the server's approval key, which binds its digest.
 	ToolInput *localapi.ToolInput
 	// GatewayProxied marks a tool call the harness routes through the Straza
 	// gateway registration (mcp__straza__*, or a gemini mcp_context naming
@@ -215,11 +215,12 @@ func Normalize(a *Adapter, payload map[string]any) (Normalized, error) {
 		case ev.Tool == policy.ToolMCPCall || ev.Tool == policy.ToolOther:
 			ev.Args = b
 		// A classified local tool's input travels beside the event, for the
-		// record alone. On the event the key would bind it, and the ticket
-		// that approval_request opens for a described command, keyed on the
-		// command, would never match the real call. It is shortened here,
-		// because a written file can be longer than the decide request
-		// strazad reads.
+		// record and for the approval key of a file, fetch or subagent call,
+		// which binds the digest of the whole input. On the event the key of
+		// a shell command would bind it, and the ticket that approval_request
+		// opens for a described command, keyed on the command, would never
+		// match the real call. It is shortened here, because a written file
+		// can be longer than the decide request strazad reads.
 		case len(b) <= ArgumentsMax:
 			n.ToolInput = &localapi.ToolInput{Text: string(b)}
 		default:

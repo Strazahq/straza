@@ -240,7 +240,7 @@ func TestCredStartFolder(t *testing.T) {
 				t.Fatal(err)
 			}
 			a := r.s.account(alice.UID)
-			r.s.revoke(a, a.find(h), first.ID, "kill-switch push from the server")
+			r.s.revoke(a, a.find(h, r.s.now()), first.ID, "kill-switch push from the server")
 			var got Session
 			if tc.folder == "" {
 				got, err = r.s.Session(ctx, alice, h, true) // api_proxy.go proxySession

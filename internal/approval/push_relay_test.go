@@ -169,6 +169,53 @@ func TestRelaySendPruneVerdict(t *testing.T) {
 	}
 }
 
+// TestRelayVerdictApnsID pins that the verdict decoder reads the optional
+// apns_id and stays lenient: a relay that omits the field or sends one this
+// strazad does not know still yields a decoded verdict. apns_id only feeds a
+// log line, so a value that is not a string is dropped, and the verdict still
+// counts as delivered or prunes as it says.
+func TestRelayVerdictApnsID(t *testing.T) {
+	cases := []struct {
+		name      string
+		verdict   map[string]any
+		delivered bool
+		prune     bool
+		apnsID    string
+	}{
+		{"verdict with apns_id", map[string]any{"delivered": true, "downstream_status": 200,
+			"apns_id": "APNS-ID-ONE"}, true, false, "APNS-ID-ONE"},
+		{"verdict without apns_id", map[string]any{"delivered": true, "downstream_status": 200}, true, false, ""},
+		{"verdict with an unknown extra field", map[string]any{"delivered": true, "downstream_status": 200,
+			"collapse_id": "later"}, true, false, ""},
+		{"refused verdict keeps its apns_id", map[string]any{"delivered": false, "downstream_status": 429,
+			"reason": "TooManyProviderTokenUpdates", "apns_id": "APNS-ID-TWO"},
+			false, false, "APNS-ID-TWO"},
+		{"delivered, apns_id is a number", map[string]any{"delivered": true, "downstream_status": 200,
+			"apns_id": 12345}, true, false, ""},
+		{"prune, apns_id is an object", map[string]any{"delivered": false, "downstream_status": 410,
+			"reason": "Unregistered", "prune": true, "apns_id": map[string]any{"id": "x"}}, false, true, ""},
+		{"delivered, apns_id is null", map[string]any{"delivered": true, "downstream_status": 200,
+			"apns_id": nil}, true, false, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rs := newRelayTestServer(t)
+			rs.pushResponse = c.verdict
+			r, err := newRelaySender(testRelayCfg(t, rs.srv.URL), &http.Client{Timeout: pushTimeout}, discardLog())
+			if err != nil {
+				t.Fatal(err)
+			}
+			res, err := r.send(t.Context(), "apns", "DEVICE-SECRET", pushKindDecide, "ref-v", time.Time{})
+			if err != nil {
+				t.Fatalf("send: %v (the verdict must decode)", err)
+			}
+			if res.delivered != c.delivered || res.prune != c.prune || res.apnsID != c.apnsID {
+				t.Errorf("res = %+v, want delivered %v, prune %v and apns_id %q", res, c.delivered, c.prune, c.apnsID)
+			}
+		})
+	}
+}
+
 // TestRelayRemintOnUnauthorized: a 401 (revoked or lost token) re-registers
 // once and retries with the fresh token instead of going silent until a
 // restart.

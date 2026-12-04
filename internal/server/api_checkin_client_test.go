@@ -141,6 +141,113 @@ func TestCheckinRefusesOverlongHarnessAndClient(t *testing.T) {
 	}
 }
 
+// TestCheckinRefusesEmptyHarnessName pins that a check-in that starts a
+// session names its harness. On every lane that starts one, a check-in whose
+// harness.name is empty or missing, or that sends no harness, answers 400
+// with the sentence that says what is missing and what to send, before it
+// reads a credential, so it starts no session and writes no record. Each
+// lane still answers the same check-in when it carries a name. A refresh
+// keeps the harness its session row names, so one with no name answers 200
+// and the session, its row and its refreshed token keep the stored name.
+func TestCheckinRefusesEmptyHarnessName(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	kim := seedIdentity(t, app)
+	ctx := context.Background()
+	idToken := loginDeviceFlow(t, base, "kim", "hunter2!")
+	_, deviceToken := mintDevice(t, app, kim.ID, store.DeviceClientHuman, "host:kim-laptop")
+	h := newKeyHolder(t, base)
+	h.enroll(idToken, "sha256:fp-empty")
+
+	post := func(t *testing.T, b map[string]any) (int, map[string]any) { return postJSON(t, base+"/v1/checkin", b) }
+	keyPost := func(_ *testing.T, b map[string]any) (int, map[string]any) {
+		code, out := h.call("/v1/checkin", "", b)
+		if code == http.StatusOK {
+			h.counter++
+		}
+		return code, out
+	}
+	lanes := []struct {
+		name    string
+		harness string // the name the lane's check-in passes under
+		want    int    // the answer to the lane's check-in under that name
+		creds   func() map[string]any
+		post    func(*testing.T, map[string]any) (int, map[string]any)
+	}{
+		{"id token", "claude-code", http.StatusOK, func() map[string]any { return map[string]any{"id_token": idToken} }, post},
+		{"console", "console", http.StatusOK, func() map[string]any { return map[string]any{"id_token": idToken} }, post},
+		{"device credential", "console", http.StatusForbidden, func() map[string]any { return map[string]any{"device_token": deviceToken} }, post},
+		{"key", "claude-code", http.StatusOK, func() map[string]any {
+			return map[string]any{"device_id": h.device, "counter": h.counter + 1}
+		}, keyPost},
+	}
+	harnesses := []struct {
+		name    string
+		harness any // nil sends no harness
+	}{
+		{"an empty name", map[string]string{"name": "", "version": "2.1.0"}},
+		{"no name", map[string]string{"version": "2.1.0"}},
+		{"no harness", nil},
+	}
+	body := func(creds map[string]any, harness any) map[string]any {
+		b := map[string]any{"attestation": map[string]any{"managed": false, "hashes": map[string]string{"self": "sha256:x"}}}
+		if harness != nil {
+			b["harness"] = harness
+		}
+		for k, v := range creds {
+			b[k] = v
+		}
+		return b
+	}
+	for _, lane := range lanes {
+		t.Run(lane.name, func(t *testing.T) {
+			named := map[string]string{"name": lane.harness, "version": "2.1.0"}
+			if code, out := lane.post(t, body(lane.creds(), named)); code != lane.want {
+				t.Fatalf("check-in under %s = %d %v, want %d", lane.harness, code, out, lane.want)
+			}
+			for _, hc := range harnesses {
+				t.Run(hc.name, func(t *testing.T) {
+					before, err := app.store.Sessions().List(ctx, "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					head, err := app.store.Outbox().Head(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if code, out := lane.post(t, body(lane.creds(), hc.harness)); code != http.StatusBadRequest || out["error"] != harnessNameMissingMsg {
+						t.Fatalf("checkin = %d %v, want 400 with %q", code, out, harnessNameMissingMsg)
+					}
+					after, err := app.store.Sessions().List(ctx, "")
+					if err != nil || len(after) != len(before) {
+						t.Fatalf("sessions %d before and %d after the refusal (%v), want no new session", len(before), len(after), err)
+					}
+					if now, _ := app.store.Outbox().Head(ctx); now != head {
+						t.Fatalf("the refused check-in wrote an outbox row: head %q, was %q", now, head)
+					}
+				})
+			}
+		})
+	}
+	for _, hc := range harnesses {
+		t.Run("session refresh with "+hc.name, func(t *testing.T) {
+			token, sessionID := checkinTokenAs(t, base, "claude-code")
+			code, out := post(t, body(map[string]any{"session_token": token}, hc.harness))
+			if code != http.StatusOK || out["session_id"] != sessionID {
+				t.Fatalf("refresh = %d %v, want 200 for session %s", code, out, sessionID)
+			}
+			claims, err := app.tokens.Verify(out["session_token"].(string))
+			if err != nil || claims.Harness != "claude-code/2.1.0" {
+				t.Errorf("the refreshed token names harness %q (%v), want claude-code/2.1.0", claims.Harness, err)
+			}
+			ses, err := app.store.Sessions().GetByID(ctx, sessionID)
+			if err != nil || ses.HarnessName != "claude-code" {
+				t.Errorf("the session row names %q (%v), want claude-code", ses.HarnessName, err)
+			}
+		})
+	}
+}
+
 // TestCheckinRefusesNULCharacter pins the refusal of a check-in whose
 // harness name or version, client version or commit, or an attestation hash
 // holds a NUL character. On every lane it answers 400 with a sentence that

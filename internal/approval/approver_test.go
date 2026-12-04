@@ -160,8 +160,8 @@ func TestEnrollChannelScope(t *testing.T) {
 	if _, err := h.svc.Enroll(ctx, EnrollInput{
 		EnrollToken: grant.Token, Name: "d", Platform: "ios",
 		KeyAlg: "ecdsa-p256", PublicKeyB64: spki,
-	}); !errors.Is(err, ErrEnrollTokenInvalid) {
-		t.Fatalf("burned token re-use = %v, want ErrEnrollTokenInvalid", err)
+	}); !errors.Is(err, ErrEnrollTokenUsed) {
+		t.Fatalf("burned token re-use = %v, want ErrEnrollTokenUsed", err)
 	}
 }
 
@@ -353,8 +353,8 @@ func TestApproverEnrollTokenOneTime(t *testing.T) {
 	if _, err := h.svc.Enroll(ctx, EnrollInput{EnrollToken: grant.Token, Platform: "android", PublicKeyB64: spki}); err != nil {
 		t.Fatalf("first enroll: %v", err)
 	}
-	if _, err := h.svc.Enroll(ctx, EnrollInput{EnrollToken: grant.Token, Platform: "android", PublicKeyB64: spki}); err != ErrEnrollTokenInvalid {
-		t.Errorf("second enroll = %v, want ErrEnrollTokenInvalid", err)
+	if _, err := h.svc.Enroll(ctx, EnrollInput{EnrollToken: grant.Token, Platform: "android", PublicKeyB64: spki}); err != ErrEnrollTokenUsed {
+		t.Errorf("second enroll = %v, want ErrEnrollTokenUsed", err)
 	}
 }
 

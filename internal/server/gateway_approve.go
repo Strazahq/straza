@@ -17,7 +17,7 @@ import (
 type approvalGate interface {
 	ConsumeHold(ctx context.Context, userID, sessionID, ruleID, argvHash string) (approval.Record, bool, error)
 	ConsumeHeld(ctx context.Context, rec approval.Record) (bool, error)
-	ConsumeGrant(ctx context.Context, userID, argvHash, consumingSession string) (approval.Record, bool, error)
+	ConsumeGrant(ctx context.Context, userID, ruleID, argvHash, consumingSession string) (approval.Record, bool, error)
 	DeniedTicketWithinWindow(ctx context.Context, userID, ruleID, argvHash string) (approval.Record, bool, error)
 	DeniedHoldWithinWindow(ctx context.Context, userID, sessionID, ruleID, argvHash string) (approval.Record, bool, error)
 	Request(ctx context.Context, in approval.RequestInput) (approval.Record, error)
@@ -162,6 +162,10 @@ func (a *App) gateApproveWithin(ctx context.Context, gate approvalGate, claims a
 	}
 	awaitCtx, cancel := context.WithTimeout(ctx, hold)
 	defer cancel()
+	// While the call waits for a person it keeps about twice its body in
+	// memory, so its charge against the memory budget shrinks to heldCost
+	// for the rest of the request.
+	shrinkForWait(ctx)
 	res, err := gate.Await(awaitCtx, rec.ID)
 	if err != nil {
 		// The bounded in-request hold ended without a verdict. Two distinct
@@ -291,10 +295,11 @@ func (a *App) cappedHoldPendingReason(rec approval.Record, secondsLeft int, name
 }
 
 // resolveTicketGateway is the gateway-lane ticket resolver (class: ticket). It
-// never blocks (no Await): a live grant bound to the requester + fingerprint is
-// consumed for an allow-once (the outcome runs the call); else, if a human
-// already denied the latest ticket for this exact call and its decision window
-// is still open, it denies FINAL without opening a new row, otherwise it
+// never blocks (no Await): a live grant bound to the requester, the deciding
+// rule and the fingerprint is consumed for an allow-once (the outcome runs
+// the call); else, if a human already denied the latest ticket for this
+// exact call and its decision window is still open, it denies FINAL without
+// opening a new row, otherwise it
 // opens/dedupes the one pending ticket and answers the deny-with-ticket reason
 // as a pending outcome, naming straza__approval_await only when words says
 // the endpoint lists it, and in git's words for a git grant. A store error
@@ -302,7 +307,7 @@ func (a *App) cappedHoldPendingReason(rec approval.Record, secondsLeft int, name
 // one on retry.
 func (a *App) resolveTicketGateway(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, key string, justification string, prev argsPreview, words approveWords) approveOutcome {
 	// A service error on the lookup denies: uncertainty never opens a ticket.
-	if grant, ok, err := gate.ConsumeGrant(ctx, claims.Subject, key, claims.Session); err != nil {
+	if grant, ok, err := gate.ConsumeGrant(ctx, claims.Subject, d.RuleID, key, claims.Session); err != nil {
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: approvalStoreDownReason}
 	} else if ok {

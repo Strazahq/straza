@@ -589,6 +589,7 @@ describe("the request dialog", () => {
 describe("what a yes and a no do", () => {
   const row = (patch: Partial<ApprovalRow>): ApprovalRow => ({ ...base, ...patch });
   const shell = { lane: "hook", summary: "shell.exec: make deploy ENV=staging" };
+  const write = { lane: "hook", summary: "file.write: /w/b.txt" };
 
   it.each([
     ["a hold releases the one call", row({ bindingScope: "call" }), "1 hour", "The call runs now, once."],
@@ -601,8 +602,32 @@ describe("what a yes and a no do", () => {
     ["a ticket with no binding scope on the record claims neither", row({ class: "ticket" }), "2 hours", "The agent's next matching call runs once within 2 hours."],
     ["a command with no binding scope claims neither", row({ class: "ticket", ...shell }), "1 hour", "The agent's next matching call runs once within 1 hour."],
     ["an unread grant window is left out", row({ class: "ticket", bindingScope: "call" }), null, "The agent's next try of this exact call runs once."],
+    ["a hook hold of a file write bound to the call runs on the retry", row({ bindingScope: "call", ...write }), null, "The call runs once, when the agent retries it soon after your yes."],
+    ["a hook hold bound to the tool and its paths runs on the retry and says the content is not covered", row({ bindingScope: "paths", ...write }), null, "The call runs once, when the agent retries it soon after your yes. This approval covers the tool and these paths and not the content."],
+    ["a ticket bound to the tool and its paths keeps its grant window", row({ class: "ticket", bindingScope: "paths", ...write }), "2 hours", "The agent's next matching call runs once within 2 hours. This approval covers the tool and these paths and not the content."],
+    ["a ticket bound to the tool and its paths with an unread grant window leaves the window out", row({ class: "ticket", bindingScope: "paths", ...write }), null, "The agent's next matching call runs once. This approval covers the tool and these paths and not the content."],
+    ["a hook hold of a web fetch bound to the paths says the same", row({ bindingScope: "paths", lane: "hook", summary: "net.fetch: https://a.example/x" }), null, "The call runs once, when the agent retries it soon after your yes. This approval covers the tool and these paths and not the content."],
   ])("%s", (_what, r, grant, sentence) => {
     expect(approveDoes(r, grant)).toBe(sentence);
+  });
+
+  // Only what is covered differs between the two scopes. A hold still runs
+  // once, and a ticket still names its grant window.
+  it.each([
+    ["a hook hold", { ...write }, null, ["The call runs once", "when the agent retries it soon after your yes"]],
+    ["a gateway hold", {}, null, ["The call runs now, once."]],
+    ["a ticket with its grant window", { class: "ticket", ...write }, "2 hours", ["runs once within 2 hours."]],
+    ["a ticket with an unread grant window", { class: "ticket", ...write }, null, ["runs once."]],
+  ])("keeps for the paths scope every fact the call scope shows: %s", (_what, patch, grant, facts) => {
+    const call = approveDoes(row({ ...patch, bindingScope: "call" }), grant);
+    const paths = approveDoes(row({ ...patch, bindingScope: "paths" }), grant);
+    for (const fact of facts) {
+      expect(call).toContain(fact);
+      expect(paths).toContain(fact);
+    }
+    expect(paths.endsWith(" This approval covers the tool and these paths and not the content.")).toBe(true);
+    expect(call).not.toContain("these paths");
+    expect(paths).not.toContain("exact");
   });
 
   it.each([
@@ -627,6 +652,10 @@ describe("what a yes and a no do", () => {
       "Approving a hold releases this one call. The same call later raises a new request."],
     ["a hook hold lets one retry run inside the rule's retry window", row(shell),
       "The hook refused the call at once and told the agent to retry it after a decision. Your yes lets one retry of the same call from the same session run, if it comes within the retry window the policy rule sets. A retry after that raises a new request."],
+    ["a hook hold of a file write bound to the call lets one retry of the same call run", row({ bindingScope: "call", ...write }),
+      "The hook refused the call at once and told the agent to retry it after a decision. Your yes lets one retry of the same call from the same session run, if it comes within the retry window the policy rule sets. A retry after that raises a new request."],
+    ["a hook hold bound to the tool and its paths lets one retry of the tool on its paths run", row({ bindingScope: "paths", ...write }),
+      "The hook refused the call at once and told the agent to retry it after a decision. Your yes lets one retry of this tool on these paths from the same session run, if it comes within the retry window the policy rule sets. A retry after that raises a new request."],
   ])("the approve help: %s", (_what, r, sentence) => {
     expect(decideHelp("approve", r)).toBe(sentence);
   });
@@ -642,6 +671,7 @@ describe("what a yes and a no do", () => {
   it.each([
     ["a gateway hold", row({ bindingScope: "call" }), "If you approve: The call runs now, once. If you deny: The call does not run. The agent is told who said no."],
     ["a hook hold", row({ bindingScope: "call", ...shell }), "If you approve: The call runs once, when the agent retries it soon after your yes. If you deny: The call does not run. The agent is told who said no."],
+    ["a hook hold bound to the tool and its paths", row({ bindingScope: "paths", ...write }), "If you approve: The call runs once, when the agent retries it soon after your yes. This approval covers the tool and these paths and not the content. If you deny: The call does not run. The agent is told who said no."],
   ])("joins both outcomes of %s into the one line a screen reader hears", (_what, r, sentence) => {
     expect(doesLine(r, null)).toBe(sentence);
   });
@@ -659,6 +689,194 @@ describe("what a yes and a no do", () => {
       expect(id).toBeTruthy();
       expect(document.getElementById(id as string)?.textContent).toBe(sentence);
     });
+  });
+});
+
+// A held file, web fetch or subagent call binds the paths and the hash of
+// its whole input, and its preview names the paths first, then the input.
+describe("what an approval of a file, web fetch or subagent call covers", () => {
+  const CUT_LINE = "This approval covers the whole content. Only part of it is shown.";
+  const PATHS_LINE = "This approval covers the tool and these paths and not the content.";
+  const write = (patch: Partial<ApprovalRow>): ApprovalRow => ({
+    ...base, id: "apr_write", createdAt: at(-28), expiresAt: at(92), lane: "hook", summary: "file.write: /w/b.txt",
+    argsPreview: '/w/b.txt\n\n{\n  "content": "#!/bin/sh\\necho start … echo end",\n  "file_path": "/w/b.txt"\n}',
+    argsTruncated: true, argsBytes: 20480, argvHashPrefix: "9a1b2c3d4e5f", bindingScope: "call", ...patch,
+  });
+  const decidedWrite = write({ state: "approved", decidedAt: at(-60), decidedBy: "u-alice", decidedByName: "alice", channel: "console" });
+
+  it.each([
+    ["a cut write bound to the call", write({})],
+    ["a cut read", write({ summary: "file.read: /w/b.txt" })],
+    ["a cut search that names no path", write({ summary: "file.read" })],
+    ["a cut edit", write({ summary: "file.edit: /w/b.txt" })],
+    ["a cut web fetch", write({ summary: "net.fetch: https://a.example/x" })],
+    ["a cut subagent call", write({ summary: "task.spawn" })],
+    ["a cut ticket of a write", write({ class: "ticket" })],
+    ["a decided cut write", decidedWrite],
+  ])("says of %s that the approval covers the whole content, with no fold to open", (_what, r) => {
+    mount(r, false);
+    const cut = one("[data-params-cut]");
+    expect(cut.textContent).toBe(CUT_LINE);
+    expect(document.querySelectorAll("[data-params-cut]").length).toBe(1);
+    // No fold holds the line, so it shows with the Parameters fold closed.
+    expect(cut.closest("details")).toBe(null);
+    // It is the line of facts right under the call's meta line.
+    expect(one("[data-meta]").nextElementSibling).toBe(cut);
+    expect(cut.className).toContain("text-dense");
+  });
+
+  it("puts the cut line above the two boxes, so a person reads it before approving", () => {
+    mount(write({}));
+    const cut = one("[data-params-cut]");
+    expect(cut.compareDocumentPosition(one("[data-outcomes]")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(cut.compareDocumentPosition(screen.getByLabelText(REASON_LABEL)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it.each([
+    ["a call bound to the call", "call", "What the agent passed to the tool, as Straza stored it, with secrets redacted. The approval covers this exact call: this tool with these parameters."],
+    ["a call bound to the tool", "tool_identity", "What the agent passed to the tool, as Straza stored it, with secrets redacted. This policy rule binds the tool alone. The approval covers the tool whatever the parameters."],
+    ["a call bound to the tool and its paths", "paths", "What the agent passed to the tool, as Straza stored it, with secrets redacted. This approval covers the tool and these paths and not the content."],
+  ])("says behind the Parameters help what an approval of %s covers", async (_what, scope, sentence) => {
+    mount(write({ bindingScope: scope, argsTruncated: false }), false);
+    const b = within(one("[data-params-fold] summary")).getByRole("button", { name: "Help: " + CARD_PARAMS });
+    await userEvent.hover(b);
+    await waitFor(() => {
+      const id = b.getAttribute("aria-describedby");
+      expect(id).toBeTruthy();
+      expect(document.getElementById(id as string)?.textContent).toBe(sentence);
+    });
+  });
+
+  it.each([
+    ["a write shown whole", () => write({ argsTruncated: false })],
+    ["a cut write bound to the tool and its paths", () => write({ bindingScope: "paths" })],
+    ["a cut write whose record carries no binding scope", () => write({ bindingScope: undefined })],
+    ["a cut call of a tool Straza does not classify", () => write({ summary: "other: NewHarnessTool" })],
+    ["a cut MCP call", () => ({ ...hold, argsTruncated: true, argsBytes: 9000 })],
+    ["a cut command", () => ({ ...onHook, argsTruncated: true, argsBytes: 9000, bindingScope: "call" })],
+    ["a write with no preview", () => write({ argsPreview: undefined, argsTruncated: undefined, argsBytes: undefined })],
+  ])("says no cut line under %s", (_what, pick) => {
+    mount(pick(), false);
+    expect(document.querySelector("[data-params-cut]")).toBe(null);
+    expect(dialog().textContent).not.toContain(CUT_LINE);
+  });
+
+  // A person must see the content before approving it, so the fold that
+  // holds it opens on its own while such a request waits.
+  it.each([
+    ["a write", write({ argsTruncated: false })],
+    ["a cut write", write({})],
+    ["a read", write({ summary: "file.read: /w/b.txt" })],
+    ["a search that names no path", write({ summary: "file.read" })],
+    ["an edit", write({ summary: "file.edit: /w/b.txt" })],
+    ["a web fetch", write({ summary: "net.fetch: https://a.example/x" })],
+    ["a subagent call", write({ summary: "task.spawn" })],
+    ["a ticket of a write", write({ class: "ticket" })],
+  ])("opens the Parameters fold of %s bound to the call while it waits, with the content on the face", (_what, r) => {
+    mount(r);
+    expect((one("[data-params-fold]") as HTMLDetailsElement).open).toBe(true);
+    expect(one("[data-params-none]").textContent).toBe(r.argsPreview);
+    // The JSON and the hash stay one click away.
+    expect((one("[data-args]").closest("details") as HTMLDetailsElement).open).toBe(false);
+  });
+
+  it.each([
+    ["an MCP call bound to the call", write({ lane: "gateway", summary: "mcp.call demo-tools:get-sum", argsPreview: '{\n  "a": 2\n}', argsTruncated: false })],
+    ["a shell command bound to the call", write({ summary: "shell.exec: printf x", argsPreview: "printf x", argsTruncated: false })],
+    ["a write bound to the tool and its paths", write({ bindingScope: "paths", argsPreview: "/w/b.txt", argsTruncated: false })],
+    ["a write whose record carries no binding scope", write({ bindingScope: undefined })],
+    ["a call of a tool Straza does not classify", write({ summary: "other: NewHarnessTool" })],
+    ["a decided write", decidedWrite],
+    ["an expired write", write({ state: "expired", createdAt: at(-7320), expiresAt: at(-7200) })],
+  ])("keeps the Parameters fold of %s closed, as before", (_what, r) => {
+    mount(r, false);
+    expect((one("[data-params-fold]") as HTMLDetailsElement).open).toBe(false);
+  });
+
+  // The fold opens for the same requests whose cut preview gets the cut line.
+  it.each([
+    ["file.write: /w/b.txt", "call"], ["file.read", "call"], ["file.edit: /w/b.txt", "call"], ["net.fetch: https://a.example/x", "call"], ["task.spawn", "call"],
+    ["file.write: /w/b.txt", "paths"], ["file.write: /w/b.txt", "tool_identity"], ["file.writer: /w/b.txt", "call"], ["task.spawner", "call"],
+    ["mcp.call demo-tools:get-sum", "call"], ["shell.exec: printf x", "call"], ["other: NewHarnessTool", "call"],
+  ])("opens the fold of a waiting %s bound to %s exactly when its cut preview gets the cut line", (summary, scope) => {
+    mount(write({ summary, bindingScope: scope }));
+    expect((one("[data-params-fold]") as HTMLDetailsElement).open).toBe(!!document.querySelector("[data-params-cut]"));
+  });
+
+  it("keeps the cut size beside the hash in the JSON fold", () => {
+    mount(write({}), false);
+    expect(one("[data-hash]").textContent).toBe("sha256 9a1b2c3d4e5f… · Cut at 2 KiB of 20480 bytes.");
+  });
+
+  it.each([
+    ["a hook hold bound to the tool and its paths", () => write({ bindingScope: "paths", argsPreview: "/w/b.txt", argsTruncated: false }), "The call runs once, when the agent retries it soon after your yes. " + PATHS_LINE],
+    ["a hook hold bound to the call", () => write({}), "The call runs once, when the agent retries it soon after your yes."],
+  ])("says in the approve box what a yes to %s covers", (_what, pick, sentence) => {
+    const r = pick();
+    mount(r);
+    expect(one("[data-if=approve] p").textContent).toBe(sentence);
+    expect(document.getElementById(dialog().getAttribute("aria-describedby")!)?.textContent).toBe(doesLine(r, null));
+  });
+});
+
+// A cut preview that stays a JSON object, its long text values shortened
+// each with a mark, draws the parameters table. The cut size then stands
+// right under the table and not in the closed JSON fold.
+describe("the cut size of a parameters table", () => {
+  const SIZE = "Cut at 2 KiB of 3190 bytes.";
+  const HASH = "sha256 2f9c1a7e…";
+  const ELIDED = "echo start ...[1154 bytes elided]... echo end";
+  const cut = (patch: Partial<ApprovalRow>): ApprovalRow => ({
+    ...base, id: "apr_cut", createdAt: at(-28), expiresAt: at(92), argsPreview: JSON.stringify({ script: ELIDED, shell: "sh" }, null, 2),
+    argsTruncated: true, argsBytes: 3190, argvHashPrefix: "2f9c1a7e", bindingScope: "call", ...patch,
+  });
+
+  it.each([
+    ["a cut table", cut({}), " · 2 values · cut "],
+    ["a whole table", cut({ argsTruncated: false }), " · 2 values "],
+  ])("says on the folded line of %s how many values it holds, and cut only when it is", (_what, r, line) => {
+    mount(r, false);
+    expect(one("[data-params-hint]").textContent).toBe(line);
+  });
+
+  it.each([
+    ["a cut MCP call", cut({}), false],
+    ["a cut ticket", cut({ class: "ticket" }), false],
+    ["a cut call with nested parameters", cut({ argsPreview: JSON.stringify({ options: { script: ELIDED } }) }), false],
+    ["a decided cut MCP call", cut({ state: "approved", decidedAt: at(-60), decidedBy: "u-alice", decidedByName: "alice", channel: "console" }), false],
+    ["a cut file read whose preview is a JSON object", cut({ lane: "hook", summary: "file.read" }), true],
+  ])("draws the table of %s with its cut size right under it, out of the JSON fold", (_what, r, content) => {
+    mount(r, false);
+    const size = one("[data-params-cut-size]");
+    expect(size.tagName).toBe("P");
+    expect(size.textContent).toBe(SIZE);
+    expect(one("[data-params]").nextElementSibling).toBe(size);
+    expect(size.closest("details")).toBe(one("[data-params-fold]"));
+    expect((one("[data-args]").closest("details") as HTMLElement).contains(size)).toBe(false);
+    expect(size.className).toContain("text-dense");
+    expect(size.className).toContain("text-muted-foreground");
+    // The JSON fold then says the hash alone, so the size is said once.
+    expect(one("[data-hash]").textContent).toBe(HASH);
+    expect((dialog().textContent as string).split(SIZE).length - 1).toBe(1);
+    // The content line of a file, fetch or subagent call shows too.
+    expect(!!document.querySelector("[data-params-cut]")).toBe(content);
+  });
+
+  it("draws a shortened value with its mark as it is", () => {
+    mount(cut({}), false);
+    expect(one("[data-param='script'] td:last-child").textContent).toBe(ELIDED);
+  });
+
+  it.each([
+    ["an MCP call shown whole", () => cut({ argsTruncated: false }), HASH],
+    ["a cut MCP call whose preview is no JSON", () => cut({ argsPreview: '{\n  "script": "echo start' }), HASH + " · " + SIZE],
+    ["a cut call whose preview is a JSON list", () => cut({ argsPreview: "[1,2]" }), HASH + " · " + SIZE],
+    ["a cut call whose preview is an empty object", () => cut({ argsPreview: "{}" }), HASH + " · " + SIZE],
+    ["a cut command", () => cut({ lane: "hook", summary: "shell.exec: printf lf-q4-x", argsPreview: "printf lf-q4-x" }), HASH + " · " + SIZE],
+  ])("says no cut size under a table for %s and keeps the JSON fold's hash line", (_what, pick, hash) => {
+    mount(pick(), false);
+    expect(document.querySelector("[data-params-cut-size]")).toBe(null);
+    expect(one("[data-hash]").textContent).toBe(hash);
   });
 });
 

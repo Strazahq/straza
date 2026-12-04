@@ -129,7 +129,10 @@ type Record struct {
 	GrantTTLSeconds int // configured post-approval consume window (seconds); 0 for a hold
 	// Args preview. A redaction-first, display-safe, 2 KiB-capped glance of
 	// the concrete call arguments the fingerprint binds, computed at request
-	// time. ArgsBytes is the redacted+neutralized length BEFORE truncation.
+	// time. A JSON object over the cap is cut inside its long text values
+	// and stays valid JSON when it fits that way. Otherwise, and for other
+	// text, the preview is cut in the middle.
+	// ArgsBytes is the redacted+neutralized length BEFORE truncation.
 	// All zero when the approval.preview knob is off or no concrete args
 	// exist.
 	ArgsPreview   string

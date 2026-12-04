@@ -72,6 +72,9 @@ type event struct {
 	Effect   string
 	Content  string
 	Paths    []string
+	// Outcome is set only on the record that ends a gateway call (events
+	// revision 85), which follows the record that decided the call.
+	Outcome string
 }
 
 // evRef is a timestamped CE reference inside a sliding window.

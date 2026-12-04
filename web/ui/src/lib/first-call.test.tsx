@@ -58,6 +58,31 @@ describe("the first-call watcher", () => {
     expect(result.current.state).toBe("watching");
   });
 
+  // The record of how a call ended follows the call's allow record, so it
+  // is newer, and it carries no effect: the call is the first call.
+  const ended = (end: Record<string, unknown>): AuditRow => ({
+    seq: 42,
+    username: "alice",
+    ce: JSON.stringify({ time: "2026-09-12T10:01:01Z", data: { event: "tool.post", app: "demo-tools", toolName: "get-sum", call: "ce-41", ...end } }),
+  });
+  it.each([
+    ["the end of an ok call", ended({ outcome: "ok", durationMs: 212 })],
+    ["the end of a failed call", ended({ outcome: "error", durationMs: 48, errorClass: "credential_rejected" })],
+  ])("names the call and never %s", async (_, end) => {
+    vi.mocked(listAudit).mockResolvedValue([end, hit]);
+    const { result } = watch();
+    await settle();
+    expect(result.current.state).toBe("hit");
+    expect(result.current.rec).toEqual({ seq: 41, time: "2026-09-12T10:01:00Z", username: "alice", tool: "get-sum", effect: "allow", setName: undefined, ruleId: undefined });
+  });
+
+  it("watches on when only a call's end has landed", async () => {
+    vi.mocked(listAudit).mockResolvedValue([ended({ outcome: "timeout", durationMs: 30000 })]);
+    const { result } = watch();
+    await settle();
+    expect(result.current.state).toBe("watching");
+  });
+
   it("stops watching after five minutes and asks no more", async () => {
     vi.mocked(listAudit).mockResolvedValue([]);
     const { result } = watch();

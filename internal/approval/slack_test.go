@@ -411,6 +411,65 @@ func TestSlackRequestBlocksPreview(t *testing.T) {
 	}
 }
 
+// TestSlackLocalToolShowsNoContent pins the Slack card of a held call whose
+// key binds its paths and input. Slack is an outside service and file
+// content is where secrets live, so the card shows the summary with the
+// tool and the paths, the size of the preview and the honesty line with the
+// hash prefix, and no content block. A kit call, whose key binds no input,
+// shows no size. An MCP call keeps its parameters block.
+func TestSlackLocalToolShowsNoContent(t *testing.T) {
+	h := newHarness(t)
+	sc := attachSlack(t, h, "http://unused", "kim@x.io", false)
+	now := time.Now().UTC()
+	hex := "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	secret := "SECRET-CONTENT"
+	rows := []struct {
+		name, summary, key string
+		truncated          bool
+		wantNote           string
+		wantBlock          bool
+	}{
+		{"file.write", "file.write: /w/b.txt", "v2:call:sha256:" + hex, false,
+			"preview only; this approval covers the exact call (sha256:0123456789ab) · preview of 412 bytes", false},
+		{"a cut file.write", "file.write: /w/big.txt", "v2:call:sha256:" + hex, true,
+			"preview only; this approval covers the exact call (sha256:0123456789ab) · preview of 412 bytes", false},
+		{"file.read", "file.read: /w/a.txt", "v2:call:sha256:" + hex, false,
+			"preview only; this approval covers the exact call (sha256:0123456789ab) · preview of 412 bytes", false},
+		{"file.edit", "file.edit: /w/a.txt", "v2:call:sha256:" + hex, false,
+			"preview only; this approval covers the exact call (sha256:0123456789ab) · preview of 412 bytes", false},
+		{"net.fetch", "net.fetch: https://a.example/", "v2:call:sha256:" + hex, false,
+			"preview only; this approval covers the exact call (sha256:0123456789ab) · preview of 412 bytes", false},
+		{"task.spawn", "task.spawn", "v2:call:sha256:" + hex, false,
+			"preview only; this approval covers the exact call (sha256:0123456789ab) · preview of 412 bytes", false},
+		{"a kit file.write", "file.write: /x", "v2:paths:sha256:" + hex, false,
+			"preview only; this approval covers the tool and these paths and not the content (sha256:0123456789ab)", false},
+		{"an MCP call keeps its parameters", "mcp.call jira:get_issue", "v2:call:sha256:" + hex, false,
+			"preview only; this approval covers the exact call (sha256:0123456789ab)", true},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			rec := Record{
+				ID: "a1", Username: "kim", Summary: row.summary, ArgvHash: row.key, ExpiresAt: now.Add(time.Minute),
+				ArgsPreview: "/w/b.txt\n\n{\n  \"content\": \"" + secret + "\"\n}", ArgsBytes: 412, ArgsTruncated: row.truncated,
+			}
+			raw, err := json.Marshal(sc.requestBlocks(rec))
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := string(raw)
+			if got := strings.Contains(s, "Call parameters (preview)") || strings.Contains(s, secret); got != row.wantBlock {
+				t.Errorf("content block shown = %v, want %v: %s", got, row.wantBlock, s)
+			}
+			if !strings.Contains(s, `"text":"`+row.wantNote+`"`) {
+				t.Errorf("context line missing, want %q: %s", row.wantNote, s)
+			}
+			if !strings.Contains(s, slackEscape(row.summary)) {
+				t.Errorf("summary %q missing: %s", row.summary, s)
+			}
+		})
+	}
+}
+
 // TestSlackClampPreviewDefusesFence: an embedded triple-backtick cannot close the
 // code fence early, and the result is clamped.
 func TestSlackClampPreviewDefusesFence(t *testing.T) {

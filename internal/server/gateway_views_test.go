@@ -382,3 +382,29 @@ func TestGatewayServerNoDBOnRequestPath(t *testing.T) {
 	}
 	assertNoRepoAccess(t, cs, "gateway server endpoint", before)
 }
+
+// TestGatewayInstructionsNoDB extends the no-database rule of the request
+// path to the instructions of an initialize answer: /mcp, which reads the
+// caller's catalog and overlay to choose its blocks, and a server's own
+// endpoint read no repository.
+func TestGatewayInstructionsNoDB(t *testing.T) {
+	t.Parallel()
+	app, base, cs := testAppCounting(t)
+	up, _ := startInstructionsUpstream(t, "Call ping first.")
+	seedGatewayUser(t, app, "kim", "dev")
+	installViewsApp(t, app, up, "guide", false, 0)
+	catActivate(t, app, "views-policy", viewsPolicy("guide"))
+	tok := sessionToken(t, base, "kim")
+
+	before := cs.snapshot()
+	for path, want := range map[string]string{
+		"/mcp":       headLine("guide") + "\n> Call ping first.",
+		"/mcp/guide": "Call ping first.",
+	} {
+		_, res, raw := mcpPost(t, base+path, tok, "initialize", nil)
+		if got := resultOf(t, res, raw)["instructions"]; got != want {
+			t.Errorf("instructions on %s = %q, want %q", path, got, want)
+		}
+	}
+	assertNoRepoAccess(t, cs, "gateway initialize with instructions", before)
+}

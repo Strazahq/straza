@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -13,10 +14,24 @@ type traceKey struct{}
 
 // callTrace records what became of the POST that carries one tool call:
 // sent once net/http wrote it whole, and status, the HTTP status of the
-// answer, 0 while none came.
+// answer, 0 while none came. tooLarge is set once an answer under the
+// trace passed maxAnswerBytes, and cancel, when set, then ends the call's
+// context.
 type callTrace struct {
-	sent   atomic.Bool
-	status atomic.Int32
+	sent     atomic.Bool
+	status   atomic.Int32
+	tooLarge atomic.Bool
+	cancel   context.CancelCauseFunc
+}
+
+// answerTooLarge marks the trace and cancels the call's context. The SDK
+// does not resume an event stream whose call's context ended, and Call
+// answers AnswerTooLargeError for the mark.
+func (t *callTrace) answerTooLarge() {
+	t.tooLarge.Store(true)
+	if t.cancel != nil {
+		t.cancel(&AnswerTooLargeError{})
+	}
 }
 
 // refusedWith answers the status the upstream answered the call's POST with

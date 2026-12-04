@@ -13,7 +13,7 @@ export const SENTINEL_TYPE = "straza.audit.sentinel";
 // prefixes; its note says what it shows, for the hint under the picker.
 export const LENSES: { key: string; label: string; prefixes?: string[]; note?: string }[] = [
   { key: "all", label: "All records" },
-  { key: "decisions", label: "Decisions", prefixes: ["straza.audit.tool", "straza.audit.mcp"], note: "What policy decided for each tool call and MCP call." },
+  { key: "decisions", label: "Decisions", prefixes: ["straza.audit.tool", "straza.audit.mcp"], note: "What policy decided for each tool call and MCP call, and how each call to an MCP server ended." },
   { key: "straza.audit.approval", label: "Approvals", prefixes: ["straza.audit.approval"], note: "What people decided on approval requests, with one record for the request, one for the answer and one when a ticket is used." },
   { key: "capture", label: "Recording", prefixes: ["straza.audit.prompt", "straza.audit.reply"], note: "One record per recorded prompt and reply, with its size and hash and never its text." },
   { key: SENTINEL_TYPE, label: "Sentinel alerts", prefixes: [SENTINEL_TYPE], note: "What the sentinel, Straza's audit watcher, flagged on a session. It only alerts and never revokes." },
@@ -44,6 +44,16 @@ const TYPE_WORD: Record<string, string> = {
 const TYPE_FAMILY: Record<string, string> = { revocation: "revocation", apps: "MCP server", session: "session", policy: "policy change" };
 export const typeWord = (short: string) => TYPE_WORD[short] || TYPE_FAMILY[short.split(".")[0]] || short;
 
+// rowType says a record's type in words: a session's end and its proof
+// read as a session, a client's lost records as audit loss, and any other
+// record by its short type.
+export function rowType(r: Row): string {
+  const action = r.data.action;
+  if (r.type === "straza.audit.authn" && (action === "session.end" || action === "proof")) return "session";
+  if (r.type === "straza.audit.tool" && r.data.event === "audit.dropped") return "audit loss";
+  return typeWord(shortType(r.type));
+}
+
 export function typeMatches(type: string, lensKey: string): boolean {
   const lens = LENSES.find((l) => l.key === lensKey);
   if (!lens || !lens.prefixes) return true;
@@ -53,7 +63,7 @@ export function typeMatches(type: string, lensKey: string): boolean {
 export const SEV_RANK: Record<string, number> = { info: 1, warning: 2, critical: 3 };
 export const sevTone = (s: string): "ok" | "warn" | "danger" | "unknown" => (s === "critical" ? "danger" : s === "warning" ? "warn" : s === "info" ? "ok" : "unknown");
 
-type CE = { type?: string; time?: string; data?: Record<string, unknown> };
+type CE = { id?: string; type?: string; time?: string; data?: Record<string, unknown> };
 
 export function parseCE(raw: string): CE | null {
   try { return JSON.parse(raw) as CE; } catch { return null; }
@@ -147,9 +157,63 @@ export function approvalWhat(d: Record<string, unknown>, r: AuditRow): string {
   return s;
 }
 
+// CallOutcome is how a gateway call to a server ended, on the record
+// strazad writes after the call: ok, an error the tool answered, an error
+// of the call itself, a timeout, or an end the gateway could not tell.
+export type CallOutcome = "ok" | "tool_error" | "error" | "timeout" | "unknown";
+
+// CALL_OUTCOME_WORD says each outcome on its chip.
+const CALL_OUTCOME_WORD: Record<CallOutcome, string> = { ok: "ok", tool_error: "tool error", error: "error", timeout: "timeout", unknown: "unknown" };
+
+// CALL_OUTCOME_TONE paints an ok call in the tone of an allow, an error in
+// the tone of a deny, and every other end in the warning tone.
+const CALL_OUTCOME_TONE: Record<CallOutcome, "ok" | "warn" | "danger"> = { ok: "ok", tool_error: "warn", error: "danger", timeout: "warn", unknown: "warn" };
+
+const isCallOutcome = (o: string): o is CallOutcome => Object.hasOwn(CALL_OUTCOME_WORD, o);
+
+// callOutcomeWord and callOutcomeTone read an outcome this console does not
+// know as it is recorded, in the plain tone.
+export const callOutcomeWord = (o: string) => (isCallOutcome(o) ? CALL_OUTCOME_WORD[o] : o);
+export const callOutcomeTone = (o: string): "ok" | "warn" | "danger" | "plain" => (isCallOutcome(o) ? CALL_OUTCOME_TONE[o] : "plain");
+
+// callDuration says how long the gateway waited for the server: whole
+// milliseconds below 10 s, and seconds with one decimal from there.
+export const callDuration = (ms: number) =>
+  ms < 10000 ? ms.toLocaleString("en-US") + " ms" : (ms / 1000).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " s";
+
+// errorClassWord says an error class with its underscores as spaces.
+export const errorClassWord = (c: string) => c.replace(/_/g, " ");
+
+// CALL_FACT labels the record sheet's rows of a call's end, and the row of
+// an allow record that names its call's end.
+export const CALL_FACT = { outcome: "Outcome", duration: "Duration", error: "Error", call: "Call", end: "Call end" };
+
+// CallEnd is what the record of how a gateway call ended says: the
+// outcome, the wait in words, the error class, and the CloudEvents id of
+// the allow record of the same call, each "" when the record carries none.
+export type CallEnd = { outcome: string; duration: string; errorClass: string; call: string };
+
+// callOutcomeOf reads the record of how a gateway call ended, and answers
+// null for any other record: a decision, the deny record of a withheld
+// reply, which carries no outcome, or the outcome of another type, such as a
+// sign-in's.
+export function callOutcomeOf(ce: CE | null): CallEnd | null {
+  const d = (ce && ce.data) || {};
+  if (!ce || ce.type !== "straza.audit.mcp" || typeof d.outcome !== "string" || !d.outcome) return null;
+  const ms = d.durationMs;
+  return {
+    outcome: d.outcome,
+    duration: typeof ms === "number" && Number.isFinite(ms) ? callDuration(ms) : "",
+    errorClass: typeof d.errorClass === "string" ? d.errorClass : "",
+    call: typeof d.call === "string" ? d.call : "",
+  };
+}
+
 // Row is one table row: the wire record read once.
 export type Row = {
   seq: number;
+  // id is the record's CloudEvents id, "" when it carries none.
+  id: string;
   hash: string;
   raw: string;
   username: string;
@@ -168,6 +232,18 @@ export type Row = {
   commandCut: boolean;
   what: string;
   reason: string;
+  // outcome, duration and errorClass are how a gateway call ended, the wait
+  // in words and the error class as recorded, on the record of a call's end,
+  // and "" on any other record.
+  outcome: string;
+  duration: string;
+  errorClass: string;
+  // call is the id of the allow record a call's end names, "" on any other
+  // record.
+  call: string;
+  // data is the record's data as stored, which the readers of the Type,
+  // Outcome, Action, Who and Reason cells take their fields from.
+  data: Record<string, unknown>;
   session: string;
   sentinel: boolean;
   approval: boolean;
@@ -177,6 +253,8 @@ export type Row = {
   foldN?: number;
   foldOpen?: boolean;
   foldEnd?: number;
+  // end is the ok end of the call an allow row took over in joinCallEnds.
+  end?: Row;
 };
 
 // ceRow maps one wire record to the row shape, shared by the live tail
@@ -186,8 +264,12 @@ export function ceRow(r: AuditRow): Row {
   const d = (ce && ce.data) || {};
   const sentinel = !!ce && ce.type === SENTINEL_TYPE;
   const approval = !!ce && ce.type === "straza.audit.approval";
+  const end = callOutcomeOf(ce);
+  // A sentinel's warn reads as a warning.
+  const severity = d.severity === "warn" ? "warning" : String(d.severity);
   return {
     seq: r.seq,
+    id: ce && typeof ce.id === "string" ? ce.id : "",
     hash: r.hash || "",
     raw: r.ce,
     username: r.username || "",
@@ -201,21 +283,37 @@ export function ceRow(r: AuditRow): Row {
     commandCut: d.commandTruncated === true || (typeof d.command === "string" && cutOf(d.command) !== null),
     what: approval ? approvalWhat(d, r) : ceWhat(ce),
     reason: String(approval ? d.decidedReason || "" : d.reason || (d.effect && d.ruleId ? "policy rule " + String(d.ruleId) : "")),
+    outcome: end ? end.outcome : "",
+    duration: end ? end.duration : "",
+    errorClass: end ? end.errorClass : "",
+    call: end ? end.call : "",
+    data: d,
     session: String(d.session || ""),
     sentinel,
     approval,
-    severity: sentinel ? (SEV_RANK[String(d.severity)] ? String(d.severity) : "info") : "",
+    severity: sentinel ? (SEV_RANK[severity] ? severity : "info") : "",
     detector: sentinel ? String(d.detector || "?") : "",
     evidence: sentinel && Array.isArray(d.evidence) ? d.evidence.length : 0,
   };
 }
 
 // foldKey is what two adjacent rows must share to fold: type, what, user,
-// effect and reason, and for a record that is not a call its data too, so
-// two changes to different fields of one user stay two rows. A call keeps
-// the shorter key, so repeated reads still fold.
+// effect and reason, the outcome, wait and error class of a call's end, and
+// for a record that is not a call its data too, so two changes to different
+// fields of one user stay two rows. A call keeps the shorter key, so
+// repeated reads still fold, and a gateway read adds what it served, so
+// reads of different servers or views stay apart while counts may differ.
 const foldKey = (r: Row) =>
-  JSON.stringify([r.type, r.what, r.user, r.effect, r.reason, CALL_TYPES.includes(r.type) ? null : parseCE(r.raw)?.data ?? null]);
+  JSON.stringify([r.type, r.what, r.user, r.effect, r.reason, r.outcome, r.duration, r.errorClass, CALL_TYPES.includes(r.type) ? servedOf(r) : parseCE(r.raw)?.data ?? null]);
+
+// SERVED_FROM names the field of what a gateway read served: the server of
+// a tool or view list, and the view of a view read.
+const SERVED_FROM: Record<string, string> = { "tools.list": "app", "resources.list": "app", "resources.read": "uri" };
+
+const servedOf = (r: Row) => {
+  const event = str(r.data.event);
+  return r.type === "straza.audit.mcp" && Object.hasOwn(SERVED_FROM, event) ? r.data[SERVED_FROM[event]] ?? null : null;
+};
 
 // foldAdjacent collapses runs of rows with the same fold key into their
 // newest row carrying a count and an expand toggle. Display only: exports
@@ -238,6 +336,147 @@ export function foldAdjacent(rows: Row[], open: Record<number, boolean>): Row[] 
     i = j;
   }
   return out;
+}
+
+// joinCallEnds gives each allow row the end of its call that went ok, the
+// record whose call names the allow row's id, and leaves that end out of the
+// rows. Rows join by that id alone, never by being next to each other. An
+// end that did not go ok, or whose allow row is not among the rows, keeps a
+// row of its own. The end is not part of the fold key, so calls that worked
+// fold the same with or without their end records. Display only, like
+// foldAdjacent: counts of loaded records, exports and the chain check read
+// the unjoined records.
+export function joinCallEnds(rows: Row[]): Row[] {
+  const ends = new Map<string, Row>();
+  for (const r of rows) if (r.outcome === "ok" && r.call && !ends.has(r.call)) ends.set(r.call, r);
+  if (!ends.size) return rows;
+  const taken = new Set<Row>();
+  const out = rows.map((r) => {
+    const end = r.effect === "allow" && r.id ? ends.get(r.id) : undefined;
+    if (!end) return r;
+    taken.add(end);
+    return { ...r, end };
+  });
+  return taken.size ? out.filter((r) => !taken.has(r)) : rows;
+}
+
+const str = (v: unknown) => (typeof v === "string" ? v : "");
+
+// REFUSALS are the admin records of a change strazad refused.
+const REFUSALS = ["scim.refused", "admin.refused", "enroll-token.refused"];
+
+// quiet says a record decided nothing and nothing in it went wrong, such as
+// a prompt, an admin change or a sign-in. Its row sits back in the muted
+// tone, so a decision is the brightest thing in the table. A sign-in or a
+// session proof that failed, a refused admin change, a user cut off, a
+// machine key used again, a client's lost records and a call's end that did
+// not go ok stand out.
+export function quiet(r: Row): boolean {
+  if (r.sentinel || r.effect) return false;
+  if (r.outcome) return r.outcome === "ok";
+  const action = str(r.data.action);
+  switch (r.type) {
+    case "straza.audit.authn": return !((action === "login" || action === "proof") && r.data.outcome === "failure");
+    case "straza.audit.admin": return !REFUSALS.includes(action);
+    case "straza.audit.identity": return action !== "user.killed" && action !== "device.key.reused";
+    case "straza.audit.tool": return r.data.event !== "audit.dropped";
+  }
+  return true;
+}
+
+// SESSION_END says how a session ended. An end this console does not know
+// reads as recorded.
+const SESSION_END: Record<string, string> = { "idle-closed": "idle", "lifetime-closed": "lifetime", "revoked-self": "signed out", "revoked-admin": "revoked", "revoked-key-reuse": "key reused" };
+
+// RecordOutcome is the Outcome cell of a record that decided nothing: the
+// word, in a chip of the tone, or as plain text.
+export type RecordOutcome = { word: string; tone: "ok" | "danger" | "plain" };
+
+// recordOutcome reads how a record that decided nothing went: a sign-in or
+// a session proof, how a session ended, a refused admin change, and an
+// object listing or a draft's contact of a server. It is null for any other
+// record, and for one that carries no outcome, whose cell stays empty.
+export function recordOutcome(r: Row): RecordOutcome | null {
+  const action = str(r.data.action), outcome = str(r.data.outcome);
+  if (r.type === "straza.audit.authn") {
+    if (!outcome) return null;
+    if (action === "session.end") return { word: Object.hasOwn(SESSION_END, outcome) ? SESSION_END[outcome] : outcome, tone: "plain" };
+    if (action !== "login" && action !== "proof") return null;
+    return outcome === "success" ? { word: "ok", tone: "ok" } : outcome === "failure" ? { word: "failed", tone: "danger" } : { word: outcome, tone: "plain" };
+  }
+  if (r.type !== "straza.audit.admin") return null;
+  if (REFUSALS.includes(action)) return { word: "refused", tone: "danger" };
+  if ((action !== "apps.objects.list" && action !== "draft.contact") || !outcome) return null;
+  if (outcome === "ok" || outcome === "answered") return { word: outcome, tone: "ok" };
+  return { word: outcome, tone: outcome === "failed" || outcome === "refused" ? "danger" : "plain" };
+}
+
+// listCount says how many tools or views a list read served.
+const listCount = (n: number, one: string, many: string) => n.toLocaleString("en-US") + " " + (n === 1 ? one : many);
+
+// aboutName is the user an admin record was about: the name the server
+// resolved, else the name the record carries, "" when that is Who.
+const aboutName = (r: Row) => {
+  const name = r.about || str(r.data.username);
+  return name === r.username ? "" : name;
+};
+
+// adminNames are the names an admin record's action is about, by its
+// namespace, in the order the Action cell sets them.
+function adminNames(r: Row, action: string): unknown[] {
+  const d = r.data;
+  if (action.startsWith("apps.")) return [d.app];
+  if (action === "roles.assign" || action === "roles.unassign") return [d.role, aboutName(r)];
+  if (action === "roles.create" || action === "roles.update" || action === "roles.delete") return [d.role];
+  if (action.startsWith("roles.implication.")) return [d.role, d.implies];
+  if (action.startsWith("policy.")) return [d.name];
+  if (action.startsWith("draft.")) {
+    const n = typeof d.draft === "number" ? String(d.draft) : str(d.draft);
+    return [n && "draft " + n];
+  }
+  if (action.startsWith("user.")) return [aboutName(r)];
+  if (action === "api-token.create") return [d.name];
+  if (action.startsWith("signing-keys.")) return [d.purpose];
+  if (action.startsWith("entra.group.") || action.startsWith("entra.pass.")) return [d.role];
+  return [];
+}
+
+// actionNames are the names the Action cell sets after a record's label,
+// each only when the record carries it, and the count of a list read. They
+// are drawn only, and no part of the fold key.
+export function actionNames(r: Row): { names: string[]; count: string } {
+  const d = r.data, action = str(d.action), event = str(d.event);
+  let names: unknown[] = [];
+  let count = "";
+  if (r.type === "straza.audit.mcp" && (event === "tools.list" || event === "resources.list")) {
+    names = [d.app];
+    if (typeof d.count === "number") count = event === "tools.list" ? listCount(d.count, "tool", "tools") : listCount(d.count, "view", "views");
+  } else if (r.type === "straza.audit.mcp" && event === "resources.read") {
+    names = [d.uri];
+  } else if (r.type === "straza.audit.identity" && action.startsWith("user.")) {
+    names = [aboutName(r)];
+  } else if (r.type === "straza.audit.admin") {
+    names = adminNames(r, action);
+  }
+  return { names: names.map(str).filter(Boolean), count };
+}
+
+// systemActor names who acted on an Entra action that carries no actor and
+// names no user as Who, a change to a role's group or a read of Entra, as
+// ACTOR_BY_ORIGIN does for a change from origin entra. It is "" for any
+// other record, and one that names its user keeps that user as Who.
+export const systemActor = (r: Row) =>
+  r.type === "straza.audit.admin" && !r.username && str(r.data.action).startsWith("entra.") && !str(r.data.actor) ? ACTOR_BY_ORIGIN.entra : "";
+
+// SERVED is the reason a gateway record of a served list or view carries,
+// which says nothing its allow does not.
+const SERVED: Record<string, string> = { "tools.list": "catalog served", "resources.list": "views served", "resources.read": "view served" };
+
+// shownReason is the Reason cell: the record's reason, except the words of
+// a served list or view. The export keeps them.
+export function shownReason(r: Row): string {
+  const event = str(r.data.event);
+  return r.type === "straza.audit.mcp" && r.effect === "allow" && Object.hasOwn(SERVED, event) && SERVED[event] === r.reason ? "" : r.reason;
 }
 
 // effectWords is the Outcome cell: the decision's word, an approval's
@@ -289,9 +528,12 @@ export function whyOf(ce: CE | null): Why | null {
   const outcome = effect === "deny" ? "Denied" : held ? "Needs approval" : effect === "allow" ? "Allowed" : effect;
   const tone: Why["tone"] = effect === "deny" ? "danger" : held ? "warn" : "ok";
   let basis: string;
-  // An absent rule cannot establish a denial or a profile default.
-  if (ruleId === "") basis = "No policy rule was recorded for this call." + (reason ? " " + reason : "");
+  // An absent rule cannot establish a denial or a profile default, so the
+  // reason says why on its own. A refused request names its refusal as the
+  // rule and no policy, so its reason does too.
+  if (ruleId === "") basis = reason || "No policy rule was recorded for this call.";
   else if (!hasSetName) basis = DECIDED_BY + ruleId + ". The policy's name was not recorded on this record." + (reason ? " " + reason : "");
+  else if (setName === "" && reason) basis = reason;
   else basis = DECIDED_BY + ruleId + IN_POLICY + setName + (reason ? ": " + reason : ".");
   const context = ce.type === "straza.audit.mcp" && held ? "The gateway records the policy's outcome before a person answers. See Approvals for what the person decided." : "";
   const wire = ["effect=" + effect, "ruleId=" + ruleId, hasSetName ? "setName=" + setName : "", d.snapshot ? "snapshot=" + String(d.snapshot) : ""].filter(Boolean).join(" · ");
@@ -319,10 +561,12 @@ export const CHAIN_UNVERIFIED = "Needs HTTPS or localhost.";
 export const SEARCH_WORD = "Whole-chain search";
 export const SEARCH_TIP = "The browser does not re-hash search results.";
 // searchLine says what a search asks for. effect is the decision the
-// server filters on, allow or deny, said as its outcome.
-export const searchLine = (q: string, effect: string, user: string, capped: boolean) => {
+// server filters on, allow or deny, said as its outcome. shown counts the
+// rows of a search that holds fewer than its matches, a full window or a
+// page the server cut, and 0 adds no count.
+export const searchLine = (q: string, effect: string, user: string, shown: number) => {
   const parts = [q ? "for “" + q + "”" : "", effect ? "outcome " + effectWord(effect) : "", user ? "by " + user : ""].filter(Boolean);
-  return (parts.length ? parts.join(", ") : "every record") + (capped ? ", newest " + TAIL_WINDOW + " shown" : "");
+  return (parts.length ? parts.join(", ") : "every record") + (shown ? ", newest " + shown + " shown" : "");
 };
 // policyQuery is the whole-chain search for the decisions one policy made.
 // A decision record names its policy as setName and the server matches the
@@ -367,9 +611,10 @@ export const jsonlOf = (rows: Row[]) => rows.map((r) => r.raw).join("\n") + "\n"
 // short type, so the three lifecycle types and the snapshot type read here
 // too.
 const ACTION_LABEL: Record<string, string> = {
-  "apps.install": "Registered an MCP server", "apps.remove": "Removed an MCP server", "apps.recheck": "Rechecked an MCP server",
+  "apps.install": "Published an MCP server", "apps.remove": "Removed an MCP server", "apps.recheck": "Rechecked an MCP server",
   "apps.disable": "Paused an MCP server", "apps.enable": "Enabled an MCP server",
-  "apps.binding.create": "Gave a role access to an MCP server", "apps.binding.delete": "Removed an access row",
+  "apps.binding.create": "Added an access row", "apps.binding.delete": "Removed an access row",
+  "apps.objects.list": "Read an MCP server's object list",
   "apps.secret.set": "Set an MCP server's secret", "apps.secret.remove": "Removed an MCP server's secret",
   "apps.grant.remove": "Removed a user's connection to an MCP server",
   "api-token.create": "Created an admin API token", "api-token.revoke": "Revoked an admin API token",
@@ -384,8 +629,8 @@ const ACTION_LABEL: Record<string, string> = {
   "draft.create": "Created a draft", "draft.update": "Changed a draft", "draft.check": "Checked a draft",
   "draft.contact": "Listed the tools of a drafted MCP server", "draft.publish": "Published a draft",
   "draft.discard": "Discarded a draft", "draft.expire": "A draft expired",
-  "sessions.bulk-revoke": "Revoked sessions", "session.start": "Started a session",
-  "user.create": "Created a user", "user.update": "Changed a user",
+  "sessions.bulk-revoke": "Revoked sessions", "sessions.revoke": "Revoked a session", "session.start": "Started a session",
+  "user.create": "Created a user", "user.update": "Changed a user", "user.delete": "Deleted a user",
   "user.lock": "Locked a user", "user.unlock": "Unlocked a user", "user.killed": "Cut off a user's access",
   "user.reactivated": "Reactivated a user", "user.lift.blocked": "Kept a user locked, since another lock remains",
   "identity.created": "Created a user", "identity.updated": "Changed a user", "identity.deactivated": "Deactivated a user",
@@ -406,6 +651,8 @@ const ACTION_LABEL: Record<string, string> = {
   "revocation.session": "Revoked a session", "revocation.sessions": "Revoked sessions", "revocation.user": "Revoked a user's access",
   "revocation.device": "Revoked a machine", "revocation.lift": "Lifted a user's lock",
   "device.revoke": "Revoked a user's machine",
+  "device.enrolled": "Enrolled a machine", "device.key.reused": "Machine key used with an old counter",
+  "session.end": "Session ended", proof: "Session proof",
   "entra.group.create": "Created a role's group in Entra", "entra.group.update": "Changed a role's group in Entra",
   "entra.group.delete": "Deleted a role's group in Entra", "entra.group.missing": "Found a role's group deleted in Entra",
   "entra.group.recreate": "Created a role's group in Entra again", "entra.read.stale": "Could not read Entra",
@@ -445,28 +692,23 @@ export function actionLabel(value: string): string {
 // the command or the tool call itself, never an action.
 const CALL_TYPES = ["straza.audit.tool", "straza.audit.mcp", "straza.audit.prompt", "straza.audit.reply", "straza.audit.approval", "straza.audit.sentinel"];
 
+// LOGIN_LABEL names a sign-in by how it went. Any other outcome, or none,
+// reads as a sign-in.
+const LOGIN_LABEL: Record<string, string> = { success: "Signed in", failure: "Sign-in failed" };
+
+// EVENT_LABEL names a gateway or hook record that names no call of its own
+// by its event: a view read, a view list read, a refused request and a
+// client's lost records.
+const EVENT_LABEL: Record<string, string> = { "resources.read": "view read", "resources.list": "view list read", request: "request", "audit.dropped": "Audit records lost" };
+
 // rowLabel is the line a row reads as on Overview: a call exactly as
 // recorded, so a server named policy or draft never reads as an admin
-// action, and any other record's action in words.
-export const rowLabel = (r: Row) => (CALL_TYPES.includes(r.type) ? r.what || shortType(r.type) : actionLabel(r.what || shortType(r.type)));
-
-// RECORD_FACTS are the fields the record sheet shows of a record that
-// decided no call, in order, each with its label.
-const RECORD_FACTS: [string, string][] = [["changed", "Changed"], ["role", "Role"], ["group", "Group"], ["name", "Name"], ["description", "Description"], ["origin", "Origin"], ["target", "Target"], ["route", "Route"]];
-
-// recordFacts reads those fields as labels with their values: a list as
-// its items, a changed field's name spaced, and an origin as who it names.
-// An admin record leads with the user it was about, because its Who is the
-// actor: the name the server resolved, else the record's username, else its
-// user id. A field the record does not carry, or carries empty, is left out.
-export function recordFacts(ce: CE | null, resolved = ""): [string, string[]][] {
-  const d = (ce && ce.data) || {};
-  const about = ce?.type === "straza.audit.admin" ? [resolved, d.username, d.user].find((v) => typeof v === "string" && v) : undefined;
-  const facts = RECORD_FACTS.flatMap(([key, label]): [string, string[]][] => {
-    const v = d[key];
-    const values = (Array.isArray(v) ? v : [v]).filter((x) => typeof x === "string" || typeof x === "number").map(String).filter(Boolean);
-    const shown = key === "changed" ? values.map(spaced) : key === "origin" ? values.map((o) => ACTOR_BY_ORIGIN[o] || o) : values;
-    return shown.length ? [[label, shown]] : [];
-  });
-  return about ? [["User", [String(about)]], ...facts] : facts;
+// action, a record named by its event or its outcome in those words, and
+// any other record's action in words.
+export function rowLabel(r: Row): string {
+  const event = str(r.data.event), outcome = str(r.data.outcome);
+  if ((r.type === "straza.audit.mcp" || r.type === "straza.audit.tool") && Object.hasOwn(EVENT_LABEL, event)) return EVENT_LABEL[event];
+  if (r.type === "straza.audit.authn" && r.data.action === "login") return Object.hasOwn(LOGIN_LABEL, outcome) ? LOGIN_LABEL[outcome] : "Sign-in";
+  if (r.type === "straza.audit.admin" && r.data.action === "apps.install" && r.data.update === true) return "Updated an MCP server";
+  return CALL_TYPES.includes(r.type) ? r.what || shortType(r.type) : actionLabel(r.what || shortType(r.type));
 }

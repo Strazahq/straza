@@ -473,11 +473,14 @@ func TestAdminWrapperWireShapes(t *testing.T) {
 			method: http.MethodGet, uri: "/v1/admin/approvals?state=pending",
 		},
 		{
-			name:    "ApproverDevices",
-			respond: `[{"id":"apd_1","user_id":"u1","username":"kim","name":"kim-pixel","platform":"android","push_routes":1}]`,
+			name: "ApproverDevices",
+			respond: `[{"id":"apd_1","user_id":"u1","username":"kim","name":"kim-pixel","platform":"android","push_routes":1,"app_version":"0.1.27","app_build":29},` +
+				`{"id":"apd_2","user_id":"u2","username":"lee","name":"lee-phone","platform":"android","push_routes":0}]`,
 			call: func() (bool, error) {
 				devs, err := c.ApproverDevices(ctx, "")
-				return len(devs) == 1 && devs[0].ID == "apd_1" && devs[0].PushRoutes == 1, err
+				return len(devs) == 2 && devs[0].ID == "apd_1" && devs[0].PushRoutes == 1 &&
+					devs[0].AppVersion == "0.1.27" && devs[0].AppBuild == 29 &&
+					devs[1].AppVersion == "" && devs[1].AppBuild == 0, err
 			},
 			method: http.MethodGet, uri: "/v1/admin/approvers",
 		},

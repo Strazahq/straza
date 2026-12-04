@@ -63,6 +63,19 @@ func runFakeDocker(log string) error {
 		_, err := fmt.Fprintln(os.Stdout, "cid-left-over")
 		return err
 	case "kill":
+		// DOCKER_FAKE_KILL answers as the docker CLI does for a container
+		// that is gone, in the text of docker 29 and in the daemon's short
+		// text, or for a daemon it cannot reach. Each exits with status 1.
+		id := os.Args[len(os.Args)-1]
+		answer := map[string]string{
+			"gone":      "Error response from daemon: cannot kill container: " + id + ": No such container: " + id,
+			"gone-old":  "Error response from daemon: No such container: " + id,
+			"no-daemon": "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?",
+		}[os.Getenv("DOCKER_FAKE_KILL")]
+		if answer != "" {
+			fmt.Fprintln(os.Stderr, answer)
+			os.Exit(1)
+		}
 		return nil
 	default:
 		return fmt.Errorf("unexpected fake Docker command %q", os.Args[1])
@@ -76,7 +89,15 @@ func runHelperServer() {
 	}
 	fmt.Fprintln(os.Stderr, "helper started")
 
-	srv := mcp.NewServer(&mcp.Implementation{Name: "straza-test-helper", Version: "1.0.0"}, nil)
+	// STRAZA_HELPER_INSTRUCTIONS_FILE names a file whose text, when it
+	// exists, the helper sends as its instructions, so a test changes them
+	// across a restart by writing the file.
+	var instructions string
+	if f := os.Getenv("STRAZA_HELPER_INSTRUCTIONS_FILE"); f != "" {
+		raw, _ := os.ReadFile(f) // #nosec G304 -- the test names the file
+		instructions = string(raw)
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "straza-test-helper", Version: "1.0.0"}, &mcp.ServerOptions{Instructions: instructions})
 
 	type echoArgs struct {
 		Text string `json:"text"`
@@ -152,8 +173,42 @@ func runHelperServer() {
 			})
 	}
 
+	// STRAZA_HELPER_BIG adds a tool that answers a text of size bytes, so its
+	// answer is one line of about that size.
+	if os.Getenv("STRAZA_HELPER_BIG") == "1" {
+		type bigArgs struct {
+			Size int `json:"size"`
+		}
+		mcp.AddTool(srv, &mcp.Tool{Name: "big", Description: "answer size bytes"},
+			func(_ context.Context, _ *mcp.CallToolRequest, a bigArgs) (*mcp.CallToolResult, any, error) {
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.Repeat("x", a.Size)}}}, nil, nil
+			})
+	}
+
+	// STRAZA_HELPER_SLOW adds a tool that answers after ms milliseconds, or
+	// ends when its call's context does, a call still in flight when another
+	// call's answer arrives.
+	if os.Getenv("STRAZA_HELPER_SLOW") == "1" {
+		type slowArgs struct {
+			Ms int `json:"ms"`
+		}
+		mcp.AddTool(srv, &mcp.Tool{Name: "slow", Description: "answer late"},
+			func(ctx context.Context, _ *mcp.CallToolRequest, a slowArgs) (*mcp.CallToolResult, any, error) {
+				select {
+				case <-time.After(time.Duration(a.Ms) * time.Millisecond):
+				case <-ctx.Done():
+				}
+				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "slow done"}}}, nil, nil
+			})
+	}
+
 	if err := srv.Run(context.Background(), &mcp.StdioTransport{}); err != nil {
 		fmt.Fprintln(os.Stderr, "helper server:", err)
+	}
+	// STRAZA_HELPER_IGNORE_STDIN keeps the process alive after its stdin
+	// closed, until a signal ends it.
+	if os.Getenv("STRAZA_HELPER_IGNORE_STDIN") == "1" {
+		time.Sleep(time.Hour)
 	}
 }
 

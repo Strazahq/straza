@@ -42,7 +42,7 @@ func auditCmd(client func() *ctl.Client) *cobra.Command {
 			return nil
 		},
 	}
-	tail.Flags().IntVar(&limit, "limit", 50, "max records the server returns, before the server filter")
+	tail.Flags().IntVar(&limit, "limit", 50, "max records the server returns")
 	tail.Flags().StringVar(&user, "user", "", "filter to one user (id or username)")
 	tail.Flags().StringVar(&ceType, "type", "", "filter to one CloudEvent type, for example straza.audit.mcp")
 	tail.Flags().StringVar(&app, "app", "", "filter to the records whose data.app is this MCP server")

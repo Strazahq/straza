@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/authn"
+	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -227,5 +229,57 @@ func TestApproverRequire401Codes(t *testing.T) {
 	}
 	if code := adminReq(t, "GET", base+"/v1/approver/pending", deviceTok, nil, &body); code != http.StatusUnauthorized || body.Code != codeUserInactive {
 		t.Errorf("user_inactive: got %d/%q, want 401/%s", code, body.Code, codeUserInactive)
+	}
+}
+
+// requireProject asserts that the answer out carries project with exactly
+// the id and the name given.
+func requireProject(t *testing.T, what string, out map[string]any, id, name string) {
+	t.Helper()
+	p, ok := out["project"].(map[string]any)
+	if !ok || len(p) != 2 || p["id"] != id || p["name"] != name {
+		t.Fatalf("%s project = %v, want id %q and name %q", what, out["project"], id, name)
+	}
+}
+
+// TestApproverRefreshAnswersProject pins the project of a renewal answer:
+// the deployment's id with the configured name, or with the derived name
+// when none is configured, as the enroll answer sent it, and after a rename
+// the new name under the same id.
+func TestApproverRefreshAnswersProject(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name       string
+		configured string // server.projectName at enrollment
+		renamed    string // server.projectName at the renewal, when it changed
+	}{
+		{name: "a configured name", configured: "Acme Production"},
+		{name: "no configured name answers the derived name"},
+		{name: "a rename after enrollment answers the new name under the same id",
+			configured: "Acme Staging", renamed: "Acme Production"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			app, base := testApp(t, func(cfg *config.Config) { cfg.Server.ProjectName = tc.configured })
+			kim := seedIdentity(t, app)
+			code, enroll, priv := postEnroll(t, app, base, kim.ID, "android", appBuild("29"))
+			deviceID, _ := enroll["approver_device_id"].(string)
+			if code != http.StatusCreated || deviceID == "" {
+				t.Fatalf("enroll = %d %v, want 201 with a device", code, enroll)
+			}
+			id := app.projectID
+			want := cmp.Or(tc.configured, "straza-"+id[len(id)-4:])
+			requireProject(t, "enroll", enroll, id, want)
+			if tc.renamed != "" {
+				app.cfg.Server.ProjectName = tc.renamed
+				want = tc.renamed
+			}
+			code, _, out := postRefresh(t, base, deviceID, priv)
+			if code != http.StatusOK || len(out) != 3 {
+				t.Fatalf("refresh = %d %v, want 200 with device_token, expires_in and project", code, out)
+			}
+			requireProject(t, "refresh", out, id, want)
+		})
 	}
 }

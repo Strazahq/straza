@@ -7,6 +7,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"time"
 
@@ -49,6 +50,7 @@ func (a *App) Run(ctx context.Context) error {
 	go a.runAuditConsumer(ctx)        // #nosec G118
 	go a.runConversationConsumer(ctx) // #nosec G118 (conversation-turns read model, capture)
 	go a.runRetentionJanitor(ctx)     // #nosec G118 (retention janitors, control plane)
+	go a.runDecisionCount(ctx)        // #nosec G118 (hourly decision count, control plane)
 	go a.runRevocationConsumer(ctx)   // #nosec G118
 	go a.runConvergeConsumer(ctx)     // #nosec G118
 	go a.runApprovalService(ctx)      // #nosec G118
@@ -273,22 +275,55 @@ func (a *App) runAppsWatcher(ctx context.Context) {
 	a.watcher.Run(ctx)
 }
 
+// The Error lines of an audit or conversation consumer that stopped.
+const (
+	auditConsumerStopped = "The audit consumer stopped at an error and is started again. " +
+		"Its records wait in the stream and none is lost. If this line repeats, check that NATS is reachable. " +
+		"Where NATS runs inside strazad, restart strazad."
+	conversationConsumerStopped = "The conversation consumer stopped at an error and is started again. " +
+		"Its prompts and replies wait in the stream and none is lost. If this line repeats, check that NATS is reachable. " +
+		"Where NATS runs inside strazad, restart strazad."
+)
+
 // runAuditConsumer consumes the audit stream into the hash-chained audit_log.
 func (a *App) runAuditConsumer(ctx context.Context) {
-	if err := a.auditCons.Run(ctx); err != nil && ctx.Err() == nil {
-		a.log.Error("audit consumer stopped", "err", err)
-	}
+	restartConsumer(ctx, a.log, auditConsumerStopped, time.Second, a.auditCons.Run)
 }
 
 // runConversationConsumer maintains the conversation-turns read model (capture).
 func (a *App) runConversationConsumer(ctx context.Context) {
-	if err := a.turnsCons.Run(ctx); err != nil && ctx.Err() == nil {
-		a.log.Error("conversation consumer stopped", "err", err)
+	restartConsumer(ctx, a.log, conversationConsumerStopped, time.Second, a.turnsCons.Run)
+}
+
+// restartConsumer runs run until ctx is done. When run returns before ctx
+// is done, it logs msg at Error with the error and the backoff, and runs it
+// again after the backoff. The backoff starts at pause and doubles while it
+// is under thirty times pause, so a pause of one second grows to 32 seconds
+// as the revocation consumer's does. A second run is sound for both
+// consumers: each binds its durable JetStream consumer again, and the
+// stream keeps every unacked record.
+func restartConsumer(ctx context.Context, log *slog.Logger, msg string, pause time.Duration, run func(context.Context) error) {
+	backoff := pause
+	for {
+		err := run(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		log.Error(msg, "err", err, "backoff", backoff)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(backoff):
+		}
+		if backoff < 30*pause {
+			backoff *= 2
+		}
 	}
 }
 
-// runRetentionJanitor runs the hourly retention purges and the transcript
-// storage watermark pass (control plane).
+// runRetentionJanitor runs the hourly retention purges, the transcript
+// storage watermark pass and the prune of the hourly decision count
+// (control plane).
 func (a *App) runRetentionJanitor(ctx context.Context) {
 	retention := a.cfg.EffectiveCaptureRetention()
 	outboxRetention := a.cfg.EffectiveOutboxBulkRetention()
@@ -304,6 +339,7 @@ func (a *App) runRetentionJanitor(ctx context.Context) {
 		if n, err := a.store.Outbox().PruneBulkPublished(ctx, time.Now().Add(-outboxRetention)); err == nil && n > 0 {
 			a.log.Info("outbox bulk prune", "rows", n)
 		}
+		a.pruneDecisionCount(ctx)
 		select {
 		case <-ctx.Done():
 			return

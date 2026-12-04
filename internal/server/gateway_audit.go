@@ -186,8 +186,9 @@ type mcpAuditRecord struct {
 	// event replaces ev.Kind as the record's event when set: grant on the
 	// git grant route, whose engine event stays tool.pre. id is the
 	// CloudEvents id when the caller chose it, as the grant route does to
-	// sign it into the grant's dec claim. grant is the grant member of an
-	// issued git grant's record.
+	// sign it into the grant's dec claim and callTool does for a call's
+	// allow record, which the call's outcome record names. grant is the
+	// grant member of an issued git grant's record.
 	event string
 	id    string
 	grant *grantMember
@@ -208,6 +209,55 @@ func (g grantMember) recordData() map[string]any {
 		out["approval"] = g.approval
 	}
 	return out
+}
+
+// callEnd is how a gateway call to an MCP server ended: the outcome and the
+// errorClass that callOutcome answered, and took, the time the gateway
+// waited for the server.
+type callEnd struct {
+	outcome, errorClass string
+	took                time.Duration
+}
+
+// auditOutcome spools the outcome record of the call whose allow record is
+// rec (spec/events revision 85): event tool.post, rec's session, user,
+// harness, server, tool, rule, set, snapshot and access row, call naming
+// rec's id, and end, with no effect, reason, arguments or credential. It
+// waits for room no later than until, also when the caller has gone, since
+// the call ran either way. A record the queue refuses counts as a dropped
+// audit record and logs one Warn line with the call id. The caller answers
+// the call the same either way.
+func (a *App) auditOutcome(ctx context.Context, rec mcpAuditRecord, end callEnd, until time.Time) {
+	data := map[string]any{
+		"session":    rec.claims.Session,
+		"user":       rec.claims.Subject,
+		"harness":    rec.claims.Harness,
+		"event":      policy.EventToolPost,
+		"tool":       rec.ev.Tool,
+		"app":        rec.ev.App,
+		"toolName":   rec.ev.ToolName,
+		"ruleId":     rec.decision.RuleID,
+		"setName":    rec.decision.SetName,
+		"snapshot":   rec.snapshotID,
+		"call":       rec.id,
+		"outcome":    end.outcome,
+		"durationMs": end.took.Milliseconds(),
+	}
+	if rec.target.bindingID != "" {
+		data["bindingId"] = rec.target.bindingID
+		data["role"] = rec.target.role
+	}
+	if end.errorClass != "" {
+		data["errorClass"] = end.errorClass
+	}
+	octx, cancel := context.WithDeadline(context.WithoutCancel(ctx), until)
+	defer cancel()
+	if err := a.submitMCP(octx, uuid.NewString(), data); err != nil {
+		a.audit.dropped.Add(1)
+		a.log.Warn("the outcome record of a gateway call could not be queued, so the call's allow record has no outcome record. "+
+			"Check that the database is reachable and takes audit records",
+			"call", rec.id, "app", rec.ev.App, "tool", rec.ev.ToolName, "session", rec.claims.Session, "err", err)
+	}
 }
 
 // auditMCP spools rec through spoolMCP and reports whether it entered the
@@ -299,11 +349,18 @@ func (a *App) spoolMCP(ctx context.Context, rec mcpAuditRecord) error {
 	default:
 		data["arguments"] = string(args)
 	}
-	// The grant route chooses the id, because the grant's dec claim names it.
+	// The grant route chooses the id, because the grant's dec claim names
+	// it, and so does a call's allow record, which its outcome record names.
 	id := rec.id
 	if id == "" {
 		id = uuid.NewString()
 	}
+	return a.submitMCP(ctx, id, data)
+}
+
+// submitMCP spools data as a straza.audit.mcp CloudEvent under the id id
+// and returns the spool's error.
+func (a *App) submitMCP(ctx context.Context, id string, data map[string]any) error {
 	ce, err := json.Marshal(map[string]any{
 		"specversion": "1.0",
 		"id":          id,

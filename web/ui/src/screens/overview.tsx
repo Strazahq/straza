@@ -3,7 +3,8 @@ import { FetchError } from "@/components/error-state";
 import { PageHead } from "@/components/page-head";
 import { Attention, type Waiting, attentionItems } from "@/components/overview-attention";
 import { Changed } from "@/components/overview-changed";
-import { Decisions, type HourRead, Stopped } from "@/components/overview-decisions";
+import { ApprovalRequests, CallsByServer } from "@/components/overview-counts";
+import { Decisions, type Shown, Stopped } from "@/components/overview-decisions";
 import { Live, readFollow, saveFollow } from "@/components/overview-live";
 import { type ChainRead } from "@/components/overview-parts";
 import { AccessGuide, AuditStatus, ConfigurationNote, Inventory } from "@/components/overview-summary";
@@ -18,6 +19,7 @@ import {
   type ApprovalRow,
   type AuditRow,
   type ConfigAnswer,
+  type DecisionsBlock,
   type DraftSummary,
   type OverviewAnswer,
   type Page,
@@ -40,10 +42,7 @@ import { canHash, verifyChain } from "@/lib/chain";
 import { listDrafts } from "@/lib/drafts-api";
 import { proposerWords } from "@/lib/drafts-words";
 import {
-  DECIDED_PANEL,
-  LAST_HOUR_READING,
-  LAST_HOUR_UNREAD,
-  LAST_HOUR_UNSUPPORTED,
+  type DecisionWindow,
   OVERVIEW_TABS,
   READING_OVERVIEW,
   SUBJECT_APPROVALS,
@@ -65,7 +64,6 @@ import {
   isAdminHarness,
   readLine,
   refreshFailed,
-  seatLine,
   staleLine,
   summaryLastRead,
   summaryUnread,
@@ -95,23 +93,23 @@ const route = routeByKey("overview");
 
 // The page re-reads every 30 s, the interval the head's line names.
 const POLL_MS = 30000;
-// The last hour view re-reads its minutes every 5 s while it is on screen.
-const HOUR_POLL_MS = 5000;
+// A window other than the 24 hours re-reads on its own while it is on
+// screen: the minutes of the last hour every 5 s, 7 and 30 days every 30 s
+// like the page.
+const WINDOW_POLL_MS: Record<ViewWindow, number> = { hour: 5000, "7d": POLL_MS, "30d": POLL_MS };
 // The chain window this browser re-hashes on every read. The Audit tile's
 // sentence names the same 25 records.
 const CHAIN_WINDOW = 25;
 const LIVE_WINDOW = 20;
 const SESSION_WINDOW = 10;
 const CHANGED_WINDOW = 6;
-// What changed reads the control-plane record types. The endpoint's type
-// parameter applies after its window, so a busy chain would answer empty;
-// its q parameter is a substring the store matches over the record text
-// before the limit, and the type key of a stored record reads verbatim
-// as "type":"straza.audit.admin", so each type is one q read and the
-// screen merges the answers by sequence.
-const CHANGE_TYPES = ["straza.audit.admin", "straza.identity", "straza.policy"];
+// What changed reads the two record types of a change: admin records, a
+// policy change among them, and identity records. The endpoint applies a
+// full record type in the store before the limit, so each read is the
+// newest records of its type however busy the chain is, and the screen
+// merges the two answers by sequence.
+const CHANGE_TYPES = ["straza.audit.admin", "straza.audit.identity"];
 const CHANGE_SCAN = 200;
-const typeNeedle = (type: string) => '"type":"' + type;
 
 type Read<T> = { value: T | null; denied: boolean; problem: string };
 
@@ -133,8 +131,8 @@ function keep<T>(previous: T | null, read: Read<T>): T | null {
   return read.denied ? null : previous;
 }
 
-// foldChanges merges the three type reads into the newest records. They
-// share the audit area, so one refusal refuses all three.
+// foldChanges merges the two type reads into the newest records. They
+// share the audit area, so one refusal refuses both.
 function foldChanges(results: PromiseSettledResult<AuditRow[]>[]): Read<AuditRow[]> {
   const bySeq = new Map<number, AuditRow>();
   let denied = false;
@@ -228,12 +226,22 @@ type LiveState = { rows: AuditRow[] | null; base: number | null; denied: boolean
 
 const LIVE_START: LiveState = { rows: null, base: null, denied: false, problem: "" };
 
-// HourState is the last hour view: null while the panel shows the day.
-// problem is the sentence a failed read prints at the top of the page, and
-// at is when the minutes on screen were read.
-type HourState = HourRead & { problem: string; at: Date | null };
+// ViewWindow is a window the panels read on their own lane, every window
+// but the 24 hours, which the page's own read carries.
+type ViewWindow = Exclude<DecisionWindow, "day">;
 
-const HOUR_START: HourState = { minutes: null, note: LAST_HOUR_READING, problem: "", at: null };
+// ViewState is the lane of the window on the switch: null while it is the
+// 24 hours. problem is the sentence a failed read prints at the top of the
+// page, and at is when the block on screen was read.
+type ViewState = { win: ViewWindow; block: DecisionsBlock | null; why: Shown["why"]; problem: string; at: Date | null };
+
+const viewStart = (win: ViewWindow): ViewState => ({ win, block: null, why: "reading", problem: "", at: null });
+
+// counts says whether an answer counts the window it was asked for: the
+// minutes for the hour, and more than the 24 hours for 7 and 30 days. A
+// Straza that knows no window answers the 24 hours alone.
+const counts = (win: ViewWindow, block: DecisionsBlock | undefined): block is DecisionsBlock =>
+  !!block && (win === "hour" ? !!block.minutes : block.buckets.length > 24);
 
 export function Overview() {
   const [state, setState] = React.useState<State>(START);
@@ -241,7 +249,7 @@ export function Overview() {
   const [rolesProblem, setRolesProblem] = React.useState("");
   const [follow, setFollow] = React.useState<boolean>(readFollow);
   const [live, setLive] = React.useState<LiveState>(LIVE_START);
-  const [hour, setHour] = React.useState<HourState | null>(null);
+  const [view, setView] = React.useState<ViewState | null>(null);
   const [serverCommit, setServerCommit] = React.useState("");
   const [tick, setTick] = React.useState(0);
   const [tab, setTab] = React.useState("summary");
@@ -257,9 +265,9 @@ export function Overview() {
   }, []);
 
   const readAll = React.useCallback(async () => {
-    const changeQuery = (type: string) => listAudit(query({ order: "desc", limit: CHANGE_SCAN, q: typeNeedle(type) }));
+    const changeQuery = (type: string) => listAudit(query({ order: "desc", limit: CHANGE_SCAN, type }));
     const full = adminAreas() === null;
-    const [ovR, cfgR, apR, chainR, sinkR, sessR, appsR, adminR, identityR, policyR, draftsR, keysR, blueprintsR, entraR] = await Promise.allSettled([
+    const [ovR, cfgR, apR, chainR, sinkR, sessR, appsR, adminR, identityR, draftsR, keysR, blueprintsR, entraR] = await Promise.allSettled([
       overview(),
       getConfig(),
       listApprovals("pending"),
@@ -269,7 +277,6 @@ export function Overview() {
       listApps(),
       changeQuery(CHANGE_TYPES[0]),
       changeQuery(CHANGE_TYPES[1]),
-      changeQuery(CHANGE_TYPES[2]),
       listDrafts("state=open&limit=200"),
       full ? listSigningKeys() : Promise.resolve(null),
       full ? entraBlueprints() : Promise.resolve(null),
@@ -288,7 +295,7 @@ export function Overview() {
     const sinks = fold(sinkR, SUBJECT_SINKS);
     const sessions = fold(sessR, SUBJECT_SESSIONS);
     const apps = fold(appsR, SUBJECT_SERVERS);
-    const changes = foldChanges([adminR, identityR, policyR]);
+    const changes = foldChanges([adminR, identityR]);
     const drafts = fold(draftsR, SUBJECT_DRAFTS);
     const keys = fold(keysR, SUBJECT_KEYS);
 
@@ -381,32 +388,34 @@ export function Overview() {
     if (!on) setLive(LIVE_START);
   };
 
-  // readHour asks for the minutes. An answer that lands after the view went
-  // back to the day is dropped, a failed refresh keeps the minutes on
-  // screen, and a seat that may not read drops them.
-  const readHour = React.useCallback(async () => {
+  // readView asks for the window's block. An answer that lands after the
+  // switch moved to another window is dropped, a failed refresh keeps the
+  // block on screen, and a seat that may not read drops it.
+  const readView = React.useCallback(async (win: ViewWindow) => {
+    const mine = (prev: ViewState | null) => prev !== null && prev.win === win;
     try {
-      const minutes = (await overview("hour")).decisions?.minutes;
-      setHour((prev) => prev && (minutes ? { minutes, note: "", problem: "", at: new Date() } : { ...HOUR_START, note: LAST_HOUR_UNSUPPORTED }));
+      const block = (await overview(win)).decisions;
+      setView((prev) => !mine(prev) ? prev : counts(win, block) ? { win, block, why: "", problem: "", at: new Date() } : { ...viewStart(win), why: "unsupported" });
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 401) return;
-      setHour((prev) => prev && (err.status === 403
-        ? { ...HOUR_START, note: seatLine(DECIDED_PANEL, "config") }
-        : { ...prev, note: LAST_HOUR_UNREAD, problem: readFailed(SUBJECT_LAST_HOUR, err) }));
+      setView((prev) => !prev || !mine(prev) ? prev : err.status === 403
+        ? { ...viewStart(win), why: "denied" }
+        : { ...prev, why: prev.block ? "" : "unread", problem: readFailed(win === "hour" ? SUBJECT_LAST_HOUR : SUBJECT_OVERVIEW, err) });
     }
   }, []);
 
-  // The last hour is read at once when the view comes on screen, then on its
-  // own interval, which ends when the view or its tab goes and skips a
+  // A window is read at once when the switch picks it, then on its own
+  // interval, which ends when the window or its tab goes and skips a
   // hidden page.
-  const hourOn = hour !== null && tab === "summary";
+  const viewWin = view !== null && tab === "summary" ? view.win : null;
   React.useEffect(() => {
-    if (!hourOn) return;
-    void readHour();
-    const t = setInterval(() => { if (!document.hidden) void readHour(); }, HOUR_POLL_MS);
+    if (!viewWin) return;
+    void readView(viewWin);
+    const t = setInterval(() => { if (!document.hidden) void readView(viewWin); }, WINDOW_POLL_MS[viewWin]);
     return () => clearInterval(t);
-  }, [hourOn, readHour]);
+  }, [viewWin, readView]);
+  const onWindow = (win: DecisionWindow) => setView((prev) => (win === "day" ? null : prev?.win === win ? prev : viewStart(win)));
 
   const answer = state.answer;
   const rows = state.config ? configRows(state.config) : null;
@@ -437,12 +446,20 @@ export function Overview() {
     );
   }, [showSetup, tick]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const problems = [
+  const problems: Problem[] = [
     ...state.problems,
     ...(rolesProblem && showSetup ? [{ subject: SUBJECT_ROLES, detail: rolesProblem }] : []),
     ...(live.problem ? [{ subject: SUBJECT_LIVE, detail: live.problem }] : []),
-    ...(hour?.problem ? [{ subject: SUBJECT_LAST_HOUR, detail: hour.problem, lastRead: hour.at }] : []),
   ];
+  // A failed read of the window names its subject once, beside a failed
+  // read of the page that names the same one.
+  const viewSubject = view?.win === "hour" ? SUBJECT_LAST_HOUR : SUBJECT_OVERVIEW;
+  if (view?.problem && !problems.some((p) => p.subject === viewSubject)) problems.push({ subject: viewSubject, detail: view.problem, lastRead: view.at });
+  // shown is what the statistics panels show: the page's own answer for the
+  // 24 hours, else the window's lane.
+  const shown: Shown = view
+    ? { win: view.win, block: view.block, why: view.why }
+    : { win: "day", block: answer?.decisions || null, why: answer?.decisions ? "" : state.answerDenied ? "denied" : "unread" };
   const fresh = live.rows && live.base !== null ? live.rows.filter((r) => r.seq > (live.base as number)).length : 0;
   const stale = (subject: string) => state.problems.some((p) => p.subject === subject) && state.readTimes[subject]
     ? relTimeText(state.readTimes[subject].toISOString()) : undefined;
@@ -495,7 +512,7 @@ export function Overview() {
               <div className="overview-monitor">
                 <div>
                   {stale(SUBJECT_OVERVIEW) && <p className="overview-stale">{staleLine(STALE_WHAT.decisions, stale(SUBJECT_OVERVIEW) || "")}</p>}
-                  <Decisions block={answer?.decisions || null} denied={state.answerDenied} hour={hour} onHour={(on) => setHour((prev) => (on ? prev || HOUR_START : null))} />
+                  <Decisions shown={shown} onWindow={onWindow} />
                 </div>
                 <div className="overview-monitor-side">
                   {(!showSetup || hasAttention) && attention}
@@ -503,7 +520,13 @@ export function Overview() {
                 </div>
               </div>
               <div className="overview-monitor-lower">
-                <Stopped block={answer?.decisions || null} denied={state.answerDenied} />
+                <div className="overview-lower-row">
+                  <Stopped shown={shown} />
+                  <ApprovalRequests shown={shown} />
+                </div>
+                <div className="overview-lower-row2">
+                  <CallsByServer shown={shown} apps={state.apps} />
+                </div>
               </div>
               <AuditStatus chain={state.chain} stale={stale(SUBJECT_CHAIN)} onDetails={openSystem} />
             </>}

@@ -119,11 +119,12 @@ func (s *sqlStore) SchemaCurrent(_ context.Context) error {
 }
 
 // dirtyFix is what an operator does about a database marked dirty.
-const dirtyFix = "Restore the backup taken before the upgrade, or repair the schema by hand, then run the command again"
+const dirtyFix = "Restore the backup taken before the upgrade. Or read from the migration files of this release, internal/store/migrations in its source, which migration the schema is really at, " +
+	"and set it by hand: UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again"
 
 // dirtyRefusal words a database golang-migrate marked dirty at version.
 func dirtyRefusal(version uint) error {
-	return fmt.Errorf("the database is marked dirty at migration %d, because a migration failed part way. "+dirtyFix, version)
+	return fmt.Errorf("the database is marked dirty at migration %d, because a migration was stopped or failed part way. "+dirtyFix, version)
 }
 
 // belowFirstRefusal words a database older than the first embedded

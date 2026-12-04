@@ -117,7 +117,9 @@ export function PolicyDecisions({ name, onOpenAudit }: Props) {
     listAudit("q=" + encodeURIComponent(policyQuery(name)) + "&limit=" + PAGE + "&order=desc").then(
       (answer) => {
         if (!alive) return;
-        setRows((answer || []).map(decision));
+        // The record of how a call ended names the policy that allowed the
+        // call, but decided nothing.
+        setRows((answer || []).map(decision).filter((d) => !d.row.outcome));
         setProblem(null);
         setLastRead(new Date());
       },

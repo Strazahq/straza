@@ -186,13 +186,32 @@ export const paramsHint = (count: number) => (count === 1 ? "1 value" : count + 
 export const PARAMS_HINT_COMMAND = "command";
 export const PARAMS_HINT_STORED = "raw";
 export const PARAMS_HINT_NONE = "none";
+// PARAMS_HINT_CUT follows the count on the folded line of a table whose
+// preview is cut, so the line does not read as the whole call.
+export const PARAMS_HINT_CUT = "cut";
 export const PARAMS_HELP = "What the agent passed to the tool, as Straza stored it, with secrets redacted. The approval covers this exact call: this tool with these parameters.";
 export const PARAMS_HELP_TOOL = "What the agent passed to the tool, as Straza stored it, with secrets redacted. This policy rule binds the tool alone. The approval covers the tool whatever the parameters.";
+// PATHS_LINE is what an approval covers when its fingerprint binds the tool
+// and its paths and not the call's input, as for a client that sends no
+// input.
+const PATHS_LINE = "This approval covers the tool and these paths and not the content.";
+export const PARAMS_HELP_PATHS = "What the agent passed to the tool, as Straza stored it, with secrets redacted. " + PATHS_LINE;
 export const PARAM_COLUMN = { name: "Parameter", value: "Value" };
 export const PARAMS_NONE = "Straza kept no parameters for this call.";
 export const SHOW_JSON = "JSON and hash";
 export const hashLine = (prefix: string | undefined) => (prefix ? "sha256 " + prefix + "…" : "no hash");
 export const paramsCut = (bytes: number) => "Cut at 2 KiB of " + bytes + " bytes.";
+// bindsContent says the approval binds the hash of a file, web fetch or
+// subagent call's whole input, so its preview is the content a person
+// approves. The dialog opens that preview's fold and words its cut from it.
+const BINDS_CONTENT = /^(file\.(read|write|edit)|net\.fetch|task\.spawn)(:|$)/;
+export const bindsContent = (r: Pick<ApprovalRow, "summary" | "bindingScope">) => r.bindingScope === "call" && BINDS_CONTENT.test(r.summary || "");
+// CUT_LINE is said of a cut preview of such a call. It names no part shown,
+// since a client cuts an input over 8 KiB before it is sent, and the end of
+// a long content never reaches Straza. A key that binds the tool and its
+// paths alone covers no content, so its cut preview gets no such line.
+const CUT_LINE = "This approval covers the whole content. Only part of it is shown.";
+export const cutLine = (r: Pick<ApprovalRow, "summary" | "argsTruncated" | "bindingScope">) => (r.argsTruncated && bindsContent(r) ? CUT_LINE : "");
 export const UNVERIFIED = "unverified";
 export const SAYS_OWN = "Their own words. Nobody checked them.";
 export const SAYS_NONE = "The agent gave no reason.";
@@ -208,14 +227,16 @@ const HOOK_HOLD_RUNS = "The call runs once, when the agent retries it soon after
 // releases the one call on the line, and a hold the hook raised runs on the
 // agent's retry. A ticket covers what the approval's fingerprint binds:
 // the exact call, or the tool whatever its parameters. A record that carries
-// no binding scope claims neither. grant words the ticket's grant window, and
-// a null grant leaves the window out.
+// no binding scope claims neither. An approval bound to the tool and its
+// paths keeps the words that claim neither and adds what it covers. grant
+// words the ticket's grant window, and a null grant leaves the window out.
 export function approveDoes(r: ApprovalRow, grant: string | null): string {
-  if (kindOf(r) === "hold") return r.lane === "hook" ? HOOK_HOLD_RUNS : "The call runs now, once.";
+  const covers = r.bindingScope === "paths" ? " " + PATHS_LINE : "";
+  if (kindOf(r) === "hold") return (r.lane === "hook" ? HOOK_HOLD_RUNS : "The call runs now, once.") + covers;
   const within = grant ? " within " + grant : "";
   if (r.bindingScope === "tool_identity") return "The agent's next call of this tool runs once" + within + ", whatever the parameters.";
   if (r.bindingScope === "call") return "The agent's next try of this exact " + (callOf(r.summary).whereKind === "shell" ? "command" : "call") + " runs once" + within + ".";
-  return "The agent's next matching call runs once" + within + ".";
+  return "The agent's next matching call runs once" + within + "." + covers;
 }
 export const denyDoes = (r: ApprovalRow) => (kindOf(r) === "hold" ? "The call does not run. The agent is told who said no." : "Nothing runs. The agent is told who said no.");
 // doesLine says both outcomes as one line, for a reader who does not see the
@@ -302,7 +323,7 @@ export function decideHelp(v: Verdict, r: ApprovalRow): string {
     ? "A denied ticket keeps the same call from " + (r.username || r.user) + " refused in every session until " + absTime(r.expiresAt) + ", and no new request opens for it. The audit chain records who denied it and the reason."
     : "A denied hold refuses this one call, and the same call later raises a new request. The audit chain records who denied it and the reason.";
   if (kindOf(r) === "ticket") return "A ticket is used by the first matching call inside the grant window and then it is spent. The audit chain records the approval and the use as two records.";
-  if (r.lane === "hook") return "The hook refused the call at once and told the agent to retry it after a decision. Your yes lets one retry of the same call from the same session run, if it comes within the retry window the policy rule sets. A retry after that raises a new request.";
+  if (r.lane === "hook") return "The hook refused the call at once and told the agent to retry it after a decision. Your yes lets one retry of " + (r.bindingScope === "paths" ? "this tool on these paths" : "the same call") + " from the same session run, if it comes within the retry window the policy rule sets. A retry after that raises a new request.";
   return "Approving a hold releases this one call. The same call later raises a new request.";
 }
 export const REASON_LABEL = "Reason, optional";
@@ -335,20 +356,26 @@ export const SUBJECT_DEVICES = "The device list";
 export const READING_DEVICES = "Reading the devices.";
 export const devicesCount = (n: number) => (n === 1 ? "1 device" : n + " devices");
 export const DEVICE_COLUMN = { device: "Device", person: "Person", key: "Key", enrolled: "Enrolled", seen: "Last seen", notified: "Notified" };
-export const KEY_HELP = "Hardware means the signing key lives in the phone's secure hardware and the platform vouched for that when the device was set up. Software means the key lives in the operating system's key store and only the device says so. That is normal for a browser.";
+export const KEY_HELP = "Hardware or software is where the device says its signing key lives. Not attested means the phone sent no attestation. Straza does not check an attestation, so where the key lives is the phone's own word. A software key is normal for a browser.";
 export const NOTIFIED_HELP = "With a push route, Straza sends each request to the device as a push notification. Without one the device sees requests only while its page is open.";
 // PLATFORM_NAME is a phone platform's own name. A platform it does not know
 // shows as the server sent it.
 const PLATFORM_NAME: Record<string, string> = { android: "Android", ios: "iOS" };
 export const kindBadge = (d: Pick<ApproverDeviceRow, "platform">) => (d.platform === "browser" ? "browser" : "phone · " + (PLATFORM_NAME[d.platform] || d.platform));
 export const isPhone = (d: Pick<ApproverDeviceRow, "platform">) => d.platform !== "browser";
+export const APP_NOT_REPORTED = "app not reported";
+// appWords is a phone's app version and build as its app reported them.
+export const appWords = (d: Pick<ApproverDeviceRow, "app_version" | "app_build">) => (d.app_version && d.app_build ? "app " + d.app_version + " (" + d.app_build + ")" : APP_NOT_REPORTED);
 export const HARDWARE_KEY = "hardware key";
 export const SOFTWARE_KEY = "software key";
-export const ATTESTED_BY: Record<string, string> = { "play-integrity": "attested by Google Play Integrity", "app-attest": "attested by Apple App Attest" };
-export const attestedWords = (att: string) => ATTESTED_BY[att] || "attested";
-export const SOFTWARE_PHONE = "the phone's own claim, not attested";
+export const ATTESTATION_UNCHECKED = "attestation not checked";
+export const NOT_ATTESTED = "not attested";
 export const SOFTWARE_BROWSER = "normal for a browser";
-export const isHardware = (d: Pick<ApproverDeviceRow, "key_security_level" | "attestation">) => d.key_security_level !== "software" && d.attestation !== "none" && !!d.attestation;
+// isHardware is where the device says its key lives, a level other than
+// software. isAttested is whether the phone sent an attestation, which
+// Straza stores and does not check.
+export const isHardware = (d: Pick<ApproverDeviceRow, "key_security_level">) => !!d.key_security_level && d.key_security_level !== "software";
+export const isAttested = (d: Pick<ApproverDeviceRow, "attestation">) => !!d.attestation && d.attestation !== "none";
 export const BY_PUSH = "by push notification";
 export const MUST_CHECK = "must check";
 export const MUST_CHECK_LINE = "no push route: sees requests only while its page is open";
@@ -368,7 +395,7 @@ export const deviceName = (d: Pick<ApproverDeviceRow, "name" | "id">) => d.name 
 // The strip above the table: one choice of which devices to show, each
 // option a label with its count beside it. The options are labels, so they
 // take a capital.
-export const DEVICE_CHIP: Record<DeviceFilter, string> = { all: "All", phones: "Phones", browsers: "Browsers", mustcheck: "Must check", softphone: "Software key, phone", stale: "Quiet for " + STALE_DAYS + " days" };
+export const DEVICE_CHIP: Record<DeviceFilter, string> = { all: "All", phones: "Phones", browsers: "Browsers", mustcheck: "Must check", unattested: "Not attested, phone", stale: "Quiet for " + STALE_DAYS + " days" };
 export const STRIP_LABEL = "Which devices to show";
 export const devicesTotal = (n: number) => n.toLocaleString("en") + (n === 1 ? " device" : " devices");
 export const SEARCH_DEVICES = "Find a person or a device";
@@ -385,8 +412,8 @@ export const DEVICES_PAGE = 50;
 
 export const ADD_PHONE_SUB = "A one-time QR code for the Straza approver app.";
 export const FOR_OTHERS_TITLE = "For someone else";
-export const FOR_OTHERS_LINE = "Give them the role straza-enroll-mobile. They add the phone on the self-service page below.";
-export const NO_ENROLL_ROLE = "Adding a phone needs the role straza-enroll-mobile. Ask for it in your identity manager.";
+export const FOR_OTHERS_LINE = "Assign them the role straza-enroll-mobile. They add the phone on the self-service page below.";
+export const NO_ENROLL_ROLE = "Adding a phone needs the role straza-enroll-mobile. Ask your admin for it.";
 export const SUBJECT_SELF = "Your enrollment roles";
 export const CREATE_QR = "Create QR code";
 export const CREATE_ANOTHER = "Create another";

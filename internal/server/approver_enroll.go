@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/approval"
-	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -74,11 +73,21 @@ func approverEnrollTextRefusal(req approverEnrollRequest) string {
 	return ""
 }
 
+// codeEnrollTokenUsed is the 401 code of an enroll code that was used
+// already, and approverEnrollUsedMsg its sentence. The app deletes the key
+// it made for this enrollment and keeps the pairing it had.
+const (
+	codeEnrollTokenUsed   = "enroll_token_used"
+	approverEnrollUsedMsg = "This code was already used. If that was not you, remove any device you do not know on the self-service page and tell your admin. " +
+		"Make a new code to pair this device."
+)
+
 // handleApproverEnroll serves POST /v1/approver/enroll (no auth): it consumes
-// the one-time enroll token, registers the P-256 device, and mints the 30-day
-// use=approver device token. A request with an enroll token whose text
-// field holds a NUL character is refused with 400 before the token is read,
-// so the request does not spend it.
+// the one-time enroll token, registers the P-256 device with the app version
+// and build its headers report, and mints the 7-day use=approver device
+// token. The minimum app build does not apply here. A request with an
+// enroll token whose text field holds a NUL character is refused with 400
+// before the token is read, so the request does not spend it.
 func (a *App) handleApproverEnroll(w http.ResponseWriter, r *http.Request) {
 	var req approverEnrollRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -89,31 +98,42 @@ func (a *App) handleApproverEnroll(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, msg)
 		return
 	}
+	version, build := approverAppPair(approverAppHeaders(r))
 	res, err := a.approval.Enroll(r.Context(), approval.EnrollInput{
 		EnrollToken: req.EnrollToken, Name: req.Device.Name, Platform: req.Device.Platform,
 		KeyAlg: req.Device.KeyAlg, PublicKeyB64: req.Device.PublicKey,
 		KeySecurityLevel: req.Device.KeySecurityLevel,
 		AttestationKind:  req.Device.Attestation.Kind, AttestationBlob: req.Device.Attestation.Blob,
+		AppVersion: version, AppBuild: build,
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, approval.ErrBadKey):
 			apiError(w, http.StatusBadRequest, err.Error())
+		case errors.Is(err, approval.ErrEnrollTokenUsed):
+			apiErrorCode(w, http.StatusUnauthorized, codeEnrollTokenUsed, approverEnrollUsedMsg)
 		case errors.Is(err, approval.ErrEnrollTokenInvalid):
 			apiError(w, http.StatusUnauthorized, err.Error())
 		default:
-			a.fail(w, r, http.StatusInternalServerError, "enrollment failed", err)
+			// The device insert failed, after the code was spent.
+			a.answerApproverStoreFailure(w, r, "approver enroll", err)
 		}
 		return
 	}
 	// The device row exists from here, so its record is written before the
 	// credential mint that can still fail.
 	a.auditApproverEnroll(r.Context(), res, req.Device.Platform, req.Device.Name)
-	ttl := authn.DefaultApproverTokenTTL
-	token, err := a.tokens.MintApproverToken(res.UserID, res.DeviceID, ttl)
-	if err != nil {
+	token, ttl, err := a.issueApproverToken(r.Context(), res.UserID, res.DeviceID, "")
+	if err != nil && token == "" {
 		a.fail(w, r, http.StatusInternalServerError, "could not mint approver credential", err)
 		return
+	}
+	if err != nil {
+		// The token still goes out: the enroll code is spent, the new row
+		// names no token, and a row that names none accepts any token of
+		// its device until the first refresh records one.
+		a.log.Error("approver enroll: the id of the new approver token could not be recorded, so the device accepts any of its tokens until its first refresh",
+			"user", res.UserID, "device", res.DeviceID, "err", err)
 	}
 	a.emitEvent(r, "straza.identity.updated", map[string]any{
 		"action": "approver-enroll", "user": res.UserID, "device": res.DeviceID,
@@ -150,8 +170,8 @@ func (a *App) handleApproverEnroll(w http.ResponseWriter, r *http.Request) {
 // Both routes carry NO bearer: an EXPIRED token must not block its own
 // refresh. The device re-authenticates by signing a fresh server challenge with
 // the same hardware key it enrolled (no new trust anchor; the server already
-// holds the SPKI). The refresh mints the SAME 30-day use=approver token (no
-// scope change), so a natural day-30 expiry costs a signature, not a QR re-scan.
+// holds the SPKI). The refresh mints the SAME 7-day use=approver token (no
+// scope change), so a natural day-7 expiry costs a signature, not a QR re-scan.
 
 type approverRefreshChallengeRequest struct {
 	DeviceID string `json:"approver_device_id"`
@@ -160,7 +180,8 @@ type approverRefreshChallengeRequest struct {
 // handleApproverRefreshChallenge serves POST /v1/approver/refresh/challenge (no
 // auth): it mints a fresh single-use challenge for a device-key-signed refresh.
 // An unknown/revoked device is 404: there is nothing to retire, and the inert
-// challenge is useless without the private key.
+// challenge is useless without the private key. Any other failure is a store
+// failure and never a 404, because the browser wipes its key on a 404.
 func (a *App) handleApproverRefreshChallenge(w http.ResponseWriter, r *http.Request) {
 	var req approverRefreshChallengeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -168,12 +189,12 @@ func (a *App) handleApproverRefreshChallenge(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	challenge, err := a.approval.RefreshChallenge(r.Context(), req.DeviceID)
-	if errors.Is(err, approval.ErrStoreUnavailable) {
-		a.answerServiceOutageCode(w, r, "approver refresh challenge", err)
+	if errors.Is(err, approval.ErrDeviceRevoked) {
+		apiError(w, http.StatusNotFound, "no such approver device")
 		return
 	}
 	if err != nil {
-		apiError(w, http.StatusNotFound, "no such approver device")
+		a.answerApproverStoreFailure(w, r, "approver refresh challenge", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -190,7 +211,7 @@ type approverRefreshRequest struct {
 
 // handleApproverRefresh serves POST /v1/approver/refresh (no auth): it verifies
 // the device-key signature over the refresh challenge and, on success, mints a
-// fresh 30-day use=approver token. The mint stays here (a.tokens), mirroring the
+// fresh 7-day use=approver token. The mint stays here (a.tokens), mirroring the
 // enroll/decide split. Failures map to a machine-readable 401 code so the app
 // branches correctly: device_revoked ⇒ destroy the key; token_invalid /
 // user_inactive ⇒ do not (a refresh cannot fix them, but the key is untouched).
@@ -204,26 +225,34 @@ func (a *App) handleApproverRefresh(w http.ResponseWriter, r *http.Request) {
 		DeviceID: req.DeviceID, Challenge: req.Challenge, SignatureB64: req.Signature,
 	})
 	if err != nil {
-		if errors.Is(err, approval.ErrStoreUnavailable) {
-			a.answerServiceOutageCode(w, r, "approver refresh", err)
-			return
-		}
 		if status, code, mapped := approverRefreshError(err); mapped {
 			apiErrorCode(w, status, code, err.Error())
 			return
 		}
-		a.fail(w, r, http.StatusInternalServerError, "refresh failed", err)
+		a.answerApproverStoreFailure(w, r, "approver refresh", err)
 		return
 	}
-	ttl := authn.DefaultApproverTokenTTL
-	token, err := a.tokens.MintApproverToken(userID, deviceID, ttl)
-	if err != nil {
+	token, ttl, err := a.issueApproverToken(r.Context(), userID, deviceID, "")
+	if err != nil && token == "" {
 		a.fail(w, r, http.StatusInternalServerError, "could not mint approver credential", err)
+		return
+	}
+	if err != nil {
+		// The row still names the previous token, which keeps working, so
+		// the new one is held back.
+		switch {
+		case a.answerOutageCode(w, r, "approver refresh", err):
+		case errors.Is(err, store.ErrNotFound):
+			apiErrorCode(w, http.StatusUnauthorized, codeDeviceRevoked, approval.ErrDeviceRevoked.Error())
+		default:
+			a.failCode(w, r, http.StatusInternalServerError, codeServiceUnavailable, approverTokenUnrecordedMsg, err)
+		}
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"device_token": token,
 		"expires_in":   int(ttl.Seconds()),
+		"project":      a.projectRef(),
 	})
 }
 
@@ -231,7 +260,8 @@ func (a *App) handleApproverRefresh(w http.ResponseWriter, r *http.Request) {
 // machine-readable code. A device row gone ⇒ device_revoked (the app deletes its
 // key); an inactive/missing bound user ⇒ user_inactive; anything unverifiable
 // (bad signature, stale/consumed/missing challenge, unparseable stored key) ⇒
-// token_invalid. mapped=false means an unexpected (store) error → 500.
+// token_invalid. mapped=false means a store failure, which
+// answerApproverStoreFailure answers.
 func approverRefreshError(err error) (status int, code string, mapped bool) {
 	switch {
 	case errors.Is(err, approval.ErrDeviceRevoked):
@@ -309,7 +339,7 @@ func isLoopbackHost(host string) bool {
 // route reads, formatted with the self-service page's address.
 const adminEnrollRefusal = "Straza enrolls an approver phone or browser only for the person who is signed in and mints the code, so this admin route creates no enroll code for anyone. " +
 	"The person signs in to the self-service page at %s and chooses Add a phone, which needs the role " + EnrollMobileRole +
-	", or Enable this browser, which needs the role " + EnrollBrowserRole + ". Assign those roles in your identity manager, or under Roles in the console when no identity manager feeds Straza."
+	", or Set up this browser, which needs the role " + EnrollBrowserRole + ". Assign those roles in your IGA tool, or under Roles in the console when no IGA tool feeds Straza."
 
 // handleApproverEnrollToken serves POST /v1/admin/approvers/enroll-token
 // (requireAdmin) as a refusal. An enrolled approver device is how a person
@@ -527,7 +557,7 @@ func (a *App) handleSelfEnrollToken(w http.ResponseWriter, r *http.Request, user
 		}
 	}
 	if !allowed {
-		apiError(w, http.StatusForbidden, "requires role "+need+" or "+AdminRole+"; enrollment roles are assigned in your identity manager")
+		apiError(w, http.StatusForbidden, "Enrolling needs the role "+need+" or "+AdminRole+". Those roles are assigned in your IGA tool, or under Roles in the console when no IGA tool feeds Straza.")
 		return
 	}
 	a.selfEnrollRecord(userID)

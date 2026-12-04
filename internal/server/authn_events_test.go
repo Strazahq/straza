@@ -137,6 +137,7 @@ func TestAuthnEventProducers(t *testing.T) {
 
 	if code, _ := postJSON(t, base+"/v1/checkin", map[string]any{
 		"device_token": "not-a-device-token",
+		"harness":      map[string]string{"name": "claude-code"},
 	}); code != 401 {
 		t.Fatal("bad device token accepted")
 	}
@@ -146,6 +147,7 @@ func TestAuthnEventProducers(t *testing.T) {
 
 	if code, _ := postJSON(t, base+"/v1/checkin", map[string]any{
 		"id_token": "not-an-id-token",
+		"harness":  map[string]string{"name": "claude-code"},
 	}); code != 401 {
 		t.Fatal("bad id token accepted")
 	}
@@ -253,6 +255,26 @@ func TestAuthnEventProducers(t *testing.T) {
 	waitAuthn(t, app, "session.end revoked-admin", func(d map[string]any) bool {
 		return d["action"] == "session.end" && d["outcome"] == "revoked-admin" && d["session"] == ses2
 	})
+	// The admin record beside it names the admin, and a replay writes
+	// neither record again.
+	if code := adminReq(t, "POST", base+"/v1/admin/sessions/"+ses2+"/revoke", adminTok, nil, nil); code != 200 {
+		t.Fatalf("admin revoke replay = %d", code)
+	}
+	ends := matching(t, app, "straza.audit.authn", func(d map[string]any) bool {
+		return d["action"] == "session.end" && d["session"] == ses2
+	})
+	revokes := matching(t, app, "straza.audit.admin", func(d map[string]any) bool {
+		return d["action"] == "sessions.revoke" && d["target"] == ses2
+	})
+	if len(ends) != 1 || len(revokes) != 1 {
+		t.Fatalf("%d session.end and %d sessions.revoke records for %s, want exactly 1 of each", len(ends), len(revokes), ses2)
+	}
+	for k, v := range map[string]any{"actor": "kim", "actorId": kim.ID, "actorVia": "session",
+		"target": ses2, "user": kim.ID, "reason": "revoked by admin"} {
+		if revokes[0][k] != v {
+			t.Errorf("sessions.revoke %s = %v, want %v", k, revokes[0][k], v)
+		}
+	}
 
 	// 8. Janitor idle close: userId rides, the client-connection fields do
 	// not (no client connection produced the event).

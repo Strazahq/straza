@@ -146,7 +146,8 @@ func (sc *slackChannel) requestBlocks(rec Record) []map[string]any {
 	// Params preview: the concrete, redacted, display-safe call
 	// arguments in a code block ABOVE the justification (no chip; the server's own
 	// record). Hard-clamped to stay under Block Kit's 3000-char section limit.
-	if rec.ArgsPreview != "" {
+	noContent := slackNoContent(rec)
+	if rec.ArgsPreview != "" && !noContent {
 		blocks = append(blocks, map[string]any{
 			"type": "section",
 			"text": map[string]any{"type": "mrkdwn", "text": "*Call parameters (preview):*\n```" + slackClampPreview(rec.ArgsPreview) + "```"},
@@ -161,7 +162,10 @@ func (sc *slackChannel) requestBlocks(rec Record) []map[string]any {
 	// Honesty line beneath BOTH (ordering hierarchy), plus a truncation footnote.
 	if rec.ArgsPreview != "" {
 		note := HonestyLine(BindingScopeForRecord(rec.ArgvHash, rec.Summary), HashPrefix(rec.ArgvHash))
-		if rec.ArgsTruncated {
+		switch {
+		case noContent:
+			note += slackSizeNote(rec)
+		case rec.ArgsTruncated:
 			note += " · preview truncated (" + strconv.Itoa(rec.ArgsBytes) + " bytes)"
 		}
 		blocks = append(blocks, map[string]any{

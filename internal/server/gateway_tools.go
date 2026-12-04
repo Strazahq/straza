@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/authn"
@@ -115,14 +116,15 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 	// gatewayAuth checked the denylist before the body was read, which can
 	// take minutes, so a disable, lock or revoke since then bites here,
 	// before a native tool runs, a token is fetched or the server is called.
-	// The call's one record is the deny, and the answer is gatewayAuth's.
-	if a.denylist.blocked(claims) {
-		msg := a.denylist.revokedMsg(claims, revokedSessionMsg, revokedIdentityMsg)
-		rec.decision = refusedDecision(decision, msg)
-		a.auditMCP(r.Context(), rec)
-		apiError(w, http.StatusForbidden, msg)
+	if a.refuseBlocked(w, r, claims, rec, decision) {
 		return
 	}
+
+	// The peak of decoding and deciding is over. From here, through a
+	// native tool's wait or the server's answer, the call holds about three
+	// times its body, so its charge against the memory budget shrinks to
+	// heldCost and a slow tool does not keep the budget from other callers.
+	shrinkForWait(r.Context())
 
 	// Built-in `straza` app: the gateway originates these tools instead of
 	// proxying upstream. Governed identically above (visibility + PDP + approve
@@ -189,12 +191,21 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 		rec.credentialSource = resolved.Source
 		rec.credentialOwner = resolved.Owner
 	}
+	// The call's outcome record names this allow record by its id.
+	rec.id = uuid.NewString()
+	queued := time.Now()
 	if !a.auditMCP(r.Context(), rec) {
 		// Under block the record could not be queued, so the upstream call
 		// must not run.
 		writeRPCResult(w, req.ID, toolRefusal(auditQueueFullMsg, srv, deniedSlot(auditQueueFullMsg, false, "")))
 		return
 	}
+	// The allow record and the outcome record share one submit bound, so
+	// for these two the answer waits for the audit queue one bound at most.
+	// A withheld reply adds the bound of its own records in withholdEcho.
+	// The server's own time does not count against it, and nothing left
+	// still means one try.
+	left := max(a.audit.submitBound-time.Since(queued), 0)
 
 	// Bound the upstream call so a slow/hung MCP server cannot pin a gateway
 	// goroutine indefinitely.
@@ -203,13 +214,25 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 	defer cancel()
 	// handleMCP refused a malformed label before the body was read.
 	conn, _ := connLabel(r)
+	start := time.Now()
 	res, err := a.manager.Call(callCtx, claims.Session, conn, target.app, target.tool, callArgs, secret, objectMeta(gate))
+	end := callEnd{took: time.Since(start)}
+	end.outcome, end.errorClass = callOutcome(callCtx, res, err)
+	// The failure's sentence reads callCtx now, because the outcome record's
+	// wait for room below can outlast the call's deadline.
+	failed := ""
+	if err != nil {
+		failed = callFailedMsg(callCtx, target.app, timeout, credentialFix(target.app, resolved.Source, sub), err)
+	}
 	if errors.Is(err, manager.ErrCredentialEcho) {
-		a.withholdEcho(w, r, req, rec, srv)
+		a.withholdEcho(w, r, req, rec, srv, end, left)
 		return
 	}
+	// The call ran or failed by now, so its answer goes out whether or not
+	// the outcome record is queued.
+	a.auditOutcome(r.Context(), rec, end, time.Now().Add(left))
 	if err != nil {
-		a.rpcFail(w, r, req.ID, -32000, callFailedMsg(callCtx, target.app, timeout, credentialFix(target.app, resolved.Source, sub), err), err)
+		a.rpcFail(w, r, req.ID, -32000, failed, err)
 		return
 	}
 	writeRPCResult(w, req.ID, withoutUpstreamSlot(res))
@@ -232,6 +255,12 @@ const (
 	credentialRejectedMsg = "Straza: the MCP server %s refused the credential Straza sent with the call (HTTP %d %s), so the call did not run. " +
 		"Tell the user, so that %s."
 	refusedCallMsg = "Straza: %s. The same call gets the same answer, so tell the user."
+	// answerTooLargeMsg takes the server whose answer passed the cap on one
+	// message, after which the runtime closed that connection. On a command
+	// or oci server that ends every call in flight, so the sentence fits a
+	// call whose own answer was small too.
+	answerTooLargeMsg = "Straza: an answer from %s was larger than 16 MiB, so it was dropped and that connection was closed. Your call may have run. " +
+		"If it asked for a lot, ask for less, for example a smaller range or one page at a time. Check whether it took effect before you send it again."
 )
 
 // callFailedMsg is the answer on /mcp to a call of the MCP server app that
@@ -243,9 +272,12 @@ const (
 // credFix, a 429 offers the bounded retry, and any other status says the
 // same call gets the same answer. Any other failure names its cause and the
 // bounded retry. A call refused with manager.BusyError answers its sentence
-// alone, which says when to call again.
+// alone, which says when to call again. An answer over the runtime's cap
+// answers answerTooLargeMsg.
 func callFailedMsg(callCtx context.Context, app string, timeout time.Duration, credFix string, err error) string {
 	switch {
+	case errors.As(err, new(*manager.AnswerTooLargeError)):
+		return fmt.Sprintf(answerTooLargeMsg, app)
 	case errors.Is(err, manager.ErrMayHaveRun), errors.As(err, new(*manager.BusyError)):
 		return "Straza: " + sentenceOf(err) + "."
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
@@ -263,6 +295,49 @@ func callFailedMsg(callCtx context.Context, app string, timeout time.Duration, c
 		return fmt.Sprintf(refusedCallMsg, refused.Error())
 	}
 	return fmt.Sprintf(upstreamFailedMsg, app, sentenceOf(err))
+}
+
+// callOutcome answers the outcome and the errorClass of the outcome record
+// of a call that answered res and err under callCtx. It makes the tests of
+// callFailedMsg in their order, after a withheld reply, and then tells a
+// server that is not running and a JSON-RPC error the server sent apart
+// from any other failure. The errorClass is one word of a fixed list, never
+// text of the server, and empty unless the outcome is error or unknown.
+func callOutcome(callCtx context.Context, res *mcp.CallToolResult, err error) (string, string) {
+	switch {
+	case err == nil && res != nil && res.IsError:
+		return "tool_error", ""
+	case err == nil:
+		return "ok", ""
+	case errors.Is(err, manager.ErrCredentialEcho):
+		return "error", "reply_withheld"
+	case errors.As(err, new(*manager.AnswerTooLargeError)):
+		return "error", "answer_too_large"
+	case errors.Is(err, manager.ErrMayHaveRun):
+		return "unknown", "no_answer"
+	case errors.As(err, new(*manager.BusyError)):
+		return "error", "busy"
+	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
+		return "timeout", ""
+	case callCtx.Err() != nil:
+		return "unknown", "cancelled"
+	}
+	if refused := (*manager.RefusedError)(nil); errors.As(err, &refused) {
+		switch refused.Status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return "error", "credential_rejected"
+		case http.StatusTooManyRequests:
+			return "error", "rate_limited"
+		}
+		return "error", "refused"
+	}
+	switch {
+	case errors.Is(err, manager.ErrNotReady):
+		return "error", "not_running"
+	case manager.ServerAnswered(err):
+		return "error", "rpc_error"
+	}
+	return "error", "upstream_failed"
 }
 
 // credentialFix answers who renews the credential a call to the MCP server
@@ -350,7 +425,7 @@ func (a *App) nativeCall(ctx context.Context, tool string, args json.RawMessage,
 	case nativeToolDraftSubmit:
 		return a.judgeDraftSubmit(ctx, args, claims)
 	case nativeToolWhoami:
-		res, msg := a.whoami(claims, sub)
+		res, msg := a.whoami(ctx, claims, sub)
 		if msg != "" {
 			return nil, nativeRefusal{text: msg, reason: msg}
 		}
@@ -386,6 +461,23 @@ func blockedSponsorRefusal(sub policy.Subject, server string) error {
 // record does for the same hold.
 func refusedDecision(d policy.Decision, reason string) policy.Decision {
 	return policy.Decision{Effect: policy.EffectDeny, RuleID: d.RuleID, SetName: d.SetName, Default: d.Default, Reason: reason}
+}
+
+// refuseBlocked refuses a call that its decision d allowed when the
+// denylist blocks the session, the user or the device of claims by now, as
+// a disable, a lock or a revoke made while the decision ran does. It writes
+// rec as the call's one record, the deny with gatewayAuth's sentence under
+// d's rule, answers 403 with that sentence and reports true. It reports
+// false, and writes nothing, when the call may go on.
+func (a *App) refuseBlocked(w http.ResponseWriter, r *http.Request, claims authn.Claims, rec mcpAuditRecord, d policy.Decision) bool {
+	if !a.denylist.blocked(claims) {
+		return false
+	}
+	msg := a.denylist.revokedMsg(claims, revokedSessionMsg, revokedIdentityMsg)
+	rec.decision = refusedDecision(d, msg)
+	a.auditMCP(r.Context(), rec)
+	apiError(w, http.StatusForbidden, msg)
+	return true
 }
 
 // appRPS returns the per-app rate limit, the manifest's or the remote

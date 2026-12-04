@@ -50,10 +50,25 @@ func Status(ctx context.Context, baseURL string, w io.Writer) error {
 	}
 	fmt.Fprintf(w, "status     %s\n", ready.Status)
 
-	if ready.Status != "ok" {
-		return fmt.Errorf("strazad is %s", ready.Status)
+	if ready.Status == "ok" {
+		return nil
 	}
-	return nil
+	// An older server answers the ping error as the value, so every value
+	// but ok names a component that does not answer.
+	var failing []string
+	for _, name := range names {
+		if ready.Components[name] != "ok" {
+			failing = append(failing, name)
+		}
+	}
+	switch len(failing) {
+	case 0:
+		return fmt.Errorf("strazad is %s", ready.Status)
+	case 1:
+		return fmt.Errorf(`strazad is degraded, because its %s does not answer. strazad's log names the cause on a line that starts with "readiness:". Fix that and run strazactl status again`, failing[0])
+	}
+	list := strings.Join(failing[:len(failing)-1], ", ") + " and " + failing[len(failing)-1]
+	return fmt.Errorf(`strazad is degraded, because its %s do not answer. strazad's log names the cause on lines that start with "readiness:". Fix that and run strazactl status again`, list)
 }
 
 // tlsRefusal is the whole body Go's TLS listener answers a plain http

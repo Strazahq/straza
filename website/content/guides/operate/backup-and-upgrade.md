@@ -24,7 +24,7 @@ keywords: backup upgrade migration migrate restore rollback vapid kek drill pg_d
 
 You back up the state strazad depends on and upgrade the binary, as whoever is on call for the server. You work in a terminal on the strazad host, or with your Postgres and Kubernetes tooling. At the end the new build runs on the same store, nobody had to log in again, and you hold a backup that restores the whole server. The upgrade from 1.1.2 to 2.0.0 is the exception, because every machine gets a new client and every person enrolls again, as [Upgrade from 1.1.2 to 2.0.0](#upgrade-from-112-to-200) shows.
 
-The store is the record, a SQLite file in the standalone profile and a Postgres database in the enterprise profile. Users, roles, policy, sessions, the signing keys and the hash-chained audit log all live in it. Three files outside the store matter as much, the key-encryption key and two key pairs that clients pinned. A restore that brings the store back without them fails the sealed credentials closed and strands the clients that pinned the pairs.
+The store is the record, a SQLite file in the standalone profile and a Postgres database in the enterprise profile. Users, roles, policy, sessions, the signing keys and the hash-chained audit log all live in it. Three files outside the store matter as much, the key-encryption key and two key pairs that clients pinned. After a restore that brings the store back without them, strazad cannot open the stored credentials, and the clients that pinned the pairs are stranded.
 
 An upgrade is a restart on a newer binary, which migrates the store forward at boot. The way back is `strazad migrate --to`, run with the newer binary before the older one starts, or a restore of the backup you took before the upgrade. Rehearse that restore on a spare host, so the steps are known before an outage needs them.
 
@@ -116,6 +116,8 @@ The custom format is the one `pg_restore` reads in [Or restore an enterprise dat
 
 An upgrade is a restart on the new binary. At boot, before the line `store ready`, the server applies every embedded migration the store has not seen, so an upgrade needs no separate migration step. Take a backup first.
 
+The upgrade from 2.3.0 to 2.4.0 has its own steps in [Upgrade from 2.3.0 to 2.4.0](#upgrade-from-230-to-240), because that release migrates the database, files every audit record at its first start and refuses older approver apps.
+
 The upgrade from 2.2.0 to 2.3.0 has its own steps in [Upgrade from 2.2.0 to 2.3.0](#upgrade-from-220-to-230), because that release migrates the database, seals the signing keys and needs every replica stopped first.
 
 To upgrade from 2.1.0 to 2.2.0, follow [Upgrade from 2.1.0 to 2.2.0](#upgrade-from-210-to-220), because that release migrates the database and the order of the steps matters.
@@ -142,7 +144,7 @@ A later release upgrades the `straza` package the way [Install]({{< relref "guid
 On Windows a later release upgrades through its MSI, installed the way [Install]({{< relref "guides/operate/install.md#install-the-service-on-windows" >}}) installs it, while harness windows stay open. The upgrade stops `straza service` while it replaces `straza.exe` in place, then starts the service on the new binary, and the service reloads the sessions it saved. A hook that runs while the service is stopped is refused with the sentence that the background service isn't running, and the tool call does not go through. An exit code of `3010` means the upgrade succeeded and a restart finishes removing an old file that was in use. An older MSI than the installed one refuses to install.
 
 
-On a Mac a later version upgrades through a new Straza package for macOS, the pkg of a later release or a package built from the source tree, installed the way [Install]({{< relref "guides/operate/install.md#install-the-service-on-macos" >}}) shows, while harness windows stay open. When one of the package's checks refuses the upgrade, it does so before any file lands, and the old service keeps running. Otherwise the Installer replaces `/opt/straza/bin/straza`, the package then stops the old service and starts the new one, and the service reloads the sessions it saved. A hook that runs while the service is stopped is refused with the sentence that the background service isn't running, and the tool call does not go through.
+On a Mac a later version upgrades through a new Straza package for macOS, the pkg of a later release or a package built from the source tree, installed the way [Install]({{< relref "guides/operate/install.md#install-the-service-on-macos" >}}) shows, while harness windows stay open. When one of the package's checks refuses the upgrade, it does so before any file lands, and the old service keeps running. Otherwise the Installer replaces `/opt/straza/bin/straza`, the package then stops the old service and starts the new one, and the service reloads the sessions it saved. An upgrade from a package that kept the service's log in `/var/log/straza-service` moves the log to `/opt/straza/log`. A hook that runs while the service is stopped is refused with the sentence that the background service isn't running, and the tool call does not go through.
 
 
 This release's migrations start at version 37. Only a build from before the first public release can have made a store below that version.
@@ -153,7 +155,7 @@ This release's migrations start at version 37. Only a build from before the firs
 {{< /fails >}}
 
 
-In a container, remove the container and start it again from the new image with the same volume and the same arguments, as [Docker]({{< relref "guides/operate/docker.md" >}}) shows. On Kubernetes, `helm upgrade` with the new `image.tag` rolls the pods, as [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md" >}}) shows. In the enterprise shape a rolling restart costs each session one 401 and no new login, as [The enterprise shape]({{< relref "guides/operate/enterprise-shape.md" >}}) explains. The upgrade from 2.2.0 to 2.3.0 is the exception, because every replica stops before the first 2.3.0 replica starts.
+In a container, remove the container and start it again from the new image with the same volume and the same arguments, as [Docker]({{< relref "guides/operate/docker.md" >}}) shows. On Kubernetes, `helm upgrade` with the new `image.tag` rolls the pods, as [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md" >}}) shows. In the enterprise shape a replica that does not know a session reads it from the database once, so a rolling restart ends no session, as [The enterprise shape]({{< relref "guides/operate/enterprise-shape.md" >}}) explains. During an upgrade from 2.3.0, a pod that still runs 2.3.0 can still answer a session with a 401, and the client checks in again with the same token. The upgrade from 2.2.0 to 2.3.0 is the exception, because every replica stops before the first 2.3.0 replica starts.
 
 ## Verify
 
@@ -176,6 +178,32 @@ strazactl audit verify
 
 
 In the console, the foot of the sidebar names the profile and the strazad build, and its tooltip adds the commit. The Overview card re-hashes the 25 newest records in your browser, and the Audit screen re-hashes every record it has loaded, starting with the newest 200. Only `strazactl audit verify` checks the whole chain.
+
+## Upgrade from 2.3.0 to 2.4.0 {#upgrade-from-230-to-240 .nostep}
+
+
+Straza 2.4.0 is a minor release that migrates the database. Before strazad listens, it writes a type into every existing audit record. It also refuses approver app builds below 29. Do the steps in this order.
+
+1. Update every approver's phone to the Straza approver app 0.1.30, build 38, from the App Store or Google Play. strazad 2.4.0 answers builds below 29 with `app_outdated`, and such a phone cannot show or decide a request.
+2. Take a backup, as [Back up a standalone server](#back-up-a-standalone-server) or [Or back up an enterprise deployment](#or-back-up-an-enterprise-deployment) shows. Migrations 48 to 52 run at the first start of strazad 2.4.0.
+3. Check that strazad's database user may run UPDATE on the `audit_log` table. Without that right, the first start stops with `filing the audit records under their type failed`.
+4. Expect a long first start, and leave room on disk. After the line `store ready`, strazad writes the type into every audit record, and it listens only when that is done. When this takes longer than 5 seconds, it logs `Filing the existing audit records under their type. This runs once after an upgrade, and strazad listens when it is done.` At the end it logs `Filed <count> audit records under their type in <duration>.` On Postgres, half a million records took 38 to 50 seconds and 5.1 million took 3 minutes 12 seconds. The audit table about doubled in size until vacuum reused the space.
+5. Do not stop strazad before it logs `store ready`, because migration 51 runs until then. A stop during migration 51 leaves the database marked dirty, and the next start refuses with the first message below. You can stop strazad safely while it writes the types, because the next start finishes the records that are left.
+6. On Kubernetes, upgrade the chart and the image together with a plain `helm upgrade`, as [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md#upgrade-and-roll-back" >}}) shows. The 2.4.0 chart needs Kubernetes 1.30 or later and gives a starting pod one hour. The liveness probe of the 2.3.0 chart stops a pod whose first start takes longer than about 45 seconds. With the chart's two replicas, the upgrade replaces one pod at a time, and the 2.3.0 pods keep serving while the first 2.4.0 pod migrates. Until the last 2.3.0 pod is gone, that pod can answer a session with a 401. An audit list filtered by type can also miss the newest records until later writes fill in their type. The 2.3.0 pods stop without the 5-second pause that 2.4.0 pods take before they stop, so a few requests get no answer as each of them stops. With four or more replicas, Kubernetes replaces more than one pod at a time. In a test with two replicas and about 3,000 records, the rollout took 22 seconds and the audit chain stayed intact. On a single host or with Docker Compose, strazad is down from the stop until the new strazad listens.
+7. Expect the bundled NATS pod to restart once on Kubernetes, because the chart now sets its `GOMEMLIMIT`. A strazad pod that starts during that restart exits once with `events: connect nats://<host>:4222: ... i/o timeout`, and Kubernetes starts it again about 2 seconds later. For those seconds, `/readyz` answers 503 with `"bus":"events: nats not connected"`. A `helm rollback` restarts NATS the same way.
+8. Set `GOMEMLIMIT` for strazad on a large host without a container memory limit. Without a limit, the memory budget for requests in flight is a fixed 204 MiB. strazad then logs `strazad found no memory limit, so its memory budget for requests in flight is 204 MiB, the budget of a 512 MiB pod. Set GOMEMLIMIT to raise it.` at start.
+9. Upgrade the `straza` client on each machine after strazad. A 2.3.0 client does not retry a 429, and it reports a 413 as a lost session. A client older than 2.2.0 is denied every held file, web fetch and subagent call. The reason starts `Straza: this call needs an approval, but the Straza client on this machine is older than 2.2.0`.
+10. Check that `/version` names 2.4.0 and that the log of the first start holds the `Filed` line. On Kubernetes, when the pod restarted once as step 7 describes, read that line with `kubectl logs --previous`. Until strazad has counted the last 62 days, the console's Overview says "Counting older records". strazad does not wait for that count before it listens.
+
+{{< fails >}}
+`the database is marked dirty at migration 51, because a migration was stopped or failed part way`
+: strazad does not start. Restore the backup you took in step 2. Or look up in the migration files of this release which migration the schema really reached, and set it by hand with the `UPDATE schema_migrations` statement in the message. Then start strazad again.
+
+`filing the audit records under their type failed`
+: strazad did not start, because its database user may not update `audit_log` or the database is not reachable. Give the user UPDATE on `audit_log`, then start strazad again.
+{{< /fails >}}
+
+strazad 2.3.0 does not start on a database at migration 52. To go back to 2.3.0, stop every 2.4.0 replica, and then run `strazad migrate --to` with the 2.4.0 binary once for each migration from 51 down to 47, as [Roll back](#roll-back) shows.
 
 ## Upgrade from 2.2.0 to 2.3.0 {#upgrade-from-220-to-230 .nostep}
 
@@ -302,7 +330,7 @@ A 1.1.x client kept an AI agent's key in a file in the agent's own home, or its 
 ### Move off what 2.0.0 removed
 
 
-Approver phones and browsers that people enrolled before the upgrade keep working. From 2.0.0 a person enrolls a new phone or browser only on the self-service page, signed in as themselves, with **Add a phone**, which needs `straza-enroll-mobile`, or **Set up this browser**, which needs `straza-enroll-browser`. Assign those roles in your identity manager, or under Roles in the console when no identity manager feeds Straza. The admin route that minted an enroll code for another person refuses every caller now, and a code it minted before the upgrade no longer enrolls anything. [Phone]({{< relref "guides/approve/phone.md" >}}) walks the enrollment.
+Approver phones and browsers that people enrolled before the upgrade keep working. From 2.0.0 a person enrolls a new phone or browser only on the self-service page, signed in as themselves, with **Add a phone**, which needs `straza-enroll-mobile`, or **Set up this browser**, which needs `straza-enroll-browser`. Assign those roles in your IGA tool, or under Roles in the console when no IGA tool feeds Straza. The admin route that minted an enroll code for another person refuses every caller now, and a code it minted before the upgrade no longer enrolls anything. [Phone]({{< relref "guides/approve/phone.md" >}}) walks the enrollment.
 
 
 `straza daemon` and `straza drain` are gone, because `straza service` does their work. Remove every systemd unit, launchd job, scheduled task or script that runs either of them. `straza connect --allow-agents` is gone too. A person lets their agents use a connection with the switch **My agents may use this** on the Credentials tab of the self-service page.
@@ -325,7 +353,7 @@ To go back to 1.1.2, run `strazad migrate --to` with the 2.0.0 binary four times
 ## Roll back {.nostep}
 
 
-A rollback has two ways:
+You can roll back in two ways:
 
 | Way back | What it keeps |
 |---|---|
@@ -334,14 +362,19 @@ A rollback has two ways:
 
 An older strazad refuses to start on a database a newer one migrated, and only the newer binary carries the step that undoes its own migration. The command therefore runs before the older binary starts. It cannot see other replicas, so stop every replica before you run it. Give it the same `--config`, `--profile`, `--data-dir` and `--store-dsn` that `strazad serve` runs with, from the same directory.
 
-The target is the newest migration of the release you return to. This release carries migrations 37 to 47, and each run of the command moves the database down one of them. Each step gives up what its migration added:
+The target is the newest migration of the release you return to. This release carries migrations 37 to 52, and each run moves the database down one of them. Each step gives up what its migration added:
 
 | Step | What the older server no longer has |
 |---|---|
+| 52 to 51 | The hourly counts behind the Overview. The next upgrade counts them again. |
+| 51 to 50 | The type of each audit record, with the column and the two indexes that hold it. The next upgrade writes the type into every record again. The hashes of the records stay the same. |
+| 50 to 49 | Which approver token each device's current one replaced. A replaced token that was still accepted is refused, so a device that never got its new token renews with its key. |
+| 49 to 48 | Each approver phone's app version and build, which the phone reports again after the next upgrade. |
+| 48 to 47 | The current token of each approver phone or browser. A token that a renewal replaced works again until it expires. After the next upgrade, each device accepts any of its tokens until its next renewal. |
 | 47 to 46 | The origin `admin-disable` of the revocation a disable in Straza writes. Each becomes `admin` again, so a user who is disabled stays disabled, and the older server's enable lifts every revocation of the user, a lock included. The seal on the session and snapshot signing keys goes too: the command opens each with `secret.key` and stores it the way the older server reads it, so run this step with that file in place. |
 | 46 to 45 | What Microsoft Entra ID says about each agent it owns: whether its agent identity and its agent user are enabled, and the sponsors Entra lists while the agent has no single sponsor. The agents stay, and the sync stores that state again when it next reads them after the next upgrade. |
 | 45 to 44 | The origin `entra` of every person and agent that Microsoft Entra ID owns. Each such person becomes a local user and keeps the Entra object ID as its `externalId`, and each such agent keeps its Entra agent ID. After the next upgrade the sync takes each of them over again when it next reads them. |
-| 44 to 43 | Every role assignment that a role group in Entra gave, the link of each role to its group, and the leases that keep a background job on one replica. The members stay in the groups in Entra, and the sync gives them their roles again after the next upgrade. |
+| 44 to 43 | Every role assignment that came from a role group in Entra, the link of each role to its group, and the leases that keep a background job on one replica. The members stay in the groups in Entra, and the sync assigns them their roles again after the next upgrade. |
 | 43 to 42 | The machine and the folder recorded on each session. |
 | 42 to 41 | Every AI agent's Entra agent identity. Set each one again after the next upgrade. |
 | 41 to 40 | The commit of the client build recorded on each session. |
@@ -350,14 +383,14 @@ The target is the newest migration of the release you return to. This release ca
 | 38 to 37 | The object list of every server and the credential each listing used. Every other credential stays. |
 
 {{< fails >}}
-`this strazad has no migration 36. Its migrations run from 37 to 47, so name one of those`
+`this strazad has no migration 36. Its migrations run from 37 to 52, so name one of those`
 : This build cannot move the database below migration 37. For a release older than that, restore the backup you took before the upgrade.
 
 `but its signing keys are still sealed, and a strazad for migration 46 or below cannot read them`
 : The schema moved to migration 46, and the command found no `secret.key` or one that does not open the keys. Put the `secret.key` of this database back where `secrets.kekFile` or the data directory points and run the same command again. Start no older strazad before that.
 {{< /fails >}}
 
-The command refuses a target more than one step down before anything runs and names the step to run first. Run it once for each step, with `TARGET` set to 46, then 45, and so on down to the newest migration of the release you return to, which is 42 for 2.2.0. On the standalone host, with the target in the shell variable `TARGET`:
+The command refuses a target more than one step down before anything runs and names the step to run first. Run it once for each step, with `TARGET` set to 51, then 50, and so on down to the newest migration of the release you return to, which is 47 for 2.3.0 and 42 for 2.2.0. On the standalone host, with the target in the shell variable `TARGET`:
 
 {{< command terminal="Terminal" purpose="on the strazad host" >}}
 ```sh
@@ -374,6 +407,31 @@ An older strazad claims the outbox rows this release set aside, those with `atte
 
 
 A restore is the way back from anything the command cannot undo, a step that failed part way included. Stop the new binary, restore the backup you took before the upgrade as [Restore a backup](#restore-a-backup) shows, and put the older binary back before you start the server. Anything written between the upgrade and the rollback is lost with the restore, which is the reason the backup and the upgrade belong in the same change window.
+
+### Or roll back with Docker Compose
+
+
+With Docker Compose, you run each step in a one-off container of the strazad service, built from your 2.4.0 checkout. Give `strazad migrate` the same flags that your compose file passes to `strazad serve`. The compose file in the repository uses the image's default command, so the example passes `--profile enterprise`.
+
+{{< command terminal="Terminal" purpose="in the directory of the compose file" >}}
+```sh
+docker compose stop strazad
+for TARGET in 51 50 49 48 47; do
+  docker compose run --rm strazad migrate --to "$TARGET" --profile enterprise || break
+done
+```
+{{< /command >}}
+
+{{< see >}}One line per run, such as `The database is at migration 47 now. Start the strazad release whose newest migration is 47.`{{< /see >}}
+
+Before 2.3.0 starts, delete the outbox rows with `attempts` -1, as the outbox paragraph above shows. Then check out the 2.3.0 release in the repository, and build and start strazad from it.
+
+{{< command terminal="Terminal" purpose="in the directory of the compose file" >}}
+```sh
+git checkout v2.3.0
+docker compose up -d --build
+```
+{{< /command >}}
 
 ## Restore a backup {.nostep}
 
@@ -630,7 +688,7 @@ A macOS package has no uninstall of its own, so on a Mac an administrator remove
 
 | Command | What it does |
 |---|---|
-| `sudo /opt/straza/bin/straza installer uninstall` | Stops `straza service` and removes its launchd definition, the managed wiring of Claude Code, Codex CLI and Gemini CLI, the socket folder `/opt/straza/run`, the log rotation rule, the package receipt, the two links in `/usr/local/bin`, the binary and the license files. Keeps the keys and the _straza-service account, so the package installed again resumes every enrollment on the Mac. |
-| `sudo /opt/straza/bin/straza installer uninstall --purge` | Does the same and also deletes the keys and sessions, the service's log, and the _straza-service account and its group. |
+| `sudo /opt/straza/bin/straza installer uninstall` | Stops `straza service` and removes its launchd definition, the managed wiring of Claude Code, Codex CLI and Gemini CLI, the socket folder `/opt/straza/run`, the log rotation rule, the package receipt, the two links in `/usr/local/bin`, the binary and the license files. Keeps the keys and the _straza-service account, so the package installed again resumes every enrollment on the Mac, and keeps the service's log in `/opt/straza/log`. |
+| `sudo /opt/straza/bin/straza installer uninstall --purge` | Does the same and also deletes the keys and sessions, the service's log with any log an earlier package left in `/var/log/straza-service`, and the _straza-service account and its group. |
 
 The command stops the service before it unwires the harnesses, so a failure never leaves a running service beside unwired harnesses. Each step skips what is already gone, and the binary goes last, so the same command run again after a failure finishes the job. It keeps a link in `/usr/local/bin` that points somewhere else, and `/etc/straza/config.yaml`, which the managed install wrote, until an administrator deletes it. Run as root outside sudo, as a device management tool runs it, it keeps the Straza MCP registration in each person's codex `config.toml`, and a person who had one deletes the `[mcp_servers.straza]` table from their own file. To retire a Mac, uninstall with `--purge`, then revoke the devices as step 3 above shows.

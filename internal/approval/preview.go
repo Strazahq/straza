@@ -24,6 +24,9 @@ const (
 	// explicit `binding: tool` rule, an mcp.call whose args the server never
 	// observed, or a legacy v1 mcp key.
 	BindingToolIdentity = "tool_identity"
+	// BindingPaths: the fingerprint covers a classified tool and its paths or
+	// folder but not its input, because the client sent none.
+	BindingPaths = "paths"
 )
 
 // BindingScope reports how tightly the approval fingerprint binds the request,
@@ -47,6 +50,8 @@ func BindingScopeForKey(argvHash string) string {
 		return BindingCall
 	case strings.HasPrefix(argvHash, keyPrefixV2Tool):
 		return BindingToolIdentity
+	case strings.HasPrefix(argvHash, keyPrefixV2Paths):
+		return BindingPaths
 	}
 	return ""
 }
@@ -88,12 +93,15 @@ func HashPrefix(argvHash string) string {
 
 // HonestyLine composes the load-bearing "preview only" caption from a binding
 // scope and hash prefix: it states plainly that the preview is not the binding
-// artifact and whether the fingerprint binds the exact call or only the tool
-// identity.
+// artifact and whether the fingerprint binds the exact call, the tool and its
+// paths, or only the tool identity.
 func HonestyLine(scope, prefix string) string {
 	binds := "the exact call"
-	if scope == BindingToolIdentity {
+	switch scope {
+	case BindingToolIdentity:
 		binds = "tool identity"
+	case BindingPaths:
+		binds = "the tool and these paths and not the content"
 	}
 	return "preview only; this approval covers " + binds + " (sha256:" + prefix + ")"
 }

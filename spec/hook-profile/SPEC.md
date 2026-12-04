@@ -8,6 +8,58 @@ snake_case), and `python-sdk`, the shape straza-agentkit itself emits
 from Python agents.
 Conformance fixtures: `spec/conformance/hooks/<harness>/<version>/`.
 
+Revision (2026-11-25): **the approval of a file, fetch or subagent call
+binds the call**. The approval fingerprint of a `file.read`,
+`file.write`, `file.edit`, `net.fetch` or `task.spawn` event binds the
+harness tool name the decide request carries as `nativeTool`, the
+event's resolved `paths` or its working folder, and the input the
+client sent as `toolInput`. Before this revision it bound the kind
+alone, and the subagent type of a `task.spawn`, so the approval of one
+file write let the agent write another file or other content. When the
+client sends the input whole, the fingerprint binds `sha256:` followed
+by the hex SHA-256 of `text`. When it sends a shortened `text` with a
+`hash`, the fingerprint binds both the client's `hash` and the SHA-256
+of the shortened `text` that the server received and shows to the
+person. A hash the client supplies is checked against nothing the
+person sees, so binding it alone would let the approval of one shown
+text be spent on other content. The two forms never give the same
+fingerprint, so a call sent shortened and the same call sent whole are
+two different calls to the server. A preview made from a shortened
+`text` is always marked as cut. A relative file path is joined to the
+event's `workspace`, and stays relative when the event carries none.
+Every file path then has its backslashes turned to slashes, a drive
+letter lowercased and its `.` and `..` segments cleaned. The address of
+a `net.fetch` is bound as sent. The working folder, normalized the same
+way, is bound only when the event carries one, none of its bound paths
+is absolute and the event is not a `net.fetch` that names an address,
+as for a `Grep` with no path, a `WebSearch` or a `Task`. A ticket for
+an absolute path or an address therefore stays usable from a session in
+another folder. A `shell.exec` event with no `command` and no `argv`,
+such as `BashOutput` or `KillShell`, binds the harness tool name and
+the input the same way, and no path or folder. Every other event keeps
+its fingerprint byte for byte. A server binds no input for a session
+whose harness is `python-sdk`, because the kit sends its own summary of
+a framework call and not the call's input. A
+call of those kinds whose fingerprint holds no input binds the tool and
+its paths or folder under the tag `v2:paths`, or the tool alone under
+`v2:tool` when it has neither (spec/policyset revision 28). A hook
+client before 2.2.0 sends no `toolInput`. When an approval gates a call
+of those kinds whose decide request carries no `toolInput`, from a
+session whose harness is not `python-sdk` and whose check-in reported a
+`client.version` that is a release before 2.2.0, the server denies the
+call with a reason that names 2.2.0 and opens no approval. A version
+that is not a release, such as a build between two releases, and a
+missing version are not refused. A server that cannot read the version,
+or no longer knows the session, denies the call. When a call whose
+fingerprint binds the input carries a `hash` that is not `sha256:`
+followed by 64 lowercase hex digits, it has no fingerprint, so the
+server denies it with a reason that says to reinstall or update the
+client, and opens no approval. This revision replaces two sentences of
+revision 2026-11-11: a fingerprint now binds `toolInput`, and an
+implementation that sends none loses more than the record. The
+canonical event, the members of the decide request and the schema are
+unchanged, and existing fixtures are unchanged.
+
 Revision (2026-11-11): **the known interpreter set gains `eval`**. `eval`
 is the shell builtin that runs its arguments as code, so a command that
 starts with it hides its payload from a command pattern the way `bash -c`

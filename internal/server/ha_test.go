@@ -21,9 +21,9 @@ import (
 
 // TestMultiPodHA exercises the stateless-data-plane invariant instead
 // of assuming it: two strazad pods share one Postgres and one NATS.
-// A session checked in on pod A works through pod B (after the documented
-// re-checkin bounce; sticky routing is an optimization, not a
-// requirement); a policy activated via B is enforced by A; a binding
+// A session checked in on pod A works through pod B (from the subject B
+// rebuilds from the store, with no check-in; sticky routing is an
+// optimization, not a requirement); a policy activated via B is enforced by A; a binding
 // deleted via B empties A's catalogs; a session revoked via B dies on A.
 // A server installed, moved, disabled, enabled and removed via A converges
 // on B, and a call through B reaches it as A left it. A draft published
@@ -105,12 +105,12 @@ func TestMultiPodHA(t *testing.T) {
 	tokA := sessionToken(t, baseA, "kim")
 
 	// --- 1. Any pod serves any session. A token minted by A verifies on B
-	// (shared signing keys); B has no cached subject for it, so the first
-	// call answers 401 and the client re-checks-in (ON B) with the same
-	// session token, exactly what straza/strazactl do on any 401.
-	code, _, _ := mcpCall(t, baseB, tokA, "tools/list", nil)
-	if code != http.StatusUnauthorized {
-		t.Fatalf("cross-pod first call = %d, want the documented 401 re-checkin bounce", code)
+	// (shared signing keys); B has no cached subject for it, so it rebuilds
+	// the subject from the shared store and serves the first call. The
+	// client's check-in then lands on B with the same session token.
+	code, _, raw := mcpCall(t, baseB, tokA, "tools/list", nil)
+	if code != http.StatusOK {
+		t.Fatalf("cross-pod first call = %d %s, want B to serve it from the subject it rebuilt", code, raw)
 	}
 	code, body := postJSON(t, baseB+"/v1/checkin", map[string]any{
 		"session_token": tokA,

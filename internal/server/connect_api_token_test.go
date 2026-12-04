@@ -2,9 +2,13 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/strazahq/straza/internal/tokenscopes"
 )
 
 // The refusals of an admin API token on the connect routes, pinned verbatim.
@@ -171,6 +175,48 @@ func TestConnectTakesAnAdminAPIToken(t *testing.T) {
 			}
 			if tc.setByName != "" && out["set_by"] != tc.setByName {
 				t.Errorf("set_by = %v, want %q", out["set_by"], tc.setByName)
+			}
+		})
+	}
+}
+
+// TestConnectTokenHeadSentences pins the sentences an admin API token gets
+// on a HEAD of the connect list, a read with no body. Its scope refusal
+// names the work by the scope the check names, and a token that names no
+// user is told to name one in the query. The handler answers a recorder,
+// because a HEAD answer's body never reaches the client.
+func TestConnectTokenHeadSentences(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	seedGatewayUser(t, app, "kim", AdminRole)
+	kimSignIn, _ := sessionAs(t, base, "kim", "console")
+	_, fullTok := mintConnectToken(t, base, kimSignIn, "ci-full", "full")
+	_, scimTok := mintConnectToken(t, base, kimSignIn, "ci-scim", "scim:read")
+	scope, err := tokenscopes.Parse("scim:read")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noApps := wantTokenNoAppsWrite
+	if _, needed := scope.AllowsArea("apps", http.MethodHead); needed == "apps:read" {
+		noApps = wantTokenNoAppsRead
+	}
+	for _, tc := range []struct {
+		name, tok string
+		code      int
+		says      string
+	}{
+		{"a token without an apps scope", scimTok, http.StatusForbidden, noApps},
+		{"a full token that names no user", fullTok, http.StatusBadRequest, wantTokenNoUserQuery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest(http.MethodHead, base+"/v1/connect", nil)
+			req.Header.Set("Authorization", "Bearer "+tc.tok)
+			app.http.Handler.ServeHTTP(rec, req)
+			var out map[string]any
+			_ = json.Unmarshal(rec.Body.Bytes(), &out)
+			if rec.Code != tc.code || out["error"] != tc.says {
+				t.Errorf("HEAD /v1/connect = %d %v, want %d %q", rec.Code, out, tc.code, tc.says)
 			}
 		})
 	}

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/jsonlimit"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/version"
 )
@@ -98,13 +100,14 @@ func (a *App) gatewayAuth(w http.ResponseWriter, r *http.Request) (authn.Claims,
 		apiError(w, http.StatusForbidden, msg)
 		return authn.Claims{}, policy.Subject{}, false
 	}
-	e, ok := a.subjects.forToken(claims)
+	e, ok := a.subjectFor(r.Context(), claims)
 	if !ok {
-		// No cached subject for the token's roles (restart, a role window
-		// edge since the checkin, or a token another replica minted after a
-		// role changed): the token alone cannot prove roles, and guessing
-		// would leak tools. Fail closed; the client re-checks in.
-		apiError(w, http.StatusUnauthorized, sessionStateExpiredMsg)
+		// No subject for the token's roles that this server holds or could
+		// rebuild from the store (a refused session, a role window edge or a
+		// role change since the token was minted): the token alone cannot
+		// prove roles, and guessing would leak tools. Fail closed; the client
+		// re-checks in.
+		a.refuseNoSubject(w, r, claims, "gateway")
 		return authn.Claims{}, policy.Subject{}, false
 	}
 	return claims, e.sub, true
@@ -211,21 +214,47 @@ func connLabel(r *http.Request) (string, bool) {
 }
 
 func (a *App) handleMCPPost(w http.ResponseWriter, r *http.Request, claims authn.Claims, sub policy.Subject) {
+	// What the request holds counts against the pod's memory budget from
+	// before its body is read until it is answered. A refusal here reads
+	// no body, so it comes before the bulk window.
+	limit := a.cfg.Server.MCPBodyLimit()
+	lease, ok := a.mem.charge(readCost(r.ContentLength, limit))
+	if !ok {
+		a.refuseMemoryFull(w, nil, memoryFullMsg)
+		return
+	}
+	defer lease.release()
 	// gatewayAuth verified the session, so the body gets the bulk window.
 	extendBodyRead(w, r, bulkBodyReadTimeout)
-	var req rpcRequest
-	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, a.cfg.Server.MCPBodyLimit()))
-	if err := dec.Decode(&req); err != nil {
-		var tooLarge *http.MaxBytesError
-		var netErr net.Error
-		switch {
-		case errors.As(err, &tooLarge):
-			a.refuseLargeBody(w, r, claims, bufferedRequestID(dec.Buffered()), tooLarge.Limit)
-			return
-		case errors.Is(err, os.ErrDeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout():
-			a.refuseSlowBody(w, r, claims, bufferedRequestID(dec.Buffered()))
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	var tooLarge *http.MaxBytesError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &tooLarge):
+		a.refuseLargeBody(w, r, claims, bufferedRequestID(bytes.NewReader(body)), tooLarge.Limit)
+		return
+	case errors.Is(err, os.ErrDeadlineExceeded) || errors.As(err, &netErr) && netErr.Timeout():
+		a.refuseSlowBody(w, r, claims, bufferedRequestID(bytes.NewReader(body)))
+		return
+	case err == nil:
+		// The whole body is checked for its values and depth before
+		// anything is decoded from it.
+		over, values := jsonlimit.ScanCount(body, jsonlimit.MaxValues, jsonlimit.MaxDepth)
+		if over != jsonlimit.None {
+			a.refuseOverLimit(w, r, claims, body, over)
 			return
 		}
+		// Once read, the request is charged what decoding and deciding it
+		// holds. A call shrinks its charge once it is allowed or waits for
+		// a person (shrinkForWait).
+		if cost := gatewayCost(int64(len(body)), int64(values), a.regoSets()); !lease.set(cost) {
+			a.refuseMemoryFull(w, body, a.mem.refusalMsg(cost, memoryFullMsg, memoryTooLargeMsg))
+			return
+		}
+		r = r.WithContext(withHeldCharge(r.Context(), lease, heldCost(int64(len(body)))))
+	}
+	var req rpcRequest
+	if err != nil || json.Unmarshal(body, &req) != nil {
 		writeRPCError(w, nil, -32700, "parse error: single JSON-RPC message expected (batching is not supported)")
 		return
 	}
@@ -393,20 +422,26 @@ func unknownMethodMsg(method string, srv *serverScope) string {
 // serveInitialize answers initialize, with a fresh random label for the
 // connection in the Mcp-Session-Id header (connLabel). A server endpoint
 // whose views are on also advertises resources and the MCP Apps extension.
-func (a *App) serveInitialize(w http.ResponseWriter, _ *http.Request, req rpcRequest, _ authn.Claims, _ policy.Subject, srv *serverScope) {
+// The member instructions carries gatewayInstructions, and is left out when
+// there are none. Serving them decides no access, so it writes no record.
+func (a *App) serveInitialize(w http.ResponseWriter, _ *http.Request, req rpcRequest, claims authn.Claims, sub policy.Subject, srv *serverScope) {
 	w.Header().Set(mcpSessionHeader, rand.Text())
 	caps := map[string]any{"tools": map[string]any{"listChanged": true}}
 	if srv.viewsOn() {
 		caps["resources"] = map[string]any{}
 		caps["extensions"] = map[string]any{viewsExtension: map[string]any{}}
 	}
-	writeRPCResult(w, req.ID, map[string]any{
+	result := map[string]any{
 		"protocolVersion": negotiateVersion(req.Params),
 		"capabilities":    caps,
 		"serverInfo": map[string]any{
 			"name": "straza-gateway", "title": "Straza MCP Gateway", "version": version.Version,
 		},
-	})
+	}
+	if text := a.gatewayInstructions(claims.Session, sub, srv); text != "" {
+		result["instructions"] = text
+	}
+	writeRPCResult(w, req.ID, result)
 }
 
 // acceptNotification answers a client notification, which carries no reply.

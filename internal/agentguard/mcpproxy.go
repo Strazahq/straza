@@ -1,12 +1,14 @@
 package agentguard
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -20,7 +22,6 @@ import (
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
 	"github.com/strazahq/straza/internal/agentguard/trace"
-	"github.com/strazahq/straza/internal/version"
 )
 
 // `straza mcp`: the stdio MCP server a harness registers ("command":
@@ -29,9 +30,6 @@ import (
 // and its proof on every request, so this bridge holds no credential. The
 // bridge is convenience and session coherence, not a security control: the
 // PEP stays the gateway.
-
-// mcpConnectRetries paces startup against a gateway that is still booting.
-const mcpConnectRetries = 3
 
 // RunMCPProxy serves MCP on stdio until ctx ends or stdin closes.
 // harnessOverride names the harness this proxy fronts (the session it rides,
@@ -62,13 +60,10 @@ func runMCPProxy(ctx context.Context, harnessOverride, server string, transport 
 	// machine that is not enrolled, or a service that is not running, gets
 	// its own sentence instead of a failed MCP handshake.
 	cwd, _ := os.Getwd()
-	ses, err := svc.StartSession(ctx, localapi.SessionRequest{Harness: localapi.Harness{Name: harness, Version: proxyHarnessVersion}, Folder: sessionFolder(cwd)})
-	if err != nil {
-		return errors.New(denyLine(serviceSentence(err, outcomeNoMCP)))
-	}
+	req := localapi.SessionRequest{Harness: localapi.Harness{Name: harness, Version: proxyHarnessVersion}, Folder: sessionFolder(cwd)}
+	start := func(ctx context.Context) (localapi.SessionAnswer, error) { return svc.StartSession(ctx, req) }
 
-	srv := mcp.NewServer(&mcp.Implementation{Name: "straza", Version: version.Version}, proxyServerOptions(server))
-	p := newMCPProxy(srv)
+	p := newMCPProxy(nil)
 	p.ctx = ctx // scheduled and periodic resyncs outlive the calls that arm them
 	p.harness = harness
 	p.server = server
@@ -76,54 +71,21 @@ func runMCPProxy(ctx context.Context, harnessOverride, server string, transport 
 	// every mcpJournalRecheck so `straza trace on` lands without a restart.
 	p.tr = store.Trace()
 	p.tr.SetRecheck(mcpJournalRecheck)
-	p.debugSession(ses)
 	// Boot and revival dial through the same factory so a revived session is
 	// wired exactly like this first one (mcpproxy_redial.go).
 	p.dial = newGatewayDialer(p, bridgeHTTPClient(svc, harness), gatewayEndpoint(server))
 	p.logf = func(event, msg string) {
 		store.logClientError(ClientError{Kind: "mcp", Harness: harness, Event: event, Err: msg})
 	}
-
-	var cs *mcp.ClientSession
-	for attempt := 0; ; attempt++ {
-		cs, err = p.dialBounded(ctx)
-		if err == nil {
-			break
-		}
-		if server != "" {
-			if refused := serverRefusal(server, err); refused != nil {
-				return refused
-			}
-		}
-		if attempt+1 >= mcpConnectRetries {
-			return gatewayUnreachable(err)
-		}
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(2 * time.Second):
-		}
-	}
-	// Close the CURRENT session at exit (revival may have swapped it since
-	// boot) and wait out scheduled resync timers so shutdown leaves no
-	// stray goroutine behind (their bodies fast-exit on the dead ctx).
-	defer func() { _ = p.session().Close() }()
-	defer p.stopResyncs()
-	p.cs = cs
-	// Startup is direct and un-jittered: the harness must see the catalog before
-	// it makes its first call. Only notification-driven resyncs get smeared.
-	p.resync(ctx)
-	go p.runPeriodicResync(ctx)
-
-	return srv.Run(ctx, transport)
+	return p.run(ctx, transport, start)
 }
 
-// gatewayUnreachable is the error the bridge exits with when its boot dials
-// all failed: the service's sentence when the service itself is gone, else
-// the dial error.
-func gatewayUnreachable(err error) error {
+// gatewayUnreachable words a failed boot dial, with outcome saying what the
+// failure means for the bridge: the service's sentence when the service
+// itself is gone, else the dial error.
+func gatewayUnreachable(err error, outcome string) error {
 	if errors.Is(err, localapi.ErrUnreachable) {
-		return errors.New(denyLine(serviceSentence(err, outcomeNoMCP)))
+		return errors.New(denyLine(serviceSentence(err, outcome)))
 	}
 	return fmt.Errorf("Straza: the gateway did not answer through the Straza background service: %w", err) //nolint:staticcheck // ST1005: deliberate brand prefix; this text reaches the agent as the tool-failure reason
 }
@@ -145,7 +107,7 @@ const (
 
 // mcpProxy mirrors the gateway's tool catalog onto the stdio server.
 type mcpProxy struct {
-	srv *mcp.Server
+	srv *mcp.Server // the stdio server: nil until attach, then read under mu
 
 	// dial establishes one fresh gateway client session (newGatewayDialer);
 	// written once at wiring, before any concurrent use. Boot and revival
@@ -174,6 +136,9 @@ type mcpProxy struct {
 	redialBase    time.Duration // backoff base between failed revivals
 	redialCap     time.Duration // backoff ceiling
 	redialTimeout time.Duration // bound on one dial attempt (black-hole guard)
+	// startWait bounds the harness's wait for the connect step at start
+	// (defaultStartWait in mcpproxy_start.go).
+	startWait time.Duration
 
 	// csMu guards the live session and the revival state below. The session
 	// is read per use (never captured across a call) so a revival is visible
@@ -182,6 +147,15 @@ type mcpProxy struct {
 	cs          *mcp.ClientSession
 	redialFails int       // consecutive failed revival attempts (drives backoff)
 	redialNext  time.Time // earliest next revival attempt; zero = no gate
+	// instructions is the text the harness got at initialize (serve).
+	// csMu guards it too.
+	instructions string
+	// waitReason is the sentence of the connect step's last failure that
+	// heals, empty before one (mcpproxy_start.go). csMu guards it too.
+	waitReason string
+	// waited marks a harness answered in waiting mode, which got no
+	// instructions at initialize (adopt). csMu guards it too.
+	waited bool
 
 	// Resync tunables (see the default* consts); fields so tests set them ~0.
 	retryPause     time.Duration // pause between whole-listing retry attempts
@@ -213,9 +187,9 @@ type mcpProxy struct {
 	timers sync.WaitGroup
 }
 
-// newMCPProxy wires a proxy with production tunables onto srv, including
-// the middleware that sends a call outside the mirror to the gateway. Tests
-// that need faster timers override the fields of the proxy it returns.
+// newMCPProxy wires a proxy with production tunables onto srv (attach). A nil
+// srv leaves the stdio server to serve, after the boot dial. Tests that need
+// faster timers override the fields of the proxy it returns.
 func newMCPProxy(srv *mcp.Server) *mcpProxy {
 	p := &mcpProxy{
 		srv:            srv,
@@ -226,8 +200,11 @@ func newMCPProxy(srv *mcp.Server) *mcpProxy {
 		redialBase:     defaultRedialBase,
 		redialCap:      defaultRedialCap,
 		redialTimeout:  defaultRedialTimeout,
+		startWait:      defaultStartWait,
 	}
-	srv.AddReceivingMiddleware(p.forwardUnmirrored)
+	if srv != nil {
+		p.attach(srv)
+	}
 	return p
 }
 
@@ -332,6 +309,9 @@ func (p *mcpProxy) resync(ctx context.Context) {
 func (p *mcpProxy) listAllTools(ctx context.Context) ([]*mcp.Tool, bool) {
 	for attempt := 0; attempt < resyncListAttempts; attempt++ {
 		cs := p.session()
+		if cs == nil {
+			return nil, false // not connected yet; the connect step resyncs
+		}
 		var tools []*mcp.Tool
 		var lastErr error
 		for tool, err := range cs.Tools(ctx, nil) {
@@ -386,6 +366,14 @@ const (
 // retryOnce is the next step of a call turned away before it ran.
 const retryOnce = "Try the call once more in a minute. If it fails again, tell the user to run `straza doctor`."
 
+// busyRetry is the next step of a call the gateway answered with a 429
+// that the service did not mark as its own, which strazad sends when it is
+// too busy to take the call, as with a full memory budget. The transport
+// drops the answer's own sentence.
+const busyRetry = "The Straza server was too busy to take this call, so nothing was done. " +
+	"Try the call again in a few seconds, or send less data in one call. " +
+	"If it keeps failing, tell the user that the Straza server refuses calls as too busy."
+
 // nextStep is what the agent does after a call that failed with err and no
 // answer from the gateway. status is the HTTP status the answer carried,
 // and notSent reports the service's mark that it refused the call before
@@ -394,8 +382,11 @@ const retryOnce = "Try the call once more in a minute. If it fails again, tell t
 // 504 or no answer at all can follow a call strazad already ran, behind an
 // ingress or the service's proxy, so the outcome is unknown then.
 func nextStep(err error, status int, notSent bool) string {
-	if status == http.StatusTooManyRequests || notSent || errors.Is(err, localapi.ErrUnreachable) {
+	if notSent || errors.Is(err, localapi.ErrUnreachable) {
 		return retryOnce
+	}
+	if status == http.StatusTooManyRequests {
+		return busyRetry
 	}
 	return answerLost + " " + unknownOutcome
 }
@@ -405,7 +396,7 @@ func nextStep(err error, status int, notSent bool) string {
 // mark on the call in flight (notSentTransport).
 func bridgeHTTPClient(svc *localapi.Client, harness string) *http.Client {
 	c := serviceHTTPClient(svc, harness)
-	c.Transport = notSentTransport{base: c.Transport}
+	c.Transport = notSentTransport{base: c.Transport, deleteBound: defaultDeleteBound}
 	return c
 }
 
@@ -415,17 +406,38 @@ type notSentKey struct{}
 
 // notSentTransport sets the call's notSentKey flag when the service's
 // answer carries localapi.HeaderNotSent, its own refusal made before it
-// sent the call to strazad.
-type notSentTransport struct{ base http.RoundTripper }
+// sent the call to strazad. A refused POST with a 4xx status other than
+// 429, such as a revoked session's 403, comes back as a
+// *localapi.RefusalError with the service's sentence, which the go-sdk
+// would drop for the bare status text. As a transport error it also leaves
+// the gateway session open, which the refusal never reached.
+type notSentTransport struct {
+	base        http.RoundTripper
+	deleteBound time.Duration // bound of go-sdk's session close (defaultDeleteBound)
+}
 
 func (t notSentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.base.RoundTrip(req)
-	if err == nil && resp.Header.Get(localapi.HeaderNotSent) != "" {
-		if mark, ok := req.Context().Value(notSentKey{}).(*atomic.Bool); ok {
-			mark.Store(true)
-		}
+	if req.Method == http.MethodDelete {
+		return t.closeSession(req) // the only bounded request (defaultDeleteBound)
 	}
-	return resp, err
+	resp, err := t.base.RoundTrip(req)
+	if err != nil || resp.Header.Get(localapi.HeaderNotSent) == "" {
+		return resp, err
+	}
+	if mark, ok := req.Context().Value(notSentKey{}).(*atomic.Bool); ok {
+		mark.Store(true)
+	}
+	if req.Method != http.MethodPost || resp.StatusCode < 400 || resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
+		return resp, nil
+	}
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	_ = resp.Body.Close()
+	var refusal localapi.Refusal
+	if json.Unmarshal(raw, &refusal) != nil || refusal.Error == "" {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return resp, nil
+	}
+	return nil, &localapi.RefusalError{Status: resp.StatusCode, Msg: refusal.Error}
 }
 
 // reconcile brings the stdio server's tool set in line with the freshly listed
@@ -510,6 +522,9 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 	ctx = context.WithValue(ctx, notSentKey{}, notSent)
 	revived := false
 	cs := p.session()
+	if cs == nil {
+		return nil, errors.New(p.notConnected()) // never sent, so no revival
+	}
 	params := &mcp.CallToolParams{Name: name, Arguments: args}
 	out, err := cs.CallTool(ctx, params)
 	// worded marks an error whose outcome the revival below already words.
@@ -521,6 +536,10 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 		// the process may be replayed by plumbing.
 		fresh, rerr := p.revive(ctx, cs)
 		switch {
+		case rerr != nil && neverSentErr(err) && ctx.Err() == nil && errors.As(rerr, new(*localapi.RefusalError)):
+			// The service refused the new gateway session, so the call
+			// did not run and the service's sentence below says why.
+			err = rerr
 		case rerr != nil && neverSentErr(err) && ctx.Err() == nil:
 			// A cancelled call can carry the never-sent text from its
 			// failed cancel notice after it was written, so a call
@@ -553,6 +572,12 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 		// is its own sentence, which reaches the agent as written.
 		if said := gatewayAnswered(err); said != nil {
 			return nil, said
+		}
+		// A refusal the service made before the send is its own sentence,
+		// as for a revoked session, which reaches the agent as written.
+		var refused *localapi.RefusalError
+		if errors.As(err, &refused) {
+			return nil, errors.New(denyLine(refused.Msg))
 		}
 		// What is left is infrastructure: fail closed with an
 		// actionable reason. A replay's failure gets the same rule as

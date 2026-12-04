@@ -28,10 +28,12 @@ import {
   DEVICE_COLUMN,
   GROUP_BY_PERSON,
   LOAD_MORE,
+  ATTESTATION_UNCHECKED,
   HARDWARE_KEY,
   KEY_HELP,
   MUST_CHECK,
   MUST_CHECK_LINE,
+  NOT_ATTESTED,
   NOTIFIED_HELP,
   READING_DEVICES,
   REVOKE,
@@ -42,13 +44,13 @@ import {
   STRIP_LABEL,
   SOFTWARE_BROWSER,
   SOFTWARE_KEY,
-  SOFTWARE_PHONE,
   SUBJECT_DEVICES,
   TABS,
-  attestedWords,
+  appWords,
   deviceName,
   groupDevices,
   hideDevices,
+  isAttested,
   isHardware,
   isPhone,
   kindBadge,
@@ -81,8 +83,8 @@ const POLL_MS = 15000;
 // The widths leave the Notified column the rest of a 1280 px page, which
 // would be nothing at all with wider siblings. FLOOR keeps about 140 px for
 // it in a narrow window, where the table scrolls inside its box.
-const WIDTHS: Record<string, string> = { device: "210px", person: "96px", key: "150px", enrolled: "96px", seen: "96px", revoke: "88px" };
-const FLOOR = "880px";
+const WIDTHS: Record<string, string> = { device: "210px", person: "200px", key: "150px", enrolled: "96px", seen: "96px", revoke: "88px" };
+const FLOOR = "984px";
 // DEVICES_TAB is the tab's own label, which names its help icon.
 const DEVICES_TAB = TABS.find((t) => t.key === "devices")?.label || "";
 const LABELS: Record<string, string> = {
@@ -179,9 +181,10 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
         <span className="flex items-start gap-2">
           <KindTile kind={isPhone(row.original) ? "phone" : "browser"} />
           <span className="flex min-w-0 flex-col gap-0.5">
+            <b className="whitespace-normal break-words font-semibold text-foreground" data-device-name>{deviceName(row.original)}</b>
             <span className="flex flex-wrap items-center gap-1.5">
-              <b className="font-semibold text-foreground">{deviceName(row.original)}</b>
               <Pill data-device-kind={kindBadge(row.original)}>{kindBadge(row.original)}</Pill>
+              {isPhone(row.original) && <Pill data-device-app={appWords(row.original)}>{appWords(row.original)}</Pill>}
             </span>
             <span className="font-mono text-caption text-muted-foreground">{shortID(row.original.id)}</span>
           </span>
@@ -191,7 +194,14 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
     {
       id: "person",
       header: plain<ApproverDeviceRow>(DEVICE_COLUMN.person),
-      cell: ({ row }) => <span className="text-text-2">{personOf(row.original)}</span>,
+      cell: ({ row }) => (
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <span className="block cursor-default truncate text-text-2" data-person>{personOf(row.original)}</span>
+          </TooltipTrigger>
+          <TooltipContent>{personOf(row.original)}</TooltipContent>
+        </Tooltip>
+      ),
     },
     {
       id: "key",
@@ -365,28 +375,30 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
   );
 }
 
-// KeyFacts is the part of a device the Key cell reads. The self-service
-// page's This browser tab renders the same cell from its own enrolment
-// record, which is not a row of this list.
+// KeyFacts is the part of a device the Key cell reads.
 export type KeyFacts = Pick<ApproverDeviceRow, "platform" | "key_security_level" | "attestation">;
 
-// KeyCell says where the signing key lives, in the words of the column's
-// help icon: a hardware key names what attested it, a software key on a
-// phone is the amber case, and a software key in a browser is normal.
+// KeyCell says two facts in the words of the column's help icon. A plain
+// chip says where the device says its signing key lives. On a phone a
+// second amber chip says whether the phone sent an attestation, which
+// Straza does not check. A browser has no second chip, and its software
+// key is normal.
 export function KeyCell({ device }: { device: KeyFacts }) {
-  if (isHardware(device)) {
+  const key = isHardware(device) ? HARDWARE_KEY : SOFTWARE_KEY;
+  if (!isPhone(device)) {
     return (
       <span className="flex flex-col items-start gap-0.5 whitespace-normal">
-        <Chip tone="ok" data-key={HARDWARE_KEY}>{HARDWARE_KEY}</Chip>
-        <span className={SMALL}>{attestedWords(device.attestation)}</span>
+        <Chip tone="plain" data-key={key}>{key}</Chip>
+        {key === SOFTWARE_KEY && <span className={SMALL}>{SOFTWARE_BROWSER}</span>}
       </span>
     );
   }
-  const phone = isPhone(device);
   return (
-    <span className="flex flex-col items-start gap-0.5 whitespace-normal">
-      <Chip tone={phone ? "warn" : "plain"} data-key={SOFTWARE_KEY}>{SOFTWARE_KEY}</Chip>
-      <span className={SMALL}>{phone ? SOFTWARE_PHONE : SOFTWARE_BROWSER}</span>
+    <span className="flex flex-wrap items-start gap-1">
+      <Chip tone="plain" data-key={key}>{key}</Chip>
+      {isAttested(device)
+        ? <Chip tone="warn" className="whitespace-normal" data-attested="unchecked">{ATTESTATION_UNCHECKED}</Chip>
+        : <Chip tone="warn" className="whitespace-normal" data-attested="no">{NOT_ATTESTED}</Chip>}
     </span>
   );
 }

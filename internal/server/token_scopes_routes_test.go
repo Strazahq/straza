@@ -193,3 +193,71 @@ func TestAPITokenStoredLegacyReadRefused(t *testing.T) {
 		t.Errorf("refusal %q must say the word is retired and hint the grants form", msg)
 	}
 }
+
+// TestHEADNeedsTheReadGrant pins that a HEAD request is judged as a read,
+// as the GET that serves it is: a token with only the write grant of an
+// area is refused HEAD as it is refused GET, so it never learns the length
+// of an answer it may not read, and a token with only the read grant passes
+// HEAD as it passes GET and is refused POST. The rows cover a route of
+// requireAdmin, whose grants tokenscopes judges, the drafts list, whose
+// grants requireDrafts judges, and the areas audit and transcripts, which
+// have no write route.
+func TestHEADNeedsTheReadGrant(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	user := seedIdentity(t, app)
+	grantAdmin(t, app, user.ID)
+	adminTok, _ := checkinToken(t, app, base)
+	tokens := map[string]string{}
+	for _, scope := range []string{"identity:write", "identity:read", "drafts:write", "drafts:read", "audit:write", "transcripts:write"} {
+		_, tokens[scope] = mintConnectToken(t, base, adminTok, strings.ReplaceAll(scope, ":", "-"), scope)
+	}
+	const draftsMint = " Mint a token with the scopes drafts:read and drafts:write with strazactl api-token create."
+	rows := []struct {
+		scope, method, path string
+		want                int
+		// says is the refusal of a 403 that carries a body, or "".
+		says string
+	}{
+		{"identity:write", http.MethodGet, "/v1/admin/users", http.StatusForbidden, "token lacks scope identity:read"},
+		{"identity:write", http.MethodHead, "/v1/admin/users", http.StatusForbidden, ""},
+		{"identity:write", http.MethodPost, "/v1/admin/users", http.StatusBadRequest, ""},
+		{"identity:read", http.MethodGet, "/v1/admin/users", http.StatusOK, ""},
+		{"identity:read", http.MethodHead, "/v1/admin/users", http.StatusOK, ""},
+		{"identity:read", http.MethodPost, "/v1/admin/users", http.StatusForbidden, "token lacks scope identity:write"},
+		{"drafts:write", http.MethodGet, "/v1/admin/drafts", http.StatusForbidden, "This token holds drafts:write, and reading drafts needs drafts:read." + draftsMint},
+		{"drafts:write", http.MethodHead, "/v1/admin/drafts", http.StatusForbidden, ""},
+		{"drafts:write", http.MethodPost, "/v1/admin/drafts", http.StatusUnprocessableEntity, ""},
+		{"drafts:read", http.MethodGet, "/v1/admin/drafts", http.StatusOK, ""},
+		{"drafts:read", http.MethodHead, "/v1/admin/drafts", http.StatusOK, ""},
+		{"drafts:read", http.MethodPost, "/v1/admin/drafts", http.StatusForbidden, "This token holds drafts:read, and writing or checking a draft needs drafts:write." + draftsMint},
+		{"audit:write", http.MethodGet, "/v1/admin/audit", http.StatusForbidden, "token lacks scope audit:read"},
+		{"audit:write", http.MethodHead, "/v1/admin/audit", http.StatusForbidden, ""},
+		{"transcripts:write", http.MethodGet, "/v1/admin/transcripts/search?q=x", http.StatusForbidden, "token lacks scope transcripts:read"},
+		{"transcripts:write", http.MethodHead, "/v1/admin/transcripts/search?q=x", http.StatusForbidden, ""},
+	}
+	for _, row := range rows {
+		t.Run(row.scope+" "+row.method+" "+row.path, func(t *testing.T) {
+			var body []byte
+			if row.method == http.MethodPost {
+				body = []byte(`{}`)
+			}
+			code, raw, _ := adminBytes(t, row.method, base+row.path, tokens[row.scope], "application/json", body)
+			if code != row.want {
+				t.Fatalf("status %d, want %d (%.300s)", code, row.want, raw)
+			}
+			if row.method == http.MethodHead && len(raw) != 0 {
+				t.Errorf("HEAD answered a body %.300s", raw)
+			}
+			if row.says == "" {
+				return
+			}
+			var answer struct {
+				Error string `json:"error"`
+			}
+			if err := json.Unmarshal(raw, &answer); err != nil || answer.Error != row.says {
+				t.Errorf("the answer says %.300s, want %q", raw, row.says)
+			}
+		})
+	}
+}

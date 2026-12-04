@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -91,7 +92,7 @@ func TestRelayControlBeforeBulk(t *testing.T) {
 	}
 
 	bus := &fakeBus{failPrefix: "straza.audit."}
-	r := NewRelay(st, bus, slog.New(slog.NewTextHandler(io.Discard, nil)), nil)
+	r := NewRelay(st, bus, slog.New(slog.NewTextHandler(io.Discard, nil)), nil, RelayBudget(math.MaxInt64))
 	r.drain(ctx)
 
 	got := bus.subjects()
@@ -197,7 +198,7 @@ func TestRelaySetsAsideRowOverMaxPayload(t *testing.T) {
 		seedRaw(t, path, rows...)
 		var log bytes.Buffer
 		count := 0
-		r := NewRelay(st, bus, slog.New(slog.NewTextHandler(&log, nil)), func() { count++ })
+		r := NewRelay(st, bus, slog.New(slog.NewTextHandler(&log, nil)), func() { count++ }, RelayBudget(math.MaxInt64))
 		r.drain(ctx)
 		r.drain(ctx)
 		got := relayRows(t, st)
@@ -220,7 +221,7 @@ func TestRelaySetsAsideRowOverMaxPayload(t *testing.T) {
 		seedRaw(t, path, rows...)
 		var log bytes.Buffer
 		count := 0
-		r := NewRelay(st, &fakeBus{failPrefix: "straza."}, slog.New(slog.NewTextHandler(&log, nil)), func() { count++ })
+		r := NewRelay(st, &fakeBus{failPrefix: "straza."}, slog.New(slog.NewTextHandler(&log, nil)), func() { count++ }, RelayBudget(math.MaxInt64))
 		r.drain(context.Background())
 		for id, e := range relayRows(t, st) {
 			if e.Published || e.Attempts != 0 {

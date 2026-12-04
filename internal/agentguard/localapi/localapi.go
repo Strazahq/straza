@@ -140,8 +140,8 @@ type DecideRequest struct {
 	// event's JSON leaves it out (policy.Event.NativeTool).
 	NativeTool string `json:"native_tool,omitempty"`
 	// ToolInput is the input of a classified local tool, nil when the
-	// harness sent none. It rides beside the event for the audit record
-	// alone: no rule reads it and no approval key binds it.
+	// harness sent none. It rides beside the event for the audit record and
+	// the approval key, which binds its digest: no rule reads it.
 	ToolInput *ToolInput `json:"tool_input,omitempty"`
 }
 

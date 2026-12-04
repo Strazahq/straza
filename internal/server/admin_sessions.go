@@ -117,6 +117,10 @@ const (
 	deviceRevokedByAdmin = "device revoked by admin"
 )
 
+// actionSessionRevoke is the straza.audit.admin action of a session that
+// an admin revoked by its id, written beside the session's session.end.
+const actionSessionRevoke = "sessions.revoke"
+
 type sessionPayload struct {
 	ID       string `json:"id"`
 	UserID   string `json:"user_id"`
@@ -285,8 +289,10 @@ func (a *App) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	// The row outlives the revoke. When nothing changed, the read tells an
 	// id that never existed, which keeps its 404, from a replay. After a
-	// transition it only garnishes the rev 21 end record, and a failed read
-	// emits the end without a userId (never fabricated).
+	// transition the read only adds the user to the session.end record and
+	// the admin record beside it, and a failed read emits both without the
+	// user (never fabricated). Only the transition writes the pair, so a replay
+	// writes neither.
 	ses, readErr := a.store.Sessions().GetByID(r.Context(), id)
 	switch {
 	case !changed && errors.Is(readErr, store.ErrNotFound):
@@ -297,10 +303,13 @@ func (a *App) handleSessionRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	case changed:
 		f := authnFields{Session: id, Reason: "revoked by admin"}
+		rec := map[string]any{"action": actionSessionRevoke, "target": id, "reason": f.Reason}
 		if readErr == nil {
 			f.UserID = ses.UserID
+			rec["user"] = ses.UserID
 		}
 		a.emitAuthnSessionEnd(r.Context(), r, "revoked-admin", f)
+		a.emitIdentityAudit(r.Context(), rec)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }

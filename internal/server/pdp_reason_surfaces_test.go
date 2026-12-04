@@ -60,7 +60,7 @@ func TestPendingReasonsNameApprovalsPage(t *testing.T) {
 		t.Helper()
 		claims := authn.Claims{Session: session, Subject: requester.ID}
 		ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: command}
-		dec, id := app.resolveApproveHook(ctx, claims, sub, ev, d)
+		dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 		if dec.Effect != policy.EffectDeny || id == "" {
 			t.Fatalf("resolve(%s) = %+v id=%q, want pending deny + id", command, dec, id)
 		}

@@ -45,6 +45,11 @@ const execChecksInItself = "For straza exec, restarting the agent starts no new 
 // refused it, the status of a 5xx, what this machine could not do with a
 // snapshot the server sent, or the error of a fetch that got no answer.
 func fetchOutcome(err error) fetchFailure {
+	if errors.Is(err, errSnapshotNotKept) {
+		// refusalReason counts this as a refusal, but a machine holding no
+		// snapshot can fetch it again once the local error is fixed.
+		return fetchFailure{Answer: "The server answered HTTP 200 with the policy, but " + endSentence(err.Error()), Advice: adviceFixLocal}
+	}
 	var refuse *agentguard.StatusError
 	status := errors.As(err, &refuse)
 	switch why := refusalReason(err); {
@@ -65,8 +70,6 @@ func fetchOutcome(err error) fetchFailure {
 	case status:
 		return fetchFailure{Answer: fmt.Sprintf("The server answered HTTP %d: %s", refuse.Status,
 			endSentence(strings.TrimPrefix(refuse.Msg, "Straza: "))), Advice: adviceRetry}
-	case errors.Is(err, errSnapshotNotKept):
-		return fetchFailure{Answer: "The server answered HTTP 200 with the policy, but " + endSentence(err.Error()), Advice: adviceFixLocal}
 	}
 	return fetchFailure{Answer: "No answer came back: " + endSentence(err.Error()), Advice: adviceRetry}
 }

@@ -270,6 +270,11 @@ type instance struct {
 	// servedHash is servedFingerprint of inventory and views, which also
 	// covers the fields a catalog serves that invHash leaves out.
 	servedHash string
+	// instructions is the server's instructions text as agents get it, set
+	// with inventory, and instructionsNote why a text was withheld, the
+	// reason of the running server (servedInstructions).
+	instructions     string
+	instructionsNote string
 
 	// objects is the straza.objects block of the row the instance serves
 	// now, under mu. A change of that block alone keeps the instance, so
@@ -321,6 +326,10 @@ type AppView struct {
 	// while the switch is off.
 	ViewsOn bool
 	Views   []View
+
+	// Instructions is the server's instructions text that agents get, ""
+	// when it sent none or Straza withheld it.
+	Instructions string
 
 	// Paused reports the admin-pause overlay: an operator disabled this
 	// app, so neither boot nor the GitOps watcher will resurrect it. A live app
@@ -516,6 +525,7 @@ func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest,
 		}
 		rt := NewCommandRuntime(row.Name, spec, nil, inst.ring)
 		rt.Views = mf.viewsOn()
+		rt.Log = m.opts.Log
 		rt.OnState = func(up bool, detail string) { m.onRuntimeState(inst, up, detail) }
 		inst.runtime = rt
 	case RuntimeRemote:
@@ -554,6 +564,7 @@ func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest,
 			return err
 		}
 		rt.Views = mf.viewsOn()
+		rt.Log = m.opts.Log
 		rt.OnState = func(up bool, detail string) { m.onRuntimeState(inst, up, detail) }
 		inst.runtime = rt
 	default:
@@ -745,13 +756,17 @@ func (m *Manager) probe(ctx context.Context, inst *instance) {
 	inst.stampProbe()
 	secret := m.appSecret(inst)
 	tools, err := inst.runtime.Tools(ctx, secret)
+	var text string
+	if err == nil {
+		text, err = inst.runtime.Instructions(ctx, secret)
+	}
 	if err != nil {
 		m.failed(ctx, inst, start, "manager: the tool inventory probe failed", err)
 		return
 	}
 	echo := inst.echoValues(secret)
 	tools = m.withObjectInput(inst, m.withoutEchoes(inst, tools, echo))
-	m.acceptInventory(ctx, inst, tools, m.refreshViews(ctx, inst, tools, secret), echo)
+	m.acceptInventory(ctx, inst, tools, m.refreshViews(ctx, inst, tools, secret), echo, m.instructionsFor(inst, text, echo))
 }
 
 // askedKey marks the context of a check that a request asked for.
@@ -802,8 +817,9 @@ func (m *Manager) failed(ctx context.Context, inst *instance, start time.Time, l
 // the log, the status detail nor the event. A change that only the served
 // fingerprint sees, such as an output schema, a title or a _meta key that
 // is not a mark, is no drift: it rebuilds the catalogs and the server stays
-// running.
-func (m *Manager) acceptInventory(ctx context.Context, inst *instance, tools []*mcp.Tool, views []View, echo []string) {
+// running. text is the instructions text to serve, and a change of it is a
+// drift under the same rule as a changed tool.
+func (m *Manager) acceptInventory(ctx context.Context, inst *instance, tools []*mcp.Tool, views []View, echo []string, text string) {
 	sort.Slice(tools, func(i, j int) bool { return tools[i].Name < tools[j].Name })
 	hash := inventoryHash(tools, views, inst.manifest.viewsOn())
 	served := servedFingerprint(tools, views)
@@ -814,14 +830,14 @@ func (m *Manager) acceptInventory(ctx context.Context, inst *instance, tools []*
 		return
 	}
 	first := !inst.invFilled
-	prev, prevViews := inst.inventory, inst.views
+	prev, prevViews, prevText := inst.inventory, inst.views, inst.instructions
 	prevHash, prevServed := inst.invHash, inst.servedHash
-	inst.inventory, inst.views = tools, views
+	inst.inventory, inst.views, inst.instructions = tools, views, text
 	inst.invHash, inst.servedHash = hash, served
 	inst.invFilled = true
 	inst.mu.Unlock()
 
-	if first || prevHash == hash {
+	if first || (prevHash == hash && prevText == text) {
 		if first || prevServed != served {
 			if !first {
 				m.opts.Log.Info("manager: an MCP server changed fields of its tools or views that the drift check does not cover, so the tool catalogs are rebuilt", "app", inst.app.Name)
@@ -841,23 +857,37 @@ func (m *Manager) acceptInventory(ctx context.Context, inst *instance, tools []*
 	changed := changedTools(prev, tools)
 	viewURIs := changedViews(prevViews, views)
 	links := inst.manifest.viewsOn() && linksChanged(prev, tools)
+	textChanged := prevText != text
 	m.opts.Log.Warn("manager: tool inventory drift", "app", inst.app.Name, "added", added, "removed", removed,
-		"changed", strings.Join(changedNames(changed), ", "), "views", viewURIs)
-	m.setStatus(ctx, inst, StatusDegraded, driftDetail(added, removed, changed, viewURIs, links))
-	m.emit(ctx, "straza.apps.drift", map[string]any{
+		"changed", strings.Join(changedNames(changed), ", "), "views", viewURIs, "instructions", textChanged)
+	reason := "inventory drift: the server changed its instructions"
+	if prevHash != hash {
+		reason = driftDetail(added, removed, changed, viewURIs, links)
+		if textChanged {
+			reason += ", and the server changed its instructions"
+		}
+	}
+	m.setStatus(ctx, inst, StatusDegraded, reason)
+	data := map[string]any{
 		"app": inst.app.ID, "name": inst.app.Name, "added": added, "removed": removed, "changed": changedNames(changed),
-	})
+	}
+	if textChanged {
+		data["instructions"] = true
+	}
+	m.emit(ctx, "straza.apps.drift", data)
 	m.fireChange()
 }
 
 // settleRunning flips an instance to running and emits apps.deployed once.
 // The event goes out before the status flip so "status running" implies the
-// deployment was announced.
+// deployment was announced. The reason is the note on withheld instructions,
+// or none.
 func (m *Manager) settleRunning(ctx context.Context, inst *instance) {
 	inst.mu.Lock()
 	emitDeploy := !inst.deployed && !inst.dead
 	inst.deployed = true
 	inst.lastHealthy = time.Now()
+	note := inst.instructionsNote
 	inst.mu.Unlock()
 	if emitDeploy {
 		m.emit(ctx, "straza.apps.deployed", map[string]any{
@@ -866,7 +896,7 @@ func (m *Manager) settleRunning(ctx context.Context, inst *instance) {
 		})
 		m.fireChange()
 	}
-	m.setStatus(ctx, inst, StatusRunning, "")
+	m.setStatus(ctx, inst, StatusRunning, note)
 }
 
 // HealthCheck probes every instance once (driven by Run's ticker; callable
@@ -1232,7 +1262,8 @@ func (m *Manager) unusableOwnRow(inst *instance, sponsor string, row UserCredent
 // gateway answers it to the AI agent. A reply or an error that holds the
 // credential Straza injected for the call, as echoes judges it, answers no
 // result and ErrCredentialEcho instead. A call that may have run logs the
-// runtime's own error at Warn, which its answer leaves out. Every runtime's reply passes here,
+// runtime's own error at Warn, which its answer leaves out, and a remote
+// server's answer over the cap logs a Warn with the session. Every runtime's reply passes here,
 // so the check covers a remote server's header and the environment of a
 // command or oci process alike.
 func (m *Manager) Call(ctx context.Context, session, conn, appName, tool string, args json.RawMessage, secret *Secret, meta map[string]any) (*mcp.CallToolResult, error) {
@@ -1254,6 +1285,11 @@ func (m *Manager) Call(ctx context.Context, session, conn, appName, tool string,
 	values := inst.echoValues(secret)
 	if echoes(values, res, err) {
 		return nil, ErrCredentialEcho
+	}
+	if _, remote := inst.runtime.(*RemoteRuntime); remote && errors.As(err, new(*AnswerTooLargeError)) {
+		// A remote server's answer belongs to this call alone, so the warning
+		// names its session. A command or oci process logs its own once.
+		m.opts.Log.Warn((&AnswerTooLargeError{}).Error(), "app", appName, "session", session)
 	}
 	if mhr := (*mayHaveRun)(nil); errors.As(err, &mhr) {
 		cause := shown(mhr.cause.Error())
@@ -1378,7 +1414,7 @@ func (inst *instance) view() AppView {
 		Source: inst.app.Source, Tools: exposed, Manifest: mf,
 		Offered: inventoryNames(inst.inventory), LastProbe: inst.lastProbe,
 		LastHealthy: inst.lastHealthy, StatusSince: inst.statusSince,
-		ViewsOn: on, Views: slices.Clone(inst.views),
+		ViewsOn: on, Views: slices.Clone(inst.views), Instructions: inst.instructions,
 	}
 }
 

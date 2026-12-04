@@ -10,7 +10,7 @@ import (
 	"github.com/strazahq/straza/internal/ctl"
 )
 
-// TestHonestyLine pins the two CLI honesty strings (kept in step with
+// TestHonestyLine pins the three CLI honesty strings (kept in step with
 // approval.HonestyLine).
 func TestHonestyLine(t *testing.T) {
 	if got := honestyLine("call", "abc123abc123"); got != "preview only; this approval covers the exact call (sha256:abc123abc123)" {
@@ -18,6 +18,9 @@ func TestHonestyLine(t *testing.T) {
 	}
 	if got := honestyLine("tool_identity", "abc123abc123"); got != "preview only; this approval covers tool identity (sha256:abc123abc123)" {
 		t.Errorf("tool_identity: %q", got)
+	}
+	if got := honestyLine("paths", "abc123abc123"); got != "preview only; this approval covers the tool and these paths and not the content (sha256:abc123abc123)" {
+		t.Errorf("paths: %q", got)
 	}
 }
 
@@ -89,8 +92,8 @@ func TestDecideVerbsAreRetired(t *testing.T) {
 // verb does, and is off the help.
 func TestEnrollTokenIsRetired(t *testing.T) {
 	const want = "strazactl no longer enrolls approver phones, because a phone or browser that decides as a person " +
-		"is enrolled only by whoever is signed in as that person on the self-service page. Give the person the role " +
-		"straza-enroll-mobile in your identity manager, and they choose Add a phone on the self-service page"
+		"is enrolled only by whoever is signed in as that person on the self-service page. Assign the person the role " +
+		"straza-enroll-mobile in your IGA tool, or under Roles in the console when no IGA tool feeds Straza, and they choose Add a phone on the self-service page"
 	for _, args := range [][]string{
 		{"approvals", "enroll-token", "bob"},
 		{"approvals", "enroll-token", "--user-id", "usr_01b"},

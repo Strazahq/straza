@@ -232,7 +232,9 @@ func TestGatewayServerEndpoint(t *testing.T) {
 		t.Errorf("server tools.list record = %v", list1)
 	}
 	awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["event"] == "tools.list" && d["app"] == "" })
-	allow := awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["app"] == "viewapp" && d["toolName"] == "plain" })[0]
+	allow := awaitMCPRecords(t, app, 1, func(d map[string]any) bool {
+		return d["app"] == "viewapp" && d["toolName"] == "plain" && d["outcome"] == nil
+	})[0]
 	if allow["effect"] != "allow" || allow["ruleId"] != "allow-rest" {
 		t.Errorf("own-name call record = %v", allow)
 	}

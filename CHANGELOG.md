@@ -10,6 +10,161 @@ Straza numbers its binaries, its API and its wire formats.
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-04
+
+Straza 2.4.0 records how each MCP call through the gateway ended, shows the last 7 and 30 days on
+the Overview, and makes an approval of a file, web fetch or subagent call cover only the call the approver saw. It
+also limits the size of requests and the memory they may hold, and fixes failures on full disks and
+after macOS upgrades. strazad runs migrations 48 to 52 and refuses approver app builds below 29, so
+put the Straza approver app 0.1.30 on every approver's phone first.
+[Upgrade from 2.3.0 to 2.4.0](https://docs.straza.ai/guides/operate/backup-and-upgrade/#upgrade-from-230-to-240)
+lists each step.
+
+### Upgrade notes
+
+1. Update every approver's phone to the Straza approver app 0.1.30, build 38, from the App Store or
+   Google Play. strazad 2.4.0 refuses builds below 29, and a phone with such a build cannot decide.
+2. Back up the database, because the first start runs migrations 48 to 52. Check that strazad's
+   database user may run UPDATE on `audit_log`, or the first start fails.
+3. Leave room on disk, because the first start updates every audit record before strazad listens.
+   5.1 million records took 3 minutes 12 seconds, and the audit table grew from 4.8 GB to 10 GB
+   until vacuum reused the space. Do not stop strazad during migration 51, or the database stays
+   dirty and needs a repair by hand.
+4. On Kubernetes, upgrade the Helm chart with the image. The liveness probe of the 2.3.0 chart
+   kills a pod whose first start takes longer than about 45 seconds, and the 2.4.0 chart allows an
+   hour. The 2.4.0 chart needs Kubernetes 1.30 or later. The bundled NATS pod restarts once, and a strazad pod starting then restarts once too.
+5. Run a plain `helm upgrade`. With two replicas it replaces one pod at a time, and the 2.3.0 pods
+   keep serving while the first 2.4.0 pod migrates. Until the last 2.3.0 pod is gone, it can answer
+   a session with a 401, and the audit list filtered by type can miss its newest records.
+6. On a large host without a container memory limit, set `GOMEMLIMIT` for strazad. Without a limit,
+   the budget for MCP calls and decide requests in flight is a fixed 204 MiB.
+7. Upgrade the straza client on each machine after strazad. A 2.3.0 client does not retry a 429,
+   and it reports a 413 as a lost session.
+8. To go back to 2.3.0, stop every 2.4.0 replica, then run `strazad migrate --to 51`, then 50, 49,
+   48 and 47, with the 2.4.0 binary. strazad 2.3.0 does not start on a database that 2.4.0 has
+   migrated.
+   [Roll back](https://docs.straza.ai/guides/operate/backup-and-upgrade/#roll-back) lists what
+   each step loses.
+
+### Added
+
+- Each `tools/call` that the gateway sends to an MCP server now writes a second record,
+  `straza.audit.mcp`, when it ends. It carries `outcome`, `durationMs`, and `errorClass` on `error`
+  or `unknown`. In your SIEM, this second record has no `effect`.
+- With `governance.auditBackpressure: block` and a full queue, an outcome record waits for room
+  as long as the call's allow record left of the queue's 25 seconds. Only then is it dropped and counted in
+  `straza_audit_dropped_total`. The agent still gets its answer.
+- The Overview now shows the last 7 and 30 days, approval requests by how they ended, and calls by
+  MCP server. `GET /v1/admin/overview?window=hour|7d|30d` returns the same. After the upgrade, the
+  Overview says "Counting older records" until the last 62 days are counted.
+- Agents get an MCP server's instructions, unless they are over 4096 bytes or hold the credential
+  Straza adds. A change marks the server degraded with "inventory drift: the server changed its
+  instructions". To accept it, run `strazactl apps disable`, then `strazactl apps enable`.
+- The console's Approver devices table shows each phone's app version and build, such as
+  `app 0.1.30 (38)`, and `strazactl approvers list` has a new `APP` column.
+
+### Changed
+
+- Approver app builds below 29, and requests without a build header, get 426 `app_outdated` with
+  `min_app_build` on the pending list, history and decide. The app then cannot show or decide
+  requests, and says the deployment needs a newer version. Browsers are not checked.
+- When you rename a deployment, the phone shows the new name after its next token renewal or
+  decision.
+- When a held MCP call's arguments are over 2 KiB, Straza cuts only the long ones, with the mark
+  ` ...[N bytes elided]... `. The console shows "Cut at 2 KiB of N bytes.", and approver app
+  builds from 31 mark cut values.
+- The Overview counts a held call as allowed once it is approved, as denied once it is denied or
+  expired, and as "needs approval" only while it waits. Before, every held call stayed "needs
+  approval".
+- On the Audit page, a call that ended ok is one row with its duration, and other calls get a second
+  row. Sign-ins, session ends and refusals show their outcome. The record sheet shows facts that
+  were only in the stored record.
+- The type filter of the audit list and the Overview's 7 and 30 day views no longer read the whole
+  audit trail. "Recent changes" on the Overview now shows identity records.
+- One page of audit records holds at most 16 MiB of record text. A page that was cut carries the
+  header `X-Straza-Page-Cut: true`.
+- `/readyz` answers `ok` or `unavailable` for each component, instead of the error text.
+  `strazactl status` names the failing components, and strazad's log has the cause on a line that
+  starts with `readiness:`.
+- strazad sets Go's memory limit to four fifths of the container's, unless you set `GOMEMLIMIT`.
+  Gateway MCP calls and decide requests get up to half that, at least 128 KiB each, so a 512 MiB
+  pod carries about 1,600. Watch `straza_memory_budget_bytes`,
+  `straza_memory_in_flight_bytes` and `straza_memory_refused_total`.
+- When that budget is full, decide answers 429 with `Retry-After: 2`, and the 2.4.0 client retries
+  twice. The gateway answers JSON-RPC -32000. Raise strazad's memory limit if its log repeats
+  "strazad refused requests, because its memory budget for requests in flight was full".
+- Decide answers 413 instead of 400 to a body over `server.maxBodyBytes`, and refuses extra bytes
+  after the JSON. One message of an MCP server's answer may be at most 16 MiB, so an answer that
+  passed on 2.3.0 can now fail.
+
+### Fixed
+
+- On Kubernetes, a stopping strazad pod keeps answering for 5 seconds while traffic moves away.
+  Before, a few requests got no answer as each old pod stopped in a rolling update. The upgrade to
+  2.4.0 still drops a few, because the 2.3.0 pods stop without the pause.
+- A rolling restart with two or more strazad replicas no longer answers 401 to running sessions. A
+  replica that does not know a session reads it from the database once.
+- A burst of large audit uploads no longer makes strazad run out of memory. Audit uploads get 429
+  while strazad holds records back.
+- In the container image, SQLite keeps its temp files in `<database>-tmp`. Before, the audit relay
+  could stop with `relay: drain` and `disk I/O error (6410)`.
+- A NUL character in a record is stored as the text `\u0000`, so the user and effect filters of the
+  audit list no longer answer 500.
+- When strazad starts on a dirty database, or on one that is ahead of the binary, it now names the
+  next step.
+- When strazad cannot read a phone's device record, for example while a migration runs, the app
+  gets `service_unavailable`. Before, it got `device_revoked` and deleted its key.
+- On macOS, the Straza service keeps its log in `/opt/straza/log`. A macOS upgrade could remove
+  `/var/log/straza-service`, and every governed call was then refused. `straza doctor` names a
+  missing log folder and how to restore it.
+- strazad logs the push of each approval request: one `approval push decide: announced` line, then
+  `approval push: sent` or a warning for each push route, all with the approval's `id`.
+- The Key column of Approver devices shows `hardware key` or `software key` as the phone reports it.
+  A phone that sent no attestation shows `not attested`, and a phone that sent one shows the amber
+  chip "attestation not checked".
+- When the person that `oidc.bootstrapAdmin` names signs in and is assigned `straza-admin`, the
+  audit log has one `roles.assign` record with the reason
+  `first admin from oidc.bootstrapAdmin at sign-in` and no actor.
+- After you revoke a session, a running `straza mcp` and the git helper stay denied until
+  `straza connect`, `straza disconnect` or a restart of `straza mcp` starts a new one. The audit log
+  shows the revoke as a `sessions.revoke` record, "Revoked a session".
+- A machine that cannot store a newer policy, for example on a full disk, denies governed calls once
+  its session time and the offline grace run out. `straza doctor` names the folder and the cause.
+- When the client cannot write records to its spool, `straza doctor` shows how many. The next
+  upload reports the count to strazad as `unwrittenRecords` in the `audit.dropped` record.
+- A full disk no longer leaves half a record in the client's spool. Before, that half record blocked
+  every later upload from that user.
+- `straza mcp` stays up when the Straza service is not running, busy or slow. It waits up to 10
+  seconds and adds its tools once it connects. Before, Claude Code showed the straza server as
+  failed.
+
+### Security
+
+- An approval of a file, web fetch or subagent call now covers only that harness tool, those paths
+  or that working folder, and that input. Before, one approval of a file write let the agent write
+  any file.
+- A Straza client older than 2.2.0 is now denied on held file, web fetch and subagent calls, so
+  update those machines. `approval_request` opens tickets only for MCP calls and shell commands, and a
+  ticket counts only under the rule that raised it.
+- The approver token lives 7 days instead of 30, and each signed decision renews it. A replaced
+  token gets 401 `token_expired` once the phone has used its new one.
+- The admin routes refuse every coding-harness session, even one with an empty harness name. A
+  check-in that starts a session must name its harness in `harness.name`, or it gets 400. Straza
+  clients always send it.
+- When midPoint or another IGA tool deactivates or deletes a person over SCIM, Straza removes their
+  approver devices, machine keys and agent key, each with an audit record. If that removal fails,
+  Straza refuses to revive the person.
+- A git push that waits for approval is refused when the person is locked during the wait.
+- An admin of one MCP server can no longer change `straza.git.url` or `straza.git.upstream`. The
+  answer is 403, with an `admin.refused` audit record.
+- The gateway and decide take at most 100,000 values and 128 levels of nesting in a body, and
+  check-in 1,000 and 16. A check-in token over 32,768 bytes gets 400, and headers over about 64 KiB
+  get 431. You cannot change these limits.
+- The preview of a held call masks a private key in PEM form again when it is spread over two
+  arguments or written with escaped quotes.
+- An APNs transport error no longer puts the device token into the log, the channel card or the test
+  report.
+
 ## [2.3.0] - 2026-11-24
 
 Straza 2.3.0 syncs with Microsoft Entra ID directly over Microsoft Graph, where SCIM 2.0
@@ -738,7 +893,8 @@ The first public release.
 - Signed release archives for Linux, macOS and Windows, the container image
   `ghcr.io/strazahq/straza` and the Helm chart under `deploy/helm/straza`.
 
-[Unreleased]: https://github.com/strazahq/straza/compare/v2.3.0...HEAD
+[Unreleased]: https://github.com/strazahq/straza/compare/v2.4.0...HEAD
+[2.4.0]: https://github.com/strazahq/straza/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/strazahq/straza/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/strazahq/straza/compare/v2.1.0...v2.2.0
 [2.1.0]: https://github.com/strazahq/straza/compare/v2.0.1...v2.1.0

@@ -1,7 +1,9 @@
 package server
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -62,10 +64,23 @@ func apiErrorCode(w http.ResponseWriter, status int, code, msg string) {
 // envelope plus correlation_id, and exactly one Error record carrying the
 // id (middleware.go logFailure). The app's classifier keys on `code`, which
 // is untouched; `correlation_id` is NOT the approval `request_id`.
-func (a *App) failCode(w http.ResponseWriter, r *http.Request, status int, code, msg string, err error) {
+func (a *App) failCode(w http.ResponseWriter, r *http.Request, status int, code, msg string, err error) { //nolint:unparam // code mirrors apiErrorCode's, and today every coded 5xx is service_unavailable
 	a.logFailure(r, strconv.Itoa(status), msg, err, "code", code)
 	a.countHTTPError(r, strconv.Itoa(status))
 	writeJSON(w, status, map[string]string{"error": msg, "code": code, correlationKey: reqID(r.Context())})
+}
+
+// answerApproverStoreFailure answers a failed store step of the approver
+// surface that is no revocation: 503 service_unavailable with Retry-After
+// for an outage, and 500 service_unavailable for any other failure, such as
+// a schema error while a migration runs. Both carry loginOutageBody, the
+// cause goes to the log, and the app keeps its key, which device_revoked or
+// a 404 on the refresh challenge would make it destroy.
+func (a *App) answerApproverStoreFailure(w http.ResponseWriter, r *http.Request, lane string, err error) {
+	if a.answerOutageCode(w, r, lane, err) {
+		return
+	}
+	a.failCode(w, r, http.StatusInternalServerError, codeServiceUnavailable, loginOutageBody, fmt.Errorf("%s: %w", lane, err))
 }
 
 // The mobile approver surface. Every handler is a thin HTTP shell over the
@@ -79,9 +94,19 @@ func (a *App) failCode(w http.ResponseWriter, r *http.Request, status int, code,
 // device row must still exist (deleting it revokes the device) and the bound
 // user must be active AND off the in-memory revocation denylist (the
 // admin/external kill switch never touches users.status, so the status check
-// alone would leave a locked user's phone deciding approvals). Fail closed on
-// anything else.
+// alone would leave a locked user's phone deciding approvals), and the token
+// must be the one the row names, when the row names one, or the replaced
+// token the row names, until the device first uses the current one. Fail
+// closed on anything else. It does not judge the app build, which
+// requireCurrentApp adds.
 func (a *App) requireApprover(next func(w http.ResponseWriter, r *http.Request, deviceID, userID string)) http.HandlerFunc {
+	return a.approverGate(next, false)
+}
+
+// approverGate is requireApprover, and requireCurrentApp when judgeApp is
+// set. Every request that passes the token, device, user and current-token
+// checks records the app version and build it reports.
+func (a *App) approverGate(next func(w http.ResponseWriter, r *http.Request, deviceID, userID string), judgeApp bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := bearerToken(r)
 		if raw == "" {
@@ -94,8 +119,9 @@ func (a *App) requireApprover(next func(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		dev, err := a.store.Approvers().GetDevice(r.Context(), claims.Device)
-		if err != nil && a.answerOutageCode(w, r, "approver auth", err) {
-			return // an outage is not a revocation: device_revoked makes the app wipe its key
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			a.answerApproverStoreFailure(w, r, "approver auth", err)
+			return
 		}
 		if err != nil || dev.UserID != claims.Subject {
 			// The device row is the credential; its absence is revocation.
@@ -111,8 +137,30 @@ func (a *App) requireApprover(next func(w http.ResponseWriter, r *http.Request, 
 			apiErrorCode(w, http.StatusUnauthorized, codeUserInactive, "user is not active")
 			return
 		}
-		a.approverRefused.Delete(approverRefusalKey(claims))
-		next(w, r, dev.ID, claims.Subject)
+		if dev.TokenID != "" && dev.TokenID != claims.JTI && (dev.PrevTokenID == "" || dev.PrevTokenID != claims.JTI) {
+			// A newer token of the device replaced this one, which is not
+			// the replaced token the row keeps. token_expired makes the app
+			// renew with its key and keep it. A row that names no token
+			// accepts any, until its next refresh records one.
+			a.auditApproverSuperseded(r, u, claims)
+			apiErrorCode(w, http.StatusUnauthorized, codeTokenExpired, approverSupersededMsg)
+			return
+		}
+		version, build := approverAppHeaders(r)
+		a.recordDeviceApp(r.Context(), dev, version, build)
+		if judgeApp && approverAppOutdated(dev.Platform, build) {
+			a.refuseOutdatedApp(w, r, u, claims)
+			return
+		}
+		if dev.PrevTokenID != "" && dev.TokenID == claims.JTI {
+			// The device holds its current token, so the grace of the one
+			// it replaced ends. It is written once per renewal.
+			if err := a.store.Approvers().ClearDevicePrevToken(r.Context(), dev.ID, dev.TokenID); err != nil {
+				a.log.Warn(approverGraceNotEndedLog, "user", claims.Subject, "device", dev.ID, "err", err)
+			}
+		}
+		a.approverRefused.Delete(claims.Device)
+		next(w, r.WithContext(context.WithValue(r.Context(), approverTokenKey{}, claims.JTI)), dev.ID, claims.Subject)
 	}
 }
 

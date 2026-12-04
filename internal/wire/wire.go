@@ -7,8 +7,8 @@ import "github.com/strazahq/straza/internal/version"
 
 // ReadyStatus is the /readyz response body.
 type ReadyStatus struct {
-	Status     string            `json:"status"` // ok|degraded
-	Components map[string]string `json:"components"`
+	Status     string            `json:"status"`     // ok|degraded
+	Components map[string]string `json:"components"` // per component: ok|unavailable
 }
 
 // VersionStatus is the /version response body.

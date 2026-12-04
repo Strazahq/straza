@@ -28,10 +28,9 @@ import (
 // matches, which a post-fetch filter could not do past the fetched window.
 // ?user=<id or username> lands in the
 // store the same way, so a quiet user's records stay in the newest window.
-// ?type=<CE type prefix> (e.g. straza.audit.sentinel, the console's
-// sentinel-verdict surface) and ?session=<id> keep their original
-// within-the-page semantics. This is the admin plane, where store reads are
-// allowed.
+// ?type= does too when it names a record type this server writes, and any
+// other value matches a type prefix within the page, as ?session=<id> does.
+// This is the admin plane, where store reads are allowed.
 func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	after := int64(0)
 	if v := r.URL.Query().Get("after"); v != "" {
@@ -53,7 +52,7 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "effect must be allow or deny")
 		return
 	}
-	filter := store.AuditFilter{Q: strings.TrimSpace(r.URL.Query().Get("q")), Effect: effect}
+	filter := store.AuditFilter{Q: strings.TrimSpace(r.URL.Query().Get("q")), Effect: effect, Type: storeType(typeFilter)}
 	if userFilter != "" {
 		// The value is an id or a username. Both spellings go to the store,
 		// the typed one as is and the other resolved when the user exists,
@@ -104,8 +103,14 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		return name
 	}
 	out := make([]auditListRow, 0, len(records))
+	held := 0
 	for _, rec := range records {
+		held += len(rec.CE)
 		m := ceMeta(rec.CE)
+		if msg := retypedMsg(rec, m.ceType); msg != "" {
+			a.fail(w, r, http.StatusInternalServerError, msg, nil)
+			return
+		}
 		// Who on an admin record is the actor the server stamped (spec/events
 		// rev 18), so a role midpoint assigned to alice reads midpoint, not
 		// alice. Only this type is read actor first: an uploaded client
@@ -154,20 +159,12 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 			About:             about,
 		})
 	}
+	// The store ended the page at its byte bound, so more records may
+	// follow the last one although the page is shorter than the limit.
+	if held >= store.AuditPageBytes {
+		w.Header().Set("X-Straza-Page-Cut", "true")
+	}
 	writeJSON(w, http.StatusOK, out)
-}
-
-// auditListRow is the /v1/admin/audit response item: the chain-record
-// envelope plus read-time name enrichments. decidedByUsername resolves an
-// approval CE's data.decidedBy (a user ID) so the console ledger can say
-// "approved by alice". about resolves an admin record's data.user, the user
-// the change was about, when it is not the row's Who. Enrichment lives on
-// the envelope, never in the CE: the chain hash covers CE bytes (verified by
-// TestAuditListResolvesDecidedBy).
-type auditListRow struct {
-	audit.Record
-	DecidedByUsername string `json:"decidedByUsername,omitempty"`
-	About             string `json:"about,omitempty"`
 }
 
 // ceFields are the parts of a CloudEvent the list enrichment reads: the
@@ -196,7 +193,7 @@ func ceMeta(ce string) ceFields {
 		_ = json.Unmarshal(m[key], &s)
 		return s
 	}
-	return ceFields{ceType: str(top, "type"), user: str(data, "user"), userID: str(data, "userId"), session: str(data, "session"),
+	return ceFields{ceType: audit.TypeOf(ce), user: str(data, "user"), userID: str(data, "userId"), session: str(data, "session"),
 		actor: str(data, "actor"), decidedBy: str(data, "decidedBy")}
 }
 
@@ -299,7 +296,9 @@ func (a *App) handleAuditBatch(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusTooManyRequests, "audit ingest rate limited; the spool retries")
 		return
 	}
-	if a.auditBacklogOver(r.Context()) {
+	// The relay holding audit records back for its byte budget counts as a
+	// full backlog, so uploads wait in the spools and not in the outbox.
+	if a.relay.Held() || a.auditBacklogOver(r.Context()) {
 		w.Header().Set("Retry-After", "30")
 		apiError(w, http.StatusTooManyRequests, "audit backlog at capacity; the spool retries")
 		return

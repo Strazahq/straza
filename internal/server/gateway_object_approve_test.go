@@ -43,7 +43,7 @@ func TestGatewayApproveObjectKey(t *testing.T) {
 		if a == b {
 			t.Errorf("%s scope: an approval for one repo keys %q, the same as another repo's", binding, a)
 		}
-		before, err := approval.EventKeyV2(ev, binding)
+		before, err := approval.EventKeyV2(ev, binding, approval.Input{})
 		if err != nil {
 			t.Fatal(err)
 		}

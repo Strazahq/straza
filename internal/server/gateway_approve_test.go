@@ -33,6 +33,11 @@ type fakeApprovalGate struct {
 	grantHit bool
 	grantErr error
 	grantKey string
+	// grantRule (when set) narrows the hit to one rule, and grantAskedRule
+	// and grantAskedKey keep what the last lookup asked for.
+	grantRule      string
+	grantAskedRule string
+	grantAskedKey  string
 
 	// Terminal deny-final: DeniedTicketWithinWindow scripts the latest-ticket
 	// lookup (a still-in-window denial blocks a fresh call).
@@ -82,9 +87,10 @@ func (f *fakeApprovalGate) ConsumeHeld(_ context.Context, _ approval.Record) (bo
 	return !f.heldLost && f.heldErr == nil, f.heldErr
 }
 
-func (f *fakeApprovalGate) ConsumeGrant(_ context.Context, _, argvHash, _ string) (approval.Record, bool, error) {
+func (f *fakeApprovalGate) ConsumeGrant(_ context.Context, _, ruleID, argvHash, _ string) (approval.Record, bool, error) {
 	f.consumes++
-	if f.grantKey != "" && f.grantKey != argvHash {
+	f.grantAskedRule, f.grantAskedKey = ruleID, argvHash
+	if (f.grantKey != "" && f.grantKey != argvHash) || (f.grantRule != "" && f.grantRule != ruleID) {
 		return approval.Record{}, false, f.grantErr
 	}
 	return f.grant, f.grantHit, f.grantErr
@@ -175,7 +181,7 @@ func TestGatewayResolveApprove(t *testing.T) {
 		// Mint key is the v2 fingerprint and nothing else rides: the v1
 		// candidate is no longer produced. This unit event carries nil Args
 		// (unobserved) so the v2 key honestly tool-scopes.
-		wantKey, err := approval.EventKeyV2(ev, decision.Approve.Binding)
+		wantKey, err := approval.EventKeyV2(ev, decision.Approve.Binding, approval.Input{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -653,7 +659,7 @@ func TestGatewayApproveV2KeyOnly(t *testing.T) {
 	claims := authn.Claims{Session: "sess-1", Subject: "user-1"}
 	sub := policy.Subject{User: "kim", Roles: []string{"agent"}}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolMCPCall, App: "midpoint", ToolName: "disable_user", Args: json.RawMessage(`{"user":"bob"}`)}
-	v2, err := approval.EventKeyV2(ev, policy.ApproveBindingCall)
+	v2, err := approval.EventKeyV2(ev, policy.ApproveBindingCall, approval.Input{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -702,6 +708,48 @@ func TestGatewayApproveV2KeyOnly(t *testing.T) {
 			}
 			if got := res; !strings.Contains(got, tc.wantReason) {
 				t.Errorf("reason = %q, want it to contain %q", got, tc.wantReason)
+			}
+		})
+	}
+}
+
+// TestGatewayTicketBindsRule pins that the gateway asks for a ticket grant
+// under the deciding rule and the call's key, each in its own argument: a
+// grant of that rule runs the call, and the same call under another rule
+// leaves the grant and opens a ticket of its own.
+func TestGatewayTicketBindsRule(t *testing.T) {
+	t.Parallel()
+	claims := authn.Claims{Session: "sess-1", Subject: "user-1"}
+	sub := policy.Subject{User: "kim", Roles: []string{"agent"}}
+	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolMCPCall, App: "midpoint", ToolName: "disable_user", Args: json.RawMessage(`{"user":"bob"}`)}
+	key, err := approval.EventKeyV2(ev, policy.ApproveBindingCall, approval.Input{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ticket := func(rule string) policy.Decision {
+		return policy.Decision{
+			Effect: policy.EffectAllow, RuleID: rule, SetName: "iga",
+			Approve: &policy.ApproveSpec{Roles: []string{"sec-approvers"}, Class: policy.ClassTicket, TicketTTLSeconds: 86400, GrantTTLSeconds: 3600},
+		}
+	}
+	app := &App{}
+	for _, row := range []struct {
+		name, rule string
+		wantRun    bool
+		wantReqs   int
+	}{
+		{"the deciding rule's grant runs the call", "needs-human", true, 0},
+		{"the same call under another rule opens its own ticket", "other-rule", false, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			gate := &fakeApprovalGate{grantHit: true, grantKey: key, grantRule: "needs-human",
+				grant: approval.Record{ID: "t-1", State: approval.StateApproved}}
+			reason, run := app.resolveApprove(context.Background(), gate, claims, sub, ev, ticket(row.rule), "", ev.Args)
+			if run != row.wantRun || gate.reqs != row.wantReqs {
+				t.Errorf("run = %v with %d requests (%q), want %v with %d", run, gate.reqs, reason, row.wantRun, row.wantReqs)
+			}
+			if gate.grantAskedRule != row.rule || gate.grantAskedKey != key {
+				t.Errorf("grant lookup asked rule %q key %q, want rule %q key %q", gate.grantAskedRule, gate.grantAskedKey, row.rule, key)
 			}
 		})
 	}

@@ -275,7 +275,7 @@ describe("the stepwise grant", () => {
     expect(sum).toContain("approve:\n        deciders: [sponsor]\n        class: ticket\n        ticketTTLSeconds: 86400\n        grantTTLSeconds: 3600\n        binding: call\n");
     expect(sum).not.toContain("timeoutSeconds:");
     expect(sum).not.toContain("retryTTLSeconds");
-    expect(block(sent(), "demo-tools-get-env-approve")).toBe(block(text, "demo-tools-get-env-approve"));
+    expect(block(sent(), "demo-tools-sandbox-get-env-approve")).toBe(block(text, "demo-tools-sandbox-get-env-approve"));
     expect(comments(sent())).toEqual(comments(text));
   });
 
@@ -284,13 +284,13 @@ describe("the stepwise grant", () => {
     vi.mocked(getPolicy).mockResolvedValue({ name: "demo-tools-sandbox-access", status: "active", yaml: text });
     const before = readBack(text, glob("demo-tools-sandbox"), DEMO);
     await runGrant({ role: { name: "demo-tools-sandbox" }, app, tools: toolRows(app, DEMO), plan: withCall(before, "every"), before, keep: true }, () => undefined);
-    expect(ruleIds(sent())).toEqual(["demo-tools-get-env-approve", "demo-tools-every-call-approve"]);
+    expect(ruleIds(sent())).toEqual(["demo-tools-sandbox-get-env-approve", "demo-tools-every-call-approve"]);
     const every = parse(sent()).spec.rules[1];
     expect(every).toEqual({
       id: "demo-tools-every-call-approve", tools: ["mcp.call"], apps: ["demo-tools"], effect: "allow", mode: "approve",
       approve: { deciders: ["sponsor"], timeoutSeconds: 120 }, reason: "Straza: every call to demo-tools needs approval, set in the console",
     });
-    expect(block(sent(), "demo-tools-get-env-approve")).toBe(block(text, "demo-tools-get-env-approve"));
+    expect(block(sent(), "demo-tools-sandbox-get-env-approve")).toBe(block(text, "demo-tools-sandbox-get-env-approve"));
   });
 
   it("puts a tool's new own rule before a kept rule for every call", async () => {

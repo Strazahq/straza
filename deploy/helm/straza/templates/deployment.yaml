@@ -255,6 +255,19 @@ spec:
               mountPath: /etc/straza/apns
               readOnly: true
             {{- end }}
+          # Kubernetes keeps sending a stopping pod requests until the
+          # Service drops it, so the pod waits 5 s before strazad's own stop
+          # closes the listener. Both fit the 30 s grace above.
+          lifecycle:
+            preStop:
+              sleep: { seconds: 5 }
+          # A start that runs a migration or files existing audit records
+          # under their type does not listen until that work is done. The
+          # startup probe gives it an hour before the liveness probe counts.
+          startupProbe:
+            httpGet: { path: /healthz, port: http{{ if .Values.tls.existingSecret }}, scheme: HTTPS{{ end }} }
+            periodSeconds: 10
+            failureThreshold: 360
           readinessProbe:
             httpGet: { path: /readyz, port: http{{ if .Values.tls.existingSecret }}, scheme: HTTPS{{ end }} }
             initialDelaySeconds: 2

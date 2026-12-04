@@ -93,10 +93,10 @@ revoke it under Settings, API tokens when you are done.
 ## 3. Apply a policy
 
 A fresh standalone store already carries the starter policy
-`standalone-starter`, which denies recursive force-delete for everyone. The set
-below adds a deny for the role dev with its own reason. Both sets sit at
-priority 0, so the reason you see is block-rm's, because ties go to the set name
-that sorts first.
+`standalone-starter`, which denies six spellings of `rm -rf` for
+everyone. The set below adds a deny for the role dev with its own reason. Both
+sets sit at priority 0, so the reason you see is block-rm's, because ties go to
+the set name that sorts first.
 
 Save this as `block-rm.yaml`:
 

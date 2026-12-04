@@ -13,12 +13,24 @@ import (
 	"github.com/strazahq/straza/internal/policy"
 )
 
+// busyRetries is how many more times Decide asks after a 429, which
+// strazad answers while its memory budget for requests in flight is full,
+// and busyWaitMax bounds each wait before it asks again. Three quick asks
+// and two waits take about 4 seconds, inside onlineBudget, whose deadline
+// cuts a slower run short.
+const (
+	busyRetries = 2
+	busyWaitMax = 2 * time.Second
+)
+
 // Decide asks strazad's /v1/decide for ses. A 401 means the server
 // verified nothing beyond the token, as after a restart, so the session is
 // renewed once, through a refresh that keeps the session id and its
 // pending approval exemptions, or a re-acquire when the token itself is
-// refused, and the decide is asked again. input rides beside the event on
-// both asks.
+// refused, and the decide is asked again. A 429 judged nothing about the
+// session, so it renews nothing: Decide waits and asks again, at most
+// busyRetries times, and returns the last 429 when ctx ends during a wait.
+// input rides beside the event on every ask.
 func (s *credStore) Decide(ctx context.Context, ses Session, ev policy.Event, agentType, agentID string, input *localapi.ToolInput) (DecideOutcome, error) {
 	a, hs, err := s.held(ses)
 	if err != nil {
@@ -34,22 +46,46 @@ func (s *credStore) Decide(ctx context.Context, ses Session, ev policy.Event, ag
 		ctx = trace.WithCall(ctx, call)
 	}
 	var out DecideOutcome
-	dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	out.Answer, err = api.Decide(dctx, a.tokenOf(hs), ev, agentType, agentID, input)
-	cancel()
-	var refuse *agentguard.StatusError
-	if err != nil && errors.As(err, &refuse) && refuse.Status == http.StatusUnauthorized {
-		out.Bounced = true
-		if berr := s.bounce(ctx, a, hs, err); berr != nil {
-			err = berr
-		} else {
-			rctx, rcancel := context.WithTimeout(ctx, 2*time.Second)
-			out.Answer, err = api.Decide(rctx, a.tokenOf(hs), ev, agentType, agentID, input)
-			rcancel()
+	for busy := 0; ; {
+		dctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		out.Answer, err = api.Decide(dctx, a.tokenOf(hs), ev, agentType, agentID, input)
+		cancel()
+		var refuse *agentguard.StatusError
+		// Only a case that continues asks again. Every other way out of
+		// the switch, an answer included, ends the asks with err.
+		switch {
+		case !errors.As(err, &refuse):
+		case refuse.Status == http.StatusUnauthorized && !out.Bounced:
+			out.Bounced = true
+			if err = s.bounce(ctx, a, hs, err); err == nil {
+				continue
+			}
+		case refuse.Status == http.StatusTooManyRequests && busy < busyRetries:
+			busy++
+			if busyWait(ctx, refuse.RetryAfter) {
+				continue
+			}
 		}
+		break
 	}
 	out.Status, out.Correlation = call.Get()
 	return out, err
+}
+
+// busyWait waits after, a 429's Retry-After, or busyWaitMax when after
+// is 0 or longer, and reports false when ctx ends first.
+func busyWait(ctx context.Context, after time.Duration) bool {
+	if after <= 0 || after > busyWaitMax {
+		after = busyWaitMax
+	}
+	t := time.NewTimer(after)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
 }
 
 // bounce renews hs after the decide 401 cause. It returns nil when hs holds

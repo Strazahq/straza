@@ -891,11 +891,12 @@ func TestGatewayNotifyCoalesces(t *testing.T) {
 
 // TestGatewayAuthAnswersActionablyOnLostSubject pins the recovery contract
 // the stdio proxy's revival rides: when the cached subject for a
-// still-valid token is gone (strazad restart, idle eviction), BOTH gateway
-// lanes answer 401 with the check-in-again reason: the POST lane and the SSE
-// GET lane the streamable client reconnects on. The proxy's auth transport
-// re-checks in on that 401 and the revived session continues; an ambiguous
-// answer here would strand every idle governed session on a deploy.
+// still-valid token is gone and the store no longer holds the session
+// active (idle eviction), so the pod cannot rebuild it, BOTH gateway lanes
+// answer 401 with the check-in-again reason: the POST lane and the SSE GET
+// lane the streamable client reconnects on. The proxy's auth transport
+// re-checks in on that 401; an ambiguous answer here would strand every
+// idle governed session.
 func TestGatewayAuthAnswersActionablyOnLostSubject(t *testing.T) {
 	t.Parallel()
 	app, base, _ := testAppCounting(t)
@@ -915,8 +916,12 @@ func TestGatewayAuthAnswersActionablyOnLostSubject(t *testing.T) {
 		t.Fatalf("checkin payload missing token or session: %v", body)
 	}
 
-	// The restart shape: token still verifies, subject cache holds nothing.
+	// The idle shape: token still verifies, subject cache holds nothing, and
+	// the janitor closed the session row, so no rebuild serves it.
 	app.subjects.drop(sessionID)
+	if err := app.store.Sessions().SetStatus(context.Background(), sessionID, store.SessionClosed); err != nil {
+		t.Fatal(err)
+	}
 
 	// POST lane.
 	status, decoded, _ := mcpCall(t, base, tok, "ping", nil)

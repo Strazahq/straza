@@ -1,26 +1,43 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Decisions, type HourRead, Stopped } from "./overview-decisions";
-import { MINUTE_MS, chartCeiling, decisionHour } from "./overview-decision-chart";
+import { Decisions, type Shown, Stopped } from "./overview-decisions";
+import { MINUTE_MS, chartCeiling, dayBuckets, decisionHour } from "./overview-decision-chart";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { DecisionBucket, DecisionsBlock } from "@/lib/api";
-import { DECIDED_NONE, DECIDED_PANEL, DECIDED_UNREAD, LAST_HOUR_NONE, LAST_HOUR_READING, LAST_HOUR_UNREAD, LAST_HOUR_UNSUPPORTED, STOPPED_NONE, bucketTitle, seatLine, stoppedRowLabel } from "@/lib/config-words";
+import {
+  DECIDED_NONE, DECIDED_PANEL, DECIDED_UNREAD, type DecisionWindow, LAST_HOUR_NONE, LAST_HOUR_READING, LAST_HOUR_UNREAD, LAST_HOUR_UNSUPPORTED, STOPPED_TITLE, STOPPED_UNREAD,
+  bucketTitle, seatLine, stoppedRowLabel,
+} from "@/lib/config-words";
 import { take } from "@/lib/handoff";
 import { navigate } from "@/lib/router";
+import { setTimeZone } from "@/lib/timezone";
 
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
+
+const HOUR_MS = 3600000;
 
 const bucket = (hour: number, allowed: number, approval: number, denied: number) =>
   ({ start: "2026-09-13T" + String(hour).padStart(2, "0") + ":00:00Z", allowed, approval, denied });
 
-const BLOCK: DecisionsBlock = {
-  since: "2026-09-13T00:00:00Z",
-  buckets: [bucket(0, 10, 0, 0), bucket(1, 4, 2, 1), bucket(2, 0, 0, 0)],
-  stopped: [{ app: "demo-tools", tool: "get-env", outcome: "denied", count: 23, reason: "dumps the process environment", seq: 4214 }],
-};
+// block fills the fields every window's answer carries.
+const block = (buckets: DecisionBucket[], more: Partial<DecisionsBlock> = {}): DecisionsBlock => ({
+  since: buckets[0]?.start || "", buckets, stopped: [], approvals: { approved: 0, denied: 0, expired: 0 }, servers: [], ...more,
+});
 
-const QUIET: DecisionsBlock = { since: "2026-09-13T00:00:00Z", buckets: [bucket(0, 0, 0, 0), bucket(1, 0, 0, 0)], stopped: [] };
+const BLOCK: DecisionsBlock = block([bucket(0, 10, 0, 0), bucket(1, 4, 2, 1), bucket(2, 0, 0, 0)], {
+  stopped: [{ app: "demo-tools", tool: "get-env", outcome: "denied", count: 23, reason: "dumps the process environment", seq: 4214 }],
+});
+
+const QUIET: DecisionsBlock = block([bucket(0, 0, 0, 0), bucket(1, 0, 0, 0)]);
+
+// hoursTo is n hourly buckets, oldest first, the newest starting at last,
+// one allowed call in each unless at says otherwise.
+const hoursTo = (last: string, n: number, at: (start: string) => Partial<DecisionBucket> = () => ({})): DecisionBucket[] =>
+  Array.from({ length: n }, (_, i) => {
+    const start = new Date(Date.parse(last) - (n - 1 - i) * HOUR_MS).toISOString();
+    return { start, allowed: 1, approval: 0, denied: 0, ...at(start) };
+  });
 
 // The last hour from 10:00: one call a minute, a busy minute at 10:30 and
 // seven calls so far in the minute that is still running.
@@ -30,19 +47,27 @@ const minutesFrom = (first: number): DecisionBucket[] => Array.from({ length: 60
 });
 const MINUTES = minutesFrom(0);
 
-const panel = (block: DecisionsBlock | null, hour: HourRead | null, onHour: (on: boolean) => void = () => {}) => <TooltipProvider><Decisions block={block} hour={hour} onHour={onHour} /></TooltipProvider>;
-const strip = (block: DecisionsBlock | null, hour: HourRead | null = null) => render(panel(block, hour));
-const table = (block: DecisionsBlock | null) => render(<TooltipProvider><Stopped block={block} /></TooltipProvider>);
+// The four windows as the server answers them: the hour adds its minutes,
+// 7 days sends 168 hours and 30 days sends 720.
+const WEEK = block(hoursTo("2026-11-29T20:00:00Z", 168));
+const MONTH = block(hoursTo("2026-11-29T20:00:00Z", 720));
+const HOUR = { ...BLOCK, minutes: MINUTES };
+
+const ready = (win: DecisionWindow, b: DecisionsBlock): Shown => ({ win, block: b, why: "" });
+const panel = (shown: Shown, onWindow: (w: DecisionWindow) => void = () => {}) => <TooltipProvider><Decisions shown={shown} onWindow={onWindow} /></TooltipProvider>;
+const strip = (shown: Shown) => render(panel(shown));
+const table = (shown: Shown) => render(<TooltipProvider><Stopped shown={shown} /></TooltipProvider>);
+const bars = () => Array.from(document.querySelectorAll<HTMLElement>("[data-bucket]"));
+const total = (word: string) => document.querySelector('[data-total="' + word + '"]')?.textContent ?? null;
 
 describe("the decisions strip", () => {
   it("draws one bar an hour, with the hour's numbers on it", () => {
-    strip(BLOCK);
-    const bars = document.querySelectorAll("[data-bucket]");
-    expect(bars.length).toBe(3);
-    expect(bars[1].getAttribute("aria-label")).toBe(bucketTitle("01:00", "02:00", 4, 2, 1));
+    strip(ready("day", BLOCK));
+    expect(bars().length).toBe(3);
+    expect(bars()[1].getAttribute("aria-label")).toBe(bucketTitle("01:00", "02:00", 4, 2, 1));
     // The hour that held and denied carries three bars; a quiet hour one.
-    expect(bars[1].querySelectorAll(".chart-stack > span").length).toBe(3);
-    expect(bars[0].querySelectorAll(".chart-stack > span").length).toBe(1);
+    expect(bars()[1].querySelectorAll(".chart-stack > span").length).toBe(3);
+    expect(bars()[0].querySelectorAll(".chart-stack > span").length).toBe(1);
   });
 
   it("scales low and high traffic without clipping, and labels midnight in UTC", () => {
@@ -53,14 +78,14 @@ describe("the decisions strip", () => {
   });
 
   it("supports keyboard inspection, exact hourly evidence and return focus", async () => {
-    strip(BLOCK);
-    const bars = screen.getAllByRole("button", { name: /UTC:/ });
-    await userEvent.click(bars[0]);
+    strip(ready("day", BLOCK));
+    const hourBars = screen.getAllByRole("button", { name: /UTC:/ });
+    await userEvent.click(hourBars[0]);
     expect(screen.getByRole("dialog").textContent).toContain("Hourly tool decisions");
     await userEvent.keyboard("{Escape}");
-    expect(document.activeElement).toBe(bars[0]);
+    expect(document.activeElement).toBe(hourBars[0]);
     await userEvent.keyboard("{ArrowRight}");
-    expect(document.activeElement).toBe(bars[1]);
+    expect(document.activeElement).toBe(hourBars[1]);
     expect(screen.getByRole("tooltip").textContent).toContain("Allowed4Denied1Needs approval2");
     await userEvent.keyboard("{Escape}");
     expect(screen.queryByRole("tooltip")).toBeNull();
@@ -70,12 +95,36 @@ describe("the decisions strip", () => {
     expect(within(evidence).getByRole("link", { name: "Open Audit" })).toBeTruthy();
   });
 
-  it("says what would be here when no call was decided and when the server sends no block", () => {
-    strip(QUIET);
-    expect(screen.getByText(DECIDED_NONE)).toBeTruthy();
-    strip(null);
-    expect(screen.getByText(DECIDED_UNREAD)).toBeTruthy();
-    expect(screen.getAllByText(DECIDED_NONE)).toHaveLength(1);
+  it.each<[DecisionWindow, string]>([
+    ["hour", "Tool decisions recorded by the gateway and hooks in the last hour, one bar per minute, counted again every 5 s. A call that waited for a person counts as allowed once approved, as denied once denied or expired, and as needs approval while it waits. A read of the tool list runs no tool, so it is counted apart."],
+    ["day", "Tool decisions recorded by the gateway and hooks in the last 24 hours. A call that waited for a person counts as allowed once approved, as denied once denied or expired, and as needs approval while it waits. A read of the tool list runs no tool, so it is counted apart."],
+    ["7d", "Tool decisions recorded by the gateway and hooks in the last 7 days, one bar per hour. A call that waited for a person counts as allowed once approved, as denied once denied or expired, and as needs approval while it waits. A read of the tool list runs no tool, so it is counted apart."],
+    ["30d", "Tool decisions recorded by the gateway and hooks in the last 30 days, one bar per day. A call that waited for a person counts as allowed once approved, as denied once denied or expired, and as needs approval while it waits. A read of the tool list runs no tool, so it is counted apart."],
+  ])("says in its help for %s what a bar is and that a held call counts by how its hold ended", async (win, sentence) => {
+    strip(ready(win, win === "hour" ? HOUR : win === "7d" ? WEEK : win === "30d" ? MONTH : BLOCK));
+    await userEvent.pointer({ keys: "[MouseLeft]", target: screen.getByRole("button", { name: "Help: " + DECIDED_PANEL }) });
+    expect(screen.getByRole("tooltip").textContent).toBe(sentence);
+  });
+
+  it.each<[string, Shown, string]>([
+    ["no call was decided in the 24 hours", ready("day", QUIET), DECIDED_NONE],
+    ["no call was decided in the 7 days", ready("7d", block(hoursTo("2026-11-29T20:00:00Z", 168, () => ({ allowed: 0 })))), "No tool decisions recorded in the last 7 days."],
+    ["no call was decided in the 30 days", ready("30d", block(hoursTo("2026-11-29T20:00:00Z", 720, () => ({ allowed: 0 })))), "No tool decisions recorded in the last 30 days."],
+    ["the server sends no block", { win: "day", block: null, why: "unread" }, DECIDED_UNREAD],
+    ["this session may not read the counts", { win: "day", block: null, why: "denied" }, seatLine(DECIDED_PANEL, "config")],
+    ["this session may not read the counts of 7 days", { win: "7d", block: null, why: "denied" }, seatLine(DECIDED_PANEL, "config")],
+    ["the first read of 30 days failed", { win: "30d", block: null, why: "unread" }, DECIDED_UNREAD],
+  ])("says what would be here when %s", (_name, shown, sentence) => {
+    strip(shown);
+    expect(screen.getByText(sentence)).toBeTruthy();
+    expect(bars()).toHaveLength(0);
+    expect(total("allowed")).toBeNull();
+  });
+
+  it("shows neither a sentence nor bars while the first read of 7 days is on its way", () => {
+    strip({ win: "7d", block: null, why: "reading" });
+    expect(document.querySelector("[data-panel-note]")).toBeNull();
+    expect(bars()).toHaveLength(0);
   });
 
   it.each<[string, (number | undefined)[], string | null]>([
@@ -84,46 +133,206 @@ describe("the decisions strip", () => {
     ["nothing when the server sends no catalog count", [undefined, undefined, undefined], null],
     ["the hours that carry a count when others carry none", [undefined, 1500, undefined], "1,500Tool list reads"],
   ])("counts catalog reads apart from the tool calls: %s", (_name, reads, want) => {
-    strip({ ...BLOCK, buckets: BLOCK.buckets.map((b, i) => (reads[i] === undefined ? b : { ...b, catalog: reads[i] })) });
-    const total = (word: string) => document.querySelector('[data-total="' + word + '"]')?.textContent ?? null;
+    strip(ready("day", { ...BLOCK, buckets: BLOCK.buckets.map((b, i) => (reads[i] === undefined ? b : { ...b, catalog: reads[i] })) }));
     expect(total("allowed")).toBe("14Allowed");
     expect(total("denied")).toBe("1Denied");
     expect(total("needs approval")).toBe("2Needs approval");
     expect(total("catalog")).toBe(want);
-    expect(document.querySelectorAll("[data-decided-totals] > [data-total]")).toHaveLength(3);
+    // The catalog sits in the totals' row as its fourth cell, apart from the three outcomes.
+    expect(document.querySelectorAll("[data-decided-totals] > [data-total]:not([data-total=catalog])")).toHaveLength(3);
   });
 
   it("reads a day of catalog reads alone as no tool decisions", () => {
-    strip({ ...QUIET, buckets: QUIET.buckets.map((b) => ({ ...b, catalog: 40 })) });
+    strip(ready("day", { ...QUIET, buckets: QUIET.buckets.map((b) => ({ ...b, catalog: 40 })) }));
     expect(screen.getByText(DECIDED_NONE)).toBeTruthy();
     expect(document.querySelector("[data-total]")).toBeNull();
   });
+});
 
-  it("names the grant when this session may not read the counts", () => {
-    render(<TooltipProvider><Decisions block={null} denied hour={null} onHour={() => {}} /></TooltipProvider>);
-    expect(screen.getByText(seatLine(DECIDED_PANEL, "config"))).toBeTruthy();
+describe("the window switch", () => {
+  const pressed = () => within(screen.getByRole("group", { name: "Window" })).getAllByRole("button").map((b) => b.textContent + ":" + b.getAttribute("aria-pressed"));
+
+  it("offers the four windows and reports the one that was picked", async () => {
+    const onWindow = vi.fn();
+    const view = render(panel(ready("day", BLOCK), onWindow));
+    expect(pressed()).toEqual(["1 hour:false", "24 hours:true", "7 days:false", "30 days:false"]);
+    for (const [label, win] of [["1 hour", "hour"], ["7 days", "7d"], ["30 days", "30d"], ["24 hours", "day"]]) {
+      await userEvent.click(screen.getByRole("button", { name: label }));
+      expect(onWindow).toHaveBeenLastCalledWith(win);
+    }
+    view.rerender(panel(ready("7d", WEEK), onWindow));
+    expect(pressed()).toEqual(["1 hour:false", "24 hours:false", "7 days:true", "30 days:false"]);
+  });
+
+  it.each<[DecisionWindow, DecisionsBlock, number, string]>([
+    ["hour", HOUR, 60, "Decisions per minute"],
+    ["day", block(hoursTo("2026-11-29T20:00:00Z", 24)), 24, "Decisions per hour"],
+    ["7d", WEEK, 168, "Decisions per hour"],
+    // 720 hours from 21:00 touch 31 days, the oldest and the newest in part.
+    ["30d", MONTH, 31, "Decisions per day"],
+    // 720 hours from midnight fill 30 days.
+    ["30d", block(hoursTo("2026-11-29T23:00:00Z", 720)), 30, "Decisions per day"],
+  ])("draws the bars of %s, one for each bucket or day the window touches, and totals that are their sums", (win, b, count, caption) => {
+    strip(ready(win, b));
+    expect(bars()).toHaveLength(count);
+    expect(document.querySelector(".chart-caption")?.textContent).toBe(caption + "UTC");
+    const drawn = bars().map((bar) => Number(/: (\d+) allowed/.exec(bar.getAttribute("aria-label") || "")?.[1]));
+    expect(total("allowed")).toBe(drawn.reduce((a, c) => a + c, 0).toLocaleString("en-US") + "Allowed");
+  });
+
+  it("labels an hour of the 7 days with its day, and the days of the 7 days at their midnight in UTC", () => {
+    strip(ready("7d", WEEK));
+    expect(bars()[0].getAttribute("aria-label")).toBe("22 Nov 21:00 to 22:00 UTC: 1 allowed, 0 needs approval, 0 denied");
+    expect(Array.from(document.querySelectorAll(".chart-x span")).map((x) => x.textContent)).toEqual(["23 Nov", "24 Nov", "25 Nov", "26 Nov", "27 Nov", "28 Nov", "29 Nov"]);
+  });
+
+  it("labels five days of 30 days under their own bars, from the oldest to the newest", () => {
+    strip(ready("30d", MONTH));
+    expect(Array.from(document.querySelectorAll(".chart-x span")).map((x) => x.textContent)).toEqual(["30 Oct", "6 Nov", "14 Nov", "22 Nov", "29 Nov"]);
+    expect(document.querySelector('.chart-x span[data-edge="first"]')?.textContent).toBe("30 Oct");
+    expect(document.querySelector('.chart-x span[data-edge="last"]')?.textContent).toBe("29 Nov");
+  });
+
+  it("opens the sheet of one day in 30 days", async () => {
+    strip(ready("30d", MONTH));
+    await userEvent.click(bars()[30]);
+    const sheet = screen.getByRole("dialog");
+    expect(sheet.textContent).toContain("Tool decisions in one day");
+    expect(sheet.textContent).toContain("2026-11-29");
+    expect(sheet.textContent).toContain("Allowed21Denied0Needs approval0");
+  });
+});
+
+describe("the days of 30 days", () => {
+  // One denied call at 23:00 UTC on 28 Nov, which is midnight of 29 Nov in Prague.
+  const LATE = block(hoursTo("2026-11-29T20:00:00Z", 720, (start) => (start === "2026-11-28T23:00:00.000Z" ? { denied: 5 } : {})));
+  const tz = process.env.TZ;
+  afterEach(() => {
+    act(() => setTimeZone("utc"));
+    process.env.TZ = tz;
+  });
+
+  it("sums the hours into the days of the zone the header shows, and counts all 720 of them", () => {
+    process.env.TZ = "Europe/Prague";
+    strip(ready("30d", LATE));
+    expect(bars()).toHaveLength(31);
+    expect(bars()[0].getAttribute("aria-label")).toBe("30 Oct: 3 allowed, 0 needs approval, 0 denied");
+    expect(bars()[29].getAttribute("aria-label")).toBe("28 Nov: 24 allowed, 0 needs approval, 5 denied");
+    expect(bars()[30].getAttribute("aria-label")).toBe("29 Nov: 21 allowed, 0 needs approval, 0 denied");
+    expect(total("allowed")).toBe("720Allowed");
+    expect(total("denied")).toBe("5Denied");
+
+    act(() => setTimeZone("local"));
+    expect(bars()).toHaveLength(31);
+    expect(document.querySelector(".chart-caption")?.textContent).toBe("Decisions per dayLocal");
+    expect(bars()[0].getAttribute("aria-label")).toBe("30 Oct: 2 allowed, 0 needs approval, 0 denied");
+    expect(bars()[29].getAttribute("aria-label")).toBe("28 Nov: 24 allowed, 0 needs approval, 0 denied");
+    expect(bars()[30].getAttribute("aria-label")).toBe("29 Nov: 22 allowed, 0 needs approval, 5 denied");
+    expect(total("allowed")).toBe("720Allowed");
+    expect(total("denied")).toBe("5Denied");
+  });
+
+  it("keeps every day the hours touch, the oldest in part", () => {
+    const days = dayBuckets(hoursTo("2026-11-29T20:00:00Z", 720), "utc");
+    expect(days).toHaveLength(31);
+    expect(days[0].start).toBe("2026-10-30T00:00:00.000Z");
+    expect(days[0].allowed).toBe(3);
+    expect(days[30].allowed).toBe(21);
+    expect(days.reduce((n, d) => n + d.allowed, 0)).toBe(720);
+  });
+});
+
+describe("the period before", () => {
+  it("shows a pill under Allowed and Denied with the count of the period before", () => {
+    strip(ready("7d", { ...WEEK, before: { allowed: 21916, approval: 4, denied: 0 } }));
+    const pill = (word: string) => document.querySelector('[data-total="' + word + '"] [data-before]');
+    expect(pill("allowed")?.textContent).toBe("21,916 the 7 days before");
+    expect(pill("allowed")?.getAttribute("data-trend")).toBe("down");
+    expect(pill("denied")?.textContent).toBe("0 the 7 days before");
+    expect(pill("denied")?.getAttribute("data-trend")).toBe("same");
+    expect(pill("needs approval")).toBeNull();
+  });
+
+  it("names the window's period before in each window", () => {
+    strip(ready("day", { ...BLOCK, before: { allowed: 3, approval: 0, denied: 1 } }));
+    expect(document.querySelector('[data-total="allowed"] [data-before]')?.textContent).toBe("3 the 24 hours before");
+    expect(document.querySelector('[data-total="allowed"] [data-before]')?.getAttribute("data-trend")).toBe("up");
+  });
+
+  it("shows no pill when the server sends no period before", () => {
+    strip(ready("30d", MONTH));
+    expect(document.querySelector("[data-before]")).toBeNull();
+  });
+});
+
+describe("the state while older records are counted", () => {
+  const chip = () => document.querySelector("[data-counting]")?.textContent ?? null;
+  const pill = () => document.querySelector("[data-counted-to]")?.textContent ?? null;
+  const off = () => bars().filter((b) => b.hasAttribute("data-off")).length;
+
+  it("hatches the hours after the date 7 days are counted up to, and leaves them out of the totals", () => {
+    strip(ready("7d", { ...WEEK, counting: { through: "2026-11-27T00:00:00Z" } }));
+    expect(chip()).toBe("Counting older records");
+    expect(pill()).toBe("counted up to 27 Nov");
+    expect(document.querySelector("[data-hatch]")).toBeTruthy();
+    expect(bars()).toHaveLength(168);
+    expect(off()).toBe(69);
+    expect(total("allowed")).toBe("99Allowed");
+  });
+
+  it("hatches the days of 30 days after the date, in the zone the header shows", () => {
+    strip(ready("30d", { ...MONTH, counting: { through: "2026-11-21T00:00:00Z" } }));
+    expect(chip()).toBe("Counting older records");
+    expect(pill()).toBe("counted up to 21 Nov");
+    expect(bars()).toHaveLength(31);
+    expect(off()).toBe(9);
+    expect(total("allowed")).toBe((3 + 21 * 24).toLocaleString("en-US") + "Allowed");
+  });
+
+  it.each<[DecisionWindow, DecisionsBlock, string, string, number]>([
+    ["7d", WEEK, "2026-11-21T00:00:00Z", "counted up to 21 Nov", 168],
+    ["30d", MONTH, "2026-10-01T00:00:00Z", "counted up to 1 Oct", 31],
+  ])("hatches every bar of %s and claims neither a total nor an empty window when the count has not reached the window yet", (win, b, through, upTo, count) => {
+    strip(ready(win, { ...b, counting: { through } }));
+    expect(chip()).toBe("Counting older records");
+    expect(pill()).toBe(upTo);
+    expect(screen.queryByText(/^No tool decisions recorded/)).toBeNull();
+    expect(bars()).toHaveLength(count);
+    expect(off()).toBe(count);
+    expect(document.querySelector("[data-total]")).toBeNull();
+  });
+
+  // Right after an upgrade the server counts older records before it has
+  // stored a first position, and sends counting with no date.
+  it.each<[DecisionWindow, DecisionsBlock, number]>([["7d", WEEK, 168], ["30d", MONTH, 31]])("reads counting with no date in %s as nothing counted yet", (win, b, count) => {
+    strip(ready(win, { ...b, counting: {} }));
+    expect(chip()).toBe("Counting older records");
+    expect(pill()).toBeNull();
+    expect(document.querySelector("[data-hatch]")).toBeTruthy();
+    expect(bars()).toHaveLength(count);
+    expect(off()).toBe(count);
+    expect(document.querySelector("[data-total]")).toBeNull();
+    expect(screen.queryByText(/^No tool decisions recorded/)).toBeNull();
+  });
+
+  it.each<[DecisionWindow, DecisionsBlock]>([["day", BLOCK], ["hour", HOUR]])("shows nothing of it in %s", (win, b) => {
+    strip(ready(win, { ...b, counting: { through: "2026-09-13T00:00:00Z" } }));
+    expect(chip()).toBeNull();
+    expect(document.querySelector("[data-hatch]")).toBeNull();
+    expect(off()).toBe(0);
+  });
+
+  it("shows nothing of it once every record is counted", () => {
+    strip(ready("30d", MONTH));
+    expect(chip()).toBeNull();
+    expect(pill()).toBeNull();
+    expect(document.querySelector("[data-hatch]")).toBeNull();
   });
 });
 
 describe("the last hour view", () => {
-  const bars = () => Array.from(document.querySelectorAll<HTMLButtonElement>("[data-bucket]"));
-  const total = (word: string) => document.querySelector('[data-total="' + word + '"]')?.textContent ?? null;
-  const pressed = () => within(screen.getByRole("group", { name: "Window" })).getAllByRole("button").map((b) => b.textContent + ":" + b.getAttribute("aria-pressed"));
-
-  it("offers the two windows as a switch and reports the one that was picked", async () => {
-    const onHour = vi.fn();
-    const view = render(panel(BLOCK, null, onHour));
-    expect(pressed()).toEqual(["Last 24 hours:true", "Last hour:false"]);
-    await userEvent.click(screen.getByRole("button", { name: "Last hour" }));
-    expect(onHour).toHaveBeenLastCalledWith(true);
-    view.rerender(panel(BLOCK, { minutes: MINUTES, note: "" }, onHour));
-    expect(pressed()).toEqual(["Last 24 hours:false", "Last hour:true"]);
-    await userEvent.click(screen.getByRole("button", { name: "Last 24 hours" }));
-    expect(onHour).toHaveBeenLastCalledWith(false);
-  });
-
   it("draws one bar a minute and counts the same hour in the totals", () => {
-    strip(BLOCK, { minutes: MINUTES, note: "" });
+    strip(ready("hour", HOUR));
     expect(bars()).toHaveLength(60);
     expect(total("allowed")).toBe("70Allowed");
     expect(total("denied")).toBe("1Denied");
@@ -137,7 +346,7 @@ describe("the last hour view", () => {
   });
 
   it("says so far on the minute that is still running, on its bar, its tooltip and its sheet", async () => {
-    strip(BLOCK, { minutes: MINUTES, note: "" });
+    strip(ready("hour", HOUR));
     expect(bars()[59].getAttribute("aria-label")).toBe("10:59 to 11:00 UTC, so far: 7 allowed, 0 needs approval, 0 denied");
     act(() => bars()[59].focus());
     expect(screen.getByRole("tooltip").textContent).toContain("10:59 to 11:00 UTC, so far");
@@ -157,7 +366,7 @@ describe("the last hour view", () => {
   });
 
   it("moves between minutes with the arrow keys and keeps the tooltip on its minute when the window moves on", async () => {
-    const view = strip(BLOCK, { minutes: MINUTES, note: "" });
+    const view = strip(ready("hour", HOUR));
     act(() => bars()[58].focus());
     await userEvent.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(bars()[59]);
@@ -166,20 +375,20 @@ describe("the last hour view", () => {
     await userEvent.keyboard("{End}");
     expect(screen.getByRole("tooltip").textContent).toContain("10:59 to 11:00 UTC, so far");
     // A refresh one minute later: 10:59 has ended and sits one column to the left.
-    view.rerender(panel(BLOCK, { minutes: minutesFrom(1), note: "" }));
+    view.rerender(panel(ready("hour", { ...BLOCK, minutes: minutesFrom(1) })));
     expect(document.activeElement).toBe(bars()[58]);
     expect(screen.getByRole("tooltip").textContent).toContain("10:59 to 11:00 UTC");
     expect(screen.getByRole("tooltip").textContent).not.toContain("so far");
     expect(bars()[58].getAttribute("aria-describedby")).toBe(screen.getByRole("tooltip").id);
   });
 
-  it.each<[string, HourRead, string]>([
-    ["the first read has not answered", { minutes: null, note: LAST_HOUR_READING }, LAST_HOUR_READING],
-    ["the server sends no minutes", { minutes: null, note: LAST_HOUR_UNSUPPORTED }, LAST_HOUR_UNSUPPORTED],
-    ["the read failed before any minutes arrived", { minutes: null, note: LAST_HOUR_UNREAD }, LAST_HOUR_UNREAD],
-    ["no call was decided in the hour", { minutes: MINUTES.map((m) => ({ ...m, allowed: 0, approval: 0, denied: 0 })), note: "" }, LAST_HOUR_NONE],
-  ])("says one sentence in place of the chart when %s", (_name, hour, sentence) => {
-    strip(BLOCK, hour);
+  it.each<[string, Shown, string]>([
+    ["the first read has not answered", { win: "hour", block: null, why: "reading" }, LAST_HOUR_READING],
+    ["the server sends no minutes", { win: "hour", block: null, why: "unsupported" }, LAST_HOUR_UNSUPPORTED],
+    ["the read failed before any minutes arrived", { win: "hour", block: null, why: "unread" }, LAST_HOUR_UNREAD],
+    ["no call was decided in the hour", ready("hour", { ...BLOCK, minutes: MINUTES.map((m) => ({ ...m, allowed: 0, approval: 0, denied: 0 })) }), LAST_HOUR_NONE],
+  ])("says one sentence in place of the chart when %s", (_name, shown, sentence) => {
+    strip(shown);
     expect(screen.getByText(sentence)).toBeTruthy();
     expect(bars()).toHaveLength(0);
     expect(total("allowed")).toBeNull();
@@ -188,7 +397,7 @@ describe("the last hour view", () => {
 
 describe("what was stopped", () => {
   it("opens Audit on the newest record of the row that carries the reason it shows", async () => {
-    table(BLOCK);
+    table(ready("day", BLOCK));
     await userEvent.click(screen.getByRole("button", { name: stoppedRowLabel("demo-tools / get-env") }));
     expect(screen.getByRole("dialog").textContent).toContain("dumps the process environment");
     await userEvent.click(screen.getByRole("button", { name: "Open in Audit" }));
@@ -196,27 +405,67 @@ describe("what was stopped", () => {
     expect(vi.mocked(navigate)).toHaveBeenCalledWith("audit");
   });
 
+  it.each<[DecisionWindow, string]>([
+    ["hour", "Newest recorded reason for this tool and outcome in the last hour."],
+    ["day", "Newest recorded reason for this tool and outcome in the last 24 hours."],
+    ["7d", "Newest recorded reason for this tool and outcome in the last 7 days."],
+    ["30d", "Newest recorded reason for this tool and outcome in the last 30 days."],
+  ])("names the newest reason of the %s window in the reason sheet", async (win, sentence) => {
+    table(ready(win, BLOCK));
+    await userEvent.click(screen.getByRole("button", { name: stoppedRowLabel("demo-tools / get-env") }));
+    expect(within(screen.getByRole("dialog")).getByText(sentence)).toBeTruthy();
+  });
+
   it("reads the outcome as a word in its hue", () => {
-    table({ ...BLOCK, stopped: [{ app: "", tool: "shell.exec", outcome: "approval", count: 3, reason: "held for sec-approvers", seq: 4215 }] });
+    table(ready("day", { ...BLOCK, stopped: [{ app: "", tool: "shell.exec", outcome: "approval", count: 3, reason: "held for sec-approvers", seq: 4215 }] }));
     const row = document.querySelector("[data-stopped]") as HTMLElement;
     expect(row.getAttribute("data-stopped")).toBe("shell.exec");
     expect(within(row).getByText("needs approval").getAttribute("data-tone")).toBe("warn");
   });
 
-  it("says nothing was stopped yet when the block carries no rows", () => {
-    table(QUIET);
-    expect(screen.getByText(STOPPED_NONE)).toBeTruthy();
+  it.each<[string, Shown, string]>([
+    ["no call was stopped in the 24 hours", ready("day", QUIET), "No call was denied or needed approval in the last 24 hours."],
+    ["no call was stopped in the hour", ready("hour", { ...QUIET, minutes: MINUTES }), "No call was denied or needed approval in the last hour."],
+    ["no call was stopped in the 30 days", ready("30d", block(MONTH.buckets)), "No call was denied or needed approval in the last 30 days."],
+    ["the counts did not load", { win: "day", block: null, why: "unread" }, STOPPED_UNREAD],
+    ["the role lacks Overview and Settings", { win: "7d", block: null, why: "denied" }, "Calls denied or needing approval are not shown, because your role does not include Overview and Settings."],
+  ])("keeps its column heads and says why it has no rows when %s", (_name, shown, sentence) => {
+    table(shown);
+    const t = document.querySelector("[data-panel=stopped] table") as HTMLElement;
+    expect(Array.from(t.querySelectorAll("thead th")).map((th) => th.textContent)).toEqual(["Tool", "Count", "Outcome", "Evidence"]);
+    expect(t.querySelectorAll("col")).toHaveLength(4);
+    expect(within(t).getByText(sentence)).toBeTruthy();
+    expect(t.querySelectorAll("[data-stopped]")).toHaveLength(0);
+  });
+
+  it("keeps its heads and says nothing while the first read of a window is on its way", () => {
+    table({ win: "30d", block: null, why: "reading" });
+    expect(document.querySelectorAll("[data-panel=stopped] thead th")).toHaveLength(4);
+    expect(document.querySelector("[data-panel=stopped] [data-panel-note]")).toBeNull();
+  });
+
+  it.each<DecisionWindow>(["hour", "day", "7d", "30d"])("carries the pill of the %s window", (win) => {
+    table(ready(win, BLOCK));
+    expect(document.querySelector("[data-panel=stopped] [data-window-pill]")?.textContent).toBe({ hour: "1 hour", day: "24 hours", "7d": "7 days", "30d": "30 days" }[win]);
+  });
+
+  it("says when an hour in the window had more names than were counted", () => {
+    const view = table(ready("7d", { ...BLOCK, namesCut: true }));
+    expect(document.querySelector("[data-panel=stopped] [data-names-cut]")?.textContent).toBe("500 names an hour counted");
+    view.unmount();
+    table(ready("7d", BLOCK));
+    expect(document.querySelector("[data-names-cut]")).toBeNull();
   });
 
   it("holds the table to a floor wide enough for the needs approval chip, so a narrow window scrolls it in its box", () => {
-    table(BLOCK);
+    table(ready("day", BLOCK));
     const t = document.querySelector("[data-panel=stopped] table") as HTMLElement;
     expect(t.style.minWidth).toBe("640px");
     expect(t.parentElement?.className).toContain("overflow-x-auto");
   });
 
-  it("says the calls are not shown to a reader whose role lacks Overview and Settings", () => {
-    render(<TooltipProvider><Stopped block={null} denied /></TooltipProvider>);
-    expect(screen.getByText("Calls denied or needing approval are not shown, because your role does not include Overview and Settings.")).toBeTruthy();
+  it("names the grant in its seat sentence", () => {
+    table({ win: "day", block: null, why: "denied" });
+    expect(screen.getByText(seatLine(STOPPED_TITLE, "config"))).toBeTruthy();
   });
 });

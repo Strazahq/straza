@@ -66,10 +66,20 @@ func (s *Spool) AppendCE(ceType string, data map[string]any) error {
 		return err
 	}
 	defer func() { _ = f.Close() }()
-	if _, err := f.Write(append(line, '\n')); err != nil {
+	fi, err := f.Stat()
+	if err != nil {
 		return err
 	}
-	return f.Sync()
+	err = writeSpoolLine(f, append(line, '\n'))
+	if err == nil {
+		err = syncSpoolFile(f)
+	}
+	if err != nil {
+		// A full disk can stop the write part way. The next record would
+		// land on that torn line, so a failed append cuts the file back.
+		_ = os.Truncate(s.path, fi.Size())
+	}
+	return err
 }
 
 // encodeCE is the CloudEvent of ceType carrying data under id, as the
@@ -102,6 +112,14 @@ var (
 	// the standalone drop-with-counter backpressure stance; a client cannot
 	// "block" the way the enterprise server spool does).
 	maxSpoolBytes int64 = 32 << 20
+)
+
+// writeSpoolLine and syncSpoolFile are a file's Write and Sync behind seams,
+// so tests can make a write of the spool or the loss ledger stop part way,
+// or a sync fail after the write landed, as a full disk does.
+var (
+	writeSpoolLine = func(f *os.File, line []byte) error { _, err := f.Write(line); return err }
+	syncSpoolFile  = (*os.File).Sync
 )
 
 // removeSpoolFile is os.Remove behind a seam so tests can deterministically
@@ -267,8 +285,8 @@ func upload(ctx context.Context, client Uploader, sessionToken, dir string, pend
 // uploadFile uploads the records of the spool file at path in chunks of at
 // most drainChunkRecords records and drainChunkBytes bytes, and reads the
 // records after a chunk only once it landed, so a file of any size costs
-// one chunk of memory. It returns how many records landed and how many no
-// chunk can carry, which it skips.
+// one chunk of memory. It returns how many records landed and how many it
+// skips because no chunk can carry them or they are not JSON.
 func uploadFile(ctx context.Context, client Uploader, sessionToken, path string) (sent, oversize int, err error) {
 	var chunk []json.RawMessage
 	size := 0
@@ -284,7 +302,9 @@ func uploadFile(ctx context.Context, client Uploader, sessionToken, path string)
 		return nil
 	}
 	skipped, err := eachRecord(path, func(rec []byte) error {
-		if len(rec)+1 > drainChunkBytes {
+		// A line that is not JSON, such as one a crash tore, would fail
+		// every upload, so it is skipped and counted as an oversize record.
+		if len(rec)+1 > drainChunkBytes || !json.Valid(rec) {
 			oversize++
 			return nil
 		}

@@ -13,10 +13,12 @@ import (
 // the go-sdk server re-notifies per AddTool/RemoveTools, so one logical change
 // often lands as several notifications. The pending flag coalesces the burst;
 // the jitter spreads the herd. jitterMax == 0 still defers through AfterFunc(0)
-// (asynchronous but immediate), so the handler never lists inline.
+// (asynchronous but immediate), so the handler never lists inline. A
+// notification before the stdio server exists is dropped, because the boot
+// resync after serve lists the catalog anyway.
 func (p *mcpProxy) scheduleResync() {
 	p.mu.Lock()
-	if p.resyncPending || p.resyncStopped {
+	if p.resyncPending || p.resyncStopped || p.srv == nil {
 		p.mu.Unlock()
 		return
 	}

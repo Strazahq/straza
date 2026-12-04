@@ -258,7 +258,7 @@ func killswitchCheck(sessions []localapi.SessionStatus, now time.Time, serverRea
 	}
 	if len(waiting) == 0 {
 		return &Check{"killswitch", checkOK,
-			fmt.Sprintf("push stream connected for all %d session(s): a revocation reaches this machine within a second", len(live)), ""}
+			fmt.Sprintf("push stream connected for all %d session(s): a revocation normally reaches this machine in under two seconds", len(live)), ""}
 	}
 	detail := fmt.Sprintf("push stream connected for %d of %d session(s) (%s)",
 		len(live)-len(waiting), len(live), strings.Join(waiting, ", "))

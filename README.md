@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <strong>Straza is under heavy development.</strong> v2.3.0 is the latest release. Read the release
+  <strong>Straza is under heavy development.</strong> v2.4.0 is the latest release. Read the release
   notes before you upgrade, and the <a href="https://docs.straza.ai/project/roadmap/">roadmap</a>
   for what comes next.
 </p>

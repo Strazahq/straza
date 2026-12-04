@@ -44,7 +44,7 @@ func TestApprovalRateOnEveryLane(t *testing.T) {
 		return o.reason, o.ref
 	}
 	hook := func(app *App, ctx context.Context, claims authn.Claims, d policy.Decision, i int) (string, string) {
-		dec, ref := app.resolveApproveHook(ctx, claims, policy.Subject{User: "kim"}, shell(i), d)
+		dec, ref := app.resolveApproveHook(ctx, claims, policy.Subject{User: "kim"}, shell(i), nil, d)
 		return dec.Reason, ref
 	}
 	cases := []struct {

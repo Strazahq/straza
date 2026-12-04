@@ -29,7 +29,7 @@ Doctor says whether that machine can reach the server, hold a session and delive
 
 | What failed | Start here |
 |---|---|
-| An agent cannot start a session or a hook fails | On that agent machine, run `straza doctor`, then `straza logs` for local hook, capture and MCP bridge errors. What `straza service` itself did, such as an audit upload that failed, is on that service's standard error. |
+| An agent cannot start a session or a hook fails | On that agent machine, run `straza doctor`, then `straza logs` for local hook, capture and MCP bridge errors. What `straza service` itself did, such as an audit upload that failed, is on that service's standard error, which a Mac keeps in `/opt/straza/log/service.log`. |
 | strazad has a boot failure or an endpoint fails | Read the server process, container, or Kubernetes log. Find `strazad serving`, or the earlier component that stopped boot. |
 | You need the durable record of a decision, login, or administrative change | Read the audit chain, not the operational log. |
 
@@ -84,13 +84,14 @@ Read the list top down, because each line stands on the one above. The lines fro
 | enrollment | You, the device, the server this machine is enrolled with, the start of the key's thumbprint and the straza build that is running. It fails when the machine's identity changed since it was enrolled, and warns while the service waits for the server to confirm a check-in whose answer was lost. |
 | server | A live probe of `/healthz` and `/version`. |
 | approver | Appears only when the server advertises an approver listener. Doctor connects to it and confirms that the presented key matches the pin. |
-| session, policy | One line for each live session the service holds for you, one per harness window, with how long its token stays valid. A policy line replaces a session line when the server holds a newer policy that straza could not fetch. |
+| session, policy | One line for each live session the service holds for you, one per harness window, with how long its token stays valid. A policy line replaces a session line when the server holds a newer policy that straza could not fetch, verify or store on this machine, for example on a full disk. |
 | managed-content | Appears only on a managed install. It compares the managed wiring with what the server published. |
 | wiring, hook-binary | Which harness has Straza hooks, and whether the binary those hooks point at still exists. A codex or gemini line joins them only when that harness is in use. |
 | managed layout | Appears only on Windows, and fails when `C:\ProgramData\straza` holds a managed config while accounts other than administrators can change that folder. Straza then ignores the managed config, and the service logs `the managed config is not used` in the Application event log at each start, until an administrator runs `straza install --managed` again, which locks the folder. |
+| service-log | Appears only on a Mac with the Straza package, and fails when `/opt/straza/log` is missing, is not a folder or does not belong to _straza-service. launchd then cannot start the service, and the hint gives the commands that make the folder again. |
 | trace | The local decision journal that `straza trace show` prints. |
 | audit-spool | Where your audit data is right now. The service holds pending records for you and uploads them on its own, and a backlog that persists means uploads fail. |
-| audit-dropped | Appears only when this machine lost audit before it reached strazad: the spool cap or the upload size guard discarded records, or the service refused decide or capture calls before it could record them. The hint reads `The Straza background service reports this loss to strazad with its next upload, and this check clears once strazad took it`. strazad then holds one `straza.audit.tool` record with the event `audit.dropped` that names the counts and the times. |
+| audit-dropped | Appears only when this machine lost audit before it reached strazad: the spool cap or the upload size guard discarded records, the service refused decide or capture calls before it could record them, or it could not write records to its spool, for example on a full disk. The count of records it could not write shows here while the disk is still full. It is lost when the service stops before it can write again. The hint reads `The Straza background service reports this loss to strazad with its next upload, and this check clears once strazad took it`. strazad then holds one `straza.audit.tool` record with the event `audit.dropped` that names the counts and the times. |
 | killswitch | Appears with a live session, and closes the list. It says whether the service holds a connected push stream for each of your live sessions. A revoked or lapsed window holds none and is not counted. |
 
 ## Read a failing doctor
@@ -182,6 +183,7 @@ Seven server lines mean that an audit record may be missing from the chain:
 | `audit record lost: every attempt` | The database could not take the record it names four times, in the standalone profile. |
 | `audit record lost: the database refused the record itself` | The database refused the record as a row. That is a strazad defect to report. |
 | `audit record not confirmed` | The write of the record ended without an answer. Search the chain for its id before you treat it as lost. |
+| `the outcome record of a gateway call could not be queued` | The audit queue was full when a call to an MCP server ended, under `governance.auditBackpressure: block`. The call ran and its allow record is on the chain, with no outcome record after it. The line names the call's id. |
 | `audit records lost at shutdown` | strazad could not write this count of records before it stopped. The line is their only trace, because `straza_audit_lost_total` starts at zero in the next process. |
 | `audit batch: spooled records that name one session were refused` | One upload held records that name a session of another user or another device, an unknown session, or a value that is not a session id. The line says which, and gives their count and the first one's id. |
 | `audit batch: an upload of more than 1000 records was refused with 413` | Something other than a straza client sent an upload of more than 1000 records, so strazad stored none of them. A straza client never sends more than 1000, so find out what sent it. |
@@ -198,6 +200,17 @@ Two more lines belong to the enterprise profile, and a third follows once its au
 | `audit queue waiting for the database` | strazad holds its audit queue until the database answers, and new decisions wait once the queue is full. |
 | `audit queue moving again` | The database took the record, and the queue is being written. |
 | `fail-closed: internal failure answered as a deny`, with a cause that begins `the audit queue stayed full` | The queue is full, and this decision was refused. A refused tools/list logs the refusal sentence itself. |
+
+
+At start strazad writes one line with its memory budget, and before it one with the memory limit when it finds a limit on its container or service and `GOMEMLIMIT` is not set. One line says that the budget was full, and two say that audit records are late and none is lost:
+
+| Log line | What it means |
+|---|---|
+| `strazad found a memory limit on its container or service` | Written once at start, at `info` level. strazad set Go's memory limit to four fifths of the limit it found, and the line gives both in bytes. When the line is missing, strazad found no limit or `GOMEMLIMIT` is set. |
+| `strazad admits requests up to a memory budget of` | Written once at start, at `info` level. Under a 512 MiB limit it reads `strazad admits requests up to a memory budget of 204 MiB in flight, half of its Go memory limit of 409 MiB.` The budget is the memory that requests in flight on the MCP gateway and on `POST /v1/decide` may hold together. With no memory limit the line reads `strazad found no memory limit, so its memory budget for requests in flight is 204 MiB, the budget of a 512 MiB pod. Set GOMEMLIMIT to raise it.` |
+| `strazad refused requests, because its memory budget for requests in flight was full` | Written at `warn` level at most once a minute, for example `strazad refused requests, because its memory budget for requests in flight was full: 204 MiB, half of its memory limit of 409 MiB. Refusals since this line was last written: 12. The callers were told to retry. Raise strazad's memory limit if this line repeats.` The refused requests were never decided, so they have no audit record. Refusals that come within the minute after a line are written in one more line at the end of that minute, so the counts of these lines add up to `straza_memory_refused_total`. [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#requests-in-flight" >}}) shows how the memory limit sets the budget. |
+| `The relay is holding audit records back` | More bytes of audit records arrived than the relay's budget for one second, which the line gives as `budgetBytesPerSecond`. The records wait in the database and are chained in order. Audit uploads get `429` while the relay holds records back, and the clients send them again from their spools. Revocations and policy changes are not held. The line comes at most once a minute. If your fleet did not grow, look in Audit for a session that uploads large records. A higher memory limit on strazad raises the budget. |
+| `The audit consumer stopped at an error and is started again` | The worker that writes the chain stopped, in most cases because NATS was away. strazad starts it again after a pause that doubles from 1 to 32 seconds, and the records wait in the stream. If the line repeats, check that NATS is reachable, and restart strazad where NATS runs inside it. The same line for captured prompts and replies starts `The conversation consumer stopped`. |
 
 ## Know what the log is not {.nostep}
 

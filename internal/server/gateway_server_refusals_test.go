@@ -150,9 +150,11 @@ func TestGatewayServerLongNamesCut(t *testing.T) {
 	installViewsApp(t, app, startViewsUpstream(t), "viewapp", true, 0)
 	waitViews(t, app, "viewapp", 2)
 	tok, sid := gatewaySession(t, base, "kim")
-	// The address is 65536 escaped <, which the server endpoint reads as <.
-	long, longAddr := strings.Repeat("<", 64<<10), strings.Repeat("%3C", 64<<10)
-	cut := strings.Repeat("<", 256) + "... (65536 bytes)"
+	// The address is 16384 escaped <, which the server endpoint reads as <.
+	// It fits under the 64 KiB of headers strazad reads, a longer path gets
+	// 431 from net/http and never reaches the endpoint.
+	long, longAddr := strings.Repeat("<", 64<<10), strings.Repeat("%3C", 16<<10)
+	cut, cutAddr := strings.Repeat("<", 256)+"... (65536 bytes)", strings.Repeat("<", 256)+"... (16384 bytes)"
 	unknown := `unknown tool "` + cut + `"`
 
 	rows := []struct {
@@ -166,12 +168,12 @@ func TestGatewayServerLongNamesCut(t *testing.T) {
 		{"a long tool name on a known server", "viewapp", "tools/call", map[string]any{"name": long}, unknown,
 			func(d map[string]any) bool { return d["app"] == "viewapp" && d["toolName"] == cut },
 			map[string]any{"reason": unknown + ": no access row for this session's roles admits it"}, 4 << 10},
-		{"a long server address on tools/call", longAddr, "tools/call", map[string]any{"name": long}, notInCatalogMsg(cut),
-			func(d map[string]any) bool { return d["app"] == cut && d["toolName"] == cut },
-			map[string]any{"reason": notInCatalogMsg(cut)}, 8 << 10},
-		{"a long server address on resources/read", longAddr, "resources/read", map[string]any{"uri": panelURI}, notInCatalogMsg(cut),
-			func(d map[string]any) bool { return d["app"] == cut && d["event"] == eventResourcesRead },
-			map[string]any{"reason": notInCatalogMsg(cut), "uri": panelURI}, 8 << 10},
+		{"a long server address on tools/call", longAddr, "tools/call", map[string]any{"name": long}, notInCatalogMsg(cutAddr),
+			func(d map[string]any) bool { return d["app"] == cutAddr && d["toolName"] == cut },
+			map[string]any{"reason": notInCatalogMsg(cutAddr)}, 8 << 10},
+		{"a long server address on resources/read", longAddr, "resources/read", map[string]any{"uri": panelURI}, notInCatalogMsg(cutAddr),
+			func(d map[string]any) bool { return d["app"] == cutAddr && d["event"] == eventResourcesRead },
+			map[string]any{"reason": notInCatalogMsg(cutAddr), "uri": panelURI}, 8 << 10},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

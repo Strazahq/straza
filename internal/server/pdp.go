@@ -16,6 +16,7 @@ import (
 	"github.com/strazahq/straza/internal/agentguard"
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/jsonlimit"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -33,8 +34,9 @@ type DecideRequest struct {
 	// a rule that names harness tools reads (spec/policyset revision 26).
 	NativeTool string `json:"nativeTool,omitempty"`
 	// ToolInput is the input of a classified local tool as the client cut
-	// it for the audit record (spec/events revision 65). No rule reads it
-	// and no approval key binds it.
+	// it for the audit record (spec/events revision 65). No rule reads it.
+	// The approval key of a held file, fetch or subagent call, and of a
+	// shell call with no command, binds its digest.
 	ToolInput *ToolInput `json:"toolInput,omitempty"`
 }
 
@@ -62,10 +64,10 @@ type DecideResponse struct {
 
 // sessionStateExpiredMsg is the any-401 bounce message shared by every PEP
 // lane that depends on checkin-built in-memory session state (the subject
-// cache): the client re-checks in with its still-valid session token and
-// retries. One string for the gateway and /v1/decide so the two lanes never
-// drift (cross-pod pin: TestMultiPodHA; restart pin:
-// TestDecideSubjectCacheMissBounces).
+// cache) when this pod neither holds nor can rebuild the subject: the client
+// re-checks in with its still-valid session token and retries. One string
+// for the gateway and /v1/decide so the two lanes never drift (pins:
+// TestSubjectRebuildRefusesWhatRefreshRefuses, TestSubjectRebuildRemembersAMiss).
 const sessionStateExpiredMsg = "Straza: session state expired. Check in again"
 
 // revokedSessionMsg refuses a request whose session or token is revoked.
@@ -77,10 +79,56 @@ const revokedSessionMsg = "Straza: this session has been revoked. Start a new se
 // is revoked. Only an administrator can lift that.
 const revokedIdentityMsg = "Straza: this device or user has been revoked. Contact your administrator"
 
+// decideSizeMsg refuses a decision request over server.maxBodyBytes, and
+// takes the cap. decideValuesMsg and decideDepthMsg refuse one over a limit
+// of jsonlimit, and decideLimitLog is the operator's Warn line of all three.
+const decideSizeMsg = "Straza: this tool call was not decided, because its input is larger than %d bytes, the most Straza reads for one decision (server.maxBodyBytes). " +
+	"Send less in one call, for example a file's path instead of its content, or ask a Straza administrator to raise server.maxBodyBytes."
+
+var (
+	decideValuesMsg = "Straza: this tool call was not decided, because its input holds more than " + thousands(jsonlimit.MaxValues) +
+		" values, the most Straza takes for one decision. Split the input into smaller calls."
+	decideDepthMsg = fmt.Sprintf("Straza: this tool call was not decided, because its input is nested more than %d levels deep, "+
+		"the most Straza takes for one decision. Flatten the input.", jsonlimit.MaxDepth)
+	decideLimitLog = fmt.Sprintf("strazad refused a decision request over a limit of one request: %s values, %d levels or server.maxBodyBytes. "+
+		"Look at what this session's client sends if this line repeats.", thousands(jsonlimit.MaxValues), jsonlimit.MaxDepth)
+)
+
+// decideBusyMsg refuses a decision request that does not fit the memory
+// budget of requests in flight, with HTTP 429 and Retry-After 2, and
+// decideTooLargeMsg one whose cost alone is above the whole budget while
+// other requests run.
+const (
+	decideBusyMsg     = "Straza: this tool call was not decided, because the Straza server is handling as many large requests as its memory allows right now. Try the call again in a few seconds."
+	decideTooLargeMsg = "Straza: this tool call was not decided, because its input needs more memory than the Straza server has for one request while other requests are running. Split the input into smaller calls, or ask an admin to raise the server's memory limit."
+)
+
+// refuseDecideBusy answers a decision request that does not fit the memory
+// budget with HTTP 429, Retry-After 2 and msg. The budget counts the
+// refusal and logs the operator's line.
+func (a *App) refuseDecideBusy(w http.ResponseWriter, msg string) {
+	a.mem.refuse("decide")
+	w.Header().Set("Retry-After", "2")
+	apiError(w, http.StatusTooManyRequests, msg)
+}
+
+// decideLimitMsg answers the refusal of a decision request over the limit
+// readWithin named, with the byte cap capBytes for "bytes".
+func decideLimitMsg(over string, capBytes int64) string {
+	switch over {
+	case "bytes":
+		return fmt.Sprintf(decideSizeMsg, capBytes)
+	case "depth":
+		return decideDepthMsg
+	}
+	return decideValuesMsg
+}
+
 // handleDecide is the server PDP endpoint. Auth is a session token
 // verified locally (JWKS) + denylist; the subject comes from the in-memory
 // cache; evaluation uses the live snapshot Engine. Zero DB reads on the
-// request path (invariant).
+// request path (invariant), except the one rebuild of a subject this pod
+// does not hold (subjectFor).
 func (a *App) handleDecide(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 
@@ -97,8 +145,31 @@ func (a *App) handleDecide(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnauthorized, "session token rejected")
 		return
 	}
+	// What the request holds counts against the pod's memory budget from
+	// before its body is read until it is answered, under the byte cap
+	// bodyCap puts on this route.
+	lease, ok := a.mem.charge(readCost(r.ContentLength, a.cfg.Server.MaxBodyBytes))
+	if !ok {
+		a.refuseDecideBusy(w, decideBusyMsg)
+		return
+	}
+	defer lease.release()
+	body, over, capBytes, values := readWithin(r.Body, jsonlimit.MaxValues, jsonlimit.MaxDepth)
+	if over != "" {
+		a.reqlog(r.Context()).Warn(decideLimitLog, "session", claims.Session, "limit", over)
+		apiError(w, http.StatusRequestEntityTooLarge, decideLimitMsg(over, capBytes))
+		return
+	}
+	if cost := decideCost(int64(len(body)), int64(values), a.regoSets()); !lease.set(cost) {
+		a.refuseDecideBusy(w, a.mem.refusalMsg(cost, decideBusyMsg, decideTooLargeMsg))
+		return
+	}
 	var req DecideRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Event.Kind == "" {
+	if err := json.Unmarshal(body, &req); err != nil {
+		apiError(w, http.StatusBadRequest, "malformed JSON body")
+		return
+	}
+	if req.Event.Kind == "" {
 		apiError(w, http.StatusBadRequest, "event.kind is required")
 		return
 	}
@@ -128,18 +199,18 @@ func (a *App) handleDecide(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	e, ok := a.subjects.forToken(claims)
+	e, ok := a.subjectFor(r.Context(), claims)
 	if !ok {
-		// No cached subject for the token's roles: this pod restarted, never
-		// saw this session's checkin, a role window of the user opened or
-		// closed since that checkin, or another pod minted the token after
-		// a role changed. The token alone cannot prove roles (it carries
-		// only their hash), and evaluating a role-less stand-in silently
-		// un-applies every role-matched set: the audit then records a verdict
-		// policy never made, and where the profile default is allow the
-		// window fails OPEN. Same honest bounce as the gateway lane: 401, the
-		// client re-checks in with this token and retries.
-		apiError(w, http.StatusUnauthorized, sessionStateExpiredMsg)
+		// No subject for the token's roles that this pod holds or could
+		// rebuild from the store: the session is refused, a role window of
+		// the user opened or closed, or a role changed since the token was
+		// minted. The token alone cannot prove roles (it carries only their
+		// hash), and evaluating a role-less stand-in silently un-applies
+		// every role-matched set: the audit then records a verdict policy
+		// never made, and where the profile default is allow the window
+		// fails open. As on the gateway lane, the answer is 401, and the
+		// client checks in again with this token and retries.
+		a.refuseNoSubject(w, r, claims, "hook")
 		return
 	}
 	sub := e.sub
@@ -157,7 +228,7 @@ func (a *App) handleDecide(w http.ResponseWriter, r *http.Request) {
 		// request-then-retry: this NEVER blocks; it returns an allow when a
 		// fresh exemption covers the retry, otherwise a deny-with-reference
 		// while a pending record is created (fail-closed on any service error).
-		decision, approvalID = a.resolveApproveHook(r.Context(), claims, sub, req.Event, decision)
+		decision, approvalID = a.resolveApproveHook(r.Context(), claims, sub, req.Event, req.ToolInput, decision)
 	}
 
 	if !a.auditDecision(r.Context(), claims, req, decision, cur.ID) && decision.Effect != policy.EffectDeny {

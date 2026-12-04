@@ -35,6 +35,9 @@ type Set struct {
 	failClosed      *prometheus.CounterVec
 	httpRequests    *prometheus.CounterVec
 	httpLatency     *prometheus.HistogramVec
+	memoryBudget    prometheus.Gauge
+	memoryInFlight  prometheus.Gauge
+	memoryRefused   *prometheus.CounterVec
 }
 
 // New builds the set on a private registry; auditDropped and auditLost are
@@ -77,7 +80,7 @@ func New(auditDropped, auditLost func() float64) *Set {
 		}),
 		dropped: prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "straza_audit_dropped_total",
-			Help: "Audit events dropped when the spool was full (drop-with-counter mode).",
+			Help: "Audit records dropped because the queue was full: any record under drop-with-counter, and under block only the outcome record of a gateway call that already ran.",
 		}, auditDropped),
 		lost: prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "straza_audit_lost_total",
@@ -128,13 +131,35 @@ func New(auditDropped, auditLost func() float64) *Set {
 			Help:    "HTTP edge request duration by matched route pattern, handler entry to completion (SSE and long-poll streams observe when they end). Same probe exclusion as straza_http_requests_total.",
 			Buckets: []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 10},
 		}, []string{"route"}),
+		memoryBudget: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "straza_memory_budget_bytes",
+			Help: "Bytes of memory that requests in flight on the MCP gateway and /v1/decide may hold together: half of Go's memory limit, or 214748364 bytes, which the log writes as 204 MiB, when strazad has none.",
+		}),
+		memoryInFlight: prometheus.NewGauge(prometheus.GaugeOpts{
+			Name: "straza_memory_in_flight_bytes",
+			Help: "Bytes of memory charged now to the requests in flight on the MCP gateway and /v1/decide, by the bytes and the values of their bodies and at least 128 KiB each. A body counts twice its length while it is read, and a gateway call three times its body once it is allowed and while it waits for a person.",
+		}),
+		memoryRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "straza_memory_refused_total",
+			Help: "Requests refused because the memory budget for requests in flight was full, by door: gateway for the MCP gateway, decide for /v1/decide. The caller was told to retry or to send less, and no audit record was written. A Warn log line, at most once a minute, gives the refusals since the line before it.",
+		}, []string{"door"}),
 	}
 	m.dataDiskFree.Set(-1)
 	reg.MustRegister(m.latency, m.decisions, m.throttled, m.withheld, m.catalogOver, m.unroutable, m.auditRefused,
 		m.dropped, m.lost, m.setAside, m.recordsLost, m.transcriptBytes, m.dataDiskFree, m.sinkParked, m.sinkDuplicates, m.sinkReplayed, m.httpErrors,
-		m.failClosed, m.httpRequests, m.httpLatency)
+		m.failClosed, m.httpRequests, m.httpLatency, m.memoryBudget, m.memoryInFlight, m.memoryRefused)
 	return m
 }
+
+// SetMemoryBudget sets the straza_memory_budget_bytes gauge.
+func (m *Set) SetMemoryBudget(v float64) { m.memoryBudget.Set(v) }
+
+// AddMemoryInFlight moves the straza_memory_in_flight_bytes gauge by delta.
+func (m *Set) AddMemoryInFlight(delta float64) { m.memoryInFlight.Add(delta) }
+
+// MemoryRefused counts one request refused at door, gateway or decide,
+// because the memory budget was full.
+func (m *Set) MemoryRefused(door string) { m.memoryRefused.WithLabelValues(door).Inc() }
 
 // HTTPRequest records one completed request at the edge: route is
 // the matched mux pattern ("-" when none), status the exact HTTP status.

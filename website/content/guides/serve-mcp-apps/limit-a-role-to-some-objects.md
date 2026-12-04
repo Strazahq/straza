@@ -538,6 +538,9 @@ strazactl audit tail --app ghapp --type straza.audit.mcp --limit 3
 #384 [joe-java-developer-agent] {"data":{"app":"ghapp","arguments":"{\"repo\":\"ghapp-straza-test/site\",\"title\":\"Bump the Go toolchain\",\"head\":\"bump-go\",\"base\":\"main\"}","default":false,"effect":"deny","event":"tool.pre","granted":false,"harness":"claude-code/mcp","object":{"id":"1425833478","reach":"argument","type":"repo","value":"ghapp-straza-test/site"},"reason":"Straza: pr_create on ghapp-straza-test/site was refused: none of your roles on ghapp covers that repo. Your roles cover pr_create on ghapp-straza-test/pay-api and ghapp-straza-test/pay-web. Check the repo's name, or ask an admin for a role that covers it.","rolesChecked":["ghapp-write-payments"],"ruleId":"","session":"01a156a5-c19a-7b1f-af1e-a4df00283dde","setName":"","snapshot":"de711b9f89fd7ef39105fa6f30103ce06449f1969206f97ffa8b71564c5eace1","tool":"mcp.call","toolName":"pr_create","user":"01a1547c-366e-7767-97eb-caa598255d94"},"id":"fdadeb1e-3f0b-42f6-8159-a1392a6bf3c3","source":"strazad","specversion":"1.0","time":"2026-10-20T00:11:06.093335815Z","type":"straza.audit.mcp"}
 ```
 
+
+From 2.4.0 the tail also holds the outcome record of `repo_get`, with the event `tool.post` and `outcome` `ok`. Raise `--limit` to 4 to see all four records.
+
 The deny record carries `object`, with the type `repo`, the reach `argument`, the value `ghapp-straza-test/site` and its id in ghapp's list, `1425833478`. It also carries `rolesChecked` with `ghapp-write-payments`, the held role that binds `pr_create`. It has no `role` and no `bindingId`, because no role admitted the call.
 {{< /cli >}}
 

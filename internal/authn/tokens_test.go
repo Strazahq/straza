@@ -780,6 +780,41 @@ func TestApproverTokenLifecycle(t *testing.T) {
 	}
 }
 
+// TestApproverTokenLifetime pins the approver token's life at 7 days: the
+// constant, and the span between iat and exp of a token minted with it.
+func TestApproverTokenLifetime(t *testing.T) {
+	svc := testService(t, 0)
+	cases := []struct {
+		name string
+		got  func(t *testing.T) time.Duration
+	}{
+		{"the constant is 7 days", func(*testing.T) time.Duration { return DefaultApproverTokenTTL }},
+		{"a minted token's exp minus iat is 604800 seconds", func(t *testing.T) time.Duration {
+			raw, err := svc.MintApproverToken("user-1", "apd_9", DefaultApproverTokenTTL)
+			if err != nil {
+				t.Fatalf("MintApproverToken: %v", err)
+			}
+			tok, err := jwt.ParseInsecure([]byte(raw))
+			if err != nil {
+				t.Fatalf("ParseInsecure: %v", err)
+			}
+			iat, okIat := tok.IssuedAt()
+			exp, okExp := tok.Expiration()
+			if !okIat || !okExp {
+				t.Fatalf("token lacks iat or exp: iat %v %v, exp %v %v", iat, okIat, exp, okExp)
+			}
+			return exp.Sub(iat)
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.got(t); got != 604800*time.Second {
+				t.Errorf("lifetime = %v, want 604800s (7 days)", got)
+			}
+		})
+	}
+}
+
 // TestMintIDTokenForLoginFacts pins the login facts of a built-in ID token:
 // nonce is a string claim and auth_time a NumericDate in whole seconds, each
 // minted only when set, and VerifyIDToken reads both back. MintIDToken keeps

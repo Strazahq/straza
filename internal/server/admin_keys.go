@@ -12,17 +12,20 @@ import (
 	"github.com/strazahq/straza/internal/store"
 )
 
+// approverTokenTTLBefore7Days is the 30-day life of the approver tokens
+// that releases before 2.4.0 minted. A retiring key keeps verifying at
+// least that long, so such a token keeps working until it expires instead
+// of answering token_invalid after a rotation.
+const approverTokenTTLBefore7Days = 30 * 24 * time.Hour
+
 // keyRetireAfter is how long a retiring session signing key keeps verifying
 // after it stopped signing: the longest credential lifetime these keys sign,
-// the enroll credential or the approver device token, plus one reload
-// interval for the replica that signed with the old key last. Session, ID
-// and connect tokens live minutes and are covered by that.
+// the enroll credential, the approver device token or an approver token
+// from a release before 2.4.0, plus one reload interval for the replica
+// that signed with the old key last. Session, ID and connect tokens live
+// minutes and are covered by that.
 func (a *App) keyRetireAfter() time.Duration {
-	longest := a.deviceTokenTTL()
-	if authn.DefaultApproverTokenTTL > longest {
-		longest = authn.DefaultApproverTokenTTL
-	}
-	return longest + authn.KeyReloadInterval
+	return max(a.deviceTokenTTL(), authn.DefaultApproverTokenTTL, approverTokenTTLBefore7Days) + authn.KeyReloadInterval
 }
 
 // deviceTokenTTL is the configured lifetime of the device credential that

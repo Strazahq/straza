@@ -61,8 +61,10 @@ func (a *App) requireConnect(next func(w http.ResponseWriter, r *http.Request, c
 		w, r, report := a.watchRefusals(w, r, auditActor{Name: meta.Name, ID: meta.ID, Via: laneAdminAPI})
 		defer report()
 		if allowed, needed := scope.AllowsArea("apps", r.Method); !allowed {
+			// The sentence names the work after the scope the check needs, so
+			// it reads right for a HEAD whichever verb the scope gives it.
 			what := "a change to a user's connection"
-			if r.Method == http.MethodGet {
+			if strings.HasSuffix(needed, ":read") {
 				what = "reading a user's connections"
 			}
 			apiError(w, http.StatusForbidden, fmt.Sprintf("this admin API token lacks the scope %s, which %s needs. "+
@@ -99,7 +101,7 @@ const connectStandingReason = "only a person who is the user's sponsor or an adm
 func (a *App) connectTarget(w http.ResponseWriter, r *http.Request, c connectCaller, ref, app string) (store.User, bool) {
 	if c.token != nil && ref == "" {
 		where := "the field user of the body"
-		if r.Method == http.MethodGet || r.Method == http.MethodDelete {
+		if r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodDelete {
 			where = "the query parameter user"
 		}
 		apiError(w, http.StatusBadRequest, "an admin API token is not a user, so a request on it must name the user whose connection it reads or changes. "+
