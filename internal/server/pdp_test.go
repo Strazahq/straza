@@ -197,17 +197,16 @@ func TestDecideEndpoint(t *testing.T) {
 	}
 }
 
-// TestDecideSubjectCacheMissBounces pins the restart-window contract: a
-// /v1/decide call whose session has no cached subject on THIS pod answers
-// the same 401 bounce the gateway lane gives (gatewayAuth; cross-pod pin in
-// TestMultiPodHA), and never evaluates a role-less fallback subject. With
-// the subject's roles gone, role-matched sets would stop applying entirely:
-// a ticket-gated deploy would become a profile-default deny with an empty
-// ruleId in enterprise, and in a standalone profile with no unscoped deny
-// in the way, an ALLOW for an action the role's policy denies or holds.
-// After the client's documented re-checkin with the same session token, the
-// same session decides with its true roles again.
-func TestDecideSubjectCacheMissBounces(t *testing.T) {
+// TestDecideSubjectCacheMissRebuilds pins the restart-window contract: a
+// /v1/decide call whose session has no cached subject on THIS pod decides
+// with the subject rebuilt from the store, its true roles, and never
+// evaluates a role-less fallback subject. With the subject's roles gone,
+// role-matched sets would stop applying entirely: a ticket-gated deploy
+// would become a profile-default deny with an empty ruleId in enterprise,
+// and in a standalone profile with no unscoped deny in the way, an ALLOW
+// for an action the role's policy denies or holds. A re-checkin with the
+// same session token keeps the session and its true roles.
+func TestDecideSubjectCacheMissRebuilds(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t)
 	user := seedIdentity(t, app)
@@ -229,22 +228,20 @@ func TestDecideSubjectCacheMissBounces(t *testing.T) {
 		t.Fatalf("control decide = %d %v, want the role-matched deny", code, dec)
 	}
 
-	// Simulate the restart: the cache is in-memory and boots empty; nothing
-	// rebuilds it from the token (the token carries a roles hash, not roles).
+	// Simulate the restart: the cache is in-memory and boots empty. The token
+	// carries a roles hash, not roles, so the pod rebuilds the subject from
+	// the store.
 	app.subjects.drop(sessionID)
 
 	code, dec := decide(t, base, token, rmEvent)
-	if code != http.StatusUnauthorized {
-		t.Fatalf("cache-miss decide = %d %v, want the 401 re-checkin bounce (a %v verdict here is the fallback evaluating a role-less subject)",
-			code, dec, dec["effect"])
-	}
-	if msg, _ := dec["error"].(string); !strings.Contains(msg, "Check in again") {
-		t.Errorf("bounce message = %q, want the gateway lane's re-checkin instruction", msg)
+	if code != http.StatusOK || dec["effect"] != "deny" || dec["ruleId"] != "no-rm-rf" {
+		t.Fatalf("cache-miss decide = %d %v, want the role-matched deny from the rebuilt subject (any other verdict is a role-less subject)",
+			code, dec)
 	}
 
-	// The documented bounce: re-checkin with the SAME session token keeps the
-	// session id (approval exemptions stay keyed to it) and re-caches the
-	// subject, after which the role-matched deny fires again.
+	// A re-checkin with the SAME session token keeps the session id
+	// (approval exemptions stay keyed to it) and re-caches the subject,
+	// after which the role-matched deny fires again.
 	code, body := postJSON(t, base+"/v1/checkin", map[string]any{
 		"session_token": token,
 		"harness":       map[string]string{"name": "claude-code", "version": "2.1.0"},

@@ -83,6 +83,8 @@ function lastCallOf(rows: { ce: string; username?: string }[], name: string): La
     try { ce = JSON.parse(r.ce); } catch { continue; }
     if (!ce || ce.type !== "straza.audit.mcp" || (cut && Date.parse(ce.time || "") <= cut)) continue;
     const d = ce.data || {};
+    // The record of how a call ended carries no effect and is no call.
+    if (!d.effect) continue;
     const about = aboutServer(d, name);
     if (!about.mine) continue;
     const effect = String(d.effect || "");

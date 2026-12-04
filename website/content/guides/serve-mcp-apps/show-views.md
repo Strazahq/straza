@@ -79,7 +79,7 @@ The endpoint advertises the extension in its handshake, and `tools/list` keeps t
 
 ```text
 {"extensions":{"io.modelcontextprotocol/ui":{}},"resources":{},"tools":{"listChanged":true}}
-{"name":"get-time","meta":{"ui":{"resourceUri":"ui://get-time/mcp-app.html"},"ui/resourceUri":"ui://get-time/mcp-app.html"}}
+{"name":"get-time","_meta":{"ui":{"resourceUri":"ui://get-time/mcp-app.html"},"ui/resourceUri":"ui://get-time/mcp-app.html"}}
 {"uri":"ui://get-time/mcp-app.html","mimeType":"text/html;profile=mcp-app","bytes":217931}
 ```
 
@@ -102,7 +102,7 @@ A Straza hold never runs the call later on its own. Once the approver says yes, 
 ## What Straza records {.nostep}
 
 
-Every list and read of views writes one `straza.audit.mcp` record, with the event `resources.list` or `resources.read`, the server in `app`, and the address in `uri`, cut at 8 KiB. Clicks are tool calls, so each one writes the record a tool call writes. A `tools/list` on the server's endpoint names the server in `app`. The walk's records, trimmed:
+Every list and read of views writes one `straza.audit.mcp` record, with the event `resources.list` or `resources.read`, the server in `app`, and the address in `uri`, cut at 8 KiB. Clicks are tool calls, so each one writes the records a tool call writes: the decision, and for a call handed to the server, its outcome record when the call ends. A `tools/list` on the server's endpoint names the server in `app`. The walk's records, trimmed:
 
 ```text
 {"event":"resources.list","app":"views-demo","effect":"allow","reason":"views served","count":1}

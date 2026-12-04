@@ -283,6 +283,20 @@ describe("the MCP server page", () => {
     expect(b).not.toContain("scout-tools-old");
   });
 
+  // The record of how a call ended carries no effect, so it is no call of
+  // its own. The deny record of a withheld reply is a refusal.
+  const ended = (end: Record<string, unknown>) => ({ seq: 15, username: "joe", ce: ce("straza.audit.mcp", 10, { event: "tool.post", tool: "mcp.call", app: "scout-tools", user: "u-0192-joe", toolName: "get-sum", call: "ce-11", ...end }) });
+  it.each([
+    ["the end of an ok call", ended({ outcome: "ok", durationMs: 212 }), /Last calljoe called get-sum 5 m ago, allowed\./],
+    ["the end of a call that timed out", ended({ outcome: "timeout", durationMs: 30000 }), /Last calljoe called get-sum 5 m ago, allowed\./],
+    ["the end of a failed call", ended({ outcome: "error", durationMs: 48, errorClass: "busy" }), /Last calljoe called get-sum 5 m ago, allowed\./],
+    ["a withheld reply of the old shape", ended({ call: undefined, effect: "deny", reason: "Straza: the reply was withheld." }), /Last calljoe called get-sum \d+ s ago, denied\./],
+  ])("reads the last call past %s", async (_, row, want) => {
+    vi.mocked(listAudit).mockImplementation(async () => [row, ...mcpRows]);
+    await opened("app-9");
+    expect(banner().textContent).toMatch(want);
+  });
+
   it("leaves a removed server's last call off a server installed under its name", async () => {
     const removed = { seq: 14, username: "alice", ce: ce("straza.audit.admin", 120, { action: "apps.remove", app: "scout-tools", roles: [] }) };
     vi.mocked(listAudit).mockImplementation(async () => [removed, ...mcpRows]);

@@ -194,7 +194,7 @@ func TestSelfEnrollGate(t *testing.T) {
 	if code := adminReq(t, "POST", mintURL, frankTok, map[string]any{"channel": "browser"}, &refusal); code != 403 {
 		t.Fatalf("role-less mint = %d, want 403", code)
 	}
-	if want := "requires role straza-enroll-browser or straza-admin; enrollment roles are assigned in your identity manager"; refusal.Error != want {
+	if want := "Enrolling needs the role straza-enroll-browser or straza-admin. Those roles are assigned in your IGA tool, or under Roles in the console when no IGA tool feeds Straza."; refusal.Error != want {
 		t.Fatalf("role refusal body = %q, want %q", refusal.Error, want)
 	}
 	grantRole(t, app, frank.ID, "straza-enroll-browser")
@@ -212,7 +212,7 @@ func TestSelfEnrollGate(t *testing.T) {
 	if code := adminReq(t, "POST", mintURL, frankTok, map[string]any{"channel": "mobile"}, &refusal); code != 403 {
 		t.Fatalf("wrong-channel mint = %d, want 403", code)
 	}
-	if want := "requires role straza-enroll-mobile or straza-admin; enrollment roles are assigned in your identity manager"; refusal.Error != want {
+	if want := "Enrolling needs the role straza-enroll-mobile or straza-admin. Those roles are assigned in your IGA tool, or under Roles in the console when no IGA tool feeds Straza."; refusal.Error != want {
 		t.Fatalf("wrong-channel refusal body = %q, want %q", refusal.Error, want)
 	}
 

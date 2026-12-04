@@ -369,7 +369,7 @@ func TestGatewayWithoutID(t *testing.T) {
 	if _, _, raw := mcpCall(t, base, tok, "tools/call", map[string]any{"name": "viewapp__plain", "arguments": map[string]string{"text": "hi"}}); !strings.Contains(string(raw), "plain: hi") {
 		t.Fatalf("control call = %s, want the upstream answer", raw)
 	}
-	awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["toolName"] == "plain" })
+	awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["toolName"] == "plain" && d["outcome"] == nil })
 	awaitMCPRecords(t, app, 0, func(d map[string]any) bool { return d["event"] == "tools.list" })
 	if n := calls.Load(); n != 1 {
 		t.Errorf("the upstream ran %d calls, want the control call only", n)

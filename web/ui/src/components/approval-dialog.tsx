@@ -45,8 +45,10 @@ import {
   OWN_REQUEST,
   OWN_REQUEST_WHERE,
   PARAMS_HELP,
+  PARAMS_HELP_PATHS,
   PARAMS_HELP_TOOL,
   PARAMS_HINT_COMMAND,
+  PARAMS_HINT_CUT,
   PARAMS_HINT_NONE,
   PARAMS_HINT_STORED,
   PARAMS_NONE,
@@ -66,6 +68,8 @@ import {
   WINDOW_CLOSED,
   approveDoes,
   atZero,
+  bindsContent,
+  cutLine,
   decideByRest,
   decideHelp,
   decidedWhere,
@@ -212,7 +216,11 @@ export function ApprovalDialog({ row, open, onOpenChange, seat, holders, isMine,
   // unparsed is a stored preview that is no JSON object: a command line, or
   // a bare value the fold shows as it is.
   const unparsed = !!row.argsPreview && !params;
-  const hint = params && params.length > 0 ? paramsHint(params.length) : unparsed ? (call.whereKind === "shell" ? PARAMS_HINT_COMMAND : PARAMS_HINT_STORED) : PARAMS_HINT_NONE;
+  const cut = cutLine(row);
+  // tableCut says a cut preview is drawn as the table, so its size stands
+  // under the table and not in the closed JSON fold.
+  const tableCut = !!row.argsTruncated && !!params && params.length > 0;
+  const hint = params && params.length > 0 ? paramsHint(params.length) + (tableCut ? " · " + PARAMS_HINT_CUT : "") : unparsed ? (call.whereKind === "shell" ? PARAMS_HINT_COMMAND : PARAMS_HINT_STORED) : PARAMS_HINT_NONE;
   // decides says the reader may answer here: the reason field and the two
   // buttons show until a final answer replaces them. setUpFirst says the
   // reader may decide but has no device to answer with yet.
@@ -266,11 +274,12 @@ export function ApprovalDialog({ row, open, onOpenChange, seat, holders, isMine,
             )}
           </div>
 
-          <details className="-mt-1.5" data-params-fold>
+          {/* A waiting request whose approval binds the whole content opens its fold, so the person sees the content before a yes. */}
+          <details className="-mt-1.5" open={waiting && bindsContent(row)} data-params-fold>
             <summary className={FOLD}>
               {CARD_PARAMS}
               <span className="text-muted-foreground" data-params-hint>{" · " + hint + " "}</span>
-              <HelpTip label={CARD_PARAMS} text={row.bindingScope === "tool_identity" ? PARAMS_HELP_TOOL : PARAMS_HELP} />
+              <HelpTip label={CARD_PARAMS} text={row.bindingScope === "tool_identity" ? PARAMS_HELP_TOOL : row.bindingScope === "paths" ? PARAMS_HELP_PATHS : PARAMS_HELP} />
             </summary>
             {params && params.length > 0 ? (
               <table className="mt-2 w-full border-separate border-spacing-0 overflow-hidden rounded-md border border-border text-dense" data-params>
@@ -292,16 +301,19 @@ export function ApprovalDialog({ row, open, onOpenChange, seat, holders, isMine,
             ) : unparsed && call.whereKind === "shell" ? null : (
               <p className="mt-2 text-dense text-muted-foreground" data-params-none>{unparsed ? row.argsPreview : PARAMS_NONE}</p>
             )}
+            {tableCut && <p className="mt-1.5 text-dense text-muted-foreground" data-params-cut-size>{paramsCut(row.argsBytes || 0)}</p>}
             {row.argsPreview && (
               <details className="mt-1.5">
                 <summary className="cursor-pointer text-caption text-muted-foreground hover:text-foreground">{SHOW_JSON}</summary>
                 <pre className="mt-1 overflow-x-auto rounded-md border border-border bg-secondary/40 px-3 py-2 font-mono text-caption leading-relaxed text-foreground" data-args>{row.argsPreview}</pre>
-                <p className="mt-1 font-mono text-caption text-muted-foreground" data-hash>{hashLine(row.argvHashPrefix)}{row.argsTruncated ? " · " + paramsCut(row.argsBytes || 0) : ""}</p>
+                <p className="mt-1 font-mono text-caption text-muted-foreground" data-hash>{hashLine(row.argvHashPrefix)}{row.argsTruncated && !tableCut ? " · " + paramsCut(row.argsBytes || 0) : ""}</p>
               </details>
             )}
           </details>
 
           <p className="-mt-1.5 text-dense text-muted-foreground" data-meta>{metaLine(row, sponsor, seat)}</p>
+          {/* The fold above shows the content cut, so what the approval covers stands outside it. */}
+          {cut && <p className="-mt-1.5 text-dense leading-snug text-text-2" data-params-cut>{cut}</p>}
 
           {row.justification ? (
             <div className="rounded-md border border-dashed border-border px-3.5 py-2.5" data-says>

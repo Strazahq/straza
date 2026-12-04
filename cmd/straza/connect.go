@@ -30,6 +30,9 @@ person who signs in.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			api := agentguard.NewSessionAPI()
+			if err := api.Start(cmd.Context()); err != nil {
+				return err
+			}
 			o := connect.Options{
 				Tool: "straza", Expires: expires,
 				In: os.Stdin, Out: os.Stdout, Err: os.Stderr,
@@ -55,6 +58,9 @@ until you connect again. Run straza connect to see your connections.`,
 		Args:    cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			api := agentguard.NewSessionAPI()
+			if err := api.Start(cmd.Context()); err != nil {
+				return err
+			}
 			o := connect.Options{Tool: "straza", Out: os.Stdout}
 			if len(args) == 1 {
 				o.Server = args[0]

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 
@@ -47,59 +48,49 @@ const unreadSessionUserMsg = "Straza could not read your user record, so it refu
 // request itself and reports false. A store outage answers 503 and writes no
 // record.
 func (a *App) judgeSession(w http.ResponseWriter, r *http.Request, claims authn.Claims, lane, harness string) (store.User, store.Session, bool) {
-	const via = "session-token"
-	none := func() (store.User, store.Session, bool) { return store.User{}, store.Session{}, false }
-	inactive := func() (store.User, store.Session, bool) {
-		a.emitAuthnLogin(r, "failure", authnFields{Via: via,
-			UserID: claims.Subject, Session: claims.Session,
-			Harness: harness, Reason: "session is no longer active"})
-		apiError(w, http.StatusUnauthorized, "session is no longer active")
-		return none()
+	u, ses, no := a.sessionStanding(r.Context(), claims, harness)
+	if no.code != 0 {
+		a.answerGate(w, r, lane, no)
+		return store.User{}, store.Session{}, false
 	}
+	return u, ses, true
+}
+
+// sessionStanding is the judgment of judgeSession without its answer: it
+// answers the session's user and row, or the refusal with the record it
+// writes, harness being the label that record carries. A store error rides
+// on the refusal, so a store blip is answered as an outage and not as a
+// dead session, which the daemon would drop.
+func (a *App) sessionStanding(ctx context.Context, claims authn.Claims, harness string) (store.User, store.Session, gateRefusal) {
+	rec := authnFields{Via: "session-token", UserID: claims.Subject, Session: claims.Session, Harness: harness}
+	inactive := gateRefused(http.StatusUnauthorized, "session is no longer active", rec, "session is no longer active")
 	// A user or device revoke judges the identity: 403, terminal for the
 	// client. A session revoke is a stand-down: 401, and a fresh session
 	// starts with no human action. The Straza background service starts the
 	// kit's sessions again through the key lane.
 	if a.denylist.userBlocked(claims.Subject) || a.denylist.deviceBlocked(claims.Device) {
-		a.emitAuthnLogin(r, "failure", authnFields{Via: via,
-			UserID: claims.Subject, Session: claims.Session,
-			Harness: harness, Reason: "device or user revoked"})
-		apiError(w, http.StatusForbidden, revokedIdentityMsg)
-		return none()
+		return store.User{}, store.Session{}, gateRefused(http.StatusForbidden, revokedIdentityMsg, rec, "device or user revoked")
 	}
 	if a.denylist.blocked(claims) {
-		return inactive()
+		return store.User{}, store.Session{}, inactive
 	}
-	ses, err := a.store.Sessions().GetByID(r.Context(), claims.Session)
-	if err != nil && a.answerOutage(w, r, lane, err) {
-		return none() // a store blip is not a dead session (the daemon would drop it)
-	}
+	ses, err := a.store.Sessions().GetByID(ctx, claims.Session)
 	if err != nil || ses.Status != store.SessionActive {
-		return inactive()
+		inactive.err = err
+		return store.User{}, store.Session{}, inactive
 	}
+	rec.UserID, rec.Session = ses.UserID, ses.ID
 	if ses.HarnessName == strazactlHarness {
-		a.refuseStrazactl(w, r, authnFields{Via: via, UserID: ses.UserID, Session: ses.ID, Harness: harness})
-		return none()
+		return store.User{}, store.Session{}, gateRefused(http.StatusForbidden, strazactlSignInMsg, rec, strazactlSignInReason)
 	}
-	u, err := a.store.Users().GetByID(r.Context(), ses.UserID)
-	if err != nil && a.answerOutage(w, r, lane, err) {
-		return none()
-	}
+	u, err := a.store.Users().GetByID(ctx, ses.UserID)
+	no := gateRefused(http.StatusForbidden, disabledUserMsg, rec, "user is disabled")
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		a.log.Warn("session judgment: the user record could not be read, refused (fail closed)",
-			"lane", lane, "user", ses.UserID, "session", ses.ID, "err", err)
-		a.emitAuthnLogin(r, "failure", authnFields{Via: via,
-			UserID: ses.UserID, Session: ses.ID,
-			Harness: harness, Reason: "user record could not be read"})
-		apiError(w, http.StatusForbidden, unreadSessionUserMsg)
-		return none()
+		no = gateRefused(http.StatusForbidden, unreadSessionUserMsg, rec, "user record could not be read")
 	}
 	if err != nil || u.Status != store.UserActive {
-		a.emitAuthnLogin(r, "failure", authnFields{Via: via,
-			UserID: ses.UserID, Session: ses.ID,
-			Harness: harness, Reason: "user is disabled"})
-		apiError(w, http.StatusForbidden, disabledUserMsg)
-		return none()
+		no.err = err
+		return store.User{}, store.Session{}, no
 	}
-	return u, ses, true
+	return u, ses, gateRefusal{}
 }

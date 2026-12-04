@@ -17,7 +17,10 @@ import (
 // the address block of a remote server with the address sentence, and
 // anything else, the kind first of all, with the runtime sentence. A change
 // of straza.exposure.views is refused with the views sentence, because it
-// decides whether the server's own HTML is shown to people.
+// decides whether the server's own HTML is shown to people. A change of
+// straza.git.url or straza.git.upstream, a git block that appears or goes
+// included, is refused with the git sentence, because agents' git requests
+// and pushes go there. straza.git.ops stays the server admin's.
 func serverAdminRuntimeRefusal(prev store.App, mf manager.Manifest, hidden []string) (string, error) {
 	if len(hidden) > 0 {
 		return "writing a value at " + hidden[0] + " needs the scope apps:write or the role " + MCPAdminRole +
@@ -32,10 +35,14 @@ func serverAdminRuntimeRefusal(prev store.App, mf manager.Manifest, hidden []str
 	if err != nil {
 		return "", err
 	}
-	address, views := false, false
+	address, git, views := false, false, false
 	for _, path := range changed {
 		if path == "straza.exposure.views" {
 			views = true
+			continue
+		}
+		if path == "straza.git.url" || path == "straza.git.upstream" {
+			git = true
 			continue
 		}
 		if !strings.HasPrefix(path, "straza.runtime") {
@@ -51,6 +58,10 @@ func serverAdminRuntimeRefusal(prev store.App, mf manager.Manifest, hidden []str
 	if address {
 		return "changing a server's address needs the scope apps:write or the role " + MCPAdminRole +
 			", because the server's credentials and every caller's token are sent to that address. Ask a holder of " + MCPAdminRole + " to make that change.", nil
+	}
+	if git {
+		return "changing straza.git.url or straza.git.upstream of a server needs the scope apps:write or the role " + MCPAdminRole +
+			", because these two fields decide where every agent machine sends its git requests and pushes. Ask a holder of " + MCPAdminRole + " to make that change.", nil
 	}
 	if views {
 		return "changing straza.exposure.views of a server needs the scope apps:write or the role " + MCPAdminRole +

@@ -2,7 +2,7 @@
 
 This file takes one MCP server from nothing to a role whose sessions call its tools, with the calls that need a person held for that person. You write the server's manifest, its roles and the role's policy set as YAML files, check them against live state, and hand them to the person as one draft. The person publishes the draft, and Straza applies all of it in one step, with the policy set in force before the access row it gates, so no half-built setup is ever live. A published role reaches nobody until it is assigned, so the assignment comes last.
 
-Every command here acts as an administrator on the server in `STRAZA_SERVER`, on the person's admin API token. You run the offline checks `strazactl spec validate` and `strazactl policy validate` yourself. The person runs every command that reaches the server in their own terminal and shares the output: `strazactl policy simulate`, `strazactl drafts check`, `strazactl drafts show`, every export and list, `strazactl drafts create`, the secret of section 3, the phone enrollment of section 7 and every `assign`. The person publishes the draft in the console, as the SKILL.md section Reads, checks and changes says. The walks behind this file are https://docs.straza.ai/guides/serve-mcp-apps/add-a-server/index.md, https://docs.straza.ai/guides/serve-mcp-apps/credentials/index.md, https://docs.straza.ai/guides/serve-mcp-apps/caller-credentials/index.md and https://docs.straza.ai/guides/serve-mcp-apps/catalogs-per-role/index.md.
+Every command here acts as an administrator on the server in `STRAZA_SERVER`, on the person's admin API token. You run the offline checks `strazactl spec validate` and `strazactl policy validate` yourself when `strazactl` is on your PATH. When your user holds `straza-draft-config`, submit the documents with `straza__draft_submit` and read the check with `straza__draft_status` instead. The person runs every command that reaches the server in their own terminal and shares the output: `strazactl policy simulate`, `strazactl drafts check`, `strazactl drafts show`, every export and list, `strazactl drafts create`, the secret of section 3, the phone enrollment of section 7 and every `assign`. The person publishes the draft in the console, as the SKILL.md section Reads, checks and changes says. The walks behind this file are https://docs.straza.ai/guides/serve-mcp-apps/add-a-server/index.md, https://docs.straza.ai/guides/serve-mcp-apps/credentials/index.md, https://docs.straza.ai/guides/serve-mcp-apps/caller-credentials/index.md and https://docs.straza.ai/guides/serve-mcp-apps/catalogs-per-role/index.md.
 
 ## 0. Ask before you write
 
@@ -100,7 +100,7 @@ An oauth server needs its provider in the server configuration first, under `oau
 
 ## 4. The application role
 
-Access attaches to a role of kind application, and an application role reaches exactly one server. A role is a Role document, the YAML that `strazactl roles export` prints, and its access row is the one entry of `spec.bindings`. An application role that reaches a server belongs to that server, so the identity manager shows it as that server's role. Its name starts with the server's name and a dash, `spec.server` names the server, and it goes away with the server. It names its tools one by one, and only a global admin may write `"*"` instead, which means every tool, including tools the server adds later:
+Access attaches to a role of kind application, and an application role reaches exactly one server. A role is a Role document, the YAML that `strazactl roles export` prints, and its access row is the one entry of `spec.bindings`. An application role that reaches a server belongs to that server, so the IGA shows it as that server's role. Its name starts with the server's name and a dash, `spec.server` names the server, and it goes away with the server. It names its tools one by one, and only a global admin may write `"*"` instead, which means every tool, including tools the server adds later:
 
 ```yaml
 apiVersion: straza.dev/v1beta1
@@ -185,7 +185,7 @@ The gateway checks the object before any policy runs, so no rule, hold or ticket
 Straza: pr_create on Strazahq/site was refused: none of your roles on ghapp covers that repo. Your roles cover pr_create on Strazahq/pay-api and Strazahq/pay-web. Check the repo's name, or ask an admin for a role that covers it.
 ```
 
-Retry the same call after a minute or two only when the object was just renamed, because the refused call asks for a new listing and the role covers the object by its id. A new object stays refused until a person adds it to the role's covers line. Never retry with another spelling of the value, because Straza matches it byte for byte. Otherwise the person needs a role that covers the object, assigned in the identity manager, or a changed covers line in a draft. A tool that reaches every object answers "Straza: repo_list on ghapp can reach every repo, so only a role on every repo may call it, and none of your roles on ghapp is one. Ask for a role on every repo, or use a tool that names the repo." The audit record of such a refusal carries `object` and `rolesChecked`, the roles the caller holds that bind the tool. To read the answer for one call before it is made, put its arguments in an event file and simulate it, which runs the same check first:
+Retry the same call after a minute or two only when the object was just renamed, because the refused call asks for a new listing and the role covers the object by its id. A new object stays refused until a person adds it to the role's covers line. Never retry with another spelling of the value, because Straza matches it byte for byte. Otherwise the person needs a role that covers the object, assigned in the IGA, or a changed covers line in a draft. A tool that reaches every object answers "Straza: repo_list on ghapp can reach every repo, so only a role on every repo may call it, and none of your roles on ghapp is one. Ask for a role on every repo, or use a tool that names the repo." The audit record of such a refusal carries `object` and `rolesChecked`, the roles the caller holds that bind the tool. To read the answer for one call before it is made, put its arguments in an event file and simulate it, which runs the same check first:
 
 ```json
 {"kind": "tool.pre", "tool": "mcp.call", "app": "ghapp", "toolName": "pr_create", "args": {"repo": "Strazahq/site", "title": "Fix the build", "head": "fix-build", "base": "main"}}
@@ -224,7 +224,7 @@ spec:
       reason: "Straza: creating a GitHub issue waits for a release-approvers decision"
 ```
 
-Save it in the draft's directory and run the loop from `policy.md` on the local file:
+Save it in the draft's directory and run the loop from `policy.md` on the local file. With `straza__draft_submit`, submit the directory's documents instead and read `refused`, `risks` and `warnings` from `straza__draft_status`:
 
 ```sh
 strazactl policy validate -f onboard/github-devs-access.yaml
@@ -269,7 +269,7 @@ Do not give that person an approver role and name it in `approve.roles`: they wo
 
 A phone needs three things: the Straza approver app, an enrollment, and an address it can reach. Push is a fourth, which brings the request to the phone while the app is closed.
 
-The person who decides enrolls their own phone, never you, because an enrolled phone decides holds in that person's name. No admin route or console screen enrolls a device for someone else, so the person does it on the self-service page while they are signed in as themself. They need the role `straza-enroll-mobile` from the identity manager, or from `strazactl assign` on a standalone server. Then they open `/self-service/` on the server, sign in and choose Add a phone on the Devices tab. The enroll token is single use and expires in ten minutes.
+The person who decides enrolls their own phone, never you, because an enrolled phone decides holds in that person's name. No admin route or console screen enrolls a device for someone else, so the person does it on the self-service page while they are signed in as themself. They need the role `straza-enroll-mobile` from the IGA, or from `strazactl assign` on a standalone server. Then they open `/self-service/` on the server, sign in and choose Add a phone on the Devices tab. The enroll token is single use and expires in ten minutes.
 
 ```sh
 strazactl assign straza-enroll-mobile --user alice
@@ -342,7 +342,7 @@ strazactl assign github-devs --user alice
 strazactl catalog preview --user alice --app github
 ```
 
-A new session sees the tools as `github__<tool>`, and a running session picks them up at its next check-in. `strazactl unassign github-devs --user alice` takes the role back, as the console's Users page and the identity manager do. In an enterprise deployment the identity manager usually owns assignments, and `identity.md` covers it.
+A new session sees the tools as `github__<tool>`, and a running session picks them up at its next check-in. `strazactl unassign github-devs --user alice` takes the role back, as the console's Users page and the IGA do. In an enterprise deployment the IGA usually owns assignments, and `identity.md` covers it.
 
 ## The console does the same
 

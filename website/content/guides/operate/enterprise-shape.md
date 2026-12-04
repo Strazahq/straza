@@ -132,7 +132,7 @@ In the console, **Settings**, then **Configuration**, shows **Store** as `postgr
 {{< shot name="demo-settings" caption="The demo stack's Configuration tab, where Store reads `postgres` and Event broker reads `external`." >}}
 
 
-A session that lands on a replica which has never seen it gets one 401 and the client checks in again with the same token, so a rolling restart behind the load balancer costs one bounce per session and no re-login. A kill switch pulled on one replica reaches the others over the event bus, which is why the bus is required above one replica and why the Helm chart refuses to render several replicas without it.
+A replica that has never seen a session reads it from the database once, so a rolling restart behind the load balancer ends no session and asks nobody to log in again. During an upgrade from 2.3.0, a pod that still runs 2.3.0 can still answer a session with a 401, and the client checks in again with the same token. A kill switch pulled on one replica reaches the others over the event bus, which is why the bus is required above one replica and why the Helm chart refuses to render several replicas without it.
 
 ## Give agents their local tools
 

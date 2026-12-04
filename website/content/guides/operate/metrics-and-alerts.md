@@ -88,7 +88,7 @@ The route label is the route pattern strazad matched, such as `GET /version`, `P
 | `straza_gateway_catalog_oversize_total` | Catalog builds with more tools than `apps.catalog.warnSize`, 100 by default. The warning in the log names the role. |
 | `straza_approvals_unroutable_total` | Approval requests denied at once because nobody could decide them: the rule names no approver role, and no person behind the requester can decide, such as for an agent with no sponsor or a disabled one. A rule whose approver role has no holder is not counted here, because its request still opens and waits. |
 | `straza_audit_lost_total` | Audit records strazad took in and could not confirm as written to the database. It starts at zero in each process. |
-| `straza_audit_dropped_total` | Audit records dropped because the in-memory audit queue was full, under `governance.auditBackpressure: drop-with-counter`. |
+| `straza_audit_dropped_total` | Audit records dropped because the in-memory audit queue was full: any record under `governance.auditBackpressure: drop-with-counter`, and under `block` only the outcome record of a gateway call that already ran. |
 | `straza_audit_refused_total` | Records a client uploaded that `POST /v1/audit/batch` refused, because the session they name is not a session id, is unknown, or belongs to another user or device. The client has deleted them. |
 | `straza_outbox_records_lost_total` | Admin, identity, authentication and approval records, identity events and a user revoke's event that strazad could not write to its database even after one retry. The change each one records stands without it on the audit chain, and each leaves one error line that names it, so any increment is a gap to look into. It also counts once a device revoke whose answer was lost while the device's sessions could not be read, so their `session.end` records are missing. The refusal record of an approver phone is not counted, because the phone's next refused request writes it again. It starts at zero in each process. |
 | `straza_outbox_set_aside_total` | Rows of the database outbox that the relay set aside, because the event bus refused them as larger than its maximum message size, 1 MiB by default. Such a row stays in the outbox, and its record never reaches the chain or the sinks, while every later record is published. strazad cuts each record to 256 KiB when it writes it, so only an external NATS server whose `max_payload` is below 256 KiB, or a row written past strazad, counts here. It starts at zero in each process. |
@@ -98,17 +98,20 @@ The route label is the route pattern strazad matched, such as `GET /version`, `P
 | `straza_http_requests_total` | By `route` and `status`. Every answered request on both listeners. `/healthz`, `/readyz` and `/metrics` are left out. |
 | `straza_http_request_seconds` | By `route`. How long requests took, with the same three routes left out. A streamed answer counts when the stream ends. |
 | `straza_http_errors_total` | By `route` and `status`. Server-side failures: answers of 500 and above, recovered panics, and internal JSON-RPC errors on `/mcp`, whose status reads `rpc` and the code. Answers in the 400 range are the caller's mistake and do not count. |
+| `straza_memory_budget_bytes` | Bytes of memory that requests in flight on the MCP gateway and /v1/decide may hold together: half of Go's memory limit, or 214748364 bytes, which the log writes as 204 MiB, when strazad has none. |
+| `straza_memory_in_flight_bytes` | Bytes of memory charged now to the requests in flight on the MCP gateway and /v1/decide, by the bytes and the values of their bodies and at least 128 KiB each. A body counts twice its length while it is read, and a gateway call three times its body once it is allowed and while it waits for a person. |
+| `straza_memory_refused_total` | Requests refused because the memory budget for requests in flight was full, by door: gateway for the MCP gateway, decide for /v1/decide. The caller was told to retry or to send less, and no audit record was written. A Warn log line, at most once a minute, gives the refusals since the line before it. |
 | `straza_transcript_store_bytes` | Bytes the recorded transcripts take. On Postgres it is the size of the transcript table, and on SQLite the size of the whole database file. |
 | `straza_data_disk_free_bytes` | Free bytes on the filesystem that holds the data directory, or -1 when strazad cannot tell. |
 
 ## Alert on what needs a person
 
 
-Each row below is a condition that the metric's own help text calls an alert, or a counter with one error log line per increment. The log line carries the cause, so an alert sends you to the log first.
+Each row below is a condition that the metric's own help text calls an alert, a counter with one error log line per increment, or a counter with a Warn line at most once a minute. The log line carries the cause, so an alert sends you to the log first.
 
 | Alert when | What it means, and what you do |
 |---|---|
-| `straza_audit_lost_total` or `straza_audit_dropped_total` rises | A decision ran and its audit record never reached the chain. Read the strazad log for `audit record lost`, as [Doctor and logs]({{< relref "guides/operate/doctor-and-logs.md#read-the-server-log" >}}) explains, and look at the database. |
+| `straza_audit_lost_total` or `straza_audit_dropped_total` rises | A decision ran and its audit record never reached the chain, or a call to an MCP server ended and its outcome record did not. Read the strazad log for `audit record lost` and, under `block`, for `the outcome record of a gateway call could not be queued`, as [Doctor and logs]({{< relref "guides/operate/doctor-and-logs.md#read-the-server-log" >}}) explains, and look at the database. |
 | `straza_audit_refused_total` rises | A client's uploaded records were refused, and the log line is their only trace. Read the warn line that starts `audit batch:`, which names the session and the reason. |
 | `straza_outbox_records_lost_total` rises | An admin, identity, authentication or approval record is missing from the chain although its change stands. Read the error line that starts `outbox: a record could not be written after one retry`, `approval: the record could not be written after one retry` or `device revoke: the revoke committed but the device's sessions could not be listed`, which names the record or the device, and look at the database. |
 | `straza_gateway_replies_withheld_total` rises | An MCP server answered a call with the credential Straza injects for it, so the gateway withheld the reply. Find the critical `credentialEcho` verdict in Audit, which names the server and the tool, and fix or remove the server before you give it the credential again. |
@@ -119,11 +122,12 @@ Each row below is a condition that the metric's own help text calls an alert, or
 | `straza_sink_deadletter_total` rises | A sink receiver refuses events or has been down past its retries. Run `strazactl sinks list`, fix the receiver, then `strazactl sinks replay <sink>`, as [Sinks and SIEM]({{< relref "guides/audit/sinks-and-siem.md" >}}) shows. |
 | `straza_sink_duplicates_total` grows steadily | The receiver is not removing duplicates by event id. Check the receiver's pipeline. One 409 after a redelivery is normal. |
 | `straza_gateway_throttled_total` keeps climbing | An agent calls one MCP server in a tight loop, from one session or from many sessions of one user. Find the session and the user in the gateway's deny records, which name the rate. |
+| `straza_memory_refused_total` rises for several minutes | strazad's memory budget for requests in flight stays full. Agents and clients are told to retry. A request charged above the whole budget runs only while no other request is in flight, and until then its caller reads that it needs more memory than the server has for one request. Read the warn line that starts `strazad refused requests` for the budget and the count, then raise strazad's memory limit, as [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#requests-in-flight" >}}) shows. |
 | `straza_transcript_store_bytes` passes `governance.transcriptBytesWatermark` | Recording is filling the disk. strazad also logs `transcript storage above watermark` every hour. Narrow the recording rule, shorten `governance.captureRetention`, grow the volume, or raise the watermark. |
 | `straza_data_disk_free_bytes` runs low | The data directory's disk is filling. Free or grow the disk. In the enterprise profile the database disk belongs to Postgres, so watch it there too. |
 
 
-These rules turn five of the rows into Prometheus alerts. The windows and the disk threshold are examples, so set them to your own on-call habits.
+These rules turn six of the rows into Prometheus alerts. The windows and the disk threshold are examples, so set them to your own on-call habits.
 
 ```yaml
 groups:
@@ -145,6 +149,11 @@ groups:
         expr: increase(straza_sink_deadletter_total[15m]) > 0
         annotations:
           summary: The sink {{ $labels.sink }} parked events. Fix the receiver, then replay them.
+      - alert: StrazaMemoryBudgetFull
+        expr: increase(straza_memory_refused_total[5m]) > 0
+        for: 10m
+        annotations:
+          summary: strazad keeps telling callers at {{ $labels.door }} to retry, because its memory budget is full. Raise its memory limit.
       - alert: StrazaTranscriptsAboveWatermark
         expr: straza_transcript_store_bytes > 10737418240
         annotations:

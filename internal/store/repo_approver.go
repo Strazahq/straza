@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"time"
 )
 
@@ -10,14 +12,16 @@ type approverRepo struct{ s *sqlStore }
 // --- devices ---
 
 const approverDeviceCols = "id, user_id, name, platform, key_alg, public_key, " +
-	"key_security_level, attestation_kind, attestation_blob, created_at, last_seen_at"
+	"key_security_level, attestation_kind, attestation_blob, created_at, last_seen_at, token_id, " +
+	"app_version, app_build, prev_token_id"
 
 func scanApproverDevice(row scanner) (ApproverDevice, error) {
 	var d ApproverDevice
 	var ca scanTime
 	var ls scanTimePtr
 	if err := row.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.KeyAlg, &d.PublicKey,
-		&d.KeySecurityLevel, &d.AttestationKind, &d.AttestationBlob, &ca, &ls); err != nil {
+		&d.KeySecurityLevel, &d.AttestationKind, &d.AttestationBlob, &ca, &ls, &d.TokenID,
+		&d.AppVersion, &d.AppBuild, &d.PrevTokenID); err != nil {
 		return ApproverDevice{}, scanErr(err)
 	}
 	d.CreatedAt, d.LastSeenAt = ca.t, ls.t
@@ -36,10 +40,11 @@ func (r approverRepo) InsertDevice(ctx context.Context, d ApproverDevice) (Appro
 	}
 	_, err := r.s.exec(ctx, `INSERT INTO approver_devices
 		(id, user_id, name, platform, key_alg, public_key, key_security_level,
-		 attestation_kind, attestation_blob, created_at, last_seen_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+		 attestation_kind, attestation_blob, created_at, last_seen_at, app_version, app_build)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		d.ID, d.UserID, d.Name, d.Platform, d.KeyAlg, d.PublicKey, d.KeySecurityLevel,
-		d.AttestationKind, d.AttestationBlob, r.s.tArg(d.CreatedAt), r.s.tArgPtr(d.LastSeenAt))
+		d.AttestationKind, d.AttestationBlob, r.s.tArg(d.CreatedAt), r.s.tArgPtr(d.LastSeenAt),
+		d.AppVersion, d.AppBuild)
 	if err != nil {
 		return ApproverDevice{}, err
 	}
@@ -78,7 +83,7 @@ func (r approverRepo) ListDevices(ctx context.Context, userID string) ([]Approve
 		var ls scanTimePtr
 		if err := rows.Scan(&info.ID, &info.UserID, &info.Name, &info.Platform, &info.KeyAlg,
 			&info.PublicKey, &info.KeySecurityLevel, &info.AttestationKind, &info.AttestationBlob,
-			&ca, &ls, &info.PushRoutes); err != nil {
+			&ca, &ls, &info.TokenID, &info.AppVersion, &info.AppBuild, &info.PrevTokenID, &info.PushRoutes); err != nil {
 			return nil, scanErr(err)
 		}
 		info.CreatedAt, info.LastSeenAt = ca.t, ls.t
@@ -95,6 +100,39 @@ func (r approverRepo) TouchDevice(ctx context.Context, id string, at time.Time) 
 	_, err := r.s.exec(ctx, `UPDATE approver_devices SET last_seen_at = $1 WHERE id = $2`,
 		r.s.tArg(at), id)
 	return err
+}
+
+func (r approverRepo) SetDeviceTokenID(ctx context.Context, id, tokenID, heldID string) error {
+	if heldID == "" {
+		return mustAffect(r.s.exec(ctx, `UPDATE approver_devices SET token_id = $1,
+			prev_token_id = CASE WHEN prev_token_id = '' THEN token_id ELSE prev_token_id END
+			WHERE id = $2`, tokenID, id))
+	}
+	// The guard is part of the write, so of two records held by one token
+	// that cross, the one that runs second finds the first and records
+	// nothing.
+	err := mustAffect(r.s.exec(ctx, `UPDATE approver_devices SET token_id = $1, prev_token_id = $2
+		WHERE id = $3 AND token_id IN ('', $4)`, tokenID, heldID, id, heldID))
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	// No row matched. The read only tells a gone device from the guard.
+	var one int
+	if err := r.s.queryRow(ctx, `SELECT 1 FROM approver_devices WHERE id = $1`, id).Scan(&one); err != nil {
+		return scanErr(err)
+	}
+	return ErrTokenNotCurrent
+}
+
+func (r approverRepo) ClearDevicePrevToken(ctx context.Context, id, tokenID string) error {
+	_, err := r.s.exec(ctx, `UPDATE approver_devices SET prev_token_id = ''
+		WHERE id = $1 AND token_id = $2 AND prev_token_id <> ''`, id, tokenID)
+	return err
+}
+
+func (r approverRepo) SetDeviceApp(ctx context.Context, id, version string, build int) error {
+	return mustAffect(r.s.exec(ctx, `UPDATE approver_devices SET app_version = $1, app_build = $2 WHERE id = $3`,
+		version, build, id))
 }
 
 // --- enroll tokens ---
@@ -118,8 +156,10 @@ func (r approverRepo) InsertEnrollToken(ctx context.Context, t ApproverEnrollTok
 
 // ConsumeEnrollToken flips one unused, unexpired row to used and returns it.
 // The guarded UPDATE is the one-time gate: only the caller whose UPDATE affects
-// a row may enroll; a second attempt finds used_at already set and gets
-// ErrNotFound. Two statements (write then read) are fine on the control plane.
+// a row may enroll. When it affects none, a read of used_at tells a used token,
+// ErrEnrollTokenUsed, from an unknown or expired unused one, ErrNotFound. The
+// read only names the error and enrolls nothing. Two statements (write then
+// read) are fine on the control plane.
 func (r approverRepo) ConsumeEnrollToken(ctx context.Context, tokenHash string, at time.Time) (ApproverEnrollToken, error) {
 	res, err := r.s.exec(ctx, `UPDATE approver_enroll_tokens SET used_at = $1
 		WHERE token_hash = $2 AND used_at IS NULL AND expires_at > $3`,
@@ -128,6 +168,14 @@ func (r approverRepo) ConsumeEnrollToken(ctx context.Context, tokenHash string, 
 		return ApproverEnrollToken{}, err
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
+		var used scanTimePtr
+		if err := r.s.queryRow(ctx, `SELECT used_at FROM approver_enroll_tokens WHERE token_hash = $1`,
+			tokenHash).Scan(&used); err != nil {
+			return ApproverEnrollToken{}, scanErr(err)
+		}
+		if used.t != nil {
+			return ApproverEnrollToken{}, ErrEnrollTokenUsed
+		}
 		return ApproverEnrollToken{}, ErrNotFound
 	}
 	var t ApproverEnrollToken
@@ -201,13 +249,48 @@ func (r approverRepo) UpsertPush(ctx context.Context, p ApproverPush) error {
 	if p.RegisteredAt.IsZero() {
 		p.RegisteredAt = now()
 	}
-	_, err := r.s.exec(ctx, `INSERT INTO approver_push
+	_, err := r.s.exec(ctx, upsertPushSQL,
+		p.ID, p.DeviceID, p.Kind, p.TokenOrEndpoint, r.s.tArg(p.RegisteredAt))
+	return err
+}
+
+const upsertPushSQL = `INSERT INTO approver_push
 		(id, device_id, kind, token_or_endpoint, created_at)
 		VALUES ($1, $2, $3, $4, $5)
 		ON CONFLICT (device_id, kind, token_or_endpoint)
-		DO UPDATE SET created_at = excluded.created_at`,
-		p.ID, p.DeviceID, p.Kind, p.TokenOrEndpoint, r.s.tArg(p.RegisteredAt))
-	return err
+		DO UPDATE SET created_at = excluded.created_at`
+
+// ReplacePush deletes the device's other rows of p.Kind and upserts p, in one
+// transaction, so a failure leaves the old row and never zero rows. It takes
+// no row lock: two registrations that race can leave two rows, as
+// UpsertPush can, and the device's next registration removes the extra
+// one. It returns how many rows it deleted.
+func (r approverRepo) ReplacePush(ctx context.Context, p ApproverPush) (int64, error) {
+	if p.ID == "" {
+		p.ID = newID()
+	}
+	if p.RegisteredAt.IsZero() {
+		p.RegisteredAt = now()
+	}
+	var removed int64
+	err := r.s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, r.s.q(`DELETE FROM approver_push
+			WHERE device_id = $1 AND kind = $2 AND token_or_endpoint <> $3`),
+			p.DeviceID, p.Kind, p.TokenOrEndpoint)
+		if err != nil {
+			return r.s.mapErr(err)
+		}
+		if removed, err = res.RowsAffected(); err != nil {
+			return err
+		}
+		_, err = tx.ExecContext(ctx, r.s.q(upsertPushSQL),
+			p.ID, p.DeviceID, p.Kind, p.TokenOrEndpoint, r.s.tArg(p.RegisteredAt))
+		return r.s.mapErr(err)
+	})
+	if err != nil {
+		return 0, err
+	}
+	return removed, nil
 }
 
 // DeletePushBefore deletes ONE registration iff its registered_at is not newer

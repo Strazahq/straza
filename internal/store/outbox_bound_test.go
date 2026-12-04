@@ -274,6 +274,35 @@ func TestBoundCE(t *testing.T) {
 			},
 		},
 		{
+			name: "an outcome record that cutting cannot shrink keeps the call it ends and how it ended",
+			ce: func(t *testing.T) string {
+				padding := make([]any, 40_000)
+				for i := range padding {
+					padding[i] = fmt.Sprintf("/p/%06d", i)
+				}
+				return recordOf(t, map[string]any{
+					"session": "s-1", "user": "u-1", "event": "tool.post", "tool": "mcp.call", "app": "billing-api", "toolName": "get_invoice",
+					"call": "019a54d2-7e31-7c40-8d11-2a3b4c5d6f01", "outcome": "error", "durationMs": json.Number("30000"),
+					"errorClass": "upstream_failed", "padding": padding,
+				})
+			},
+			check: func(t *testing.T, _, out string) {
+				data := decodeBound(t, out)["data"].(map[string]any)
+				want := map[string]any{
+					"call": "019a54d2-7e31-7c40-8d11-2a3b4c5d6f01", "outcome": "error", "durationMs": json.Number("30000"),
+					"errorClass": "upstream_failed", "event": "tool.post", "session": "s-1",
+				}
+				for k, v := range want {
+					if data[k] != v {
+						t.Errorf("the omitted record's %s = %v, want %v", k, data[k], v)
+					}
+				}
+				if data["dataOmitted"] == nil || data["padding"] != nil {
+					t.Fatalf("the record was not omitted to its kept fields: %v", data)
+				}
+			},
+		},
+		{
 			name: "a record that is not a JSON object is stored whole",
 			ce:   func(*testing.T) string { return strings.Repeat("<", MaxRecordBytes+1) },
 			check: func(t *testing.T, in, out string) {

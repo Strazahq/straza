@@ -81,14 +81,15 @@ func claimLoss(dir string) (raw []byte, id string, claims []string) {
 // the server files it under the uploading session and its user.
 func lossData(st DroppedStats) map[string]any {
 	data := map[string]any{
-		"event":           LossEvent,
-		"droppedRecords":  st.Lost(),
-		"oversizeRecords": st.Records,
-		"evictedFiles":    st.Files,
-		"evictedRecords":  st.FileRecords,
-		"refusedCalls":    st.Refused,
-		"dropEvents":      st.Events,
-		"reason":          lossReason(st),
+		"event":            LossEvent,
+		"droppedRecords":   st.Lost(),
+		"oversizeRecords":  st.Records,
+		"evictedFiles":     st.Files,
+		"evictedRecords":   st.FileRecords,
+		"refusedCalls":     st.Refused,
+		"unwrittenRecords": st.Unwritten,
+		"dropEvents":       st.Events,
+		"reason":           lossReason(st),
 	}
 	if !st.First.IsZero() {
 		data["firstDrop"] = st.First.UTC().Format(time.RFC3339)
@@ -112,9 +113,9 @@ func lossReason(st DroppedStats) string {
 	b.WriteString(".")
 	switch {
 	case st.Records == 1:
-		b.WriteString(" 1 was larger than one upload can carry.")
+		b.WriteString(" 1 was larger than one upload can carry or was not a whole record.")
 	case st.Records > 1:
-		fmt.Fprintf(&b, " %d were each larger than one upload can carry.", st.Records)
+		fmt.Fprintf(&b, " %d were each larger than one upload can carry or not a whole record.", st.Records)
 	}
 	if st.Files > 0 {
 		fmt.Fprintf(&b, " It discarded %s holding %s because uploads failed while the unsent backlog passed the spool cap.",
@@ -124,6 +125,10 @@ func lossReason(st DroppedStats) string {
 		fmt.Fprintf(&b, " It refused %s because this user already had as many decide and capture calls running as it takes at once, or because the call was malformed or too large to read. "+
 			"A refused tool call was denied with no record, and a refused captured turn was never recorded.",
 			count(st.Refused, "decide or capture call"))
+	}
+	if st.Unwritten > 0 {
+		fmt.Fprintf(&b, " It could not write %s to its spool on this machine. A tool call whose record it could not write was decided with no record, and a captured turn it could not write was never recorded.",
+			count(st.Unwritten, "record"))
 	}
 	b.WriteString(" That audit is lost. Look for the gap in this user's other records, " +
 		"and check the Straza service log on that machine for failed uploads.")
@@ -145,6 +150,17 @@ func (s *Spool) NoteRefused(call string) {
 	noteDropped(filepath.Dir(s.path), "1 refused "+call+" call(s)")
 }
 
+// NoteUnwritten counts in the loss ledger n records the service could not
+// write to this spool, the first at first and the last at last, as one line
+// synced to disk, so the next loss record names them. An error means the
+// line did not land, and the caller keeps its count. The count stands right
+// before "record(s)", where an older client's parser counts records of
+// evicted files, so a downgrade keeps the count under that kind.
+func (s *Spool) NoteUnwritten(n int, first, last time.Time) error {
+	return appendDropped(filepath.Dir(s.path), last, fmt.Sprintf("%d record(s) unwritten to the spool spanning %d drop event(s) since %s",
+		n, n, first.UTC().Format(time.RFC3339)), true)
+}
+
 // ledgerLocks holds one mutex per spool directory. Every write of a loss
 // ledger, and every read that reports or counts it, holds the mutex of its
 // directory, because the service notes refused calls on its request
@@ -161,6 +177,13 @@ func ledgerLock(dir string) *sync.Mutex {
 // (compacting it first when it outgrew markerCompactBytes), under the
 // ledger's lock.
 func noteDropped(dir, what string) {
+	_ = appendDropped(dir, time.Now(), what, false)
+}
+
+// appendDropped appends the line `<at> dropped <what>` to the audit-dropped
+// marker in dir under the ledger's lock, compacting the marker first when it
+// outgrew markerCompactBytes, and syncs it to disk when durable is set.
+func appendDropped(dir string, at time.Time, what string, durable bool) error {
 	mu := ledgerLock(dir)
 	mu.Lock()
 	defer mu.Unlock()
@@ -168,10 +191,23 @@ func noteDropped(dir, what string) {
 	compactDroppedMarker(path)
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- our own marker
 	if err != nil {
-		return
+		return err
 	}
 	defer func() { _ = f.Close() }()
-	_, _ = fmt.Fprintf(f, "%s dropped %s\n", time.Now().UTC().Format(time.RFC3339), what)
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := writeSpoolLine(f, []byte(at.UTC().Format(time.RFC3339)+" dropped "+what+"\n")); err != nil {
+		// A torn line would merge with the next one, which a caller that
+		// keeps its count writes again, and count twice.
+		_ = os.Truncate(path, fi.Size())
+		return err
+	}
+	if !durable {
+		return nil
+	}
+	return syncSpoolFile(f)
 }
 
 // compactDroppedMarker folds a marker past markerCompactBytes into one
@@ -230,8 +266,8 @@ func foldOneClaim(path, claim string) {
 	if last.IsZero() {
 		first, last = time.Now().UTC(), time.Now().UTC()
 	}
-	line := fmt.Sprintf("%s dropped %d oversize record(s) and %d parked file(s) holding %d record(s) and %d refused call(s) spanning %d drop event(s) since %s [compacted]\n",
-		last.UTC().Format(time.RFC3339), st.Records, st.Files, st.FileRecords, st.Refused, st.Events, first.UTC().Format(time.RFC3339))
+	line := fmt.Sprintf("%s dropped %d oversize record(s) and %d parked file(s) holding %d record(s) and %d refused call(s) and %d record(s) unwritten spanning %d drop event(s) since %s [compacted]\n",
+		last.UTC().Format(time.RFC3339), st.Records, st.Files, st.FileRecords, st.Refused, st.Unwritten, st.Events, first.UTC().Format(time.RFC3339))
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- our own marker
 	if err != nil {
 		return
@@ -252,20 +288,23 @@ type DroppedStats struct {
 	Files       int       // parked files dropped by enforceSpoolCap
 	FileRecords int       // records in those files, a file whose line does not count them as one
 	Refused     int       // calls the service refused before it could record them (NoteRefused)
+	Unwritten   int       // records the service could not write to the spool (NoteUnwritten)
 	First       time.Time // oldest drop time seen on any line, zero when none carried one
 	Last        time.Time // newest drop time seen on any line, zero when none carried one
 	LastLine    string    // final line, verbatim
 }
 
 // Lost is how many records the ledger says never reached the server:
-// those discarded and those of refused calls.
-func (st DroppedStats) Lost() int { return st.Records + st.FileRecords + st.Refused }
+// those discarded, those of refused calls and those never written.
+func (st DroppedStats) Lost() int { return st.Records + st.FileRecords + st.Refused + st.Unwritten }
 
 // ParseDroppedMarker sums the marker's lines. Grammar per line:
 // `<RFC3339> dropped N oversize record(s)` / `... N parked file(s) holding
 // R record(s) over the C-byte spool cap`, where older lines lack the
-// holding part / `... N refused <call> call(s)` / the compacted summary
-// carrying `spanning N drop event(s)` and `since <RFC3339>`, its first drop.
+// holding part / `... N refused <call> call(s)` / `... N record(s)
+// unwritten to the spool spanning N drop event(s) since <RFC3339>` / the
+// compacted summary carrying `spanning N drop event(s)` and `since
+// <RFC3339>`, its first drop.
 // A line it cannot read still counts as one drop event, and a negative
 // count is not read, so no line counts as less: the marker exists to make
 // loss visible, so unknown loss is loss, not nothing.
@@ -310,6 +349,8 @@ func ParseDroppedMarker(raw []byte) DroppedStats {
 				st.Records += n
 			case strings.HasPrefix(next, "parked"):
 				files += n
+			case strings.HasPrefix(next, "record") && i+2 < len(fields) && fields[i+2] == "unwritten":
+				st.Unwritten += n
 			case strings.HasPrefix(next, "record"):
 				fileRecords, counted = fileRecords+n, true
 			case strings.HasPrefix(next, "refused"):

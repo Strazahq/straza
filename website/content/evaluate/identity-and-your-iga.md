@@ -70,7 +70,7 @@ On a new enterprise server, nobody signs in until your IGA has sent them, and yo
 The first start creates the break-glass admin with no password, and `strazad break-glass set-password` on the server host prints one once on your terminal. Sign in with it under Emergency sign-in on the console's sign-in card, which opens Straza's own sign-in page for this account only.
 
 
-Alternatively, set `oidc.bootstrapAdmin` to your own username at the identity provider before strazad starts. Your first sign-in there then makes you an admin and creates your user if your IGA has not sent it yet. The setting acts only on a sign-in the identity provider checked, and only while the break-glass admin alone holds straza-admin. Once another admin exists, it does nothing.
+Alternatively, set `oidc.bootstrapAdmin` to your own username at the identity provider before strazad starts. Your first sign-in there then makes you an admin and creates your user if your IGA has not sent it yet. The setting acts only on a sign-in the identity provider checked, and only while no account but break-glass has a straza-admin assignment, expired ones included.
 
 Next, mint the token for your IGA and connect it, and from then on your IGA decides who holds each role. [Keys, certificates and tokens]({{< relref "security/keys-certificates-and-tokens.md" >}}) covers the break-glass account and its recovery.
 

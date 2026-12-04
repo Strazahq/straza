@@ -39,7 +39,12 @@ Overview is the first page the console opens, and it says what needs a person no
 
 {{< clicks "Overview" >}}
 
-The page opens on the **Summary** tab. The strip at the top counts the MCP servers running, the active sessions, the active users and the active policies. Under it, **Tool decisions** charts the calls the gateway and the hooks decided, with totals for allowed, denied and needs approval. Switch its window between **Last 24 hours** and **Last hour** to see the last hour by the minute.
+The page opens on the **Summary** tab. The strip at the top counts the MCP servers running, the active sessions, the active users and the live policies. Under it, **Tool decisions** charts the calls the gateway and the hooks decided as **Allowed**, **Denied** and **Needs approval**.
+
+
+Its switch sets the window of the chart and of the three panels under it, and each of the three shows the window as a pill beside its title. **1 hour** charts the calls per minute and refreshes every 5 seconds. **24 hours** and **7 days** chart them per hour. **30 days** charts them per day, and the switch in the page header sets whether a day is a UTC day or a local one. In every window but **1 hour**, a pill under each of **Allowed** and **Denied** gives the count of the period before, such as `172,899 the 7 days before`.
+
+After the upgrade that adds these counts, Straza counts the records of the last 62 days once, in the background. Until that is done, **7 days** and **30 days** show **Counting older records** and a pill such as `counted up to 21 Nov`, and no window shows the pill of the period before. **1 hour** and **24 hours** work in the meantime.
 
 
 The console adds no users. People and agents arrive over SCIM from your IGA, or an admin creates them with `strazactl`. Where Straza takes people from Microsoft Entra ID, people arrive from the [role groups in Entra]({{< relref "guides/connect-identity/entra-role-groups.md" >}}) instead.
@@ -47,11 +52,12 @@ The console adds no users. People and agents arrive over SCIM from your IGA, or 
 
 The foot of the menu names the profile and the strazad build, and its tooltip adds the commit and the Go version.
 
-{{< shot name="overview" caption="The **Summary** tab: the counts at the top, and **Tool decisions** with its switch between **Last 24 hours** and **Last hour**." >}}
+{{< shot name="overview" caption="The **Summary** tab with **Tool decisions** and its window switch." >}}
 
 Beside the chart, **Needs attention** lists only what a person should act on: approvals that wait, drafts that wait for review, MCP servers that failed or degraded, a broken audit chain, live updates that are off, and audit sinks with undelivered events. For a full administrator it also names a client assertion key whose certificate expires within 30 days or has expired, when a provider uses Entra, and a key that has been staged for over a day without a promote. A line reads, for example, `1 draft waits for review. Oldest: alice, 16 m ago.`, and each line opens the area where you act. Below it, the configuration note counts the settings that loosen the server, and **System details** opens them. A fresh standalone server shows `4 relaxed`, because its defaults suit a first try on one machine.
 
-**Calls denied or needing approval** lists the tools with the most such calls over the last 24 hours, by outcome. **View reason** shows the reason recorded most often, and **Open in Audit** opens the newest call with it. The foot line, `Newest records verified, up to 25`, is this page's chain check.
+
+**Calls denied or needing approval** lists up to five rows with the most of these calls in the window. A row is a tool and an outcome. **View reason** in a row shows the newest recorded reason, and **Open in Audit** opens the record that carries it. **Approval requests** counts the requests that ended as **Approved**, **Denied** or **Expired**. An expired request got no answer in time. **Calls by server** shows the six rows with the most tool calls. A row is an MCP server, or **Harness tools** for the calls the hooks decided on the agent's own tools. The columns are **Calls**, **Denied** and **Failed**. Failed counts the calls that ran and ended in an error or a timeout. Straza keeps a separate count for about 500 different servers and tools per hour. In an hour with more, the rest still count in the totals but are missing from both lists, and both lists then show `500 names an hour counted`. The foot line, `Newest records verified, up to 25`, is this page's chain check.
 
 {{< see >}}The counts match what you expect of your deployment, and the foot line says `Newest records verified, up to 25`.{{< /see >}}
 
@@ -77,7 +83,7 @@ Above the table, the status line reads `Chain verified`, with the newest record,
 
 {{< shot name="audit-list" caption="The newest records on Audit. Each denied `rm -rf` has a red edge and a tinted row." >}}
 
-Each row shows **Seq**, **Time**, **Who**, **Type**, **Outcome**, **Action** and **Reason**. A denied call has a red edge and a tinted row. A shell command fits on one line in the **Action** cell: its commands joined by their operators, a here-document as its opener, such as `python - <<'EOF'`, and `+7 lines` beside it when the command has more lines. On a server that pins its objects, the **Action** cell names the object after the tool, as in `ghapp.pr_create on Strazahq/pay-api` followed by the arguments, and no column of its own holds it. A run of identical records folds into its newest row with `2 identical · Show`, and the export and the chain check still read every record of the run. **Load older** reads the 200 records before the oldest one loaded and checks that they join it.
+Each row shows **Seq**, **Time**, **Who**, **Type**, **Outcome**, **Action** and **Reason**. A denied call has a red edge and a tinted row. When a call to an MCP server ended ok, it stays one row, its allowed row, with the time the call took beside the chip, such as `212 ms` or `30.0 s`. A call that did not end ok gets a second row that shows how it ended. Its **Outcome** reads `tool error`, `error`, `timeout` or `unknown`, with the time beside it, and its **Reason** holds the error class, such as `credential rejected`. The end of a call whose allowed row is not in the table keeps a row of its own, and it can read `ok`. A shell command fits on one line in the **Action** cell: its commands joined by their operators, a here-document as its opener, such as `python - <<'EOF'`, and `+7 lines` beside it when the command has more lines. On a server that pins its objects, the **Action** cell names the object after the tool, as in `ghapp.pr_create on Strazahq/pay-api` followed by the arguments, and no column of its own holds it. A run of identical records folds into its newest row with `2 identical · Show`, and the export and the chain check still read every record of the run. **Load older** reads the 200 records before the oldest one loaded and checks that they join it.
 
 {{< see >}}`Chain verified` and the newest record.{{< /see >}}
 
@@ -92,7 +98,7 @@ Each row shows **Seq**, **Time**, **Who**, **Type**, **Outcome**, **Action** and
 ## Narrow the records
 
 
-The **Kind of record** picker narrows the loaded tail to one kind: `All records`, `Decisions`, `Approvals`, `Recording`, `Sentinel alerts`, `Calls and admin changes`, `Revocations`, `Identity`, `MCP servers` or `Policy`. A note under the controls says what the choice covers, such as `What policy decided for each tool call and MCP call.` for `Decisions`.
+The **Kind of record** picker narrows the loaded tail to one kind: `All records`, `Decisions`, `Approvals`, `Recording`, `Sentinel alerts`, `Calls and admin changes`, `Revocations`, `Identity`, `MCP servers` or `Policy`. A note under the controls says what the choice covers, such as `What policy decided for each tool call and MCP call, and how each call to an MCP server ended.` for `Decisions`.
 
 The **Outcome** buttons, the search box and the **User** picker search the whole chain on the server instead. Pick **Denied**, type a command, a path, a user or a rule into `Search the whole chain: command, path, user, policy rule`, or pick a person. A name in the **Who** column filters to that person as well. While a search runs, the status line reads `Whole-chain search` and the count of matches. Search results are not contiguous, so the browser does not re-hash them, and the tail underneath stays verified.
 
@@ -103,10 +109,10 @@ The **Outcome** buttons, the search box and the **User** picker search the whole
 ## Read one record
 
 
-Select a row. The sheet is titled with the record's number and type, such as `Record 24 tool call`, and names who, when and the session. For a decision it opens on the outcome, `Denied`, in its color, then the sentence `Decided by policy rule block-recursive-delete in policy standalone-starter:` followed by the reason the agent read. The record holds what the engine knew when it decided, whatever changed since.
+Select a row. The sheet is titled with the record's number and type, such as `Record 24 tool call`, and names who, when and the session. For a decision it opens on the outcome, `Denied`, in its color, then the facts the record holds, such as **Harness**, and then the sentence `Decided by policy rule block-recursive-delete in policy standalone-starter:` followed by the reason the agent read. The record holds what the engine knew when it decided, whatever changed since.
 
 
-The record of an admin change opens on what changed, such as `Assigned a role`, and its facts. **Who** names the person or the admin API token that made the change, such as `midpoint`, and the **User** fact names the person the change was about.
+The record of an admin change opens on what changed, such as `Assigned a role`, and its facts. **Who** names the person or the admin API token that made the change, such as `midpoint`, and the **User** fact names the person the change was about. The record of how a call to an MCP server ended shows **Outcome**, **Duration**, **Error** when the outcome is `error` or `unknown`, **Call** and **Role**. **Call** is the number of the call's allowed record, and you select it to open that record. When that record is not in the table, **Call** shows its id instead. The verdict of an allowed call that ended ok shows **Outcome** and **Duration** too, and **Call end** opens the record of how the call ended. The record of the end has no **What ran**, because it holds no arguments.
 
 
 **What ran** follows, with two views. **Readable** opens first and lays the call out. A shell command reads as its commands, numbered, with the words for how each leads to the next between them, such as `then, only if it succeeded` for `&&` or `its output goes into` for `|`. Each redirection gets its words beside it, such as `errors into output` for `2>&1`. A here-document, such as a python script an agent feeds on its input, shows as its own numbered code block. **Paths named in the command** lists the files and folders the text names, which is what the command names, not proof of what it touched. Every character of the command stays on screen. **Raw** shows the command exactly as the record holds it, line by line, with **Wrap lines** and **Copy command**, and the browser remembers the view you picked last.
@@ -116,14 +122,14 @@ Readable never guesses. When it cannot split a command, such as one with a quote
 {{< shot name="audit-deny" caption="The record of alice's denied `rm -rf`: the outcome, the rule and policy that decided it, and what ran." >}}
 
 
-A call that names a repository adds a row named by the server's type, such as **Repo**, with the value the call named and its id in the list, as in `id 812345678`, or `not in the repo list` when the list did not hold it. When the object check refused the call, no policy ran, so the sheet reads `No policy rule was recorded for this call.` and then the sentence the agent read, which starts with `Straza:` and names the tool, and the repository when the call named one. Under **The record as stored**, `rolesChecked` names the held roles that bind the tool.
+A call that names a repository adds a row named by the server's type, such as **Repo**, with the value the call named and its id in the list, as in `id 812345678`, or `not in the repo list` when the list did not hold it. When the object check refused the call, no policy ran, so the sheet shows the sentence the agent read in place of a rule. It starts with `Straza:` and names the tool, and the repository when the call named one. **Roles checked** names the held roles that bind the tool.
 
 The **Chain** line holds the start of the record's hash, **Copy hash** copies it whole, and the verdict of your browser follows, `Hash matches the loaded chain.` A record opened from a search reads `Not verified in this browser.` instead, because a search result is not part of the checked tail. **The record as stored** is folded, and opens on the whole record. **Copy as JSON** copies it.
 
 ## Test the call again
 
 
-Open the record of a decision, then press **Test this call** at the foot of the sheet. It opens **Test a call** with the person and the call of the record filled in. It answers against the policy version that is live now, and it writes nothing and records nothing. Use it after a policy change to see whether the same call would now get a different answer. On a server that pins its objects, the test carries the record's repository too, unless the record cut a value longer than 512 bytes, and then Test a call asks you to pick the repository.
+Open the record of a decision on a call, then press **Test this call** at the foot of the sheet. It opens **Test a call** with the person and the call of the record filled in. It answers against the policy version that is live now, and it writes nothing and records nothing. Use it after a policy change to see whether the same call would now get a different answer. On a server that pins its objects, the test carries the record's repository too, unless the record cut a value longer than 512 bytes, and then Test a call asks you to pick the repository. The record of a list or a view that the gateway served has no **Test this call**.
 
 {{< shot name="audit-test-this-call" caption="**Test this call** at the foot of a record, under **The record as stored**." >}}
 

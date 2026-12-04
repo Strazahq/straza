@@ -146,9 +146,11 @@ An approve rule with no `roles`, no `deciders` and no `selfApproval` routes each
 
 A hold waits for the decision. The held MCP call keeps its connection open, and a local tool call is denied at once with the request's reference, so the agent sends it again after the approval. One approval runs one call, either the held call or one identical retry by the same person in the same session within `retryTTLSeconds` of the decision. The parser refuses `timeoutSeconds` and `retryTTLSeconds` under `class: ticket`.
 
-A ticket never waits. `ticketTTLSeconds` is the window in which a person decides. `grantTTLSeconds` is the time after the approval in which one later call that matches the approved one runs on the grant, from any session of the requester.
+A ticket never waits. `ticketTTLSeconds` is the window in which a person decides. `grantTTLSeconds` is the time after the approval in which the grant runs one later call. That call must match the approved one under a rule with the same id, and it may come from any session of the requester.
 
-`binding` sets what an approval covers for an MCP call. `call` covers the tool and its exact arguments, and `tool` covers the tool with any arguments, for a tool whose arguments change on every call. `bind: predicate` is reserved and works exactly like `fingerprint`, and the server's check says so. `notify` narrows which channels announce a request, and every surface where a person decides keeps working whatever it lists. [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) says what happens when each window runs out.
+`binding` sets what an approval covers for an MCP call. `call` covers the tool and its exact arguments, and `tool` covers the tool with any arguments, for a tool whose arguments change on every call. A shell command's approval covers the command. An approval of a file, web fetch or subagent call covers its harness tool, its paths or web address, and its whole input, such as the content or the prompt. `binding` does not change that. An approval of a Python kit call, or of a call whose harness sent no input, covers only its tool and its paths, because no content reaches the server.
+
+`bind: predicate` is reserved and works exactly like `fingerprint`, and the server's check says so. `notify` narrows which channels announce a request, and every surface where a person decides keeps working whatever it lists. [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) says what happens when each window runs out.
 
 ## Patterns
 

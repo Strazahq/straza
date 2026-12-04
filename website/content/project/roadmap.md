@@ -13,8 +13,8 @@ outline: false
 # tables. A feature no lane lists shows in a lane named Other.
 board:
   stages:
-    - heading: New in 2.3.0
-      label: "2.3.0"
+    - heading: New in 2.4.0
+      label: "2.4.0"
       note: this release
     - heading: December 2026
       label: December 2026
@@ -31,13 +31,11 @@ board:
     - id: identity
       label: Identity
       items:
-        - Sync with Microsoft Entra
-        - Accounts that follow Entra
-        - Encrypted signing keys
         - Passkeys
     - id: approvals
       label: Approvals and devices
       items:
+        - Approval of the exact call
         - Confirm a new device
         - Approver certificate rotation
         - Readable requests on the phone
@@ -49,7 +47,6 @@ board:
     - id: gateway
       label: Gateway and MCP
       items:
-        - Rate limits for remote MCP servers
         - MCP server from an OpenAPI file
         - MCP revision 2026-07-28
         - MCP prompts and resources
@@ -60,7 +57,9 @@ board:
     - id: analytics
       label: Analytics
       items:
-        - Call outcomes and token usage
+        - Call outcomes
+        - Overview over 7 and 30 days
+        - Token usage
         - Strazalytics
     - id: clients
       label: Clients and packages
@@ -82,16 +81,8 @@ board:
         - Kubernetes operator
         - Full lifecycle of autonomous agents
   needs:
-    - item: Strazalytics
-      waits_on: [Call outcomes and token usage]
     - item: MCP prompts and resources
       waits_on: [MCP revision 2026-07-28]
-  bundles:
-    - label: one app release
-      items:
-        - Confirm a new device
-        - Approver certificate rotation
-        - Readable requests on the phone
 ---
 
 
@@ -99,37 +90,36 @@ Only confirmed work carries a month, and only for the next two months. A month i
 
 {{< roadmap-board >}}
 
-## New in 2.3.0
+## New in 2.4.0
 
 
 | Feature | What you get |
 |---|---|
-| Sync with Microsoft Entra | Straza syncs with Microsoft Entra ID directly over Microsoft Graph. strazad creates one group in Entra for each role, and a person or an agent you add to that group gets the role. |
-| Accounts that follow Entra | Straza creates, disables and enables the people and agents of those groups as Entra says, so a tenant that lives in Entra needs no midPoint. |
-| Encrypted signing keys | The session and snapshot signing keys are encrypted in the database with `secret.key`, so a copy of the database alone cannot mint a session token or sign policy. |
-| Rate limits for remote MCP servers | A session gets at most 20 calls a second to a remote MCP server, and one user's sessions together get five times a server's rate. A value in the server's manifest still wins. |
+| Call outcomes | Each tool call that the gateway sends to an MCP server gets a second audit record when it ends. That record holds the outcome and the duration. |
+| Overview over 7 and 30 days | The console's Overview covers the last 7 and 30 days. It shows approval requests by how they ended and calls by MCP server. |
+| Approval of the exact call | When an approver allows a file, web fetch or subagent call, the approval covers only the call they saw. |
+| Readable requests on the phone | The approver app names the kind of request, the MCP server and the tool. It shows simple arguments of an MCP tool call as a table, with the raw text one switch away. |
+| Approver app redesign | The approver app on iPhone and Android has a new look: two lists with tabs at the bottom, and a clearer decision screen. |
 
 ## December 2026
 
 
 | Feature | What you get | Status |
 |---|---|---|
-| Confirm a new device | A new machine, phone or browser starts working only after you confirm it on a device you already enrolled. This closes a [known limit]({{< relref "security/security-model.md#known-limits" >}}). | <span class="chip next">designing</span> |
-| Approver certificate rotation | A rotated server certificate announces its successor, so enrolled phones keep working without a new enrollment. | <span class="chip next">designed</span> |
-| Readable requests on the phone | The approver app lays out what a held call does in plain fields, as the console's record sheet does, with the raw arguments one tap away. | <span class="chip idea">planned</span> |
-| Call outcomes and token usage | Each MCP call's record gains its duration and outcome, and each recorded turn gains the model and its token usage, so analytics has history from the first day. | <span class="chip next">designed</span> |
-| MCP server from an OpenAPI file | You import an OpenAPI file and Straza serves its operations as MCP tools, listed by role, decided by policy and recorded like any other tool. | <span class="chip idea">planned</span> |
+| Confirm a new device | Once you have paired a phone, a new phone or browser can approve only after you allow it in the Straza app on the paired phone. This narrows a [known limit]({{< relref "security/security-model.md#known-limits" >}}). | <span class="chip next">designing</span> |
 
 ## January 2027
 
 
 | Feature | What you get | Status |
 |---|---|---|
-| Strazalytics | Statistics per agent, machine and MCP server: calls, denials, approval times and failures. It runs as a separate, optional service that reads Straza's event stream. | <span class="chip next">designed</span> |
+| Token usage | Each recorded turn gains the model and its token usage. | <span class="chip idea">planned</span> |
+| Strazalytics | Statistics per agent, machine and MCP server: calls, denials, approval times and failures. It runs as a separate, optional service that reads Straza's event stream. | <span class="chip idea">planned</span> |
+| MCP server from an OpenAPI file | A helper drafts a tool file from your OpenAPI file. You review it, and Straza serves its operations as MCP tools, listed by role, decided by policy and recorded like any other tool. | <span class="chip idea">planned</span> |
 | Linux package repositories | apt and dnf repositories with a signing key, so a machine updates the Straza client like any other package. | <span class="chip idea">planned</span> |
 | Signed Windows installer | The MSI and the Windows binaries carry an Authenticode signature. | <span class="chip idea">planned</span> |
 | Pinned connections | A client pins the server's TLS key at enrollment and refuses any other, and a device-bound certificate adds to attestation. | <span class="chip next">designed</span> |
-| MCP revision 2026-07-28 | The gateway speaks the current MCP revision to clients and servers. | <span class="chip idea">planned</span> |
+| MCP revision 2026-07-28 | The gateway speaks the current MCP revision to clients and servers. | <span class="chip next">designed</span> |
 | MCP prompts and resources | The gateway governs prompts and data resources as it governs tools: listed by role, decided by policy and recorded. | <span class="chip next">designed</span> |
 
 ## Planned
@@ -140,14 +130,14 @@ These items are accepted and have no month yet. Each gets one when it is confirm
 | Feature | What you get | Status |
 |---|---|---|
 | Passkeys | A deployment that uses Straza as its own identity provider signs people in without passwords. | <span class="chip idea">planned</span> |
+| Approver certificate rotation | A rotated server certificate announces its successor, so enrolled phones keep working without a new enrollment. | <span class="chip next">designed</span> |
 | Approver app on F-Droid | The Android approver app is also published on F-Droid. | <span class="chip idea">planned</span> |
-| Approver app redesign | The approver app on iPhone and Android gets a new design, so a request is quicker to read and to decide. | <span class="chip idea">planned</span> |
 | Signed app manifests | A server manifest installs only when its publisher's signature verifies. | <span class="chip idea">planned</span> |
 | Egress allowlist per MCP server | Each governed MCP server reaches only the hosts you list. | <span class="chip idea">planned</span> |
 | Git for Codex CLI and Gemini CLI | Git through a Straza grant works in Codex CLI and Gemini CLI as it does in Claude Code, inside their sandboxes on Windows too. | <span class="chip idea">planned</span> |
-| Cells | Independent deployments, each with its own database and event spine, under one identity manager, for residency, a regulated business unit or size. | <span class="chip next">designed</span> |
+| Cells | Independent deployments, each with its own database and event spine, under one IGA tool, for residency, a regulated business unit or size. | <span class="chip next">designed</span> |
 | Kubernetes operator | Custom resources make a cell declarative, so access and policy come from configuration, as MCP servers already do. | <span class="chip idea">planned</span> |
-| Full lifecycle of autonomous agents | An AI agent's identity is bound to its workload, with attestation of the image each session ran in. Creating and retiring an agent from the identity manager already works. | <span class="chip idea">planned</span> |
+| Full lifecycle of autonomous agents | An AI agent's identity is bound to its workload, with attestation of the image each session ran in. Creating and retiring an agent from your IGA tool already works. | <span class="chip idea">planned</span> |
 | Microsoft Teams approvals | A person decides a held call in Teams, as they can in Slack today. | <span class="chip idea">planned</span> |
 | Agents inside WSL2 | An agent a person starts inside WSL2 is governed by the Straza service on Windows, as an agent on Windows itself is. | <span class="chip idea">planned</span> |
 | Cursor | Cursor joins Claude Code, Codex CLI and Gemini CLI under the harness hooks. | <span class="chip idea">planned</span> |

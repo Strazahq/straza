@@ -155,7 +155,7 @@ The audit chain holds one identity event per kill, with the reason, the origin t
 {{< console >}}
 {{< clicks "Users" "mara" "Audit chain of mara" >}}
 
-The link **Audit chain of mara** sits at the foot of the **Access** tab of her page. Audit opens on mara's records, and the newest is the `identity change` record `Cut off a user's access`. Open it, and open **The record as stored** to see the whole event, with the reason and the count of revoked sessions.
+The link **Audit chain of mara** sits at the foot of the **Access** tab of her page. Audit opens on mara's records, and the newest is the `identity change` record `Cut off a user's access`. Open it to read the reason, **Origin** and **Sessions ended**, the number of sessions it revoked. **The record as stored** holds the whole event.
 
 {{< shot name="user-audit-trail" caption="mara's records, opened from her page. Each disable writes `user.killed`, and each enable `user.reactivated`." >}}
 
@@ -196,7 +196,7 @@ A SIEM fed by a sink holds the same event under the same id, and [Sinks and SIEM
 ## Revoke the sessions and keep the identity {.nostep}
 
 
-To interrupt every session of one identity without locking it out, revoke its sessions instead of disabling it. A session revoke is a stand-down: the machine stays enrolled, and `straza service` starts a new session with the machine's key when the harness starts its next session. A window that sat unused when its session was revoked never heard the revoke, so its next call starts a new session the same way.
+To interrupt every session of one identity without locking it out, revoke its sessions instead of disabling it. A session revoke is a stand-down: the machine stays enrolled, and `straza service` starts a new session with the machine's key when the harness starts its next session. A window that sat unused when its session was revoked never heard the revoke, so its next call starts a new session the same way. Once a window heard the revoke, its hooks, a running `straza mcp` and the git helper stay denied until a new session starts. Two gaps remain. When another window of the same harness is live, `straza mcp` moves to that window and keeps working, and so does the git helper when [no variable names its window]({{< relref "reference/client-environment.md#git" >}}). An agent that runs as the person can also start a new session itself, for example by running `straza connect` or starting `straza mcp` again, and a running `straza mcp` and the git helper then use it. To keep an agent out, disable the user or revoke the device instead.
 
 {{< console >}}
 On **Sessions**, keep **Active** and mara in the search, tick the box in the table's header, and press the revoke button, which names the count.

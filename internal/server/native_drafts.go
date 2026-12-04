@@ -116,12 +116,14 @@ func (a *App) submitRateRefusal(userID string) string {
 // tool, or the role refusal when the entry is gone or its roles lack
 // straza-draft-config. It answers no entry and no refusal for any other
 // tool. Each drafting handler asks before the gateway writes the call's
-// record, so a wrong role check refuses, and the record is its deny.
-func (a *App) draftingSubject(session, tool string) (cachedSubject, string) {
+// record, so a wrong role check refuses, and the record is its deny. The
+// entry is the one subjectFor answers for the call's token, so the gate
+// judges only roles the token carries.
+func (a *App) draftingSubject(ctx context.Context, claims authn.Claims, tool string) (cachedSubject, string) {
 	if !draftingTools[tool] {
 		return cachedSubject{}, ""
 	}
-	e, ok := a.subjects.lookup(session)
+	e, ok := a.subjectFor(ctx, claims)
 	if !ok || !slices.Contains(e.sub.Roles, DraftConfigRole) {
 		return cachedSubject{}, fmt.Sprintf(draftRoleRefusal, nativeAppName+"__"+tool, DraftConfigRole)
 	}
@@ -223,7 +225,7 @@ func (a *App) nativeDraftSubmit(ctx context.Context, args json.RawMessage, claim
 // days, writes its draft.create or draft.update with the caller as actor,
 // wakes the checker and answers DraftAgentStatus.
 func (a *App) judgeDraftSubmit(ctx context.Context, args json.RawMessage, claims authn.Claims) (func() *mcp.CallToolResult, nativeRefusal) {
-	e, msg := a.draftingSubject(claims.Session, nativeToolDraftSubmit)
+	e, msg := a.draftingSubject(ctx, claims, nativeToolDraftSubmit)
 	if msg != "" {
 		return nil, plainRefusal(msg)
 	}
@@ -448,7 +450,7 @@ type draftStatusArgs struct {
 // "no such draft", as approval_status does, so an agent never learns
 // whether another's draft exists.
 func (a *App) nativeDraftStatus(ctx context.Context, args json.RawMessage, claims authn.Claims) *mcp.CallToolResult {
-	if _, msg := a.draftingSubject(claims.Session, nativeToolDraftStatus); msg != "" {
+	if _, msg := a.draftingSubject(ctx, claims, nativeToolDraftStatus); msg != "" {
 		return nativeToolError(msg)
 	}
 	var in draftStatusArgs

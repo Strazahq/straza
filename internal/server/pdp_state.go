@@ -19,11 +19,16 @@ import (
 
 // subjectCache holds the resolved policy.Subject per active session, built at
 // checkin (control plane, DB reads allowed) so /v1/decide never touches the
-// DB. A pod without the entry answers the check-in-again 401, and that
-// check-in fills it.
+// DB while it holds the entry. A pod without the entry rebuilds it from the
+// store once (subjectFor), and answers the check-in-again 401 when it cannot.
 type subjectCache struct {
 	mu sync.RWMutex
 	m  map[string]cachedSubject // session id → subject
+	// misses remembers per session a rebuild that produced no hit, and
+	// rebuilding holds the one rebuild in flight per session, closed when
+	// it ends (subject_rebuild.go). putIf and every drop clear a miss.
+	misses     map[string]rebuildMiss
+	rebuilding map[string]chan struct{}
 	// now is the clock that roles resolve on at check-in and that ends a
 	// cached subject at its edge. Tests replace it before the server runs.
 	now func() time.Time
@@ -56,7 +61,8 @@ type sessionFacts struct {
 }
 
 func newSubjectCache() *subjectCache {
-	return &subjectCache{m: map[string]cachedSubject{}, now: time.Now}
+	return &subjectCache{m: map[string]cachedSubject{}, misses: map[string]rebuildMiss{},
+		rebuilding: map[string]chan struct{}{}, now: time.Now}
 }
 
 // put caches s for the session until the given edge, with no session
@@ -84,12 +90,14 @@ func (c *subjectCache) putIf(sessionID string, e cachedSubject, ok func() bool) 
 	}
 	prev, had := c.m[sessionID]
 	c.m[sessionID] = e
+	delete(c.misses, sessionID)
 	return prev.sub, had, true
 }
 
 // get returns the session's cached subject while its roles still hold. A
-// subject at or past its edge reads as missing, so the request path answers
-// its check-in-again 401 and that check-in resolves the roles again.
+// subject at or past its edge reads as missing, so the request path
+// resolves the roles again, by a rebuild or by the check-in its 401 asks
+// for.
 func (c *subjectCache) get(sessionID string) (policy.Subject, bool) {
 	e, ok := c.lookup(sessionID)
 	return e.sub, ok
@@ -101,10 +109,15 @@ func (c *subjectCache) lookup(sessionID string) (cachedSubject, bool) {
 	c.mu.RLock()
 	e, ok := c.m[sessionID]
 	c.mu.RUnlock()
-	if !ok || (!e.until.IsZero() && !c.now().Before(e.until)) {
+	if !ok || !c.live(e) {
 		return cachedSubject{}, false
 	}
 	return e, true
+}
+
+// live reports whether e is before its edge, which a zero edge never ends.
+func (c *subjectCache) live(e cachedSubject) bool {
+	return e.until.IsZero() || c.now().Before(e.until)
 }
 
 // forToken returns the cache entry of the session claims names, under the
@@ -124,6 +137,7 @@ func (c *subjectCache) forToken(claims authn.Claims) (cachedSubject, bool) {
 func (c *subjectCache) drop(sessionID string) {
 	c.mu.Lock()
 	delete(c.m, sessionID)
+	delete(c.misses, sessionID)
 	c.mu.Unlock()
 }
 
@@ -142,6 +156,7 @@ func (c *subjectCache) dropHolding(roles map[string]bool) int {
 		for _, r := range e.sub.Roles {
 			if roles[r] {
 				delete(c.m, id)
+				delete(c.misses, id)
 				n++
 				break
 			}
@@ -157,6 +172,7 @@ func (c *subjectCache) dropAll() int {
 	defer c.mu.Unlock()
 	n := len(c.m)
 	c.m = map[string]cachedSubject{}
+	clear(c.misses)
 	return n
 }
 

@@ -101,7 +101,7 @@ func (a *App) requirePersonClient(next func(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		userID := u.ID
-		if ses.ID != "" && !adminHarnesses[ses.HarnessName] {
+		if codingHarnessSession(ses.ID, ses.HarnessName) {
 			a.log.Warn("coding-harness session refused on a decide route",
 				"user", userID, "session", ses.ID, "harness", ses.HarnessName, "path", r.URL.Path)
 			apiError(w, http.StatusForbidden, fmt.Sprintf(personClientHarnessRefusal, ses.HarnessName, a.approvalSurfacesHint()))

@@ -244,7 +244,7 @@ describe("the sentence under the editor", () => {
 
 describe("reading the role's own set back", () => {
   it("reads the sandbox and readers sets as per tool: get-sum's hold is the server's, get-env keeps its ticket", () => {
-    for (const set of ["demo-tools-sandbox-access", "demo-tools-readers-access"]) {
+    for (const [set, env] of [["demo-tools-sandbox-access", "demo-tools-sandbox-get-env-approve"], ["demo-tools-readers-access", "demo-tools-get-env-approve"]]) {
       const read = readOwnRules(seed(set), "demo-tools", DEMO);
       expect(read.plan, set).toEqual({
         call: "per",
@@ -252,7 +252,7 @@ describe("reading the role's own set back", () => {
         shape: hold("sponsor", 120),
         own: { "get-env": ticket("sponsor", 86400, 3600) },
       });
-      expect(read.owned, set).toEqual(["demo-tools-get-sum-approve", "demo-tools-get-env-approve"]);
+      expect(read.owned, set).toEqual(["demo-tools-get-sum-approve", env]);
       expect(read.fixed, set).toEqual({});
     }
   });

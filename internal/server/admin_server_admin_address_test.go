@@ -13,7 +13,10 @@ import (
 // credentials and every caller's token follow the address. The refusal
 // covers the dry run and the auth mode, the route over a credential kind
 // switched off and on again stops at the move, every other field stays the
-// server admin's, and an area grant still makes the change.
+// server admin's, and an area grant still makes the change. The same holds
+// for the git address, straza.git.url and straza.git.upstream, where a git
+// block that appears or goes changes both, while straza.git.ops stays the
+// server admin's.
 func TestServerAdminAddressChangeRefused(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t)
@@ -103,4 +106,73 @@ straza:
 			}
 		})
 	}
+
+	const both, fetch = "{fetch: git_fetch, push: git_push}", "{fetch: git_fetch}"
+	serves := gitBlocks("https://git.example.com", "https://github.com", both)
+	ghapp := startGitUpstream(t)
+	gitCases := []struct {
+		name, stored, change string
+		// want is the refusal erin reads, or "" when her change saves.
+		want string
+	}{
+		{"git-url", serves, gitBlocks("https://elsewhere.example.com", "https://github.com", both), gitAddressRefusal},
+		{"git-upstream", serves, gitBlocks("https://git.example.com", "https://gitlab.example.com", both), gitAddressRefusal},
+		{"git-added", gitBlocks("", "", ""), serves, gitAddressRefusal},
+		{"git-removed", serves, gitBlocks("", "", ""), gitAddressRefusal},
+		{"git-ops", serves, gitBlocks("https://git.example.com", "https://github.com", fetch), ""},
+	}
+	for _, tc := range gitCases {
+		t.Run(tc.name, func(t *testing.T) {
+			stored := manifest(tc.name, at(ghapp.URL), tc.stored)
+			if code, msg := post(root, stored, false); code != http.StatusCreated {
+				t.Fatalf("kim installs = %d %q", code, msg)
+			}
+			waitAppStatus(t, base, root, tc.name, "running")
+			grantRole(t, app, erin.ID, "mcp-admin-"+tc.name)
+			erinTok := loginDeviceFlow(t, base, "erin", "hunter2!")
+			before, err := app.store.Apps().GetByName(context.Background(), tc.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			changed := manifest(tc.name, at(ghapp.URL), tc.change)
+			for _, dry := range []bool{true, false} {
+				code, msg := post(erinTok, changed, dry)
+				switch {
+				case tc.want != "" && (code != http.StatusForbidden || msg != tc.want):
+					t.Errorf("erin changes the git block (dry run %v) = %d %q, want 403 %q", dry, code, msg, tc.want)
+				case tc.want == "" && (dry && code != http.StatusOK || !dry && code != http.StatusCreated):
+					t.Errorf("erin changes the git ops (dry run %v) = %d %q, want it to pass", dry, code, msg)
+				}
+			}
+			if tc.want != "" {
+				row, err := app.store.Apps().GetByName(context.Background(), tc.name)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if row.Manifest != before.Manifest {
+					t.Errorf("the stored manifest took erin's git block:\n got %s\nwant %s", row.Manifest, before.Manifest)
+				}
+			}
+			if code, msg := post(root, changed, false); code != http.StatusCreated {
+				t.Errorf("kim changes the git block = %d %q, want 201", code, msg)
+			}
+		})
+	}
+}
+
+// gitAddressRefusal is the sentence that refuses a server admin's change
+// of straza.git.url or straza.git.upstream.
+const gitAddressRefusal = "changing straza.git.url or straza.git.upstream of a server needs the scope apps:write or the role straza-global-mcp-admin, because these two fields decide where every agent machine sends its git requests and pushes. Ask a holder of straza-global-mcp-admin to make that change."
+
+// gitBlocks is the objects block a git block needs beside it, with
+// git_fetch and git_push pinned to the argument repo, followed, when url is
+// set, by a git block at url for upstream that maps ops. Both sit under
+// straza.
+func gitBlocks(url, upstream, ops string) string {
+	b := "  objects:\n    type: repo\n    list: {tool: repo_list}\n    tools:\n      git_fetch: {argument: repo}\n      git_push: {argument: repo}\n"
+	if url != "" {
+		b += fmt.Sprintf("  git:\n    url: %s\n    upstream: %s\n    ops: %s\n", url, upstream, ops)
+	}
+	return b
 }

@@ -121,6 +121,16 @@ describe("phases and clocks", () => {
 });
 
 describe("paramsOf", () => {
+  it("writes hidden and direction characters of a name or value as visible escapes, as the stored text has them", () => {
+    const rows = paramsOf('{"fi\\u200Ble":"invoice_\\u202Egnp.exe","list":["a\\u2066b"],"mark":"x [12 bytes\\u200B elided] y","esc":"\\u001B[31m","keeps":"line one\\n\\ttwo"}')!;
+    const by = Object.fromEntries(rows.map((r) => [r.name, r.value]));
+    expect(by["fi\\u200Ble"]).toBe("invoice_\\u202Egnp.exe");
+    expect(by.list).toBe("a\\u2066b");
+    expect(by.mark).toBe("x [12 bytes\\u200B elided] y");
+    expect(by.esc).toBe("\\u001B[31m");
+    expect(by.keeps).toBe("line one\n\ttwo");
+    expect(JSON.stringify(rows)).not.toMatch(/[\u200B\u202E\u2066\u001B]/);
+  });
   it("flattens a JSON object into dotted names with lists and booleans as words", () => {
     const rows = paramsOf('{"user":"jdoe","options":{"recompute":true,"ticket":"CHG-1"},"notify":["a@x","b@x"],"n":3,"empty":null}');
     expect(rows).toEqual([

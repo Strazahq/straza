@@ -37,7 +37,7 @@ spec:
         retryTTLSeconds: 120
         binding: call
       reason: "Straza: get-sum needs approval, the 2-minute MCP showcase (the person behind this agent decides, on their phone or on /self-service/)"
-    - id: demo-tools-get-env-approve
+    - id: demo-tools-sandbox-get-env-approve
       tools: [mcp.call]
       apps: [demo-tools]
       toolNames:

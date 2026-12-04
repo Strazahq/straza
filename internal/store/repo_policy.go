@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/strazahq/straza/internal/audit"
 )
 
 type policyRepo struct{ s *sqlStore }
@@ -345,11 +347,15 @@ func (r outboxRepo) ListAfter(ctx context.Context, after string, subjects []stri
 
 type auditRepo struct{ s *sqlStore }
 
+// auditCols are the audit_log columns scanRecord reads, in its order.
+const auditCols = "seq, ce, prev_hash, hash, created_at, ce_type"
+
 func (r auditRepo) Append(ctx context.Context, ceID, ce, prevHash, hash string) (AuditRecord, error) {
-	rec := AuditRecord{CE: ce, PrevHash: prevHash, Hash: hash, CreatedAt: now()}
-	err := r.s.queryRow(ctx, `INSERT INTO audit_log (ce_id, ce, prev_hash, hash, created_at)
-		VALUES ($1, $2, $3, $4, $5) RETURNING seq`,
-		ceID, ce, prevHash, hash, r.s.tArg(rec.CreatedAt)).Scan(&rec.Seq)
+	ceType := audit.TypeOf(ce)
+	rec := AuditRecord{CE: ce, PrevHash: prevHash, Hash: hash, CreatedAt: now(), CEType: &ceType}
+	err := r.s.queryRow(ctx, `INSERT INTO audit_log (ce_id, ce, prev_hash, hash, created_at, ce_type)
+		VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq`,
+		ceID, ce, prevHash, hash, r.s.tArg(rec.CreatedAt), ceType).Scan(&rec.Seq)
 	if err != nil {
 		return AuditRecord{}, r.s.mapErr(err)
 	}
@@ -373,7 +379,7 @@ func (r auditRepo) ExistsCE(ctx context.Context, ceID string) (bool, error) {
 
 func (r auditRepo) Last(ctx context.Context) (AuditRecord, error) {
 	return r.scanRecord(r.s.queryRow(ctx,
-		`SELECT seq, ce, prev_hash, hash, created_at FROM audit_log ORDER BY seq DESC LIMIT 1`))
+		`SELECT `+auditCols+` FROM audit_log ORDER BY seq DESC LIMIT 1`))
 }
 
 func (r auditRepo) LastHash(ctx context.Context) (int64, string, error) {
@@ -401,7 +407,7 @@ func (r auditRepo) ListRecent(ctx context.Context, limit int) ([]AuditRecord, er
 // LIMIT, so the seq cursor walks matches, never raw rows.
 func (r auditRepo) ListFiltered(ctx context.Context, f AuditFilter, afterSeq int64, limit int) ([]AuditRecord, error) {
 	args := []any{afterSeq}
-	q := `SELECT seq, ce, prev_hash, hash, created_at FROM audit_log WHERE seq > $1` +
+	q := `SELECT ` + auditCols + ` FROM audit_log WHERE seq > $1` +
 		r.filterSQL(f, &args)
 	args = append(args, limit)
 	q += ` ORDER BY seq LIMIT $` + strconv.Itoa(len(args))
@@ -412,7 +418,7 @@ func (r auditRepo) ListFiltered(ctx context.Context, f AuditFilter, afterSeq int
 // the filter applied before the LIMIT).
 func (r auditRepo) ListRecentFiltered(ctx context.Context, f AuditFilter, limit int) ([]AuditRecord, error) {
 	var args []any
-	q := `SELECT seq, ce, prev_hash, hash, created_at FROM audit_log`
+	q := `SELECT ` + auditCols + ` FROM audit_log`
 	if where := r.filterSQL(f, &args); where != "" {
 		q += ` WHERE` + strings.TrimPrefix(where, ` AND`)
 	}
@@ -423,38 +429,48 @@ func (r auditRepo) ListRecentFiltered(ctx context.Context, f AuditFilter, limit 
 
 // ListSince pages the window the overview decision block counts: rows
 // written at or after since, ascending by seq so the caller walks with the
-// last seq it saw. created_at carries no index, so both dialects read the
-// window as a scan; the limit bounds each pass.
+// last seq it saw. The caller starts afterSeq just below FirstSeqSince, so
+// the walk reads the window and not the records before it; the limit
+// bounds each pass.
 func (r auditRepo) ListSince(ctx context.Context, since time.Time, afterSeq int64, limit int) ([]AuditRecord, error) {
-	bound := any(since.UTC())
-	if r.s.d == dialectSQLite {
-		// sqlite keeps created_at as RFC3339Nano TEXT, a layout that drops
-		// trailing zeros, so a whole second renders shorter than the same
-		// second with a fraction and compares GREATER than it. Padding the
-		// bound's fraction makes the text comparison agree with the instant
-		// comparison; an hour-aligned bound would otherwise skip every row
-		// written in the window's first second.
-		bound = since.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
-	}
 	return r.listQuery(ctx,
-		`SELECT seq, ce, prev_hash, hash, created_at FROM audit_log
+		`SELECT `+auditCols+` FROM audit_log
 		 WHERE seq > $1 AND created_at >= $2 ORDER BY seq LIMIT $3`,
-		afterSeq, bound, limit)
+		afterSeq, r.s.sinceArg(since), limit)
+}
+
+// sinceArg is the bound of a created_at >= comparison. sqlite keeps
+// created_at as RFC3339Nano TEXT, a layout that drops trailing zeros, so a
+// whole second renders shorter than the same second with a fraction and
+// compares GREATER than it. Padding the bound's fraction makes the text
+// comparison agree with the instant comparison; an hour-aligned bound would
+// otherwise skip every row written in the window's first second.
+func (s *sqlStore) sinceArg(since time.Time) any {
+	if s.d == dialectSQLite {
+		return since.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
+	}
+	return since.UTC()
 }
 
 // filterSQL renders an AuditFilter as ` AND ...` clauses over the ce TEXT
-// column, appending its arguments to args. Every stored ce is
-// server-marshaled JSON (both Append sites and normalizeClientCE go through
-// json.Marshal), so the Postgres jsonb cast cannot throw mid-scan; sqlite's
-// json_extract returns NULL on anything malformed. Both effect comparisons
-// drop NULL naturally, which IS the contract: a record carrying no decision
-// effect never matches an effect filter.
+// column, and Type over ce_type, appending its arguments to args. Every ce
+// in audit_log passed the bound of an outbox write, which spells each
+// \u0000 escape as text, or is a sentinel verdict built from records that
+// did. So the Postgres jsonb cast, which refuses a NUL in a string, does not
+// throw mid-scan on a row this server wrote. A row an older server wrote
+// with such an escape still makes it throw. sqlite's json_extract returns
+// NULL on anything malformed.
+// Both effect comparisons drop NULL naturally, which IS the contract: a
+// record carrying no decision effect never matches an effect filter.
 func (r auditRepo) filterSQL(f AuditFilter, args *[]any) string {
 	ph := func(v any) string {
 		*args = append(*args, v)
 		return "$" + strconv.Itoa(len(*args))
 	}
 	w := ""
+	if f.Type != "" {
+		w += ` AND ce_type = ` + ph(f.Type)
+	}
 	if f.Q != "" {
 		w += ` AND lower(ce) LIKE ` + ph("%"+likeEscape(strings.ToLower(f.Q))+"%") + ` ESCAPE '\'`
 	}
@@ -487,6 +503,12 @@ func (r auditRepo) filterSQL(f AuditFilter, args *[]any) string {
 	return w
 }
 
+// AuditPageBytes is how much record text one audit read holds. A read ends
+// with the record that takes it there, so a page of records near the size
+// bound stays far below the memory of a pod, and a caller that walks reads
+// on until a page is empty.
+const AuditPageBytes = 16 << 20
+
 func (r auditRepo) listQuery(ctx context.Context, q string, args ...any) ([]AuditRecord, error) {
 	rows, err := r.s.query(ctx, q, args...)
 	if err != nil {
@@ -494,12 +516,13 @@ func (r auditRepo) listQuery(ctx context.Context, q string, args ...any) ([]Audi
 	}
 	defer func() { _ = rows.Close() }()
 	var out []AuditRecord
-	for rows.Next() {
+	for held := 0; held < AuditPageBytes && rows.Next(); {
 		rec, err := r.scanRecord(rows)
 		if err != nil {
 			return nil, err
 		}
 		out = append(out, rec)
+		held += len(rec.CE)
 	}
 	return out, rows.Err()
 }
@@ -507,7 +530,7 @@ func (r auditRepo) listQuery(ctx context.Context, q string, args ...any) ([]Audi
 func (auditRepo) scanRecord(row scanner) (AuditRecord, error) {
 	var rec AuditRecord
 	var ca scanTime
-	if err := row.Scan(&rec.Seq, &rec.CE, &rec.PrevHash, &rec.Hash, &ca); err != nil {
+	if err := row.Scan(&rec.Seq, &rec.CE, &rec.PrevHash, &rec.Hash, &ca, &rec.CEType); err != nil {
 		return AuditRecord{}, scanErr(err)
 	}
 	rec.CreatedAt = ca.t

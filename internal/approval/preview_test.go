@@ -50,12 +50,15 @@ func TestHashPrefix(t *testing.T) {
 	}
 }
 
-// TestHonestyLine: the two pinned strings, differing only by the binds clause.
+// TestHonestyLine: the three pinned strings, differing only by the binds clause.
 func TestHonestyLine(t *testing.T) {
 	if got := HonestyLine(BindingCall, "abc123abc123"); got != "preview only; this approval covers the exact call (sha256:abc123abc123)" {
 		t.Errorf("call honesty line = %q", got)
 	}
 	if got := HonestyLine(BindingToolIdentity, "abc123abc123"); got != "preview only; this approval covers tool identity (sha256:abc123abc123)" {
 		t.Errorf("tool_identity honesty line = %q", got)
+	}
+	if got := HonestyLine(BindingPaths, "abc123abc123"); got != "preview only; this approval covers the tool and these paths and not the content (sha256:abc123abc123)" {
+		t.Errorf("paths honesty line = %q", got)
 	}
 }

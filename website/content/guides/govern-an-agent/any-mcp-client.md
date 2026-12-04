@@ -44,6 +44,16 @@ Register `straza mcp` as a stdio MCP server in your client. The client's config 
 
 Its `--harness` flag names the harness the session checks in under. Without the flag it takes the `STRAZA_HARNESS` environment variable, and without that it uses `claude-code`. With a server name, such as `straza mcp views-demo`, the proxy serves that one server with its own tool names and views, as [Show MCP Apps views]({{< relref "guides/serve-mcp-apps/show-views.md" >}}) shows.
 
+{{< details summary="When Straza is not ready as your client starts" >}}
+
+If the Straza service is not running, busy or slow when your client starts the proxy, the proxy stays up. It waits about 10 seconds, then answers the client with no tools, and adds the tools once it connects. Your client shows them if it acts on the `tools/list_changed` notice. The proxy writes the reason to the client error log, and the `client-errors` row of `straza doctor` shows that log's newest entry. A client that started this way did not get the instructions Straza passes on when a client connects, so restart the client once the tools are there if your servers send any.
+
+The proxy still ends when the session needs a check-in and the machine cannot reach your server, when the machine is not enrolled, and when the gateway refuses the session. Fix the cause, then reconnect the straza server in your client.
+
+{{< /details >}}
+
+
+
 ## Check the catalog over stdio
 
 
@@ -65,7 +75,14 @@ A short exchange over stdin shows the handshake and the catalog without a client
 {"jsonrpc":"2.0","id":2,"result":{"tools":[{"description":"Echoes back the input string",...,"name":"demo-tools__echo"},...,{"description":"Returns the sum of two numbers",...,"name":"demo-tools__get-sum"},...]}}
 ```
 
-The `tools/list` reply is trimmed here. In full, it lists the tools of every MCP server these roles reach, and a tool a policy denies is absent from it. Each tool keeps the title, description and annotations its server sent, its output schema when that is a plain object schema with no references and no patterns, and its `_meta` without the view link keys `ui` and `ui/resourceUri`.
+The `tools/list` reply is trimmed here. In full, it lists the tools of every MCP server these roles reach, and a tool a policy denies is absent from it. Each tool keeps the title, description and annotations its server sent, its output schema when that is a plain object schema with no references and no patterns, and its `_meta` without the view link keys `ui` and `ui/resourceUri`. The servers' instructions go in the `initialize` answer.
+
+{{< details summary="A server's instructions" >}}
+
+An MCP server may send instructions for the agent when a client connects, such as `call skill_list first`. Straza passes them on in the `instructions` member of the `initialize` answer. The answers on this page leave that member out. Through a server's own endpoint, such as `straza mcp views-demo`, you get that server's text as the server sent it. Through `straza mcp` with no server name, you get one block for each server that sends instructions and has at least one tool in your catalog, in name order. Each block opens with a line such as `The MCP server midpoint sends the instructions quoted below for its tools, whose names start with midpoint__:`. The server's text follows as a quote, with `>` at the start of each line, so a server's text cannot pass as another server's block or as Straza's own words. When no server sends instructions, the answer has no `instructions` member. Straza withholds a server's text that is over 4,096 bytes or that holds the credential Straza injects for that server.
+
+Your client keeps the instructions it got when it connected, so restart it after a server changes them.
+{{< /details >}}
 
 
 With no MCP servers installed on a standalone server, the second line is `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`. The two calls below then need an MCP server you install and give a role access to first, because neither `demo-tools` nor its approval rule exists outside the demo stack.
@@ -75,7 +92,7 @@ With no MCP servers installed on a standalone server, the second line is `{"json
 
 Behind the proxy, the gateway speaks streamable HTTP at `POST /mcp` on your server, and each request carries the session token. A token that `straza service` holds is bound to the service's key, so every request with it also needs a fresh proof from that key, and a copy of it works nowhere else. Each token lives 300 seconds, and the service renews it for `straza mcp`. The service never hands a session token to a client, so connect clients through the proxy.
 
-The requests below show the gateway's answers on the wire, recorded with a bearer session token that `$STRAZA_SESSION_TOKEN` stands for. To send one yourself, send it through the service's socket instead. The service picks your newest live session of the harness that the `Straza-Harness` header names, starts one when none is live, and adds the token and its proof:
+The requests below show the gateway's answers on the wire, recorded with a bearer session token that `$STRAZA_SESSION_TOKEN` stands for. To send one yourself, send it through the service's socket instead. The service picks your newest live session of the harness that the `Straza-Harness` header names, and adds the token and its proof. It starts a session only when that harness holds no session at all. When every session of the harness is revoked, it answers 403 with the `session revoked` sentence in `error` until a new session starts.
 
 ```sh
 curl -s --max-time 15 --unix-socket "$STRAZA_HOME/service.sock" -X POST http://straza-service/local/v1/mcp \

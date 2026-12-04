@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/user"
 	"strings"
 	"time"
 
@@ -275,8 +277,8 @@ func checkedIn(sessions []localapi.SessionStatus, name string) (string, bool) {
 }
 
 // localChecks are the diagnostics that read only this machine: harness hook
-// wiring and the binary it invokes, codex's trust gate and MCP registration,
-// and the client error log.
+// wiring and the binary it invokes, the service's log folder on macOS,
+// codex's trust gate and MCP registration, and the client error log.
 //
 // CONTRACT: every check here MUST run, and be truthful, with no service and
 // no enrollment. The wiped-state-live-wiring machine (hooks firing and
@@ -299,6 +301,11 @@ func localChecks(store *Store, sessions []localapi.SessionStatus) []Check {
 	// change, so only this check tells the admin why.
 	if err := ManagedRootUntrusted(); err != nil {
 		out = append(out, Check{"managed layout", checkFail, err.Error(), ""})
+	}
+	// launchd opens the service's log as its account before the service
+	// starts, so a log folder that is gone keeps it from ever starting.
+	if c := serviceLogCheck(macServiceLogDir, localapi.ServiceAccount); c != nil {
+		out = append(out, *c)
 	}
 
 	// codex's hook lane has a trust gate wiringCheck cannot see, and debris
@@ -357,6 +364,48 @@ func oldCredentialChecks(store *Store) []Check {
 			"delete it, and ask your Straza admin to register this agent's new key with `strazactl users nhi-key set` and rotate any client secret it held"})
 	}
 	return out
+}
+
+// macServiceLogDir is the folder launchd writes the service's log into on
+// macOS, as the plist of the Straza package for macOS names it.
+const macServiceLogDir = "/opt/straza/log"
+
+// serviceLogCheck reports whether dir is a folder that account owns. On a
+// Mac launchd opens the service's log in it as that account before the
+// service starts, so a FAIL means the service never starts. It reads only
+// the file system and returns nil off macOS and on a Mac without a system
+// installation, whose service keeps no log there.
+func serviceLogCheck(dir, account string) *Check {
+	if osName() != "darwin" || !systemPresent() {
+		return nil
+	}
+	hint := "run `sudo mkdir -p -m 0755 " + dir + "`, then `sudo chown " + account + ":" + account + " " + dir +
+		"`, then `sudo launchctl kickstart -k system/ai.straza.service`, or install the Straza package again"
+	fi, err := os.Lstat(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return &Check{"service-log", checkFail,
+			"the folder " + dir + " is missing, so macOS cannot start the Straza background service. A macOS upgrade can remove it", hint}
+	}
+	if err != nil || !fi.IsDir() || !accountOwns(account, fi) {
+		// mkdir and chown do not replace a file or a link that sits there.
+		if err == nil && !fi.IsDir() {
+			hint = "move " + dir + " aside, then " + hint
+		}
+		return &Check{"service-log", checkFail,
+			dir + " is not a folder owned by " + account + ", so macOS cannot start the Straza background service", hint}
+	}
+	return &Check{"service-log", checkOK, dir + " is a folder owned by " + account, ""}
+}
+
+// accountOwns reports whether account owns the file fi describes. An
+// account that cannot be looked up owns nothing.
+func accountOwns(account string, fi os.FileInfo) bool {
+	uid, ok := ownerUID(fi)
+	if !ok {
+		return false
+	}
+	u, err := user.Lookup(account)
+	return err == nil && u.Uid == uid
 }
 
 // codexMCPCheck reports the state of codex's MCP registration: the half of
@@ -434,7 +483,7 @@ func droppedAuditCheck(sp localapi.SpoolStatus) *Check {
 	return &Check{"audit-dropped", checkFail,
 		fmt.Sprintf("audit evidence DROPPED, unrecoverable: %d record(s) never reached the server", sp.Dropped),
 		"uploads failed long enough for the spool cap to evict the oldest unsent records, single records outgrew the upload chunk, " +
-			"or the service refused calls because this account had too many running at once. " +
+			"the service refused calls because this account had too many running at once, or the service could not write to its spool. " +
 			"Investigate the gap with your Straza administrator (a failing server check above is the usual cause). " +
 			"The Straza background service reports this loss to strazad with its next upload, and this check clears once strazad took it"}
 }

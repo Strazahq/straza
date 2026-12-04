@@ -1,10 +1,38 @@
-# PolicySet, v1beta1 (revision 27)
+# PolicySet, v1beta1 (revision 28)
 
 Status: **beta**. The specification began as v1alpha1, and the move to
 beta changed no wire format. Schema: `policyset.schema.json`. Examples:
 `examples/valid-*.yaml`, `examples/invalid-*.yaml`. The platform parser
 MUST agree with the schema on every example. Decision semantics are
 exercised by the decision-table fixtures in `spec/conformance/decisions/`.
+
+Revision 28 (2026-11-25): **an approval of a file, fetch or subagent
+call binds the call, and a ticket's grant is used only under its own
+rule** (PEP semantics only; no document-shape change and no decision
+change, so documents keep parsing and deciding under every revision-27
+client). Revision 7 said that every lane but `mcp.call` binds the
+concrete call. The fingerprint of a `file.read`, `file.write`,
+`file.edit` or `net.fetch` call held the kind alone, and that of a
+`task.spawn` call the kind and the subagent type, so the approval of
+one file write let the agent write another file or other content. A
+ticket's grant was found by person and fingerprint alone, so a ticket
+that one rule's approvers decided could run a call that another rule
+gated. The fingerprint of these five kinds now binds the harness tool
+name, the resolved paths or the working folder, and the SHA-256 of the
+tool input the server received, with the client's hash of the whole
+input beside it when the client shortened that input (spec/hook-profile
+revision 2026-11-25). A `shell.exec` call with no command and no argv,
+such as `BashOutput`, binds the harness tool name and the input the
+same way. A key of these kinds that holds no input binds the tool and
+its paths under the new tag `v2:paths`, which the `binding_scope` wire
+field reports as `paths`. A ticket's grant is used only by a later call
+whose decision names a rule with the grant's rule id. No call of these kinds,
+and no shell call with no command, computes a key of an earlier
+revision again, so an approved and unused hold or ticket of theirs made
+before the upgrade runs nothing, and the next call asks again. The keys
+of `mcp.call`, `other` and a `shell.exec` call with a command or argv
+keep their exact bytes. No example or fixture changes, and the previous
+fixtures replay green. Section 2 item 8 holds the rule.
 
 Revision 27 (2026-11-04): **the built-in `straza` app carries the
 granted fact on `straza__whoami` for every subject** (decision semantics
@@ -398,10 +426,14 @@ fingerprint COVERS for `mcp.call` events. `call` folds the canonicalized
 `tools/call` arguments (hook-profile `args` attribute) into the key, so an
 approval binds the exact call, not just the tool; `tool` is the explicit,
 diffable opt-out for high-frequency benign tools (identity-only key, the
-pre-revision-7 mcp behavior). Non-mcp lanes always bind the concrete call;
+pre-revision-7 mcp behavior). Non-mcp lanes bind the concrete call,
+except a file, fetch or subagent call, or a shell call with no command,
+whose key holds no input, which since revision 28 binds only the tool
+and its paths (§2 item 8);
 `binding` is ignored there. Orthogonal to the ticket `bind` knob (`bind`
 selects what RE-MATCHES a grant; `binding` selects what the fingerprint
-covers). Keys are versioned (`v2:<scope>:sha256:<hex>`); v1 keys
+covers). Keys are versioned (`v2:<scope>:sha256:<hex>`, where `<scope>`
+is `call` or `tool`, and since revision 28 also `paths`); v1 keys
 (`sha256:<hex>`) remain accepted on the consume paths while pre-revision-7
 grants drain (bounded by max ticketTTL + grantTTL). Additive; the revision-2
 strict-parser caveat applies: roll clients before writing `binding`.
@@ -610,9 +642,13 @@ An applying rule produces a **verdict**:
      1..86400 = 24 h) is the post-approval consume window: a ticket is
      consumable only while `state == approved AND consumed_at IS NULL AND now <
      decidedAt + grantTTLSeconds`. The grant is **DB-durable, single-use, and
-     session-agnostic**: it follows the requester (`user`) + the approved
-     action, so a fresh execution session can cash a grant a planning session
-     raised. `bind` selects how a later call re-matches
+     session-agnostic**: it follows the requester (`user`), the rule that
+     raised it and the approved action, so a fresh execution session can
+     cash a grant a planning session raised. Since revision 28 a later call
+     uses the grant only when its decision names a rule with the grant's
+     rule id, so a ticket that one rule's approvers decided never runs a
+     call that a rule of another id gates.
+     `bind` selects how a later call re-matches
      the grant. `fingerprint`, the default, binds the grant to exactly this
      call's EventKey, the mutate-after-approve defense. `predicate` is
      reserved (revision 22): it is accepted and carried on the decision
@@ -642,9 +678,49 @@ An applying rule produces a **verdict**:
      `binding_scope` wire field tells the per-record truth.
    - `tool` covers App+ToolName only: an explicit, policy-diffable
      loosening for high-frequency benign tools.
-   `binding` is consulted for `mcp.call` only; `shell.exec` and described
-   commands always bind the concrete call. It applies to BOTH classes (hold
-   approvals and ticket grants alike).
+   `binding` is consulted for `mcp.call` only, and it applies to BOTH
+   classes (hold approvals and ticket grants alike). A `shell.exec` call
+   with a command or argv, a described command included, always binds the
+   concrete call. Since revision 28 the fingerprint of the other local
+   kinds binds what the client sent:
+   - A `file.read`, `file.write`, `file.edit`, `net.fetch` or `task.spawn`
+     call binds, beside its kind and a task's subagent type, the harness
+     tool name its decide request carries as `nativeTool`, its paths, and
+     `sha256:` with the hex SHA-256 of the input text the client sent as
+     `toolInput` (spec/hook-profile revision 2026-11-25). When the client
+     shortened that text, the fingerprint binds the client's `hash` of the
+     whole input as well. A hash the client supplies is checked against
+     nothing the person sees, so it is never bound alone, and a call sent
+     shortened never shares a fingerprint with the same call sent whole.
+     A preview made from a shortened text is always marked as cut. A
+     relative file path is joined to the event's workspace, and every file
+     path has its backslashes turned to slashes, a drive letter lowercased
+     and `.` and `..` cleaned. A `net.fetch` address is bound as sent. The
+     working folder, cleaned the same way, is bound as well when none of
+     the bound paths is absolute and the call is not a `net.fetch` that
+     names an address, as for a `Grep` with no path, a web search or a
+     `Task`.
+   - A `shell.exec` event with no command and no argv, such as
+     `BashOutput`, binds the harness tool name and the input the same way,
+     and no path or folder.
+   - Such a key is tagged `v2:call` when it binds the input. Without an
+     input it is tagged `v2:paths` when it holds paths or a folder,
+     with `binding_scope` `paths`, and otherwise `v2:tool`, with
+     `binding_scope` `tool_identity`. No input is bound for a session whose
+     harness is `python-sdk`, because the kit sends its own summary of a
+     framework call and not its input, so its approval covers the tool and
+     its paths and not the content. A call from another client that sent
+     no input, such as a hook client at 2.2.0 or later whose harness sent
+     none, is keyed the same way.
+   - A hook client older than 2.2.0 sends no input. When an approval gates
+     a call of the five kinds of the first item with no input, from a
+     session whose harness is not `python-sdk` and whose check-in reported
+     a client release before 2.2.0, the hook lane denies it with a reason
+     that names 2.2.0 and opens no approval. A `toolInput` whose `hash`
+     is not `sha256:` and 64 lowercase hex digits gives the call no
+     fingerprint, and the hook lane denies it (fail-closed).
+   - `approval_request` describes `mcp.call` and `shell.exec` actions
+     only, and refuses any other tool.
 
    **Notification routing (`notify`, revision 8).** `notify` lists the
    channels that announce this rule's approvals: members `console`, `slack`,

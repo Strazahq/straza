@@ -153,6 +153,7 @@ func parseCE(raw []byte, fallback time.Time) (event, bool) {
 			Effect   string   `json:"effect"`
 			Content  string   `json:"content"`
 			Paths    []string `json:"paths"`
+			Outcome  string   `json:"outcome"`
 		} `json:"data"`
 	}
 	if json.Unmarshal(raw, &ce) != nil {
@@ -176,6 +177,6 @@ func parseCE(raw []byte, fallback time.Time) (event, bool) {
 		Session: ce.Data.Session, User: ce.Data.User,
 		Tool: ce.Data.Tool, App: ce.Data.App, ToolName: ce.Data.ToolName,
 		Command: ce.Data.Command, Effect: ce.Data.Effect,
-		Content: ce.Data.Content, Paths: ce.Data.Paths,
+		Content: ce.Data.Content, Paths: ce.Data.Paths, Outcome: ce.Data.Outcome,
 	}, true
 }

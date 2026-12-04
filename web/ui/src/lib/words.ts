@@ -127,7 +127,7 @@ export function agoLong(iso: string | undefined): string {
   return n + " " + unit + (n === 1 ? "" : "s") + " ago";
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+export const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 // dayWord is a stamp's day in the zone the console shows: "8 Nov 2026".
 export function dayWord(iso: string | undefined): string {

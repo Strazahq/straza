@@ -133,6 +133,17 @@ func TestStandingRefusal(t *testing.T) {
 	}
 	erin := administering(personCaller("erin"), map[string]string{"a1": "github"})
 	jo := administering(personCaller("jo"), map[string]string{"a2": "jira"})
+	// forge serves git for https://github.com at gitURL, and gwen
+	// administers it.
+	const (
+		forgeLive = "https://forge.example.com/mcp"
+		gitURL    = "https://git.forge.example.com"
+		gitBoth   = "{fetch: git_fetch, push: git_push}"
+	)
+	forge := appFactsOf(t, appDoc("forge", forgeLive, "", gitBlocks(gitURL, "https://github.com", gitBoth)))
+	forge.ID, forge.AdminRole, forge.RolePrefix = "a3", "mcp-admin-forge", "forge-"
+	w.Apps["forge"] = forge
+	gwen := administering(personCaller("gwen"), map[string]string{"a3": "forge"})
 	ida := personCaller("ida", "identity:write")
 	maxi := personCaller("max", "apps:read", "apps:write")
 	both := personCaller("both", "identity:write", "apps:write")
@@ -166,6 +177,19 @@ func TestStandingRefusal(t *testing.T) {
 		{"a server admin changes its server's description", erin, []drafts.Item{app("github", live, "GitHub tools", "")}, needServer, ""},
 		{"a server admin changes its server's address", erin, []drafts.Item{app("github", "https://other.example.com/mcp", "", "")}, needApps,
 			d41 + "changing a server's address needs the scope apps:write or the role straza-global-mcp-admin, because the server's credentials and every caller's token are sent to that address. Ask a holder of straza-global-mcp-admin to make that change."},
+		{"a server admin changes its server's git url", gwen, []drafts.Item{app("forge", forgeLive, "", gitBlocks("https://elsewhere.example.com", "https://github.com", gitBoth))}, needApps,
+			d41 + gitAddressRefusal},
+		{"a server admin changes its server's git upstream", gwen, []drafts.Item{app("forge", forgeLive, "", gitBlocks(gitURL, "https://gitlab.example.com", gitBoth))}, needApps,
+			d41 + gitAddressRefusal},
+		{"a server admin adds a git block to its server", erin, []drafts.Item{app("github", live, "", gitBlocks(gitURL, "https://github.com", gitBoth))}, needApps,
+			d41 + gitAddressRefusal},
+		{"a server admin removes its server's git block", gwen, []drafts.Item{app("forge", forgeLive, "", gitBlocks("", "", ""))}, needApps,
+			d41 + gitAddressRefusal},
+		{"a server admin changes its server's git ops", gwen, []drafts.Item{app("forge", forgeLive, "", gitBlocks(gitURL, "https://github.com", "{fetch: git_fetch}"))}, needApps, ""},
+		{"the global MCP admin changes a server's git url", maxi, []drafts.Item{app("forge", forgeLive, "", gitBlocks("https://elsewhere.example.com", "https://github.com", gitBoth))}, needApps, ""},
+		{"root changes a server's git upstream", rootCaller("kim"), []drafts.Item{app("forge", forgeLive, "", gitBlocks(gitURL, "https://gitlab.example.com", gitBoth))}, needApps, ""},
+		{"root adds a git block to a server", rootCaller("kim"), []drafts.Item{app("github", live, "", gitBlocks(gitURL, "https://github.com", gitBoth))}, needApps, ""},
+		{"the global MCP admin removes a server's git block", maxi, []drafts.Item{app("forge", forgeLive, "", gitBlocks("", "", ""))}, needApps, ""},
 		{"a server admin gives agents tokens of their own", erin, []drafts.Item{app("github", live, "", agentTokens)}, needApps,
 			d41 + "setting credential.agents to client_credentials, or changing the provider of a server that uses it, needs the scope apps:write or the role straza-global-mcp-admin, because every agent that calls the server then gets a token of its own at the provider and the token is sent to the server's address. Ask a holder of straza-global-mcp-admin to make that change."},
 		{"a server admin changes another server", jo, []drafts.Item{app("github", live, "GitHub tools", "")}, needServer,

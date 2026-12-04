@@ -175,7 +175,7 @@ func offending(r rune) bool {
 	}
 	switch r {
 	case 0x061C, 0x200E, 0x200F, // bidi marks (ALM, LRM, RLM)
-		0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF: // zero-width / invisible
+		0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF: // soft hyphen, zero-width / invisible
 		return true
 	}
 	return false
@@ -232,7 +232,12 @@ func needsNeutralize(s string) bool {
 // head:tail split, and truncated is true. The result never exceeds max bytes and
 // never splits a UTF-8 rune. max <= 0 disables the cap.
 func Preview(raw string, max int) (preview string, truncated bool, bytes int) {
-	red := Neutralize(Redact(raw))
+	return capMiddle(Neutralize(Redact(raw)), max)
+}
+
+// capMiddle is the cut of Preview on text that is already redacted and
+// neutralized.
+func capMiddle(red string, max int) (preview string, truncated bool, bytes int) {
 	bytes = len(red)
 	if max <= 0 || bytes <= max {
 		return red, false, bytes

@@ -125,13 +125,16 @@ const ADMIN_ROWS = chain(18400, [
   admin("gave dev-tools access to scout-tools", "alice", 180),
   admin("installed scout-tools", "alice", 1500),
 ]).reverse();
-const IDENTITY_ROWS = chain(18410, [{ ce: { type: "straza.identity.assignment", time: ago(300), data: { action: "added judy to sec-approvers over SCIM" } }, username: "midpoint" }]);
-const POLICY_ROWS = chain(18420, [{ ce: { type: "straza.policy.published", time: ago(4320), data: { action: "raised the gateway hold to 120 s" } }, username: "alice" }]);
+// The identity records name the user they are about, and the list
+// resolves that user as the row's username.
+const IDENTITY_ROWS = chain(18410, [
+  { ce: { type: "straza.audit.identity", time: ago(4320), data: { action: "user.reactivated", user: "u-joe", origin: "admin" } }, username: "joe" },
+  { ce: { type: "straza.audit.identity", time: ago(300), data: { action: "user.killed", user: "u-joe", reason: "laptop lost", origin: "admin", sessionsRevoked: 2 } }, username: "joe" },
+]).reverse();
 
 const TYPED: Record<string, AuditRow[]> = {
   "straza.audit.admin": ADMIN_ROWS,
-  "straza.identity": IDENTITY_ROWS,
-  "straza.policy": POLICY_ROWS,
+  "straza.audit.identity": IDENTITY_ROWS,
 };
 
 // The last 24 hours, one bucket an hour, oldest first.
@@ -150,6 +153,8 @@ const DECISIONS: DecisionsBlock = {
     { app: "scout-tools", tool: "export", outcome: "denied", count: 5, reason: "no role of the session reaches scout-tools", seq: 4304 },
     { app: "demo-tools", tool: "list-files", outcome: "denied", count: 4, reason: "dev-guardrails, rule workspace-only", seq: 4305 },
   ],
+  approvals: { approved: 3, denied: 1, expired: 2 },
+  servers: [{ app: "demo-tools", calls: 1180, denied: 41, failed: 2 }, { app: "", calls: 40, denied: 0, failed: 0 }],
 };
 
 // The last hour, one bucket a minute, oldest first: what a read that asks
@@ -253,11 +258,8 @@ vi.mock("@/lib/drafts-api", async (orig) => ({ ...(await orig<typeof import("@/l
 const failure = (message: string, status: number, unreachable = false) => Object.assign(new Error(message), { status, unreachable });
 
 // typedOf reads the record type a What changed read asks for: the screen
-// sends q as the substring "type":"<type>", the way the store matches it.
-const typedOf = (p: URLSearchParams): string | null => {
-  const needle = p.get("q") || "";
-  return needle.startsWith('"type":"') ? needle.slice('"type":"'.length) : null;
-};
+// sends it as the type parameter, which the store applies before the limit.
+const typedOf = (p: URLSearchParams): string | null => p.get("type");
 
 const serveAudit = (q: string): AuditRow[] => {
   const p = new URLSearchParams(q);
@@ -374,6 +376,12 @@ describe("the Overview screen", () => {
     expect(strip.querySelectorAll("[data-bucket]").length).toBe(24);
     expect(strip.querySelector("[data-bucket]")?.getAttribute("aria-label"))
       .toBe("12:00 to 13:00 UTC: 12 allowed, 0 needs approval, 0 denied");
+    // The help says a held call counts by how its hold ended.
+    await userEvent.pointer({ keys: "[MouseLeft]", target: within(strip).getByRole("button", { name: "Help: " + DECIDED_PANEL }) });
+    expect(screen.getByRole("tooltip").textContent).toBe(
+      "Tool decisions recorded by the gateway and hooks in the last 24 hours. A call that waited for a person counts as allowed once approved, as denied once denied or expired, and as needs approval while it waits. A read of the tool list runs no tool, so it is counted apart.",
+    );
+    await userEvent.keyboard("{Escape}");
 
     // What was stopped, biggest first, each row a door to Audit.
     expect(Array.from(panel("stopped").querySelectorAll("[data-stopped]")).map((r) => r.getAttribute("data-stopped")))
@@ -402,14 +410,22 @@ describe("the Overview screen", () => {
       .toEqual(["s-sam"]);
     expect(within(fleet).getByText(SNAPSHOT)).toBeTruthy();
 
-    // What changed: the newest control-plane records, merged from the
-    // three type reads.
+    // What changed: the newest control-plane records, merged from the two
+    // type reads, each the newest 200 records of its type and no text
+    // search. A cut-off and a reactivation read as sentences under the
+    // user they are about.
     await showTab("Activity");
     expect(document.querySelector("[data-inventory]")).toBeNull();
     expect(panel("decisions")).toBeNull();
     expect(panel("stopped")).toBeNull();
-    expect(panel("changed").querySelectorAll("[data-changed]").length).toBe(5);
-    expect(within(panel("changed")).getByText("added judy to sec-approvers over SCIM")).toBeTruthy();
+    const typedReads = vi.mocked(listAudit).mock.calls.map(([q]) => new URLSearchParams(q)).filter((p) => p.has("type"));
+    expect(typedReads.map((p) => p.get("type")).sort()).toEqual(["straza.audit.admin", "straza.audit.identity"]);
+    for (const p of typedReads) expect([p.get("order"), p.get("limit"), p.get("q")]).toEqual(["desc", "200", null]);
+    expect(vi.mocked(listAudit).mock.calls.some(([q]) => new URLSearchParams(q).has("q"))).toBe(false);
+    const changed = Array.from(panel("changed").querySelectorAll("[data-changed]"))
+      .map((r) => [r.querySelector("b")?.textContent, r.querySelector("span")?.textContent]);
+    expect(changed.length).toBe(5);
+    expect(changed.slice(0, 2)).toEqual([["joe", "Cut off a user's access"], ["joe", "Reactivated a user"]]);
 
     // Live is off until a person turns it on.
     expect(within(panel("live")).getByText(LIVE_OFF)).toBeTruthy();
@@ -652,7 +668,7 @@ describe("the Overview screen", () => {
   it("shows the last hour by the minute, and reads it every 5 s only while it is on screen", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let minutes = MINUTES;
-    vi.mocked(overview).mockImplementation((window?: "hour") => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes } } : NORMAL));
+    vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes } } : NORMAL));
     const hourReads = () => vi.mocked(overview).mock.calls.filter(([window]) => window === "hour").length;
     const view = mount();
     try {
@@ -663,16 +679,16 @@ describe("the Overview screen", () => {
       const lastBar = () => strip.querySelector('[data-bucket="59"]')?.getAttribute("aria-label");
 
       // The panel opens on the day, and nothing asks for the hour.
-      expect(pressed()).toEqual(["Last 24 hours:true", "Last hour:false"]);
+      expect(pressed()).toEqual(["1 hour:false", "24 hours:true", "7 days:false", "30 days:false"]);
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(24);
       await act(async () => { vi.advanceTimersByTime(5000); });
       expect(hourReads()).toBe(0);
 
       // Last hour reads at once, and the totals and the chart count the hour.
-      await userEvent.click(within(strip).getByRole("button", { name: "Last hour" }));
+      await userEvent.click(within(strip).getByRole("button", { name: "1 hour" }));
       await waitFor(() => expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60));
       expect(hourReads()).toBe(1);
-      expect(pressed()).toEqual(["Last 24 hours:false", "Last hour:true"]);
+      expect(pressed()).toEqual(["1 hour:true", "24 hours:false", "7 days:false", "30 days:false"]);
       expect(total("allowed")).toBe("120Allowed");
       expect(total("denied")).toBe("2Denied");
       expect(total("needs approval")).toBe("1Needs approval");
@@ -699,11 +715,11 @@ describe("the Overview screen", () => {
       await showTab("Summary");
       strip = panel("decisions");
       expect(hourReads()).toBe(3);
-      expect(pressed()).toEqual(["Last 24 hours:false", "Last hour:true"]);
+      expect(pressed()).toEqual(["1 hour:true", "24 hours:false", "7 days:false", "30 days:false"]);
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60);
 
       // Back on the day the totals are the day's again and the reads stop.
-      await userEvent.click(within(strip).getByRole("button", { name: "Last 24 hours" }));
+      await userEvent.click(within(strip).getByRole("button", { name: "24 hours" }));
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(24);
       expect(total("allowed")).toBe(sum(HOURS).toLocaleString("en-US") + "Allowed");
       await act(async () => { vi.advanceTimersByTime(15000); });
@@ -722,7 +738,7 @@ describe("the Overview screen", () => {
     try {
       await settled();
       const strip = panel("decisions");
-      const hourButton = () => within(strip).getByRole("button", { name: "Last hour" });
+      const hourButton = () => within(strip).getByRole("button", { name: "1 hour" });
 
       // A server that knows no window answers the day alone.
       await userEvent.click(hourButton());
@@ -730,18 +746,18 @@ describe("the Overview screen", () => {
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(0);
 
       // A read that fails before any minutes arrived says so in the panel.
-      await userEvent.click(within(strip).getByRole("button", { name: "Last 24 hours" }));
-      vi.mocked(overview).mockImplementation((window?: "hour") => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
+      await userEvent.click(within(strip).getByRole("button", { name: "24 hours" }));
+      vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
       await userEvent.click(hourButton());
       expect(await within(strip).findByText(LAST_HOUR_UNREAD)).toBeTruthy();
       expect(document.querySelector("[data-fetch-error]")?.textContent).toContain(readFailed(SUBJECT_LAST_HOUR, unreachable));
 
       // The next read answers, then one fails: the minutes stay on screen.
-      vi.mocked(overview).mockImplementation((window?: "hour") => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes: MINUTES } } : NORMAL));
+      vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes: MINUTES } } : NORMAL));
       await act(async () => { vi.advanceTimersByTime(5000); });
       await waitFor(() => expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60));
       expect(document.querySelector("[data-fetch-error]")).toBeNull();
-      vi.mocked(overview).mockImplementation((window?: "hour") => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
+      vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
       await act(async () => { vi.advanceTimersByTime(5000); });
       await waitFor(() => expect(document.querySelector("[data-fetch-error]")?.textContent).toContain(readFailed(SUBJECT_LAST_HOUR, unreachable) + " Last good read: "));
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60);
@@ -750,6 +766,72 @@ describe("the Overview screen", () => {
       view.unmount();
       vi.useRealTimers();
     }
+  });
+
+  it("asks for the window on the switch, reads 7 days and 30 days every 30 s, and lets every panel follow it", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const hoursTo = (n: number): DecisionBucket[] => Array.from({ length: n }, (_, i) => ({ start: new Date(Date.parse("2026-09-13T11:00:00Z") - (n - 1 - i) * 3600000).toISOString(), allowed: 2, approval: 0, denied: 1 }));
+    const WEEK: DecisionsBlock = { since: "", buckets: hoursTo(168), stopped: [], approvals: { approved: 33, denied: 43, expired: 6 }, servers: [{ app: "scout-tools", calls: 9, denied: 9, failed: 0 }], before: { allowed: 400, approval: 0, denied: 2 } };
+    const MONTH: DecisionsBlock = { ...WEEK, buckets: hoursTo(720), before: undefined };
+    vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => Promise.resolve(
+      window === "7d" ? { ...NORMAL, decisions: WEEK } : window === "30d" ? { ...NORMAL, decisions: MONTH } : window === "hour" ? { ...NORMAL, decisions: { ...DECISIONS, minutes: MINUTES } } : NORMAL,
+    ));
+    const reads = (window: string) => vi.mocked(overview).mock.calls.filter(([w]) => w === window).length;
+    const view = mount();
+    try {
+      await settled();
+      const strip = panel("decisions");
+      const bars = () => strip.querySelectorAll("[data-bucket]").length;
+      const pill = (name: string) => panel(name).querySelector("[data-window-pill]")?.textContent;
+      expect(vi.mocked(overview).mock.calls.every(([w]) => w === undefined)).toBe(true);
+      expect([pill("stopped"), pill("approvals"), pill("servers")]).toEqual(["24 hours", "24 hours", "24 hours"]);
+      expect(within(panel("servers")).getByRole("link", { name: "demo-tools" }).getAttribute("href")).toBe(pathFor("servers", ["a-demo"]));
+
+      await userEvent.click(within(strip).getByRole("button", { name: "7 days" }));
+      await waitFor(() => expect(bars()).toBe(168));
+      expect(reads("7d")).toBe(1);
+      expect([pill("stopped"), pill("approvals"), pill("servers")]).toEqual(["7 days", "7 days", "7 days"]);
+      expect(Array.from(panel("approvals").querySelectorAll("[data-approval]")).map((a) => a.textContent)).toEqual(["33Approved", "43Denied", "6Expired"]);
+      expect(panel("servers").querySelector("[data-server]")?.getAttribute("data-server")).toBe("scout-tools");
+      expect(strip.querySelector('[data-total="allowed"] [data-before]')?.textContent).toBe("400 the 7 days before");
+      await act(async () => { vi.advanceTimersByTime(5000); });
+      expect(reads("7d")).toBe(1);
+      await act(async () => { vi.advanceTimersByTime(25000); });
+      expect(reads("7d")).toBe(2);
+
+      await userEvent.click(within(strip).getByRole("button", { name: "30 days" }));
+      // 720 hours from 12:00 touch 31 days, the oldest and the newest in part.
+      await waitFor(() => expect(bars()).toBe(31));
+      expect(reads("30d")).toBe(1);
+      expect(strip.querySelector("[data-before]")).toBeNull();
+
+      await userEvent.click(within(strip).getByRole("button", { name: "1 hour" }));
+      await waitFor(() => expect(bars()).toBe(60));
+      expect(reads("hour")).toBe(1);
+      expect(pill("servers")).toBe("1 hour");
+
+      // Back on 24 hours the panels read the page's own answer, and no window is asked again.
+      await userEvent.click(within(strip).getByRole("button", { name: "24 hours" }));
+      expect(bars()).toBe(24);
+      await act(async () => { vi.advanceTimersByTime(60000); });
+      expect([reads("7d"), reads("30d"), reads("hour")]).toEqual([2, 1, 1]);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each<[string, OverviewAnswer, Record<string, string>]>([
+    ["one of each", { ...NORMAL, apps: { total: 1, running: 1 }, sessions: { total: 1, active: 1 }, users: { total: 1, active: 1 }, policies: { total: 1, active: 1 } },
+      { servers: "1 of 1 MCP server running", sessions: "1 active session", users: "1 active user", policies: "1 live policy" }],
+    ["more than one", { ...NORMAL, apps: { total: 2, running: 1 }, policies: { total: 3, active: 0 } },
+      { servers: "1 of 2 MCP servers running", sessions: "4 active sessions", users: "9 active users", policies: "0 live policies" }],
+  ])("says the inventory counts in the singular for one and the plural otherwise: %s", async (_name, answer, want) => {
+    vi.mocked(overview).mockResolvedValue(answer);
+    mount();
+    await settled();
+    const said = Object.fromEntries(Object.keys(want).map((k) => [k, document.querySelector('[data-inventory="' + k + '"]')?.textContent]));
+    expect(said).toEqual(want);
   });
 
   // The audit overview behaviours this screen keeps.

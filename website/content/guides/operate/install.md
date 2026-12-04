@@ -40,7 +40,7 @@ Release builds exist for Linux, Windows and macOS, each on amd64 and arm64. Choo
 ## Download a release and verify it
 
 
-Each release carries one archive per platform, named after the project, the version, the operating system and the architecture, for example `straza_2.3.0_linux_amd64.tar.gz`. Windows gets a zip, such as `straza_2.0.0_windows_amd64.zip`. Inside are the three binaries, both license files, `NOTICE`, `TRADEMARKS.md`, the third-party notices in `THIRD_PARTY_NOTICES.txt`, the README and the standalone quickstart. Linux also gets the `straza` client as a deb and an rpm package for each architecture. Their names end in `.deb` or `.rpm` in place of `.tar.gz`. Windows on amd64 also gets the client as an MSI, whose name ends in `_windows_amd64.msi`. A Mac gets the client as one pkg for Apple silicon and Intel Macs, whose name ends in `_darwin_universal.pkg`. The packages, the MSI and the pkg exist from 2.0.0, and releases from 1.1.2 and earlier carry the archives only. A prerelease such as `2.1.0-rc.1` gets neither the pkg nor the MSI.
+Each release carries one archive per platform, named after the project, the version, the operating system and the architecture, for example `straza_2.4.0_linux_amd64.tar.gz`. Windows gets a zip, such as `straza_2.0.0_windows_amd64.zip`. Inside are the three binaries, both license files, `NOTICE`, `TRADEMARKS.md`, the third-party notices in `THIRD_PARTY_NOTICES.txt`, the README and the standalone quickstart. Linux also gets the `straza` client as a deb and an rpm package for each architecture. Their names end in `.deb` or `.rpm` in place of `.tar.gz`. Windows on amd64 also gets the client as an MSI, whose name ends in `_windows_amd64.msi`. A Mac gets the client as one pkg for Apple silicon and Intel Macs, whose name ends in `_darwin_universal.pkg`. The packages, the MSI and the pkg exist from 2.0.0, and releases from 1.1.2 and earlier carry the archives only. A prerelease such as `2.1.0-rc.1` gets neither the pkg nor the MSI.
 
 Beside the archives sit `checksums.txt`, its signature `checksums.txt.sig`, the signing certificate `checksums.txt.pem` and a software bill of materials for every archive. A package holds the same `straza` binary as the Linux archive of its architecture, and the MSI holds the same `straza.exe` as the Windows amd64 zip. The bill of materials of that archive lists the binary's modules. In the pkg, the `straza` binaries of the two darwin archives are joined into one file and signed with a Developer ID, so the bills of materials of those archives cover it. The checksums file is signed with keyless cosign by the GitHub Actions job that built the release, so the certificate names that job's identity.
 
@@ -82,7 +82,7 @@ The same check runs in PowerShell, with `cosign` for Windows on your PATH. Power
 cosign verify-blob --signature checksums.txt.sig --certificate checksums.txt.pem `
   --certificate-identity-regexp '^https://github\.com/Strazahq/straza/\.github/workflows/release\.yml@refs/tags/v[0-9]+\.[0-9]+\.[0-9]+$' `
   --certificate-oidc-issuer https://token.actions.githubusercontent.com checksums.txt
-$zip = "straza_2.3.0_windows_amd64.zip"
+$zip = "straza_2.4.0_windows_amd64.zip"
 $line = Select-String -Path checksums.txt -Pattern ('  ' + [regex]::Escape($zip) + '$')
 (Get-FileHash -Algorithm SHA256 $zip).Hash -eq ($line.Line -split '\s+')[0]
 ```
@@ -265,14 +265,14 @@ sudo installer -pkg straza_*_darwin_universal.pkg -target /
 
 {{< see >}}`installer: The install was successful.`, and `sudo launchctl print system/ai.straza.service` then shows `state = running`.{{< /see >}}
 
-Before any file lands, the package refuses to install while accounts other than root can change `/opt`, `/opt/straza` or `/opt/straza/bin`, because the hooks run the binary there. It then puts `straza` in `/opt/straza/bin`, links `/usr/local/bin/straza` and `/usr/local/bin/git-remote-straza` to it, and installs the daemon as `/Library/LaunchDaemons/ai.straza.service.plist`. git runs the second link for [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md" >}}). The package creates `/var/db/straza-service` and the socket folder `/opt/straza/run` for the service's account and starts the service. From then on launchd starts it at every boot, before anyone signs in, and restarts it when it stops. The service writes its log to `/var/log/straza-service/service.log`. A service that an administrator disabled before the install stays disabled. System Settings lists the service under Login Items & Extensions by the organization in its signing certificate, which is SynapTech s. r. o. for the release pkg.
+Before any file lands, the package refuses to install while accounts other than root can change `/opt`, `/opt/straza` or `/opt/straza/bin`, because the hooks run the binary there. It then puts `straza` in `/opt/straza/bin`, links `/usr/local/bin/straza` and `/usr/local/bin/git-remote-straza` to it, and installs the daemon as `/Library/LaunchDaemons/ai.straza.service.plist`. git runs the second link for [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md" >}}). The package creates `/var/db/straza-service`, the socket folder `/opt/straza/run` and the log folder `/opt/straza/log` for the service's account and starts the service. From then on launchd starts it at every boot, before anyone signs in, and restarts it when it stops. The service writes its log to `/opt/straza/log/service.log`. An upgrade from an earlier package moves the log there from `/var/log/straza-service`. A service that an administrator disabled before the install stays disabled. System Settings lists the service under Login Items & Extensions by the organization in its signing certificate, which is SynapTech s. r. o. for the release pkg.
 
 {{< fails >}}
 `installer` reports that the install failed, and `/var/log/install.log` holds a line that starts `Straza was not installed, because`
 : The package stopped before any file landed. The rest of the line names the cause and what an administrator changes: a folder on the binary's path that other accounts can change, an existing _straza-service account that is not hidden or has a login shell, or no free user ID from 450 to 499. A Straza service that already ran keeps running.
 
 A line in `/var/log/install.log` that starts `Straza installed its files`
-: The files landed, but the service did not start, and the rest of the line says why, such as a state or socket folder that belongs to another account. Do what it says, then install the package again.
+: The files landed, but the service did not start, and the rest of the line says why, such as a state, socket or log folder that belongs to another account. Do what it says, then install the package again.
 {{< /fails >}}
 
 Then run the managed install with the package's binary. It pins your Straza server for every user of the Mac and wires the harness's hooks to `/opt/straza/bin/straza`. Run it by that full path, because on some Macs a person owns `/usr/local/bin`, where the package's links sit. Use `codex` or `gemini` for those harnesses, and your own server's address in place of the example.
@@ -292,12 +292,12 @@ The managed install never copies a binary on macOS, so it runs only where the pa
 : The package is not installed on this Mac. Install it as the step above shows, then run the managed install again.
 {{< /fails >}}
 
-When a `straza` command says that the background service isn't running, check the service in Terminal. `sudo launchctl print system/ai.straza.service` shows whether it runs, and `/var/log/straza-service/service.log` shows why it stopped.
+When a `straza` command says that the background service isn't running, check the service in Terminal. `straza doctor` names a missing log folder, `sudo launchctl print system/ai.straza.service` shows whether the service runs, and `/opt/straza/log/service.log` shows why it stopped.
 
 {{< command terminal="Terminal" purpose="as an administrator" >}}
 ```sh
 sudo launchctl print system/ai.straza.service
-sudo tail -n 20 /var/log/straza-service/service.log
+sudo tail -n 20 /opt/straza/log/service.log
 ```
 {{< /command >}}
 
@@ -309,6 +309,9 @@ A message that starts `` `straza service` cannot use /opt/straza/run ``
 
 A message that starts `` `straza service` could not read this Mac's hardware UUID from /usr/sbin/ioreg ``
 : The service binds each key to the Mac's hardware UUID, which `ioreg` reports as `IOPlatformUUID`, and does not start without it. Check that `/usr/sbin/ioreg -rd1 -c IOPlatformExpertDevice` prints that line, then start the service with `sudo launchctl kickstart -k system/ai.straza.service`.
+
+`sudo launchctl print system/ai.straza.service` shows `last exit code = 78: EX_CONFIG`
+: launchd opens the service's log as the account _straza-service before it starts the service, and a missing log folder stops it there. `straza doctor` names a missing `/opt/straza/log` and the commands that make it again. If your Mac still runs a package from before the log moved there, a macOS upgrade can remove `/var/log/straza-service`, and the service then does not start. Install the current package, or make the folder again with `sudo mkdir -m 0755 /var/log/straza-service` and `sudo chown _straza-service:_straza-service /var/log/straza-service`, then run `sudo launchctl kickstart -k system/ai.straza.service`.
 {{< /fails >}}
 
 

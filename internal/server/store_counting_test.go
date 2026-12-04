@@ -91,6 +91,10 @@ func (c *countingStore) Snapshots() store.SnapshotRepo {
 }
 func (c *countingStore) Outbox() store.OutboxRepo { c.bump("outbox"); return c.inner.Outbox() }
 func (c *countingStore) Audit() store.AuditRepo   { c.bump("audit"); return c.inner.Audit() }
+func (c *countingStore) AuditHourly() store.AuditHourlyRepo {
+	c.bump("audit_hourly")
+	return c.inner.AuditHourly()
+}
 func (c *countingStore) Revocations() store.RevocationRepo {
 	c.bump("revocations")
 	return c.inner.Revocations()
@@ -189,9 +193,10 @@ var storeRepoLanes = map[string]repoRule{
 	// (background owner: the approval service's 15s expiry/reminder sweep,
 	// approval.Service.Run; that test's phases all run within ~2s of boot, so
 	// the sweep never ticks inside an assertion window.)
-	"approvals": {laneForbidden, "a decision that carries no approve marker must never reach the approvals table (zero-cost, TestDecideApproveZeroCost)"},
-	"outbox":    {laneAsync, "the audit spool's drain goroutine and the relay own it (auditSpool.run, runRelay)"},
-	"audit":     {laneAsync, "the chain consumer appends off the request path"},
+	"approvals":    {laneForbidden, "a decision that carries no approve marker must never reach the approvals table (zero-cost, TestDecideApproveZeroCost)"},
+	"outbox":       {laneAsync, "the audit spool's drain goroutine and the relay own it (auditSpool.run, runRelay)"},
+	"audit":        {laneAsync, "the chain consumer appends off the request path"},
+	"audit_hourly": {laneAsync, "the hourly decision count follows the chain off the request path (runDecisionCount)"},
 }
 
 // controlPlaneRepos are the repos that MUST stay untouched during gateway
@@ -359,8 +364,8 @@ func TestCountingStoreInstrumentsEveryRepo(t *testing.T) {
 			t.Errorf("storeRepoLanes classifies %q but store.Store has no such repo getter (stale entry)", repo)
 		}
 	}
-	if len(seen) != 23 {
-		t.Errorf("instrumented %d repos, store.Store carried 23 at the last re-baseline; update this pin deliberately", len(seen))
+	if len(seen) != 24 {
+		t.Errorf("instrumented %d repos, store.Store carried 24 at the last re-baseline; update this pin deliberately", len(seen))
 	}
 }
 

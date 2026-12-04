@@ -5,7 +5,7 @@ import { KIND_ICON } from "@/components/kind-icon";
 import { Door, type ChainRead } from "@/components/overview-parts";
 import type { OverviewAnswer } from "@/lib/api";
 import {
-  CHAIN_INTACT, CHAIN_SEAT, CHAIN_UNREAD, CHAIN_UNVERIFIED, CONFIG_DENIED, CONFIG_NOTE, CONFIG_PARTIAL, CONFIG_UNREAD, type ConfigRow, GUIDE, INVENTORY, NO_RECORDS_TO_VERIFY,
+  CHAIN_INTACT, CHAIN_SEAT, CHAIN_UNREAD, CHAIN_UNVERIFIED, CONFIG_DENIED, CONFIG_NOTE, CONFIG_PARTIAL, CONFIG_UNREAD, type ConfigRow, GUIDE, INVENTORY, INVENTORY_ONE, NO_RECORDS_TO_VERIFY,
   OVERVIEW_TABS, PERMISSION_REQUIRED, SETTING_LABEL, VALUE_UNAVAILABLE, chainBrokenDetail, lastChecked, nfmt, postureBadge, valuesLastRead,
 } from "@/lib/config-words";
 import { isPlainClick, navigate, pathFor } from "@/lib/router";
@@ -13,11 +13,14 @@ import { isPlainClick, navigate, pathFor } from "@/lib/router";
 // Inventory exposes current counts without mixing them with lifetime totals.
 export function Inventory({ answer, denied }: { answer: OverviewAnswer | null; denied: boolean }) {
   const a = answer || {};
+  // A count of one takes the singular word; the servers word follows the
+  // total it counts out of.
+  const word = (key: keyof typeof INVENTORY_ONE, n: number | undefined) => (n === 1 ? INVENTORY_ONE[key] : INVENTORY[key]);
   const rows = [
-    { key: "servers", label: INVENTORY.servers, count: a.apps?.running, total: a.apps?.total, icon: KIND_ICON.server },
-    { key: "sessions", label: INVENTORY.sessions, count: a.sessions?.active, icon: KIND_ICON.session },
-    { key: "users", label: INVENTORY.users, count: a.users?.active, icon: KIND_ICON.person },
-    { key: "policies", label: INVENTORY.policies, count: a.policies?.active, icon: KIND_ICON["policy-set"] },
+    { key: "servers", label: word("servers", a.apps?.total ?? a.apps?.running), count: a.apps?.running, total: a.apps?.total, icon: KIND_ICON.server },
+    { key: "sessions", label: word("sessions", a.sessions?.active), count: a.sessions?.active, icon: KIND_ICON.session },
+    { key: "users", label: word("users", a.users?.active), count: a.users?.active, icon: KIND_ICON.person },
+    { key: "policies", label: word("policies", a.policies?.active), count: a.policies?.active, icon: KIND_ICON["policy-set"] },
   ] as const;
   return <div className="overview-inventory" data-steer="OV-05">{rows.map((r) => <a key={r.key} href={pathFor(r.key)} data-inventory={r.key} onClick={(e) => { if (!isPlainClick(e)) return; e.preventDefault(); navigate(r.key); }}>
     <r.icon size={17} aria-hidden="true" /><span>{r.count === undefined ? <>{r.key === "servers" ? INVENTORY.serversShort : r.label}: <strong>{denied ? PERMISSION_REQUIRED : VALUE_UNAVAILABLE}</strong></> : <><strong>{nfmt(r.count)}{"total" in r && r.total !== undefined ? " of " + nfmt(r.total) : ""}</strong> {r.label}</>}</span><ChevronRightIcon size={13} aria-hidden="true" />

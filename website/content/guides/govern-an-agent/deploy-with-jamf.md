@@ -109,7 +109,7 @@ To take Straza off a Mac, remove it from the scope of the first policy and the p
 exec /opt/straza/bin/straza installer uninstall
 ```
 
-The uninstall stops the service and removes the managed wiring, the package's files and its receipt, and keeps the keys in `/var/db/straza-service` for a reinstall. On a Mac you retire, add `--purge` at the end of that line, which also deletes the keys and the _straza-service account, and then revoke the Mac's devices at the Straza server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md#remove-straza-from-a-client-machine" >}}) shows.
+The uninstall stops the service and removes the managed wiring, the package's files and its receipt, and keeps the keys in `/var/db/straza-service` for a reinstall, and the service's log in `/opt/straza/log`. On a Mac you retire, add `--purge` at the end of that line, which also deletes the keys, the log and the _straza-service account, and then revoke the Mac's devices at the Straza server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md#remove-straza-from-a-client-machine" >}}) shows.
 
 ## What was tested {.nostep}
 

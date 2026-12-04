@@ -1,0 +1,17 @@
+{
+  "specversion": "1.0",
+  "id": "01a21cd4-3b52-7e18-9c41-2d3e4f5a6b71",
+  "type": "straza.audit.authn",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-11-27T11:42:08.531Z",
+  "data": {
+    "action": "login",
+    "outcome": "failure",
+    "via": "approver-token",
+    "user": "judy",
+    "userId": "0197fa3d-2222-7abc-9def-000000000002",
+    "device": "apd_01a21c90-7d44-7b2e-a1c3-5e6f7a8b9c0d",
+    "reason": "the approver token was replaced by a newer one",
+    "sourceIp": "203.0.113.7"
+  }
+}

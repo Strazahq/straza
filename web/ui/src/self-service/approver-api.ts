@@ -1,5 +1,5 @@
 // The device-token lane of the self-service page: every /v1/approver call
-// rides the 30-day device token minted at enrolment, never the login
+// rides the device token minted at enrolment, never the login
 // session, so an enrolled browser decides without signing in. The lane
 // applies the doctrine the phone app follows: a token_expired answer is
 // refreshed by signing a fresh server challenge with the device key and
@@ -75,17 +75,24 @@ function failure(r: Answer, fallback?: string): ApproverError {
 }
 
 // Device is the bound credential: the id, the live token, a signing
-// closure over the non-extractable key, and the two callbacks the refresh
-// and revoke doctrine needs. This module never sees key material.
+// closure over the non-extractable key, and the three callbacks the refresh
+// and revoke doctrine needs. stored answers the token in the stored record,
+// or "" when there is none. This module never sees key material.
 export type Device = {
   id: string;
   token: string;
   sign: (message: string) => Promise<string>;
+  stored: () => Promise<string>;
   onToken: (token: string, expiresIn: number) => Promise<void>;
   onRevoked: () => Promise<void>;
 };
 
 let device: Device | null = null;
+
+// seen holds, per device, the last token read from the stored record, so a
+// token this tab renewed and could not store stays in use while the record
+// still holds the old one.
+const seen = new WeakMap<Device, string>();
 
 export function bindDevice(d: Device | null): void {
   device = d;
@@ -93,6 +100,14 @@ export function bindDevice(d: Device | null): void {
 
 export function boundDevice(): Device | null {
   return device;
+}
+
+// adopt puts a fresh token into use as a renewal does: this tab sends it
+// from now on, and onToken stores it in the record the other tabs read.
+async function adopt(d: Device, token: string, data: unknown): Promise<void> {
+  d.token = token;
+  const expiresIn = data && typeof data === "object" ? Number((data as Record<string, unknown>).expires_in) || 0 : 0;
+  await d.onToken(token, expiresIn);
 }
 
 // refreshToken is the key-signed, bearer-less refresh: an expired token
@@ -115,9 +130,7 @@ async function refreshToken(d: Device): Promise<string> {
   }
   const token = field(r.data, "device_token");
   if (!r.ok || !token) throw failure(r, "Straza did not accept this browser's key");
-  d.token = token;
-  const expiresIn = r.data && typeof r.data === "object" ? Number((r.data as Record<string, unknown>).expires_in) || 0 : 0;
-  await d.onToken(token, expiresIn);
+  await adopt(d, token, r.data);
   return token;
 }
 
@@ -128,13 +141,30 @@ async function refreshToken(d: Device): Promise<string> {
 // cannot verify is what a browser holds after the server was reset or its
 // signing key retired, and the key-signed refresh either mints a fresh token
 // or learns that the server no longer knows the device, which wipes it.
+// A renewal ends the token it replaced once the device has used the new
+// one, so another tab's renewal ends this tab's token soon after. The
+// stored record is read before each call, and a token there that changed
+// since this tab last read it is taken, so the call carries another tab's
+// renewal. After a refusal it is read again, and a token there that differs
+// from the one that failed is taken and tried once without renewing. A
+// record that cannot be read keeps the tab's token, and after a refusal it
+// renews with the device key.
 export async function approver<T>(method: string, path: string, body?: unknown): Promise<T> {
   const d = device;
   if (!d) throw new ApproverError("this browser is not enrolled to decide", { notEnrolled: true });
-  let r = await http(method, path, body, d.token);
+  const latest = await d.stored().catch(() => "");
+  if (latest && latest !== seen.get(d)) {
+    seen.set(d, latest);
+    d.token = latest;
+  }
+  const sent = d.token;
+  let r = await http(method, path, body, sent);
   const code = r.status === 401 ? field(r.data, "code") : "";
   if (code === "token_expired" || code === "token_invalid") {
-    await refreshToken(d);
+    const stored = await d.stored().catch(() => "");
+    if (stored) seen.set(d, stored);
+    if (stored && stored !== sent) d.token = stored;
+    else await refreshToken(d);
     r = await http(method, path, body, d.token);
   }
   if (r.status === 401 && field(r.data, "code") === "device_revoked") {
@@ -194,9 +224,23 @@ export const history = <T,>(cursor: string) =>
 // DecideBody is the signed decision: the id, the verdict, the challenge the
 // row carried, the signature over the canonical message and its clock.
 export type DecideBody = { request_id: string; verdict: "approve" | "deny"; challenge: string; signature: string; ts: number; reason?: string };
-export const decide = <T,>(body: DecideBody) => approver<T>("POST", "/v1/approver/decide", body);
 
-// The push route is one row per device, kind and endpoint: registering is a
-// PUT and removing takes the same body back.
+// decide posts a signed decision and asks for a fresh device token, which
+// the signature does not cover. A fresh token in the answer is put into use
+// as a renewed one is, before the answer returns. An answer without one
+// keeps the token this tab holds. strazad has recorded the decision by the
+// time it answers, so a fresh token the record cannot take stays in use in
+// this tab, and the decision still returns as made.
+export async function decide<T>(body: DecideBody): Promise<T> {
+  const d = device;
+  const answer = await approver<T>("POST", "/v1/approver/decide", { ...body, renew_token: true });
+  const token = field(answer, "device_token");
+  if (d && token) await adopt(d, token, answer).catch(() => undefined);
+  return answer;
+}
+
+// The push route is one row per device and kind: registering is a PUT that
+// replaces the device's earlier route of that kind, and removing takes the
+// same body back.
 export const pushRegister = (body: unknown) => approver<unknown>("PUT", "/v1/approver/push", body);
 export const pushRemove = (body: unknown) => approver<unknown>("DELETE", "/v1/approver/push", body);

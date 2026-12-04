@@ -15,6 +15,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/strazahq/straza/internal/agentguard/localapi"
 	"github.com/strazahq/straza/internal/version"
 )
 
@@ -78,12 +80,20 @@ type dialResult struct {
 	err error
 }
 
+// handshakeTimeout is dialBounded's error for a dial that outran its bound,
+// a type so the start can tell it from other failures without its text.
+type handshakeTimeout struct{ limit time.Duration }
+
+func (e *handshakeTimeout) Error() string {
+	return fmt.Sprintf("gateway handshake exceeded %s", e.limit)
+}
+
 // dialBounded runs one dial attempt bounded by redialTimeout WITHOUT tying
 // the session's lifetime to the bound. A context deadline cannot express
 // this: the session must live on the proxy's run context, and a
 // deadline-wrapped ctx would kill the very session it dialed once the
-// deadline lapsed. An attempt that outruns the bound is abandoned and reaped
-// if it ever completes.
+// deadline lapsed. An attempt that outruns the bound is ended, and reaped if
+// it completes all the same.
 func (p *mcpProxy) dialBounded(ctx context.Context) (*mcp.ClientSession, error) {
 	// The session must outlive the triggering call: dial on the proxy's run
 	// context, never the caller's, because a caller whose ctx ends right after
@@ -93,6 +103,10 @@ func (p *mcpProxy) dialBounded(ctx context.Context) (*mcp.ClientSession, error) 
 	if dialCtx == nil {
 		dialCtx = ctx
 	}
+	// Each dial runs on its own child of that context. A dial the wait gives
+	// up on is ended with it, its request to the service included, and a
+	// session that was dialed keeps it until the session itself has ended.
+	dialCtx, end := context.WithCancel(dialCtx)
 	ch := make(chan dialResult, 1)
 	go func() {
 		cs, err := p.dial(dialCtx)
@@ -106,14 +120,59 @@ func (p *mcpProxy) dialBounded(ctx context.Context) (*mcp.ClientSession, error) 
 	defer timer.Stop()
 	select {
 	case r := <-ch:
-		return r.cs, r.err
+		if r.err != nil {
+			end()
+			return nil, r.err
+		}
+		go func() { _ = r.cs.Wait(); end() }()
+		return r.cs, nil
 	case <-ctx.Done():
+		end()
 		go reapDial(ch)
 		return nil, ctx.Err()
 	case <-timer.C:
+		end()
 		go reapDial(ch)
-		return nil, fmt.Errorf("gateway handshake exceeded %s", limit)
+		return nil, &handshakeTimeout{limit: limit}
 	}
+}
+
+// defaultDeleteBound bounds go-sdk's session close, the DELETE it sends when
+// a gateway session ends. go-sdk sends it on the session's own context with
+// no bound, so a gateway that answers nothing would hold it, and a dial the
+// bridge gave up on with it, for good. Only the DELETE is bounded: a call
+// may wait for an approval and the notice stream lives as long as its
+// session, so every other request keeps no timeout.
+const defaultDeleteBound = 5 * time.Second
+
+// closeSession sends go-sdk's session close, bounded by t.deleteBound. The
+// bound ends when the answer's body is closed, so it never cuts a body that
+// is still read, and else at its deadline. go-sdk discards the answer.
+func (t notSentTransport) closeSession(req *http.Request) (*http.Response, error) {
+	bound := t.deleteBound
+	if bound <= 0 {
+		bound = defaultDeleteBound
+	}
+	ctx, release := context.WithTimeout(req.Context(), bound)
+	resp, err := t.base.RoundTrip(req.WithContext(ctx))
+	if err != nil {
+		release()
+		return nil, err
+	}
+	resp.Body = releaseOnClose{ReadCloser: resp.Body, release: release}
+	return resp, nil
+}
+
+// releaseOnClose ends a bounded request's context once its body is closed.
+type releaseOnClose struct {
+	io.ReadCloser
+	release context.CancelFunc
+}
+
+func (b releaseOnClose) Close() error {
+	err := b.ReadCloser.Close()
+	b.release()
+	return err
 }
 
 // reapDial drains an abandoned dial attempt and closes its session if the
@@ -142,9 +201,16 @@ func (p *mcpProxy) revive(ctx context.Context, dead *mcp.ClientSession) (*mcp.Cl
 		return nil, fmt.Errorf("gateway reconnect backing off after %d failed attempts", p.redialFails)
 	}
 	fresh, err := p.dialBounded(ctx)
+	if errors.As(err, new(*localapi.RefusalError)) {
+		// The service refused the new session before it sent anything, as
+		// for a revoked session, so the gateway is not down and no backoff
+		// starts: each call reads the service's sentence, and the first
+		// call after the harness started a session dials through.
+		return nil, err
+	}
 	if err != nil {
 		p.redialFails++
-		p.redialNext = time.Now().Add(p.redialDelay())
+		p.redialNext = time.Now().Add(p.redialDelay(p.redialFails))
 		p.log("redial", fmt.Sprintf("gateway reconnect attempt %d failed: %v", p.redialFails, err))
 		if p.tr.DebugOn() {
 			p.tr.Debug("mcp.redial", slog.Int("attempt", p.redialFails), slog.Bool("ok", false),
@@ -164,15 +230,23 @@ func (p *mcpProxy) revive(ctx context.Context, dead *mcp.ClientSession) (*mcp.Cl
 	// un-jittered sync, because there the harness has no catalog at all yet.
 	p.scheduleResync()
 	p.log("redial", fmt.Sprintf("gateway session revived (after %d failed attempts)", failsBefore))
+	// MCP has no notice for changed instructions, so the harness keeps the
+	// text it got at initialize and the person reads why. A harness answered
+	// in waiting mode got none, and adopt already said so.
+	if !p.waited && fresh.InitializeResult().Instructions != p.instructions {
+		p.log("instructions", "the gateway's instructions changed since this chat app started. "+
+			"The chat app keeps the old instructions, because MCP has no notice for changed instructions. "+
+			"Restart the chat app to give it the new ones")
+	}
 	if p.tr.DebugOn() {
 		p.tr.Debug("mcp.redial", slog.Int("attempt", failsBefore+1), slog.Bool("ok", true))
 	}
 	return fresh, nil
 }
 
-// redialDelay computes the full-jitter backoff for the CURRENT failure count
-// (call with csMu held, after incrementing redialFails).
-func (p *mcpProxy) redialDelay() time.Duration {
+// redialDelay computes the full-jitter backoff after fails consecutive failed
+// attempts, for revival and for the connect step at start alike.
+func (p *mcpProxy) redialDelay(fails int) time.Duration {
 	base, ceil := p.redialBase, p.redialCap
 	if base <= 0 {
 		base = defaultRedialBase
@@ -181,7 +255,7 @@ func (p *mcpProxy) redialDelay() time.Duration {
 		ceil = defaultRedialCap
 	}
 	d := base
-	for i := 1; i < p.redialFails && d < ceil; i++ {
+	for i := 1; i < fails && d < ceil; i++ {
 		d *= 2
 	}
 	if d > ceil {

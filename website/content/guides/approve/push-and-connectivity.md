@@ -153,6 +153,9 @@ strazad mints the token at the first boot that finds no file there and writes it
 What leaves your deployment is the envelope, a version, a reference and a kind, plus the push route the phone registered and a delivery deadline. The relay refuses any other field with a 400, so a command, an argument or a name cannot enter it even by mistake. It holds Straza's Apple key and Firebase service account and forwards to the phone. The verdict of that send comes back as a 200 with a delivered flag, so a platform refusal is never mistaken for a relay problem.
 
 
+When a send through the relay fails, the strazad log holds the warning `approval push: relay send failed` with the `platform` and the cause in `err`, such as the status and reason the platform gave. [Follow one request in the log](#follow-one-request-in-the-log) names the other lines and their fields.
+
+
 The relay allows five registrations per hour from one address and 120 sends per minute per token. A restart that keeps the token file registers nothing new. A pod whose data directory is an emptyDir mints a token on every start, which the chart's values file says beside its switch.
 
 {{< details summary="When several replicas share the data directory" >}}
@@ -287,6 +290,39 @@ The strazad log is the positive control at boot. With the relay on, it prints `p
 
 
 From a shell on the phone's network, the listener answers `/readyz` and nothing else without a device credential. On the demo stack a request to `/v1/approver/pending` without one is refused with 401, and a request for the root path is answered 404. Both are the expected shape and prove that the address and the port are reachable.
+
+### Follow one request in the log
+
+
+When an approver's phone shows nothing, take the request's id from the `ID` column of `strazactl approvals list` and search the strazad log for it. For a request that waits for a decision, strazad writes these lines, each with that id in `id`.
+
+| Line | Level | When |
+|---|---|---|
+| `approval push decide: announced` | Info | Once for each push of the request, with `trigger` set to `created` or `reminder` |
+| `approval push decide: user skipped` | Debug | For each person with a push route whom the request's rule leaves out, with the `reason` |
+| `approval push: sent` | Info | For each route whose lane accepted the push |
+| `approval push: relay send failed`, or the same line with another lane's name | Warn | For each route whose send failed, on most lanes with the cause in `err` |
+
+The announced line counts who gets the push. `users_with_route` counts the people who registered a push route, `eligible` those of them who get this push, `routes` the sends strazad started for them, and `lookup_failed` the people strazad could not read. When `eligible` is 0, strazad sends this request to no phone. The skipped lines appear only at log level `debug`.
+
+Each send line also has `push`, which is `decide` for a request that waits, or `status` for the notice that tells the requester it was decided or expired. Then come the `device`, the `user` and the route's `kind`, and `via` names the lane that sent it: `relay`, `apns`, `fcm`, `webpush` or `unifiedpush`. `apns_id` follows when the lane knows Apple's id for the send. A `status` push writes no announced line. **Send a test** writes the same send lines, with an `id` that starts with `test:`.
+
+strazad does not try a failed push again later. Only a refused relay token or an expired APNs provider token gets one immediate retry with a new token. The approver still finds the request in the app when they open it.
+
+
+{{< fails >}}
+`approval push: an apns route exists, but strazad has no APNs key and the relay is off, so this device is not notified. Turn on approval.push.relay or set approval.push.apns.keyFile`
+: An iPhone registered for push, but this server has neither an APNs key of its own nor the relay. Turn on [the hosted relay](#the-hosted-relay), or set up [your own APNs](#your-own-apns).
+
+`approval push: an fcm route exists, but strazad has no Firebase sender and the relay is off, so this device is not notified. Turn on approval.push.relay or set approval.push.fcm`
+: The same holds for an Android phone and Firebase. Turn on the relay, or set up [your own Firebase](#your-own-firebase) with its service account file and the four public ids.
+
+`approval push decide: strazad could not read some people, so they get no push for this request. Check that the database answers`
+: `failed` counts the people strazad skipped for this request, and `err` holds the first error it met. Check that the database answers, then run `strazactl status`.
+{{< /fails >}}
+
+
+A device keeps one push route of each kind. When the app registers a new APNs token, Firebase token, WebPush subscription or UnifiedPush endpoint, strazad removes the device's older route of that kind. For APNs the log then reads `approval push: the device registered a new apns token, so its older apns registration was removed`, with `device`, `kind` and the number `removed`.
 
 ## Undo {.nostep}
 

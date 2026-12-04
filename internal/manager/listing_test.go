@@ -23,6 +23,7 @@ func (r *listingRuntime) Ready() bool                 { return true }
 func (r *listingRuntime) Tools(context.Context, *Secret) ([]*mcp.Tool, error) {
 	return nil, nil
 }
+func (r *listingRuntime) Instructions(context.Context, *Secret) (string, error) { return "", nil }
 func (r *listingRuntime) Call(_ context.Context, in CallInput) (*mcp.CallToolResult, error) {
 	r.calls = append(r.calls, in)
 	return &mcp.CallToolResult{StructuredContent: map[string]any{"objects": []any{}}}, nil

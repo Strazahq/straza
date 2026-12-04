@@ -140,7 +140,7 @@ func TestStoreErrorsWrapTheOpAndStaySilent(t *testing.T) {
 			return err
 		}},
 		{"consume-grant", "approval grant-find: ", func() error {
-			_, _, err := h.svc.ConsumeGrant(ctx, "u-log", "sha256:k1", "s-log")
+			_, _, err := h.svc.ConsumeGrant(ctx, "u-log", "r-1", "sha256:k1", "s-log")
 			return err
 		}},
 		{"denied-ticket", "approval denied-ticket-find: ", func() error {

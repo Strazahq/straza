@@ -197,12 +197,21 @@ export function paramsOf(preview: string | undefined): Param[] | null {
     for (const [k, v] of Object.entries(o)) {
       const name = prefix ? prefix + "." + k : k;
       if (v && typeof v === "object" && !Array.isArray(v)) walk(v as Record<string, unknown>, name);
-      else out.push({ name, value: wordsOf(v) });
+      else out.push({ name: visible(name), value: visible(wordsOf(v)) });
     }
   };
   walk(obj as Record<string, unknown>, "");
   return out;
 }
+
+// HIDDEN matches what the server's stored preview writes as an escape:
+// control characters but the line break and the tab, the soft hyphen, the
+// direction marks, embeddings, overrides and isolates, and the zero-width
+// characters.
+// Reading the preview as JSON turns each escape back into its character,
+// so visible writes them as escapes again and no table cell draws one.
+const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u0080-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
+const visible = (s: string) => s.replace(HIDDEN, (c) => "\\u" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
 
 function wordsOf(v: unknown): string {
   if (v === null || v === undefined) return "none";
@@ -221,8 +230,8 @@ export const shortID = (id: string | undefined) => (id ? (id.length > 13 ? id.sl
 export const STALE_DAYS = 30;
 
 // DeviceFilter is one chip of the devices strip.
-export type DeviceFilter = "all" | "phones" | "browsers" | "mustcheck" | "softphone" | "stale";
-export const DEVICE_FILTERS: DeviceFilter[] = ["all", "phones", "browsers", "mustcheck", "softphone", "stale"];
+export type DeviceFilter = "all" | "phones" | "browsers" | "mustcheck" | "unattested" | "stale";
+export const DEVICE_FILTERS: DeviceFilter[] = ["all", "phones", "browsers", "mustcheck", "unattested", "stale"];
 
 // deviceSeenAt is the stamp the list sorts and ages by: the last contact,
 // or the enrolment when the device never came back.
@@ -235,7 +244,7 @@ export function devicePasses(d: ApproverDeviceRow, f: DeviceFilter, now = Date.n
     case "phones": return phone;
     case "browsers": return !phone;
     case "mustcheck": return d.push_routes === 0;
-    case "softphone": return phone && (d.key_security_level === "software" || d.attestation === "none" || !d.attestation);
+    case "unattested": return phone && (d.attestation === "none" || !d.attestation);
     case "stale": return now - deviceSeenAt(d) >= STALE_DAYS * 86400000;
     default: return true;
   }
@@ -243,7 +252,7 @@ export function devicePasses(d: ApproverDeviceRow, f: DeviceFilter, now = Date.n
 
 // deviceNeedsLook counts a device once under any of the three attention
 // chips, for the group header.
-export const deviceNeedsLook = (d: ApproverDeviceRow, now = Date.now()) => devicePasses(d, "mustcheck", now) || devicePasses(d, "softphone", now) || devicePasses(d, "stale", now);
+export const deviceNeedsLook = (d: ApproverDeviceRow, now = Date.now()) => devicePasses(d, "mustcheck", now) || devicePasses(d, "unattested", now) || devicePasses(d, "stale", now);
 
 // deviceMatches says whether a device or its person matches a search.
 export function deviceMatches(d: ApproverDeviceRow, q: string): boolean {

@@ -209,7 +209,7 @@ func TestHookHoldDeniedLookupFault(t *testing.T) {
 	}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod --all"}
 
-	dec, ref := app.resolveApproveHook(rctx, authn.Claims{Session: "sess-1", Subject: kim.ID}, policy.Subject{User: "kim"}, ev, d)
+	dec, ref := app.resolveApproveHook(rctx, authn.Claims{Session: "sess-1", Subject: kim.ID}, policy.Subject{User: "kim"}, ev, nil, d)
 	if dec.Effect != policy.EffectDeny || dec.Reason != approvalStoreDownReason || ref != "" || dec.SetName != "hold-gate" {
 		t.Errorf("decision = %+v (ref %q), want the fail-closed deny %q", dec, ref, approvalStoreDownReason)
 	}

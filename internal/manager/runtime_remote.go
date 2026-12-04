@@ -160,6 +160,19 @@ func (r *RemoteRuntime) Tools(ctx context.Context, secret *Secret) ([]*mcp.Tool,
 	return nil, err
 }
 
+// Instructions answers the instructions the server sent in the initialize
+// answer of the app-level session of secret, the session Tools lists on. A
+// probe reads them right after Tools, so the session is pooled and nothing
+// is dialed, unless an error evicted it meanwhile.
+func (r *RemoteRuntime) Instructions(ctx context.Context, secret *Secret) (string, error) {
+	p, _, err := r.session(ctx, secret)
+	if err != nil {
+		return "", err
+	}
+	defer p.done()
+	return p.s.InitializeResult().Instructions, nil
+}
+
 // Resources lists the upstream's resources with the app-level credential,
 // bounded as onSession bounds it.
 func (r *RemoteRuntime) Resources(ctx context.Context, secret *Secret) ([]*mcp.Resource, error) {
@@ -222,7 +235,8 @@ func (r *RemoteRuntime) onSession(ctx context.Context, secret *Secret, what stri
 // call, or to the connect handshake of its session, is a RefusedError. When
 // the call may have run, because its POST was written and no answer of the
 // server came back, the error matches ErrMayHaveRun and the call is never
-// sent again.
+// sent again. An answer that passed maxAnswerBytes is an
+// AnswerTooLargeError, and it is never sent again either.
 func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolResult, error) {
 	if r.inject != nil && in.Secret == nil {
 		// Unlike inventory/health, a tool call may NEVER go upstream
@@ -243,11 +257,19 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 			return nil, err
 		}
 		s := p.s
-		var tr callTrace
-		res, err := p.call(context.WithValue(ctx, traceKey{}, &tr), in)
+		cctx, cancel := context.WithCancelCause(ctx)
+		tr := callTrace{cancel: cancel}
+		res, err := p.call(context.WithValue(cctx, traceKey{}, &tr), in)
+		cancel(nil)
 		p.done()
 		if err == nil {
 			return res, nil
+		}
+		if tr.tooLarge.Load() {
+			// The answer passed maxAnswerBytes, and the SDK read no more of
+			// it. The session closes, so the next call dials a new one.
+			r.evict(key, s)
+			return nil, &AnswerTooLargeError{}
 		}
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			// Every call of this session and credential shares s. A call that
@@ -266,7 +288,7 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 		switch {
 		case !gone && tr.refusedWith() != 0:
 			return nil, &RefusedError{Server: r.name, Status: tr.refusedWith()}
-		case !gone && tr.ran() && !serverAnswered(err):
+		case !gone && tr.ran() && !ServerAnswered(err):
 			// The POST was written and no answer of the server came back
 			// that Straza could read, such as a proxy's 504 or an answer
 			// that broke off, so the server may have run the call. The
@@ -457,20 +479,21 @@ func (r *RemoteRuntime) evict(key poolKey, s *mcp.ClientSession) {
 }
 
 // httpClient wraps the pooled transport with header injection when the
-// manifest declares one, bounds the DELETE that ends the session and traces
-// the POST of each tool call (markTrace). Both
+// manifest declares one, bounds the DELETE that ends the session, traces
+// the POST of each tool call (markTrace) and caps each message of every
+// answer (capAnswers). Both
 // clients follow a redirect only on the manifest's host, since a hop also
 // carries the call's arguments.
 func (r *RemoteRuntime) httpClient(secret *Secret) *http.Client {
 	if r.inject == nil || secret == nil {
-		return &http.Client{Transport: markTrace{&deleteDeadline{base: r.transport, timeout: r.ConnectTimeout}}, CheckRedirect: followRedirect}
+		return &http.Client{Transport: capAnswers{markTrace{&deleteDeadline{base: r.transport, timeout: r.ConnectTimeout}}}, CheckRedirect: followRedirect}
 	}
 	value := strings.ReplaceAll(r.inject.Template, SecretPlaceholder, secret.Value)
-	return &http.Client{CheckRedirect: followRedirect, Transport: markTrace{&deleteDeadline{timeout: r.ConnectTimeout, base: &headerInjector{
+	return &http.Client{CheckRedirect: followRedirect, Transport: capAnswers{markTrace{&deleteDeadline{timeout: r.ConnectTimeout, base: &headerInjector{
 		base:  r.transport,
 		name:  r.inject.Name,
 		value: value,
-	}}}}
+	}}}}}
 }
 
 // deleteDeadline gives the DELETE that ends an upstream session a deadline.

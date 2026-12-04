@@ -1,0 +1,325 @@
+package redact
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"regexp"
+	"slices"
+	"strings"
+)
+
+// PreviewJSON is Preview for call arguments rendered as one indented JSON
+// object. Redaction stays inside each string, and a text within max comes
+// back redacted and neutralized. Over max, the object is cut inside its
+// string values and stays valid JSON: every value that one shared budget
+// can shorten keeps its head and tail around a " ...[N bytes elided]... " mark,
+// the budget is the largest found whose text fits max after Neutralize, and
+// the top-level entries that hold no cut come first. Before the cut, a key
+// or value that imitates the mark gets its bracket written as a backslash,
+// u and 005B, so a mark in such a preview is the server's. Input that is
+// not exactly one object, an object nested deeper than 64 levels, one in
+// which redaction or that rewrite makes two keys equal, one of more values
+// than max, and one that does not fit even with every long value cut to its
+// mark get Preview's cut in the middle. bytes is the redacted and neutralized length before any cut.
+// max <= 0 disables the cap.
+func PreviewJSON(rendered string, max int) (preview string, truncated bool, bytes int) {
+	red := Neutralize(redactRendered(rendered))
+	if max <= 0 || len(red) <= max {
+		return red, false, len(red)
+	}
+	obj, err := decodeObject(red, max)
+	if err != nil {
+		return capMiddle(red, max)
+	}
+	// render answers the text for one budget and whether it fits max. The
+	// writer stops at max, so a try that does not fit costs max bytes.
+	render := func(keep int) (string, bool, bool) {
+		text, cut, err := renderCut(obj, keep, max)
+		if err != nil {
+			return "", false, false
+		}
+		text = Neutralize(text)
+		return text, cut, len(text) <= max
+	}
+	// Budget 0 cuts every value its mark can shorten. When that does not
+	// fit, no budget does, so a call of thousands of short keys costs one
+	// try.
+	text, cut, fits := render(0)
+	if !fits {
+		return capMiddle(red, max)
+	}
+	lo, hi := 0, max+1
+	for hi-lo > 1 {
+		mid := lo + (hi-lo)/2
+		if t, c, ok := render(mid); ok {
+			lo, text, cut = mid, t, c
+		} else {
+			hi = mid
+		}
+	}
+	if len(text) > max || !cut {
+		return capMiddle(red, max)
+	}
+	return text, true, len(red)
+}
+
+// pemInJSON is PEMBlock for a text that is valid JSON. Its body takes an
+// escaped character as a pair and never a bare quote, so a match stays in
+// the string it starts in and cannot take the keys and values between two
+// strings out of the preview. A block with escaped quotes inside, such as
+// one joined from quoted pieces, is still one match.
+var pemInJSON = regexp.MustCompile(`(?s)-----BEGIN [^-"\\]+-----(?:[^"\\]|\\.)*?-----END [^-"\\]+-----`)
+
+// redactRendered is Redact for rendered arguments. Valid JSON gets the
+// matchers that stay inside one string, and any other text gets Redact.
+func redactRendered(rendered string) string {
+	if !json.Valid([]byte(rendered)) {
+		return Redact(rendered)
+	}
+	for _, p := range Patterns {
+		re := p.Re
+		if re == PEMBlock {
+			re = pemInJSON
+		}
+		rendered = re.ReplaceAllString(rendered, Mark)
+	}
+	return rendered
+}
+
+// imitatedMark matches the bracketed count of a cut mark, with any white
+// space or separator between its words. defusedMark is what such a match in
+// an argument becomes, so that the only marks in a preview cut inside its
+// values are the server's. A preview cut in the middle is not rewritten.
+var (
+	imitatedMark = regexp.MustCompile(`\[(\d+[\s\p{Z}]+bytes[\s\p{Z}]+elided)\]`)
+	defusedMark  = `\` + "u005B${1}]"
+)
+
+// errNotObject, errKeysCollide and errTooDeep send a text to Preview's cut.
+// Two keys of one object that redaction or defusing made equal would leave
+// only one of them in the decoded object. maxNesting bounds the depth,
+// because a token walk has no bound of its own and the indented encode
+// grows with the square of the depth.
+var (
+	errNotObject   = errors.New("not exactly one non-empty JSON object")
+	errKeysCollide = errors.New("two keys of one object collide")
+	errTooDeep     = errors.New("JSON nested deeper than the preview cuts")
+	errOverMax     = errors.New("the cut text is over the cap")
+	errTooMany     = errors.New("more values than the cap has bytes")
+)
+
+const maxNesting = 64
+
+// decodeObject decodes red as exactly one non-empty JSON object, with
+// numbers kept as written and every key and string value defused. It stops
+// with errTooMany after limit values: each value takes a byte of the
+// preview, so more of them cannot fit however they are cut, and a body of
+// millions of empty lists costs twenty times its size as decoded values.
+func decodeObject(red string, limit int) (map[string]any, error) {
+	dec := json.NewDecoder(strings.NewReader(red))
+	dec.UseNumber()
+	v, err := decodeValue(dec, 0, &limit)
+	if err != nil {
+		return nil, err
+	}
+	obj, ok := v.(map[string]any)
+	if !ok || len(obj) == 0 {
+		return nil, errNotObject
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, errNotObject
+	}
+	return obj, nil
+}
+
+// decodeValue reads one JSON value from dec token by token, so that a key
+// an object names twice is seen and not silently merged. depth counts the
+// objects and arrays around the value.
+func decodeValue(dec *json.Decoder, depth int, left *int) (any, error) {
+	if *left--; *left < 0 {
+		return nil, errTooMany
+	}
+	tok, err := dec.Token()
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := tok.(json.Delim); ok && (d == '{' || d == '[') && depth >= maxNesting {
+		return nil, errTooDeep
+	}
+	switch tok {
+	case json.Delim('{'):
+		obj := map[string]any{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return nil, err
+			}
+			k, ok := kt.(string)
+			if !ok {
+				return nil, errNotObject
+			}
+			k = imitatedMark.ReplaceAllString(k, defusedMark)
+			if _, dup := obj[k]; dup {
+				return nil, errKeysCollide
+			}
+			if obj[k], err = decodeValue(dec, depth+1, left); err != nil {
+				return nil, err
+			}
+		}
+		_, err := dec.Token()
+		return obj, err
+	case json.Delim('['):
+		arr := []any{}
+		for dec.More() {
+			v, err := decodeValue(dec, depth+1, left)
+			if err != nil {
+				return nil, err
+			}
+			arr = append(arr, v)
+		}
+		_, err := dec.Token()
+		return arr, err
+	}
+	if s, ok := tok.(string); ok {
+		return imitatedMark.ReplaceAllString(s, defusedMark), nil
+	}
+	return tok, nil
+}
+
+// renderCut writes obj in the layout of Go's encoder with HTML escaping off
+// and a two-space indent, with every string value that keep bytes can
+// shorten cut, and the top-level entries that hold a cut after the others. Both
+// groups keep sorted keys. cut reports whether any value was cut. The writer
+// stops with errOverMax once the text is longer than max, because the indent
+// of a wide nested object is many times its size.
+func renderCut(obj map[string]any, keep, max int) (text string, cut bool, err error) {
+	w := &cutWriter{keep: keep, max: max}
+	w.enc = json.NewEncoder(&w.buf)
+	w.enc.SetEscapeHTML(false)
+	var whole, held []string
+	for _, k := range slices.Sorted(maps.Keys(obj)) {
+		start, before := w.buf.Len(), w.cuts
+		w.indent(1)
+		w.leaf(k)
+		w.buf.WriteString(": ")
+		w.value(obj[k], 1)
+		if w.over() {
+			return "", false, errOverMax
+		}
+		entry := string(w.buf.Bytes()[start:])
+		if w.cuts > before {
+			held = append(held, entry)
+		} else {
+			whole = append(whole, entry)
+		}
+	}
+	if w.err != nil {
+		return "", false, w.err
+	}
+	return "{" + strings.Join(append(whole, held...), ",") + "\n}", len(held) > 0, nil
+}
+
+// cutWriter is the state of one renderCut: the text so far, the encoder
+// that writes its strings, numbers, booleans and nulls, the budget, the
+// count of values cut and the first encode error.
+type cutWriter struct {
+	buf  bytes.Buffer
+	enc  *json.Encoder
+	keep int
+	max  int
+	cuts int
+	err  error
+}
+
+// over reports that the text is past max, so the try cannot fit.
+func (w *cutWriter) over() bool { return w.buf.Len() > w.max }
+
+// leaf writes v as Go's encoder writes it.
+func (w *cutWriter) leaf(v any) {
+	if err := w.enc.Encode(v); err != nil {
+		if w.err == nil {
+			w.err = err
+		}
+		return
+	}
+	w.buf.Truncate(w.buf.Len() - 1) // Encode ends each value with a newline
+}
+
+func (w *cutWriter) indent(depth int) {
+	w.buf.WriteByte('\n')
+	for range depth {
+		w.buf.WriteString("  ")
+	}
+}
+
+func (w *cutWriter) value(v any, depth int) {
+	if w.over() {
+		return
+	}
+	switch x := v.(type) {
+	case map[string]any:
+		if len(x) == 0 {
+			w.buf.WriteString("{}")
+			return
+		}
+		w.buf.WriteByte('{')
+		for i, k := range slices.Sorted(maps.Keys(x)) {
+			if w.over() {
+				return
+			}
+			if i > 0 {
+				w.buf.WriteByte(',')
+			}
+			w.indent(depth + 1)
+			w.leaf(k)
+			w.buf.WriteString(": ")
+			w.value(x[k], depth+1)
+		}
+		w.indent(depth)
+		w.buf.WriteByte('}')
+	case []any:
+		if len(x) == 0 {
+			w.buf.WriteString("[]")
+			return
+		}
+		w.buf.WriteByte('[')
+		for i, e := range x {
+			if w.over() {
+				return
+			}
+			if i > 0 {
+				w.buf.WriteByte(',')
+			}
+			w.indent(depth + 1)
+			w.value(e, depth+1)
+		}
+		w.indent(depth)
+		w.buf.WriteByte(']')
+	case string:
+		w.leaf(w.cut(x))
+	default:
+		w.leaf(x)
+	}
+}
+
+// cut keeps a head of three quarters of the budget and a tail of the rest
+// of the budget, both on rune boundaries, around a mark that counts the
+// bytes left out. s stays whole when it fits the budget or when the cut is
+// not shorter.
+func (w *cutWriter) cut(s string) string {
+	if len(s) <= w.keep {
+		return s
+	}
+	head := safeHead(s, w.keep*3/4)
+	tail := safeTail(s, w.keep-w.keep*3/4)
+	out := head + fmt.Sprintf(" ...[%d bytes elided]... ", len(s)-len(head)-len(tail)) + tail
+	if len(out) >= len(s) {
+		return s
+	}
+	w.cuts++
+	return out
+}

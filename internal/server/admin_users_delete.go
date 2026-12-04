@@ -108,11 +108,11 @@ func (a *App) handleUsersDelete(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{"status": "deleted"})
 }
 
-// deprovisionNHIKey removes the assertion key of a deleted user and writes
-// one straza.audit.admin record when a key was registered. Most users hold
-// no key and leave no record. A failed delete is logged and skipped, never
-// returned: the row is already soft-deleted, so the issuer's lookup refuses
-// the user before it reads the key.
+// deprovisionNHIKey removes the assertion key of a deleted or a SCIM
+// deactivated user and writes one straza.audit.admin record when a key was
+// registered. Most users hold no key and leave no record. A failed delete is
+// logged and skipped, never returned: the issuer refuses a deleted or a
+// disabled user whatever key it holds.
 func (a *App) deprovisionNHIKey(ctx context.Context, userID, reason string) {
 	err := a.store.Settings().Delete(ctx, nhiKeyPrefix+userID)
 	if errors.Is(err, store.ErrNotFound) {

@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	"github.com/strazahq/straza/internal/store"
@@ -31,14 +32,15 @@ type RefreshInput struct {
 // refresh sentinel so no schema changes). It gates on the device row existing:
 // an unknown/revoked device denies with ErrDeviceRevoked, which the handler maps
 // to 404 (there is nothing to retire, and the inert nonce is useless without the
-// private key; echoing a device id is not a leak). No bearer is required by the
-// caller: an expired token must never block its own refresh.
+// private key; echoing a device id is not a leak). Any other failed read wraps
+// ErrStoreUnavailable. No bearer is required by the caller: an expired token
+// must never block its own refresh.
 func (s *Service) RefreshChallenge(ctx context.Context, deviceID string) (string, error) {
 	if _, err := s.st.Approvers().GetDevice(ctx, deviceID); err != nil {
-		if store.IsUnavailable(err) {
-			return "", fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", ErrDeviceRevoked
 		}
-		return "", ErrDeviceRevoked
+		return "", fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
 	}
 	return s.mintChallenge(ctx, deviceID, refreshApprovalID)
 }
@@ -54,10 +56,10 @@ func (s *Service) RefreshChallenge(ctx context.Context, deviceID string) (string
 func (s *Service) RefreshSigned(ctx context.Context, in RefreshInput) (userID, deviceID string, err error) {
 	dev, err := s.st.Approvers().GetDevice(ctx, in.DeviceID)
 	if err != nil {
-		if store.IsUnavailable(err) {
-			return "", "", fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
+		if errors.Is(err, store.ErrNotFound) {
+			return "", "", ErrDeviceRevoked
 		}
-		return "", "", ErrDeviceRevoked
+		return "", "", fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
 	}
 	u, err := s.st.Users().GetByID(ctx, dev.UserID)
 	if err != nil && store.IsUnavailable(err) {

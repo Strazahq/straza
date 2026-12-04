@@ -13,7 +13,7 @@ You use the standalone profile, so Straza runs on your laptop and signs you in i
 {{< stops >}}
 {{< stop page="evaluate/try-it-on-one-laptop.md" anchor="before-you-start" label="Get the binaries" >}}Put strazad, strazactl and straza on your PATH, on a machine with no Straza package or managed install.{{< /stop >}}
 
-{{< stop page="evaluate/try-it-on-one-laptop.md" anchor="start-the-server" label="Start the server" >}}Run strazad on the standalone profile. Its first start prints the admin password and adds a starter rule that denies a recursive forced delete.{{< /stop >}}
+{{< stop page="evaluate/try-it-on-one-laptop.md" anchor="start-the-server" label="Start the server" >}}Run strazad on the standalone profile. Its first start prints the admin password and adds a starter rule that denies six spellings of `rm -rf`.{{< /stop >}}
 {{< stop page="evaluate/try-it-on-one-laptop.md" anchor="sign-in-to-the-console" label="Sign in to the console" >}}Sign in as the admin from the first start, and mint a token for strazactl.{{< /stop >}}
 {{< stop page="evaluate/try-it-on-one-laptop.md" anchor="add-alice" label="Add alice, the person your agent works for" >}}Add the person your machine enrolls as, with the role that lets their browser approve.{{< /stop >}}
 {{< stop page="evaluate/try-it-on-one-laptop.md" anchor="enroll-this-machine-as-alice" label="Enroll your machine" >}}Start the Straza service and run `straza enroll`, which signs you in.{{< /stop >}}

@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/strazahq/straza/internal/audit"
 )
 
 // Spine hot-path repo methods: the claimed outbox
@@ -251,10 +253,15 @@ func (r auditRepo) AppendChained(ctx context.Context, events []ChainEvent, genes
 	}
 	appended := 0
 	err := r.s.tx(ctx, func(tx *sql.Tx) error {
-		if r.s.d == dialectPostgres {
-			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, auditChainLockKey); err != nil {
-				return err
-			}
+		if err := r.s.lockChain(ctx, tx); err != nil {
+			return err
+		}
+		// An older pod in a rolling upgrade appends records without ce_type,
+		// and typed reads skip them, so each append files some of them first
+		// rather than leaving them out until the next start. With none left
+		// this is one probe of idx_audit_type_seq.
+		if _, err := fileUnfiled(ctx, tx, r.s, auditAppendFile); err != nil {
+			return err
 		}
 
 		existing, err := existingCEIDs(ctx, tx, r.s, events)
@@ -283,10 +290,10 @@ func (r auditRepo) AppendChained(ctx context.Context, events []ChainEvent, genes
 				seen[e.CEID] = true
 			}
 			hash := link(prev, e.CE)
-			base := n * 5
-			values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d)",
-				base+1, base+2, base+3, base+4, base+5))
-			args = append(args, e.CEID, e.CE, prev, hash, created)
+			base := n * 6
+			values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d)",
+				base+1, base+2, base+3, base+4, base+5, base+6))
+			args = append(args, e.CEID, e.CE, prev, hash, created, audit.TypeOf(e.CE))
 			prev = hash
 			n++
 		}
@@ -294,7 +301,7 @@ func (r auditRepo) AppendChained(ctx context.Context, events []ChainEvent, genes
 			return nil
 		}
 		_, err = tx.ExecContext(ctx,
-			r.s.q(`INSERT INTO audit_log (ce_id, ce, prev_hash, hash, created_at) VALUES `+strings.Join(values, ", ")),
+			r.s.q(`INSERT INTO audit_log (ce_id, ce, prev_hash, hash, created_at, ce_type) VALUES `+strings.Join(values, ", ")),
 			args...)
 		if err != nil {
 			return r.s.mapErr(err)

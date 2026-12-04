@@ -3,16 +3,21 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/strazahq/straza/internal/agentguard"
+	"github.com/strazahq/straza/internal/agentguard/localapi"
+	"github.com/strazahq/straza/internal/policy"
 )
 
 // renewNow refreshes ses's window at once and returns what the API half
@@ -32,6 +37,51 @@ func (r *credRig) snapCounts() (reqs, downloads int) {
 	r.srv.mu.Lock()
 	defer r.srv.mu.Unlock()
 	return r.srv.snapReqs, r.srv.snaps
+}
+
+// heldNow returns ses's window as the service holds it, without renewing
+// it.
+func (r *credRig) heldNow(t *testing.T, ses Session) Session {
+	t.Helper()
+	a, hs, err := r.s.held(ses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.copyOf(hs)
+}
+
+// serveDenyAll makes the fake strazad serve a newer snapshot whose local
+// default is deny, so a call the first snapshot allows is denied by it.
+func serveDenyAll(t *testing.T, r *credRig) {
+	t.Helper()
+	snap, err := policy.Compile(policy.CompileInput{LocalDefault: policy.EffectDeny, MaxAge: 900, CreatedUnix: 1800000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.srv.mu.Lock()
+	defer r.srv.mu.Unlock()
+	if r.srv.snap, _, err = snap.Sign("k1", r.srv.snapPriv); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// readOnlyFolder makes c's folder in the state directory read-only until
+// the test ends, so no file can be created in it, the failure a full disk
+// gives a new file. It returns the folder.
+func readOnlyFolder(t *testing.T, r *credRig, c Caller) string {
+	t.Helper()
+	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+		t.Skip("a read-only mode stops writes into a folder only on Linux and macOS")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root writes into a read-only folder")
+	}
+	dir := filepath.Join(r.dir, "u", c.UID)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) }) // #nosec G302 -- a test's own folder
+	return dir
 }
 
 // TestCredSnapshotAdoption pins blob-first adoption: the pin only ever names
@@ -292,6 +342,26 @@ func TestCredMissingSnapshot(t *testing.T) {
 			reqs = after
 		}
 	})
+	t.Run("a snapshot that cannot be stored on a machine that holds none keeps the advice to fix it here", func(t *testing.T) {
+		r := newCredRig(t)
+		r.enroll(alice)
+		r.srv.with(func() { r.srv.snapFail = http.StatusServiceUnavailable })
+		ses, err := r.start(alice, "w1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.srv.with(func() { r.srv.snapFail = 0 })
+		readOnlyFolder(t, r, alice)
+		_, _, _, err = r.s.Policy(ctx, ses)
+		for _, w := range []string{"The server answered HTTP 200 with the policy, but straza could not check or store the snapshot on this machine: ", "Fix that error on this machine"} {
+			if err == nil || !strings.Contains(err.Error(), w) {
+				t.Fatalf("policy with a folder it cannot store in: %v, want it to say %q", err, w)
+			}
+		}
+		if got := r.heldNow(t, ses); got.PolicyRefused != "" || !got.PolicyDeadline.IsZero() {
+			t.Fatalf("a machine with no snapshot started a refusal %q at %v", got.PolicyRefused, got.PolicyDeadline)
+		}
+	})
 	t.Run("a session past its time fetches nothing", func(t *testing.T) {
 		r := newCredRig(t)
 		r.enroll(alice)
@@ -332,6 +402,8 @@ func TestCredFetchAdvice(t *testing.T) {
 		{"bare server failure", status(500, "HTTP 500"), adviceRetry, "The server answered HTTP 500 and gave no reason."},
 		{"unverified snapshot", errSnapshotUnverified, adviceOwn, "does not verify against the snapshot keys"},
 		{"snapshot not kept", errSnapshotNotKept, adviceFixLocal, "The server answered HTTP 200 with the policy, but"},
+		{"snapshot not kept on a full disk", fmt.Errorf("%w: %w", errSnapshotNotKept, errDiskFull), adviceFixLocal,
+			"The server answered HTTP 200 with the policy, but straza could not check or store the snapshot on this machine: /var/lib/straza/u/501: no space left on device."},
 		{"no answer", errors.New("dial tcp: connection refused"), adviceRetry, "No answer came back: dial tcp: connection refused."},
 	}
 	for _, tc := range cases {
@@ -339,6 +411,126 @@ func TestCredFetchAdvice(t *testing.T) {
 			f := fetchOutcome(tc.err)
 			if f.Advice != tc.advice || !strings.Contains(f.Answer, tc.answer) {
 				t.Fatalf("got %q with %q, want %q containing %q", f.Advice, f.Answer, tc.advice, tc.answer)
+			}
+		})
+	}
+}
+
+// errDiskFull is the error a write of the snapshot gets on a full disk.
+var errDiskFull = fmt.Errorf("/var/lib/straza/u/501: %w", syscall.ENOSPC)
+
+// TestCredNotKeptReason pins the reason of a refusal of a newer policy this
+// machine could not store, with the error that stopped it.
+func TestCredNotKeptReason(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"full disk", fmt.Errorf("%w: %w", errSnapshotNotKept, errDiskFull),
+			"The server sent the newer policy, but straza could not check or store the snapshot on this machine: /var/lib/straza/u/501: no space left on device."},
+		{"no cause", errSnapshotNotKept,
+			"The server sent the newer policy, but straza could not check or store the snapshot on this machine."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := refusalReason(tc.err); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCredSnapshotNotKept pins a newer policy the server sent that this
+// machine could not store, as on a full disk: it starts a refusal whose
+// deadline is the session time held when it began, the held policy decides
+// until that deadline plus the offline grace and git status is denied
+// after it, a renewal never moves the deadline, and the first fetch that
+// can be stored ends the refusal for every window. Decide reads the wall
+// clock, so each row runs the service's clock that far behind it.
+func TestCredSnapshotNotKept(t *testing.T) {
+	const out = "this session's policy is out of date: the server holds a newer policy that straza could not fetch. "
+	rows := []struct {
+		name     string
+		behind   time.Duration // the service's clock behind the wall clock
+		renewals int           // refreshes of w1 and w2, 200 s apart, with the folder read-only
+		stored   bool          // then the folder is writable again and w1 renews once
+		want     string        // what git status decides: allow, deadline or new
+	}{
+		{"a newer policy that cannot be stored starts a refusal, and the held policy decides until the deadline plus the grace", 1080 * time.Second, 1, false, "allow"},
+		{"calls are denied once the deadline plus the grace has passed", 1260 * time.Second, 1, false, "deadline"},
+		{"a renewal while the disk stays full does not move the deadline", 1260 * time.Second, 6, false, "deadline"},
+		{"one later fetch that can be stored ends the refusal for every window", 1260 * time.Second, 6, true, "new"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			r := newCredRig(t)
+			r.clock.Advance(time.Since(r.clock.Now()) - row.behind)
+			r.enroll(alice)
+			first := map[string]Session{}
+			for _, w := range []string{"w1", "w2"} {
+				ses, err := r.start(alice, w)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first[w] = ses
+			}
+			held := first["w1"].SnapshotID
+			eng, _, _, err := r.s.Policy(context.Background(), first["w1"])
+			call := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "git status"}
+			if err != nil || eng.Evaluate(call, first["w1"].Subject()).Effect != policy.EffectAllow {
+				t.Fatalf("positive control: the first policy must allow git status: %v", err)
+			}
+
+			dir := readOnlyFolder(t, r, alice)
+			serveDenyAll(t, r)
+			got := map[string]Session{"w1": first["w1"], "w2": first["w2"]}
+			for range row.renewals {
+				r.clock.Advance(200 * time.Second)
+				for _, w := range []string{"w1", "w2"} {
+					got[w] = r.renewNow(t, got[w])
+				}
+			}
+			if row.stored {
+				for _, w := range []string{"w1", "w2"} {
+					if got[w].PolicyRefused == "" {
+						t.Fatalf("positive control: %s holds no refusal before the fetch that can be stored", w)
+					}
+				}
+				if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- a test's own folder
+					t.Fatal(err)
+				}
+				got["w1"] = r.renewNow(t, got["w1"])
+				got["w2"] = r.heldNow(t, got["w2"])
+			}
+
+			why := "The server sent the newer policy, but straza could not check or store the snapshot on this machine: " + dir + ": permission denied."
+			a := newAPI(r.s, Options{})
+			for _, w := range []string{"w1", "w2"} {
+				ses := got[w]
+				switch {
+				case row.stored && (ses.PolicyRefused != "" || !ses.PolicyDeadline.IsZero() || ses.SnapshotID != r.srv.snapID()):
+					t.Fatalf("%s after a fetch that was stored: refusal %q deadline %v pin %.12s, want no refusal on the served %.12s", w, ses.PolicyRefused, ses.PolicyDeadline, ses.SnapshotID, r.srv.snapID())
+				case !row.stored && (ses.PolicyRefused != why || !ses.PolicyDeadline.Equal(first[w].ExpiresAt) || ses.SnapshotID != held):
+					t.Fatalf("%s: refusal %q deadline %v pin %.12s, want the refusal at the held time %v on the held pin %.12s", w, ses.PolicyRefused, ses.PolicyDeadline, ses.SnapshotID, first[w].ExpiresAt, held)
+				}
+				d := a.decideFor(context.Background(), alice, ses, localapi.DecideRequest{Harness: ses.Harness, Event: call}).Decision
+				switch row.want {
+				case "allow":
+					if d.Effect != policy.EffectAllow {
+						t.Errorf("%s before the deadline: %+v, want the held policy's allow", w, d)
+					}
+				case "deadline":
+					if d.Effect != policy.EffectDeny || !strings.Contains(d.Reason, out+ses.PolicyRefused) {
+						t.Errorf("%s past the deadline: %+v, want the refused-policy deny with the reason", w, d)
+					}
+				case "new":
+					if d.Effect != policy.EffectDeny || strings.Contains(d.Reason, "out of date") {
+						t.Errorf("%s after the fetch was stored: %+v, want the new policy's deny", w, d)
+					}
+				}
+			}
+			if row.stored {
+				r.waitDrained(t, alice)
 			}
 		})
 	}

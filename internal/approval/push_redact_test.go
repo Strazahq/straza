@@ -2,6 +2,7 @@ package approval
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/policy"
 )
 
 // A push resource PATH is a per-subscription capability token (RFC 8030), so
@@ -30,6 +32,60 @@ func TestPushDeliveryErrorsRedactEndpoint(t *testing.T) {
 	}
 	if s := err.Error(); !strings.Contains(s, "192.0.2.9") {
 		t.Fatalf("postJSON error lost the host: %q", s)
+	}
+}
+
+// The direct APNs request URL ends in the device token, so a transport error
+// from net/http would print the token into the Warn line, the channel card
+// note and the channel test report. The 50 ms bound is the APNs client's own
+// timeout, because sendAPNS builds its context itself.
+func TestAPNSTransportErrorRedactsDeviceToken(t *testing.T) {
+	cases := []struct {
+		name, token, wantIn string
+	}{
+		// 192.0.2.0/24 is TEST-NET: fails fast, no network touched.
+		{"transport fails at a TEST-NET host", "DEVICE-SECRET", "192.0.2.9"},
+		{"request build fails on a control character", "DEVICE-SECRET\x7f", "<unparseable url>"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			logs := &traceLog{}
+			s := newTestAPNSSender(t)
+			s.host = "https://192.0.2.9"
+			s.httpc = &http.Client{Timeout: 50 * time.Millisecond}
+			pd := &pushDelivery{svc: h.svc, st: h.st, log: logs.logger(), apns: s}
+			h.seedPushDevice(t, "u-1", "apns", c.token)
+
+			report, err := pd.test(context.Background())
+			if err != nil {
+				t.Fatalf("test: %v", err)
+			}
+			if len(report.Targets) != 1 || report.Targets[0].OK {
+				t.Fatalf("report = %+v, want one failed target", report)
+			}
+			warns := logs.lines(t, "approval push: apns send failed")
+			if len(warns) != 1 {
+				t.Fatalf("apns failure lines = %d, want 1:\n%s", len(warns), logs.String())
+			}
+			note, _ := h.svc.lastDeliveryFor(policy.NotifyPush)
+			texts := map[string]string{
+				"channel test report": report.Targets[0].Error,
+				"warn line err":       fmt.Sprint(warns[0]["err"]),
+				"channel card note":   note.Note,
+			}
+			for where, text := range texts {
+				if strings.Contains(text, "DEVICE-SECRET") {
+					t.Errorf("%s leaked the device token: %q", where, text)
+				}
+				if !strings.Contains(text, c.wantIn) {
+					t.Errorf("%s = %q, want it to name %q", where, text, c.wantIn)
+				}
+			}
+			if strings.Contains(logs.String(), "DEVICE-SECRET") {
+				t.Errorf("a log line leaked the device token:\n%s", logs.String())
+			}
+		})
 	}
 }
 

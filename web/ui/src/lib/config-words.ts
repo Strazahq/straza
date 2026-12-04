@@ -322,13 +322,52 @@ export const readLine = (ago: string) => "Updated " + ago + " · refreshes every
 
 // ---- decisions ----
 
+// The windows of the Tool decisions switch, which every statistics panel
+// follows: the switch label, which is also each panel's window pill, the
+// words a sentence names the window by, and the period of the same length
+// before it.
+export type DecisionWindow = "hour" | "day" | "7d" | "30d";
+export const WINDOWS: DecisionWindow[] = ["hour", "day", "7d", "30d"];
+export const WINDOW_WORD: Record<DecisionWindow, { label: string; words: string; before: string }> = {
+  hour: { label: "1 hour", words: "in the last hour", before: "the hour before" },
+  day: { label: "24 hours", words: "in the last 24 hours", before: "the 24 hours before" },
+  "7d": { label: "7 days", words: "in the last 7 days", before: "the 7 days before" },
+  "30d": { label: "30 days", words: "in the last 30 days", before: "the 30 days before" },
+};
+
+// HELD_RULE ends the help of the decisions panel in every window.
+const HELD_RULE = " A call that waited for a person counts as allowed once approved, as denied once denied or expired, and as needs approval while it waits. A read of the tool list runs no tool, so it is counted apart.";
 export const DECIDED_TITLE = "Tool decisions · last 24 hours";
-export const DECIDED_HELP = "Tool decisions recorded by the gateway and hooks in the last 24 hours. A call that waited for a person counts once, as needs approval. A read of the tool list runs no tool, so it is counted apart.";
+export const DECIDED_HELP = "Tool decisions recorded by the gateway and hooks in the last 24 hours." + HELD_RULE;
 export const DECIDED_NONE = "No tool decisions recorded in the last 24 hours.";
-export const bucketTitle = (from: string, to: string, allowed: number, approval: number, denied: number, running = false) => from + " to " + to + " UTC" + (running ? SO_FAR : "") + ": " + allowed + " allowed, " + approval + " needs approval, " + denied + " denied";
+export const decidedHelp = (w: DecisionWindow) => w === "hour" ? LAST_HOUR_HELP : w === "day" ? DECIDED_HELP
+  : "Tool decisions recorded by the gateway and hooks " + WINDOW_WORD[w].words + ", one bar per " + (w === "7d" ? "hour" : "day") + "." + HELD_RULE;
+export const decidedNone = (w: DecisionWindow) => "No tool decisions recorded " + WINDOW_WORD[w].words + ".";
+// barTitle names one bar for a screen reader: its span, then its counts.
+export const barTitle = (head: string, allowed: number, approval: number, denied: number) => head + ": " + allowed + " allowed, " + approval + " needs approval, " + denied + " denied";
+export const bucketTitle = (from: string, to: string, allowed: number, approval: number, denied: number, running = false) => barTitle(from + " to " + to + " UTC" + (running ? SO_FAR : ""), allowed, approval, denied);
+// beforeLine is the pill of the period before under a total.
+export const beforeLine = (n: number, w: DecisionWindow) => nfmt(n) + " " + WINDOW_WORD[w].before;
 export const STOPPED_TITLE = "Calls denied or needing approval";
-export const STOPPED_HELP = "The tools with the most calls denied or needing approval in the last 24 hours.";
-export const STOPPED_NONE = "No call was denied or needed approval in the last 24 hours.";
+export const stoppedHelp = (w: DecisionWindow) => "The tools with the most calls denied or needing approval " + WINDOW_WORD[w].words + ".";
+export const stoppedNone = (w: DecisionWindow) => "No call was denied or needed approval " + WINDOW_WORD[w].words + ".";
+export const reasonLine = (w: DecisionWindow) => "Newest recorded reason for this tool and outcome " + WINDOW_WORD[w].words + ".";
+// NAMES_CUT stands beside a panel that counts names when an hour of its
+// window held more names than the server counts.
+export const NAMES_CUT = "500 names an hour counted";
+export const APPROVALS_TITLE = "Approval requests";
+export const approvalsHelp = (w: DecisionWindow) => "Approval requests that ended " + WINDOW_WORD[w].words + ", by how they ended. An expired request got no answer in time.";
+export const approvalsNone = (w: DecisionWindow) => "No approval request ended " + WINDOW_WORD[w].words + ".";
+export const APPROVAL_LABEL = { approved: "Approved", denied: "Denied", expired: "Expired" };
+export const SERVERS_TITLE = "Calls by server";
+export const serversHelp = (w: DecisionWindow) => "The MCP servers with the most tool calls " + WINDOW_WORD[w].words + ". Failed counts calls that ran and ended in an error or a timeout.";
+export const serversNone = (w: DecisionWindow) => "No tool call recorded " + WINDOW_WORD[w].words + ".";
+export const SERVER_COLUMN = { server: "Server", calls: "Calls", denied: "Denied", failed: "Failed" };
+export const HARNESS_TOOLS = "Harness tools";
+// While the server still counts older records, oldest first, the 7 and 30
+// day views say so and name the day it has counted up to.
+export const COUNTING_CHIP = "Counting older records";
+export const countedUpTo = (day: string) => "counted up to " + day;
 export const outcomeWord = (o: string) => (o === "approval" ? OUTCOME_WORD.approval : OUTCOME_WORD.denied);
 export const toolWords = (app: string, tool: string) => (app ? app + " / " + tool : tool);
 
@@ -486,7 +525,7 @@ export const DECIDED_ALT = "Calls decided per hour over the last 24 hours";
 export const DECIDED_AXIS = ["24 h ago", "12 h ago", "now"];
 
 // What was stopped: the columns, and the name of the door on a row.
-export const STOPPED_COLUMN = { tool: "Tool", times: "Count", outcome: "Outcome", why: "Why, most often" };
+export const STOPPED_COLUMN = { tool: "Tool", times: "Count", outcome: "Outcome" };
 export const stoppedRowLabel = (tool: string) => "View reason for " + tool;
 
 // Who is signed in: the columns, and the harnesses that are a person at a
@@ -533,6 +572,9 @@ export const latestRecord = (seq: number) => "Latest record #" + nfmt(seq);
 // The inventory strip, the configuration note, the audit line and the
 // access guide of the Summary tab.
 export const INVENTORY = { servers: "MCP servers running", serversShort: "MCP servers", sessions: "active sessions", users: "active users", policies: "live policies" };
+// INVENTORY_ONE is the same strip's word for a count of one. The servers
+// word follows the total, so it reads "1 of 1 MCP server running".
+export const INVENTORY_ONE = { servers: "MCP server running", sessions: "active session", users: "active user", policies: "live policy" };
 export const SETTING_LABEL = { tls: "Public URL uses HTTP", floorNone: "Client verification is not required", floorAdvisory: "Managed client installation is not required" };
 export const CONFIG_NOTE = { denied: "Configuration not shown", incomplete: "Some configuration values are unavailable", none: "No configuration exceptions reported" };
 export const valuesLastRead = (ago: string) => "Last read " + ago + ".";
@@ -558,26 +600,28 @@ export const GUIDE = {
 
 // The decisions panel, its hourly chart and the sheet of one hour.
 export const DECIDED_PANEL = "Tool decisions";
-export const LAST_24 = "Last 24 hours";
 export const TOTAL_LABEL = { allowed: OUTCOME_LABEL.allowed, denied: OUTCOME_LABEL.denied, approval: OUTCOME_LABEL.approval };
 export const CATALOG_APART = "Tool list reads";
 export const OPEN_AUDIT = "Open Audit";
 export const UNKNOWN_HOUR = "Unknown hour";
 export const HOUR_TITLE = "Hourly tool decisions";
+export const DAY_TITLE = "Tool decisions in one day";
 export const hourSpan = (from: string, to: string) => from + " to " + to + " UTC";
+// ZONE_WORD names the zone of a chart's days in its caption, the word the
+// header's switch shows.
+export const ZONE_WORD = { utc: "UTC", local: "Local" };
 
 // The last hour view of the same panel: the switch, the chart by the minute,
 // the sheet of one minute and the sentences that stand in for the chart.
 // SO_FAR marks the minute that is still running.
 export const WINDOW_LABEL = "Window";
-export const LAST_HOUR = "Last hour";
-export const LAST_HOUR_HELP = "Tool decisions recorded by the gateway and hooks in the last hour, one bar per minute, counted again every 5 s. A call that waited for a person counts once, as needs approval. A read of the tool list runs no tool, so it is counted apart.";
+export const LAST_HOUR_HELP = "Tool decisions recorded by the gateway and hooks in the last hour, one bar per minute, counted again every 5 s." + HELD_RULE;
 export const LAST_HOUR_NONE = "No tool decisions recorded in the last hour.";
 export const LAST_HOUR_READING = "Reading the last hour.";
 export const LAST_HOUR_UNREAD = "The last hour did not load.";
-export const LAST_HOUR_UNSUPPORTED = "This version of Straza does not count the last hour by the minute. Update Straza to see the last hour, or go back to Last 24 hours.";
+export const LAST_HOUR_UNSUPPORTED = "This version of Straza does not count the last hour by the minute. Update Straza to see the last hour, or go back to 24 hours.";
 export const SUBJECT_LAST_HOUR = "The last hour of decisions";
-export const PER_BUCKET = { hour: "Decisions per hour", minute: "Decisions per minute" };
+export const PER_BUCKET = { hour: "Decisions per hour", minute: "Decisions per minute", day: "Decisions per day" };
 export const MINUTES_ALT = "Calls decided per minute over the last hour";
 export const MINUTE_TITLE = "Tool decisions in one minute";
 export const SO_FAR = ", so far";

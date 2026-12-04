@@ -39,7 +39,7 @@ func MCPConfigPath(harness string) (string, error) {
 		}
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", fmt.Errorf("agentguard: locate home: %w", err)
+			return "", fmt.Errorf("locate home: %w", err)
 		}
 		return filepath.Join(home, ".claude.json"), nil
 	case "gemini":
@@ -47,7 +47,7 @@ func MCPConfigPath(harness string) (string, error) {
 	case "codex":
 		return "", nil // config.toml, not JSON; see CodexMCPConfigPath
 	}
-	return "", fmt.Errorf("agentguard: no installer for harness %q (Tier-1: claude-code, codex, gemini)", harness)
+	return "", fmt.Errorf("no installer for harness %q (Tier-1: claude-code, codex, gemini)", harness)
 }
 
 // managedMCPPaths maps GOOS → claude-code's managed MCP file. Unix paths
@@ -80,7 +80,7 @@ func ManagedMCPConfigPath(harness string) (string, error) {
 	case "codex", "gemini":
 		return "", nil
 	}
-	return "", fmt.Errorf("agentguard: no installer for harness %q (Tier-1: claude-code, codex, gemini)", harness)
+	return "", fmt.Errorf("no installer for harness %q (Tier-1: claude-code, codex, gemini)", harness)
 }
 
 // mcpServerEntry is the per-harness registration value. claude-code entries
@@ -170,7 +170,7 @@ func readJSONMap(path string) (map[string]any, error) {
 		return nil, err
 	}
 	if err := json.Unmarshal(raw, &m); err != nil {
-		return nil, fmt.Errorf("agentguard: existing %s is not valid JSON: %w", filepath.Base(path), err)
+		return nil, fmt.Errorf("%s is not valid JSON. Fix the file, then run the command again: %w", filepath.Base(path), err)
 	}
 	return m, nil
 }

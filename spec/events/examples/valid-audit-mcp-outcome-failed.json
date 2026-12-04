@@ -1,0 +1,24 @@
+{
+  "specversion": "1.0",
+  "id": "019ad0f5-d3a7-7c40-8d11-2a3b4c5d6f22",
+  "type": "straza.audit.mcp",
+  "source": "strazad",
+  "time": "2026-11-29T09:13:40.917Z",
+  "data": {
+    "session": "0197fa3d-1111-7abc-9def-000000000001",
+    "user": "0197fa3c-0000-7abc-9def-000000000009",
+    "harness": "claude-code/2.1.0",
+    "event": "tool.post",
+    "tool": "mcp.call",
+    "app": "billing-api",
+    "toolName": "get_invoice",
+    "ruleId": "allow-billing-reads",
+    "setName": "finance",
+    "snapshot": "sha256:44f0be1c",
+    "bindingId": "0197fa3d-6666-7abc-9def-000000000006",
+    "role": "finance-analyst",
+    "call": "019ad0f5-5e0b-7c40-8d11-2a3b4c5d6f21",
+    "outcome": "timeout",
+    "durationMs": 30000
+  }
+}

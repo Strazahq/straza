@@ -56,7 +56,7 @@ Each row says how long one thing lasts and what happens when it runs out. The sm
 | A ticket's reminder <span class="knob">approval.push.ticketReminderBefore</span> | 2 hours before the ticket expires | Straza sends one reminder when a channel that sends reminders is configured. A ticket whose whole window is shorter gets none. |
 | The expiry check of pending requests | Every 15 seconds | A request past its window becomes expired within 15 seconds. |
 | One wait of the `straza__approval_await` tool <span class="knob">max_wait_seconds in the tool call</span> | 30 seconds, at most 60 | The tool answers with the request's state and `timed_out` set to true. The agent calls it again. |
-| The credential of a phone or browser that approves | 30 days | The device renews it with a signature of its own key, even after it expired, while the device stays enrolled and its person stays active. |
+| The credential of a phone or browser that approves | 7 days. A signed decision that asks for one returns a fresh one when strazad can record it. A renewal or a fresh credential ends the one it replaces once the device has used the new one. | The device renews it with a signature of its own key, even after it expired, while the device stays enrolled and its person stays active. |
 | The enroll token for a phone or browser | 10 minutes, used once | The device cannot pair with it. The person mints a new one with **Add a phone** on their self-service page, or in the console for an admin's own phone. |
 | A signed decision from a phone or browser | The challenge lasts 5 minutes, and the device clock must be within 5 minutes of strazad | The decision is refused. |
 | A button press in Slack | Its signed time must be within 5 minutes of strazad | The press is refused, so a replayed request does nothing. |
@@ -87,7 +87,7 @@ Each row says how long one thing lasts and what happens when it runs out. The sm
 
 | What | Default | When it runs out |
 |---|---|---|
-| One tool call to an MCP server <span class="knob">limits.timeoutSeconds in the manifest, else apps.upstreamTimeout</span> | 30 seconds | The call fails with an error that says the server did not answer within the time, that the call may have taken effect, and to check whether it did before trying once more. Straza does not send it again. |
+| One tool call to an MCP server <span class="knob">limits.timeoutSeconds in the manifest, else apps.upstreamTimeout</span> | 30 seconds | The call fails with an error that says the server did not answer within the time, that the call may have taken effect, and to check whether it did before trying once more. Straza does not send it again. The call's outcome record on the audit trail reads `timeout`. |
 | A server's health check <span class="knob">apps.healthInterval</span> | Every 20 seconds | Each check also compares the server's tools with the last inventory. |
 | The views a server links | Read again every 10 minutes | A copy the server stops answering for is dropped at most about 20 minutes after its last answer. |
 | A person's sign-in at a server's OAuth provider, from Connect to the callback | 10 minutes | The callback is refused. Start connecting again. |
@@ -114,7 +114,7 @@ Each row says how long one thing lasts and what happens when it runs out. The sm
 
 | What | Default | When it runs out |
 |---|---|---|
-| The previous session signing key, after a rotation | The new key signs about 60 seconds after the rotation, and the previous key verifies for 30 days more, or for `governance.deviceTokenTTL` when that is longer | The previous key stops verifying once every credential it signed has expired. [Keys, certificates and tokens]({{< relref "security/keys-certificates-and-tokens.md" >}}) describes the rotation. |
+| The previous session signing key, after a rotation | The new key signs about 60 seconds after the rotation, and the previous key verifies for `governance.deviceTokenTTL` more, 30 days by default and never less | The previous key stops verifying once every credential it signed has expired. [Keys, certificates and tokens]({{< relref "security/keys-certificates-and-tokens.md" >}}) describes the rotation. |
 | The previous client assertion key, after a promote | A staged key signs only once an administrator promotes it, at the earliest a minute after the rotation, and the previous key leaves the key document about 60 seconds after the promote | Your identity provider no longer finds the previous key in the document. An Entra blueprint accepts it until its certificate is removed there. |
 | An admin change | strazactl waits 30 seconds, and strazad stops a write after 5 minutes | strazactl says the change may still be running and how to check it. strazad answers that the change did not finish and may or may not have been applied. A session or device revoke that runs past the 5 minutes gets that same answer, and its write either committed whole or changed nothing, so read the session or device back before you run it again. |
 | The push stream to a client | A heartbeat every 25 seconds | A proxy in front of strazad must keep an idle stream open for longer than this. |

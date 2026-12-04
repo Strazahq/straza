@@ -2,6 +2,7 @@ package service
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -150,8 +151,10 @@ func TestProxyStreams(t *testing.T) {
 }
 
 // TestProxySession pins how the proxy picks the session: the caller's live
-// one when there is one, a start when there is none, which spends one of
-// the caller's start tokens, and the credential half's refusal otherwise.
+// one when there is one, a start only when the harness holds no window at
+// all, which spends one of the caller's start tokens, and the credential
+// half's refusal otherwise, a revoked window's included, on the MCP routes
+// and the git door alike.
 func TestProxySession(t *testing.T) {
 	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) }
 	t.Run("a live session starts nothing", func(t *testing.T) {
@@ -163,9 +166,9 @@ func TestProxySession(t *testing.T) {
 			t.Errorf("answer %d after %+v, want one lookup", w.Code, f.sessionCalls)
 		}
 	})
-	t.Run("no live session starts one", func(t *testing.T) {
+	t.Run("no window held starts one", func(t *testing.T) {
 		f, _ := proxyDouble(t, ok)
-		f.liveErr = &Refused{Status: http.StatusUnauthorized, Sentence: "no live session"}
+		f.liveErr = &Refused{Status: http.StatusConflict, Sentence: noSessionSentence}
 		a, _ := testAPI(f, false)
 		w := httptest.NewRecorder()
 		a.routes().ServeHTTP(w, asCaller(proxyReq(http.MethodPost, localapi.RouteMCP, "{}"), "1000"))
@@ -199,14 +202,179 @@ func TestProxySession(t *testing.T) {
 	})
 	t.Run("a refused start passes its sentence", func(t *testing.T) {
 		f, _ := proxyDouble(t, ok)
-		f.sessionErr = &Refused{Status: http.StatusForbidden, Sentence: "This machine isn't enrolled for you yet. Run `straza enroll` and sign in with your work account."}
+		f.liveErr = &Refused{Status: http.StatusConflict, Sentence: noSessionSentence}
 		a, _ := testAPI(f, false)
+		a.creds = startRefused{f, &Refused{Status: http.StatusForbidden, Sentence: "This device was disabled by an administrator."}}
 		w := httptest.NewRecorder()
 		a.routes().ServeHTTP(w, asCaller(proxyReq(http.MethodPost, localapi.RouteMCP, "{}"), "1000"))
-		if w.Code != http.StatusForbidden || !strings.Contains(refusalOf(t, w), "isn't enrolled") {
+		if w.Code != http.StatusForbidden || !strings.Contains(refusalOf(t, w), "was disabled") {
 			t.Errorf("answer = %d %q", w.Code, w.Body.String())
 		}
+		if c := f.sessionCalls; len(c) != 2 || c[0].start || !c[1].start {
+			t.Errorf("Session calls = %+v, want a lookup and then a start", c)
+		}
 	})
+	// Every refusal of the lookup other than "no window held" passes on
+	// unchanged and starts nothing, on each door that names no window.
+	doors := []struct {
+		name string
+		req  func() *http.Request
+	}{
+		{"mcp", func() *http.Request { return proxyReq(http.MethodPost, localapi.RouteMCP, "{}") }},
+		{"connect", func() *http.Request {
+			return proxyReq(http.MethodGet, strings.TrimSuffix(localapi.RouteConnect, "/"), "")
+		}},
+		{"git", func() *http.Request {
+			r := doorReq(http.MethodPost, localapi.RouteGitResolve, "")
+			r.Header.Del(localapi.HeaderHarnessSession)
+			return r
+		}},
+	}
+	for _, row := range []struct {
+		name   string
+		err    error
+		status int
+		says   string
+	}{
+		{"a revoked window", &Refused{Status: http.StatusForbidden, Sentence: revokedSentence("kill-switch push from the server")},
+			http.StatusForbidden, revokedSentence("kill-switch push from the server")},
+		{"a machine not enrolled", &Refused{Status: http.StatusForbidden, Sentence: notEnrolledSentence}, http.StatusForbidden, notEnrolledSentence},
+		{"a machine whose identity changed", &Refused{Status: http.StatusForbidden, Sentence: machineChangedSentence},
+			http.StatusForbidden, machineChangedSentence},
+		{"an agent key not yet enrolled", &Refused{Status: http.StatusForbidden, Sentence: agentKeySentence}, http.StatusForbidden, agentKeySentence},
+		{"a status the lookup does not answer today", &Refused{Status: http.StatusUnauthorized, Sentence: "no live session"},
+			http.StatusUnauthorized, "no live session"},
+		{"an error that is no refusal", errors.New("the sessions file could not be read"), http.StatusInternalServerError,
+			"the sessions file could not be read"},
+	} {
+		for _, door := range doors {
+			t.Run(row.name+" on "+door.name, func(t *testing.T) {
+				f, seen := proxyDouble(t, ok)
+				f.liveErr = row.err
+				f.git.resolve = func(Session, string) (bool, error) { return true, nil }
+				a, _ := testAPI(f, false)
+				w := httptest.NewRecorder()
+				a.routes().ServeHTTP(w, asCaller(door.req(), "1000"))
+				if w.Code != row.status || refusalOf(t, w) != row.says {
+					t.Errorf("answer = %d %q, want %d %q", w.Code, w.Body.String(), row.status, row.says)
+				}
+				if c := f.sessionCalls; len(c) != 1 || c[0].start || c[0].harness.Session != "" {
+					t.Errorf("Session calls = %+v, want one lookup with no window and no start", c)
+				}
+				if len(seen) != 0 {
+					t.Errorf("strazad saw %d requests, want none", len(seen))
+				}
+			})
+		}
+	}
+	t.Run("a revoked window stays down until the harness starts a session", func(t *testing.T) {
+		r := newCredRig(t)
+		r.s.pushCheck = 20 * time.Millisecond
+		r.enroll(alice)
+		first, err := r.start(alice, "w1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.waitStream(t, alice, "w1")
+		r.srv.pushEvents <- "revocation"
+		waitFor(t, "w1's revocation", func() bool {
+			for _, ss := range r.s.Status(alice).Sessions {
+				if ss.Harness.Session == "w1" {
+					return ss.Revoked != ""
+				}
+			}
+			return false
+		})
+		var refused *Refused
+		if _, err := r.s.Session(context.Background(), alice, first.Harness, false); !errors.As(err, &refused) || refused.Status != http.StatusForbidden {
+			t.Fatalf("positive control: the hook lane of the revoked window must be refused, got %v", err)
+		}
+		a := newAPI(r.s, Options{})
+		bridge := localapi.Harness{Name: "claude-code", Version: "mcp"}
+		_, received := r.checkins()
+		got, err := a.proxySession(context.Background(), alice, bridge)
+		if !errors.As(err, &refused) || refused.Status != http.StatusForbidden || refused.Sentence != revokedSentence("kill-switch push from the server") {
+			t.Fatalf("the bridge lane got session %s and %v in place of the revoked %s's refusal", got.ID, err, first.ID)
+		}
+		if _, now := r.checkins(); now != received {
+			t.Errorf("the refused bridge lane sent %d check-ins, want none", now-received)
+		}
+		w := httptest.NewRecorder()
+		a.routes().ServeHTTP(w, asCaller(proxyReq(http.MethodPost, localapi.RouteMCP, "{}"), alice.UID))
+		if w.Code != http.StatusForbidden || refusalOf(t, w) != revokedSentence("kill-switch push from the server") ||
+			w.Header().Get(localapi.HeaderNotSent) == "" {
+			t.Errorf("the MCP route answered %d %q with not-sent mark %q, want the marked revoked sentence",
+				w.Code, w.Body.String(), w.Header().Get(localapi.HeaderNotSent))
+		}
+
+		again, err := r.start(alice, "w1")
+		if err != nil {
+			t.Fatalf("the harness's session start: %v", err)
+		}
+		got, err = a.proxySession(context.Background(), alice, bridge)
+		if err != nil || got.ID != again.ID || got.ID == first.ID {
+			t.Errorf("after the session start the bridge lane got %q, %v; want the new session %q", got.ID, err, again.ID)
+		}
+	})
+	// `straza connect` from a plain terminal names claude-code and no
+	// window, so its session is the lane's own window. After a revoke the
+	// starts of other harnesses and of `straza exec` leave the refusal in
+	// place, and the session start `straza connect` sends first brings it
+	// back.
+	t.Run("a revoked window only the lane started stays down until the lane's own start", func(t *testing.T) {
+		r := newCredRig(t)
+		r.s.pushCheck = 20 * time.Millisecond
+		r.enroll(alice)
+		a := newAPI(r.s, Options{})
+		ctx := context.Background()
+		lane := localapi.Harness{Name: "claude-code", Version: "mcp"}
+		if _, err := a.proxySession(ctx, alice, lane); err != nil {
+			t.Fatalf("setup: the first call of the lane must start a session: %v", err)
+		}
+		r.waitStream(t, alice, "")
+		r.srv.pushEvents <- "revocation"
+		waitFor(t, "the revocation", func() bool {
+			for _, ss := range r.s.Status(alice).Sessions {
+				if ss.Harness.Name == "claude-code" {
+					return ss.Revoked != ""
+				}
+			}
+			return false
+		})
+		for _, h := range []localapi.Harness{{Name: "codex", Version: "1.0", Session: "t1"}, {Name: "exec-wrapper"}} {
+			if _, err := r.s.Session(ctx, alice, h, true); err != nil {
+				t.Fatalf("setup: the session start of %s: %v", h.Name, err)
+			}
+		}
+		var refused *Refused
+		for _, after := range []time.Duration{0, 24 * time.Hour} {
+			r.clock.Advance(after)
+			if _, err := a.proxySession(ctx, alice, lane); !errors.As(err, &refused) || refused.Status != http.StatusForbidden {
+				t.Errorf("the lane %s after the revoke and the other starts answered %v, want the revoked refusal", after, err)
+			}
+		}
+		if w := serveAs(a, alice.UID, http.MethodPost, localapi.RouteSessions, localapi.SessionRequest{Harness: lane}); w.Code != http.StatusOK {
+			t.Fatalf("the lane's own session start answered %d %s", w.Code, w.Body.String())
+		}
+		if _, err := a.proxySession(ctx, alice, lane); err != nil {
+			t.Errorf("the lane after its own session start: %v", err)
+		}
+	})
+}
+
+// startRefused is the credential half of a harness that holds no window,
+// whose start is refused with err.
+type startRefused struct {
+	*apiDouble
+	err error
+}
+
+func (f startRefused) Session(ctx context.Context, c Caller, h localapi.Harness, start bool) (Session, error) {
+	s, err := f.apiDouble.Session(ctx, c, h, start)
+	if start {
+		return Session{}, f.err
+	}
+	return s, err
 }
 
 // TestProxyFailures pins the proxy's own refusals. strazad that cannot be

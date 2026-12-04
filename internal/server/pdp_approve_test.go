@@ -83,7 +83,7 @@ func TestResolveApproveHook(t *testing.T) {
 	}
 
 	// Miss: deny with the request reason + a pending record.
-	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, decision)
+	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, decision)
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("first hook resolve = %+v id=%q, want deny + id", dec, id)
 	}
@@ -101,7 +101,7 @@ func TestResolveApproveHook(t *testing.T) {
 	if _, err := app.approval.Decide(ctx, id, "approved", approver.ID, "console", "", ""); err != nil {
 		t.Fatalf("Decide: %v", err)
 	}
-	allow, ref := app.resolveApproveHook(ctx, claims, sub, ev, decision)
+	allow, ref := app.resolveApproveHook(ctx, claims, sub, ev, nil, decision)
 	if allow.Effect != policy.EffectAllow || ref != id {
 		t.Fatalf("retry after approval = %+v ref=%q, want allow on %s", allow, ref, id)
 	}
@@ -110,7 +110,7 @@ func TestResolveApproveHook(t *testing.T) {
 	}
 
 	// One use: a second retry finds nothing to use and raises a new request.
-	again, againID := app.resolveApproveHook(ctx, claims, sub, ev, decision)
+	again, againID := app.resolveApproveHook(ctx, claims, sub, ev, nil, decision)
 	if again.Effect != policy.EffectDeny || againID == "" || againID == id {
 		t.Errorf("second retry = %+v ref=%q, want a deny with a new request", again, againID)
 	}
@@ -127,7 +127,7 @@ func TestResolveApproveHook(t *testing.T) {
 func TestResolveApproveHookV2KeyOnly(t *testing.T) {
 	t.Parallel()
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
-	v2, err := approval.EventKeyV2(ev, "")
+	v2, err := approval.EventKeyV2(ev, "", approval.Input{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,7 +169,7 @@ func TestResolveApproveHookV2KeyOnly(t *testing.T) {
 				}); err != nil {
 					t.Fatalf("seed grant: %v", err)
 				}
-				dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, d)
+				dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 				if got := dec.Effect == policy.EffectAllow; got != tc.wantAllow {
 					t.Fatalf("ticket retry = %+v, want allow %v", dec, tc.wantAllow)
 				}
@@ -190,7 +190,7 @@ func TestResolveApproveHookV2KeyOnly(t *testing.T) {
 				t.Fatalf("Decide: %v", err)
 			}
 
-			dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, hold)
+			dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, hold)
 			if got := dec.Effect == policy.EffectAllow; got != tc.wantAllow {
 				t.Fatalf("hold retry = %+v, want allow %v", dec, tc.wantAllow)
 			}
@@ -223,7 +223,7 @@ func TestResolveApproveHookServiceError(t *testing.T) {
 		Effect: policy.EffectAllow, RuleID: "r-approve",
 		Approve: &policy.ApproveSpec{Roles: []string{"sec-approvers"}, TimeoutSeconds: 90, RetryTTLSeconds: 60},
 	}
-	dec, id := app.resolveApproveHook(ctx, claims, policy.Subject{}, policy.Event{Tool: policy.ToolShellExec, Command: "x"}, decision)
+	dec, id := app.resolveApproveHook(ctx, claims, policy.Subject{}, policy.Event{Tool: policy.ToolShellExec, Command: "x"}, nil, decision)
 	if dec.Effect != policy.EffectDeny || id != "" {
 		t.Fatalf("service error resolve = %+v id=%q, want deny + empty id", dec, id)
 	}
@@ -333,7 +333,7 @@ func TestApproveHookDeniesNameTheSet(t *testing.T) {
 				tc.seed(t)
 			}
 			claims := authn.Claims{Session: "sess-" + tc.decision.RuleID, Subject: requester.ID}
-			dec, _ := app.resolveApproveHook(ctx, claims, sub, tc.ev, tc.decision)
+			dec, _ := app.resolveApproveHook(ctx, claims, sub, tc.ev, nil, tc.decision)
 			if dec.Effect != policy.EffectDeny {
 				t.Fatalf("resolveApproveHook = %+v, want a deny", dec)
 			}

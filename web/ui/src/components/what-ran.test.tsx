@@ -101,6 +101,14 @@ describe("What ran", () => {
     expect(screen.getByText(ARGS_NONE)).toBeTruthy();
   });
 
+  it("does not say a draft submit holds no arguments, since its record holds their size", async () => {
+    show({ app: "straza", toolName: "draft_submit", argumentsDigest: "9f2c", argumentsSize: 412 });
+    expect((document.querySelector("[data-what-ran-meta]") as HTMLElement).textContent).toBe("straza.draft_submit");
+    expect(screen.queryByText(ARGS_NONE)).toBeNull();
+    await userEvent.click(screen.getByRole("tab", { name: "Raw" }));
+    expect(screen.queryByText(ARGS_NONE)).toBeNull();
+  });
+
   it("names a file tool's paths from its workspace and says the record holds no change", () => {
     show({ tool: "file.write", paths: ["/work/game/src/area.ts"], workspace: "/work/game" });
     expect(document.querySelector("[data-paths]")?.textContent).toBe("Writes src/area.ts" + FILE_NOTE);

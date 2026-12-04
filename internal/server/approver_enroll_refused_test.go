@@ -13,7 +13,7 @@ import (
 // route, formatted with the self-service page's address.
 const wantAdminEnrollRefusal = "Straza enrolls an approver phone or browser only for the person who is signed in and mints the code, so this admin route creates no enroll code for anyone. " +
 	"The person signs in to the self-service page at %s and chooses Add a phone, which needs the role straza-enroll-mobile, " +
-	"or Enable this browser, which needs the role straza-enroll-browser. Assign those roles in your identity manager, or under Roles in the console when no identity manager feeds Straza."
+	"or Set up this browser, which needs the role straza-enroll-browser. Assign those roles in your IGA tool, or under Roles in the console when no IGA tool feeds Straza."
 
 // TestAdminEnrollTokenRefusesEveryCaller pins that POST
 // /v1/admin/approvers/enroll-token mints an enroll token for nobody. An

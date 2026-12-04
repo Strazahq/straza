@@ -47,7 +47,8 @@ func TestPkgLayoutMatchesThePackage(t *testing.T) {
 		filepath.Base(pkgLayout.newsyslog): {filepath.Join(pkgLayout.logDir, "service.log") + " ", localapi.ServiceAccount + ":" + localapi.ServiceAccount},
 		"scripts/preinstall":               {"account=" + localapi.ServiceAccount},
 		"scripts/postinstall": {"account=" + localapi.ServiceAccount, "label=" + launchdLabel,
-			"state=" + pkgLayout.stateDir, "run=" + pkgLayout.runDir, "logs=" + pkgLayout.logDir, `own_folder "$logs" 0755`, "bin=" + pkgLayout.binary,
+			"state=" + pkgLayout.stateDir, "run=" + pkgLayout.runDir, "logs=" + pkgLayout.logDir, `own_folder "$logs" 0755`,
+			"old_logs=" + pkgLayout.oldLogDir, "bin=" + pkgLayout.binary,
 			"pathdir=" + filepath.Dir(pkgLayout.links[0]), "for name in " + filepath.Base(pkgLayout.links[0]) + " " + filepath.Base(pkgLayout.links[1])},
 		"distribution.xml": {`<pkg-ref id="` + pkgIdentifier + `"`},
 		"build-pkg.sh": {"identifier=" + pkgIdentifier, "newsyslog.d", "$root" + filepath.Dir(pkgLayout.binary),
@@ -79,10 +80,11 @@ var errGone = errors.New("not found")
 // service before it unwires the harnesses and removes the binary and its
 // folders last, and that a rerun skips what is gone, that a failed step
 // stops the steps after it, that a folder holding a foreign file stays, and
-// that --purge deletes the state folder, the log folder and the
-// account but never what a link points at nor a file the archive pattern
-// does not name. The transcript holds the tool calls the fake Mac recorded
-// and the lines the uninstall printed, in the order they came.
+// that --purge deletes the state folder, the log folder, the log folder of
+// an earlier package and the account but never what a link points at nor a
+// file beside the old log folder. The transcript holds the tool calls the
+// fake Mac recorded and the lines the uninstall printed, in the order they
+// came.
 func TestInstallerUninstall(t *testing.T) {
 	logs := []string{"logdir", "log0", "neighbor"}
 	everything := append([]string{"plist", "binary", "link0", "link1", "run", "newsyslog", "state", "doc", "bindir", "share", "opt"}, logs...)
@@ -100,6 +102,16 @@ func TestInstallerUninstall(t *testing.T) {
 		"$ pkgutil --forget ai.straza.straza",
 		"forgot the package receipt ai.straza.straza",
 	}
+	purged := []string{
+		"removed /var/db/straza-service",
+		"removed /opt/straza/log",
+		"$ dscl . -read /Users/_straza-service RecordName",
+		"$ dscl . -delete /Users/_straza-service",
+		"deleted the account _straza-service",
+		"$ dscl . -read /Groups/_straza-service RecordName",
+		"$ dscl . -delete /Groups/_straza-service",
+		"deleted the group _straza-service",
+	}
 	files := []string{
 		"removed /opt/straza/share/doc",
 		"removed /opt/straza/bin/straza",
@@ -107,8 +119,17 @@ func TestInstallerUninstall(t *testing.T) {
 		"removed /opt/straza/share",
 		"removed /opt/straza",
 	}
+	// A plain uninstall keeps /opt/straza/log, so /opt/straza stays.
+	keptFiles := files[:4]
 	links := []string{"removed /usr/local/bin/straza", "removed /usr/local/bin/git-remote-straza"}
-	kept := "kept /var/db/straza-service, with this Mac's key and sessions, and the account _straza-service"
+	keptNoLog := "kept /var/db/straza-service, with this Mac's key and sessions, and the account _straza-service, so a new install of the Straza package finds its enrollment. " +
+		"To delete them too, install the package again and run `sudo straza installer uninstall --purge`."
+	kept := "kept /var/db/straza-service, with this Mac's key and sessions, and the account _straza-service, so a new install of the Straza package finds its enrollment. " +
+		"The service's log stays in /opt/straza/log. To delete them too, install the package again and run `sudo straza installer uninstall --purge`."
+	oldLog := func(t *testing.T, root string, l macLayout) {
+		installed(t, root, l)
+		layFile(t, filepath.Join(l.oldLogDir, "service.log"))
+	}
 	join := func(parts ...[]string) []string {
 		var out []string
 		for _, p := range parts {
@@ -129,20 +150,25 @@ func TestInstallerUninstall(t *testing.T) {
 		wantLeft []string // what is still there afterwards, by paths' key
 	}{
 		{name: "an install is removed, and the state folder, the log and the account stay", prepare: installed,
-			want:     join(stop, forget, links, files, []string{kept}),
-			wantLeft: append([]string{"state"}, logs...)},
+			want:     join(stop, forget, links, keptFiles, []string{kept}),
+			wantLeft: append([]string{"state", "opt"}, logs...)},
 		{name: "--purge also deletes the state folder, the log folder, the account and the group", prepare: installed, purge: true,
-			want: join(stop, []string{
-				"removed /var/db/straza-service",
-				"removed /var/log/straza-service",
-				"$ dscl . -read /Users/_straza-service RecordName",
-				"$ dscl . -delete /Users/_straza-service",
-				"deleted the account _straza-service",
-				"$ dscl . -read /Groups/_straza-service RecordName",
-				"$ dscl . -delete /Groups/_straza-service",
-				"deleted the group _straza-service",
-			}, forget, links, files),
+			want:     join(stop, purged, forget, links, files),
 			wantLeft: []string{"neighbor"}},
+		{name: "a plain uninstall leaves the log folder of an earlier package", prepare: oldLog,
+			want:     join(stop, forget, links, keptFiles, []string{kept}),
+			wantLeft: append([]string{"state", "opt", "oldlogdir"}, logs...)},
+		{name: "--purge also deletes the log folder of an earlier package", prepare: oldLog, purge: true,
+			want:     join(stop, purged[:2], []string{"removed /var/log/straza-service"}, purged[2:], forget, links, files),
+			wantLeft: []string{"neighbor"}},
+		{name: "the kept line leaves out a log folder that is gone", prepare: func(t *testing.T, root string, l macLayout) {
+			installed(t, root, l)
+			if err := os.RemoveAll(l.logDir); err != nil {
+				t.Fatal(err)
+			}
+		},
+			want:     join(stop, forget, links, files, []string{keptNoLog}),
+			wantLeft: []string{"state", "neighbor"}},
 		{name: "a rerun with everything gone finishes without changing anything", prepare: func(*testing.T, string, macLayout) {}, purge: true,
 			answers: map[string][]error{
 				"launchctl print system/ai.straza.service":        {errGone},
@@ -171,8 +197,8 @@ func TestInstallerUninstall(t *testing.T) {
 				"launchctl print system/ai.straza.service":   {nil, errGone},
 				"launchctl bootout system/ai.straza.service": {errors.New("Boot-out failed: 3: No such process")},
 			},
-			want:     join(stop[:2], []string{"$ launchctl print system/ai.straza.service"}, stop[2:], forget, links, files, []string{kept}),
-			wantLeft: append([]string{"state"}, logs...)},
+			want:     join(stop[:2], []string{"$ launchctl print system/ai.straza.service"}, stop[2:], forget, links, keptFiles, []string{kept}),
+			wantLeft: append([]string{"state", "opt"}, logs...)},
 		{name: "a failed unwire keeps the binary for the rerun", prepare: installed,
 			unwire:   errors.New("unwire codex: permission denied"),
 			want:     stop[:5],
@@ -204,8 +230,19 @@ func TestInstallerUninstall(t *testing.T) {
 				}
 			},
 			want:     join(stop, []string{"removed /var/db/straza-service"}),
-			wantErr:  "did not delete /var/log/straza-service, because it is a link or not a folder",
+			wantErr:  "did not delete /opt/straza/log, because it is a link or not a folder",
 			wantLeft: []string{"binary", "link0", "link1", "doc", "bindir", "share", "opt", "logdir", "elsewherelog", "neighbor"}},
+		{name: "--purge refuses an old log folder that is a link and deletes nothing it points at", purge: true,
+			prepare: func(t *testing.T, root string, l macLayout) {
+				installed(t, root, l)
+				layFile(t, filepath.Join(root, "elsewhere-log", "service.log"))
+				if err := os.Symlink(filepath.Join(root, "elsewhere-log"), l.oldLogDir); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want:     join(stop, purged[:2]),
+			wantErr:  "did not delete /var/log/straza-service, because it is a link or not a folder",
+			wantLeft: []string{"binary", "link0", "link1", "doc", "bindir", "share", "opt", "oldlogdir", "elsewherelog", "neighbor"}},
 		{name: "a PATH link that points elsewhere is kept", prepare: func(t *testing.T, root string, l macLayout) {
 			installed(t, root, l)
 			if err := os.Remove(l.links[0]); err != nil {
@@ -218,15 +255,15 @@ func TestInstallerUninstall(t *testing.T) {
 			want: join(stop, forget, []string{
 				"kept /usr/local/bin/straza, because it is not the Straza package's link to /opt/straza/bin/straza",
 				"removed /usr/local/bin/git-remote-straza",
-			}, files, []string{kept}),
-			wantLeft: append([]string{"link0", "state"}, logs...)},
-		{name: "a package folder that holds a file of someone else's stays", prepare: func(t *testing.T, root string, l macLayout) {
+			}, keptFiles, []string{kept}),
+			wantLeft: append([]string{"link0", "state", "opt"}, logs...)},
+		{name: "a package folder that holds a file of someone else's stays", purge: true, prepare: func(t *testing.T, root string, l macLayout) {
 			installed(t, root, l)
 			layFile(t, filepath.Join(l.folders[2], "notes.txt"))
 		},
-			want:     join(stop, forget, links, files[:4], []string{kept}),
-			wantLeft: append([]string{"state", "opt", "foreign"}, logs...)},
-		{name: "a package folder that cannot be removed once the binary is gone is reported, and the uninstall succeeds",
+			want:     join(stop, purged, forget, links, files[:4]),
+			wantLeft: []string{"opt", "foreign", "neighbor"}},
+		{name: "a package folder that cannot be removed once the binary is gone is reported, and the uninstall succeeds", purge: true,
 			prepare: func(t *testing.T, root string, l macLayout) {
 				if os.Geteuid() == 0 {
 					t.Skip("root removes a folder from a parent it cannot write")
@@ -238,11 +275,10 @@ func TestInstallerUninstall(t *testing.T) {
 				}
 				t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
 			},
-			want: join(stop, forget, links, files[:4], []string{
+			want: join(stop, purged, forget, links, files[:4], []string{
 				"left /opt/straza in place, because removing it failed (",
-				kept,
 			}),
-			wantLeft: append([]string{"state", "opt"}, logs...)},
+			wantLeft: []string{"opt", "neighbor"}},
 		{name: "a run without root is refused before any change", prepare: installed, euid: 501,
 			wantErr:  "`straza installer uninstall` changes system folders and must run as root. Run it again with sudo.",
 			wantLeft: everything},
@@ -307,18 +343,21 @@ func testLayout(root string) macLayout {
 		docDir:    under(pkgLayout.docDir),
 		folders:   folders,
 		logDir:    under(pkgLayout.logDir),
+		oldLogDir: under(pkgLayout.oldLogDir),
 	}
 }
 
 // paths names every path of l that a test checks afterwards, the folders
-// tests link the state and log folders to, a log beside the service's log
-// folder that no step may touch, and a file someone else put in /opt/straza.
+// tests link the state and log folders to, a log beside the log folder of
+// an earlier package that no step may touch, and a file someone else put in
+// /opt/straza.
 func paths(root string, l macLayout) map[string]string {
 	return map[string]string{
 		"plist": l.plist, "binary": l.binary, "link0": l.links[0], "link1": l.links[1],
 		"run": l.runDir, "newsyslog": l.newsyslog, "state": l.stateDir,
 		"doc": l.docDir, "bindir": l.folders[0], "share": l.folders[1], "opt": l.folders[2],
-		"logdir": l.logDir, "log0": filepath.Join(l.logDir, "service.log.0"), "neighbor": filepath.Join(filepath.Dir(l.logDir), "install.log"),
+		"logdir": l.logDir, "log0": filepath.Join(l.logDir, "service.log.0"), "oldlogdir": l.oldLogDir,
+		"neighbor":     filepath.Join(filepath.Dir(l.oldLogDir), "install.log"),
 		"elsewherelog": filepath.Join(root, "elsewhere-log", "service.log"),
 		"elsewhere":    filepath.Join(root, "elsewhere", "key"),
 		"foreign":      filepath.Join(l.folders[2], "notes.txt"),
@@ -326,13 +365,14 @@ func paths(root string, l macLayout) map[string]string {
 }
 
 // installed lays out l as a Mac holds it after an install, a first start of
-// the service and a log rotation, with another program's log beside it.
+// the service and a log rotation, with another program's log in the folder
+// that held the log of an earlier package.
 func installed(t *testing.T, _ string, l macLayout) {
 	t.Helper()
 	for _, f := range []string{l.plist, l.binary, l.newsyslog, filepath.Join(l.runDir, "git", "hosts.conf"),
 		filepath.Join(l.stateDir, "key"), filepath.Join(l.docDir, "LICENSE"),
 		filepath.Join(l.logDir, "service.log"), filepath.Join(l.logDir, "service.log.0"),
-		filepath.Join(filepath.Dir(l.logDir), "install.log")} {
+		filepath.Join(filepath.Dir(l.oldLogDir), "install.log")} {
 		layFile(t, f)
 	}
 	for _, link := range l.links {

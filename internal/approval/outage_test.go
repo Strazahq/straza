@@ -123,3 +123,71 @@ func TestStoreOutageIsNotARevocation(t *testing.T) {
 		t.Errorf("healthy refresh reached = %v, want ErrBadKey (past both reads)", err)
 	}
 }
+
+// TestDeviceReadRevokesOnlyAMissingRow pins that the device reads of
+// RefreshChallenge, RefreshSigned and DecideSigned answer ErrDeviceRevoked
+// only for a row that is gone or, on a decision, a row of another user.
+// Every other failed read, such as the schema error of a server that runs
+// while a migration is moved down, is ErrStoreUnavailable with its cause,
+// because ErrDeviceRevoked makes the app destroy its key.
+func TestDeviceReadRevokesOnlyAMissingRow(t *testing.T) {
+	h := newHarness(t)
+	ctx := context.Background()
+	now := time.Now().Unix()
+	schemaErr := errors.New("SQL logic error: no such column: token_id (1)")
+	calls := []struct {
+		name string
+		call func(s *Service, deviceID, userID string) error
+	}{
+		{"RefreshChallenge", func(s *Service, deviceID, _ string) error {
+			_, err := s.RefreshChallenge(ctx, deviceID)
+			return err
+		}},
+		{"RefreshSigned", func(s *Service, deviceID, _ string) error {
+			_, _, err := s.RefreshSigned(ctx, RefreshInput{DeviceID: deviceID, Challenge: "c", SignatureB64: "x"})
+			return err
+		}},
+		{"DecideSigned", func(s *Service, deviceID, userID string) error {
+			_, err := s.DecideSigned(ctx, SignedDecision{RequestID: "r", Verdict: "approve", Challenge: "c",
+				SignatureB64: "x", TS: now, DeviceID: deviceID, DeciderUserID: userID})
+			return err
+		}},
+	}
+	cases := []struct {
+		name   string
+		devErr error
+		want   error
+	}{
+		{"a missing row", store.ErrNotFound, ErrDeviceRevoked},
+		{"an outage", pgDown, ErrStoreUnavailable},
+		{"a schema error", schemaErr, ErrStoreUnavailable},
+	}
+	for _, tc := range cases {
+		for _, c := range calls {
+			t.Run(tc.name+"/"+c.name, func(t *testing.T) {
+				h.svc.st = &flakyStore{Store: h.st, devErr: tc.devErr}
+				defer func() { h.svc.st = h.st }()
+				err := c.call(h.svc, "dev-1", "u")
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("%s = %v, want %v", c.name, err, tc.want)
+				}
+				if tc.want == ErrStoreUnavailable && (errors.Is(err, ErrDeviceRevoked) || !errors.Is(err, tc.devErr)) {
+					t.Fatalf("%s = %v, want ErrStoreUnavailable wrapping the cause and never ErrDeviceRevoked", c.name, err)
+				}
+			})
+		}
+	}
+
+	// A decision from a row of another user is a revocation too.
+	u, err := h.st.Users().Create(ctx, store.User{Username: "kim", Status: store.UserActive})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev, err := h.st.Approvers().InsertDevice(ctx, store.ApproverDevice{UserID: u.ID, Name: "phone", Platform: "android", KeyAlg: "ES256", PublicKey: "bm90LWEta2V5", KeySecurityLevel: "software", AttestationKind: "none"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := calls[2].call(h.svc, dev.ID, "someone-else"); !errors.Is(err, ErrDeviceRevoked) {
+		t.Fatalf("DecideSigned from a row of another user = %v, want ErrDeviceRevoked", err)
+	}
+}

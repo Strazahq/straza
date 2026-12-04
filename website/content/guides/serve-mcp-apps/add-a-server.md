@@ -248,6 +248,15 @@ Straza takes in a tool only when its input schema is a JSON object of type `obje
 
 Straza compares the names, descriptions, input schemas, `ai.straza/` marks and annotation hints of the tools with the last list it read. The hints are `readOnlyHint`, `destructiveHint`, `idempotentHint` and `openWorldHint`. When anything differs, the server reads `degraded` until the next health check, with a reason that starts `inventory drift:`, and Straza records `straza.apps.drift`. The reason names the tools added and removed. It also names up to 10 tools that changed and what changed in each, such as `inventory drift: the server changed delete_repo (readOnlyHint is now true), list_repos (description)`. Calls to the server go on meanwhile, and it reads `running` again at the next check that finds no further change. A changed title, output schema or `_meta` key that is not a mark raises no alarm, and Straza only rebuilds the tool lists.
 
+{{< details summary="When the server's instructions change" >}}
+
+A server may send instructions when Straza connects to it, a text for the agent such as `call skill_list first`. Straza passes them on to agents, as [Any MCP client]({{< relref "guides/govern-an-agent/any-mcp-client.md" >}}) shows, and compares them as it compares a tool's description. Once Straza has read a changed text, it serves it to every client that connects from then on. The server reads `degraded` until the next health check, with the reason `inventory drift: the server changed its instructions` when only the text changed, and the `straza.apps.drift` event carries `instructions` set to `true`.
+
+Straza reads the instructions only when it connects to the server: when strazad starts, when the server is installed, updated or enabled, after it lost the connection, and when a command or container server's process restarts. A changed text can therefore show up late.
+
+Straza passes on at most 4,096 bytes for each server, and it withholds a longer text whole instead of cutting it. It also withholds a text that holds the credential it injects for the server. In both cases the server reads `running` with a reason that says why, from the next check on, and its tools work as before. After you fix the text on the server, run `strazactl apps disable` and then `strazactl apps enable` for it, because a recheck keeps the connection and Straza reads the instructions only when it connects.
+{{< /details >}}
+
 
 The gateway builds each session's tool list from the new list at once, and within about a second it tells every open session that its list changed. A removed tool leaves every tool list, and a call to it gets the unknown-tool answer. A new tool reaches a session only when the manifest's exposure lets it through, as `tools: ["*"]` does, and an access row of one of the session's roles names it, as a row on every tool and tools added later does.
 

@@ -291,7 +291,7 @@ func TestNativeApprovalRequestObject(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bare, _ := approval.EventKeyV2(ev, policy.ApproveBindingTool)
+	bare, _ := approval.EventKeyV2(ev, policy.ApproveBindingTool, approval.Input{})
 	other, _ := approval.EventKeyObject(ev, policy.ApproveBindingTool, approval.Object{Type: "repo", Value: "Strazahq/site"})
 	if rec.ArgvHash != want || rec.ArgvHash == bare || rec.ArgvHash == other {
 		t.Errorf("ticket key = %q, want %q, which differs from the repo-less key and another repo's key", rec.ArgvHash, want)

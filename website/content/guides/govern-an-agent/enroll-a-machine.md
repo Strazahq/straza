@@ -30,7 +30,7 @@ You enroll a machine once, before you connect any agent on it. Enrolling signs y
 - A Linux, macOS or Windows machine, where `straza service` runs.
 - On Linux, the `straza` package installed or the `straza` binary on your PATH. On macOS, the Straza package for macOS that an administrator installed, or the `straza` binary on your PATH. On Windows, the Windows service that an administrator installed. [Install]({{< relref "guides/operate/install.md" >}}) shows each one.
 - The address of your Straza server. The commands below use `http://127.0.0.1:8420`, so put your own address in its place.
-- An account the server knows. A standalone server keeps its own users, so an admin creates yours with `strazactl users create` and gives you its password. An enterprise server signs you in at your identity provider, and your identity manager provisions your account to Straza over SCIM.
+- An account the server knows. A standalone server keeps its own users, so an admin creates yours with `strazactl users create` and gives you its password. An enterprise server signs you in at your identity provider, and your IGA tool provisions your account to Straza over SCIM.
 - A browser on this machine for the sign-in. A machine with no display signs in with a code instead, as the sign-in step shows.
 
 An AI agent with no person at the keyboard enrolls with a key of its own instead, as [Headless agents]({{< relref "guides/govern-an-agent/headless-agents.md" >}}) shows.
@@ -215,7 +215,7 @@ The sentences below name the example server `https://straza.example.com`, and yo
 : You ran `--use-device-code`, and the server's `governance.minSignIn` is `browser`. Run enroll without the flag in a desktop session.
 
 ``Straza refused this machine because it was enrolled with a sign-in code, and your Straza admin now requires a browser sign-in. Run `straza enroll --server https://straza.example.com` in a desktop session on this machine, and update Straza first if it does not open a browser.``
-: The session start of a machine enrolled with a code, once the server requires the browser. Enroll the machine again through the browser.
+: A machine enrolled with a code starts a session, and the server now requires the browser. Enroll the machine again through the browser.
 
 ``Straza could not wait for the sign-in answer on port 8765, because another program uses it. Wait a minute and run `straza enroll --server https://straza.example.com` again, or ask your Straza admin to change oidc.loopbackPort.``
 : The server fixes the port of the sign-in answer with `oidc.loopbackPort`, and another program holds it, often another sign-in that is still waiting.
@@ -231,6 +231,9 @@ The sentences below name the example server `https://straza.example.com`, and yo
 
 ``Straza's background service isn't running on this machine, so this command can't reach your Straza session. Run `straza doctor` to see why, or ask IT to reinstall Straza. On Windows, `Get-Service straza-service` shows whether it runs, and the Application event log under straza-service shows why it stopped.``
 : On Windows the service straza-service is stopped or not installed. An administrator checks it as [Install]({{< relref "guides/operate/install.md#install-the-service-on-windows" >}}) shows.
+
+``Straza's background service isn't running on this machine, so this command can't reach your Straza session. Run `straza doctor` to see why, or ask IT to reinstall Straza. On macOS, `sudo launchctl print system/ai.straza.service` shows whether it runs, and /opt/straza/log/service.log shows why it stopped.``
+: On a Mac the service ai.straza.service is stopped, not installed, or cannot start because its log folder is missing. An administrator checks it as [Install]({{< relref "guides/operate/install.md#install-the-service-on-macos" >}}) shows.
 
 ``Straza refused this machine because its key is kept in your own account instead of by the Straza background service, and your Straza admin requires the service. Install Straza from your software portal, then run `straza enroll`.``
 : The server accepts only the custody `account`, and this service runs as you. Ask your IT team for the service they run under its own account.
@@ -321,7 +324,7 @@ The doctor's session line turns green, and it adds a `killswitch` line for the p
 ## The kill switch {.nostep}
 
 
-The kill switch is how soon a revocation reaches this machine. `straza service` holds a push stream for each live session, so a revocation reaches a running session within about a second while the service runs and the Straza server can push to it. The service then marks that session revoked, and the next tool call in its window is denied with a reason that starts `Straza: session revoked (kill-switch push from the server).` When the stream is down, the session learns of it at the first call that renews it, once 120 seconds or less of its 300-second token remain, so at most about 180 seconds after the token was minted for a session that keeps working. Nothing has to run besides the service. The doctor's `killswitch` line says whether every live session's stream is connected, and its hint names what to fix when one is not.
+The kill switch is how soon a revocation reaches this machine. `straza service` holds a push stream for each live session, so a revocation normally reaches a running session in under two seconds while the service runs and the Straza server can push to it. The service then marks that session revoked, and the next tool call in its window is denied with a reason that starts `Straza: session revoked (kill-switch push from the server).` When the stream is down, the session learns of it at the first call that renews it, once 120 seconds or less of its 300-second token remain, so at most about 180 seconds after the token was minted for a session that keeps working. Nothing has to run besides the service. The doctor's `killswitch` line says whether every live session's stream is connected, and its hint names what to fix when one is not.
 
 ## Attestation levels {.nostep}
 
@@ -393,7 +396,7 @@ C:\ProgramData\straza\bin\straza.exe install --managed --server https://new.exam
 
 {{< see >}}The same lines as at the first install, starting with the `managed config` line.{{< /see >}}
 
-Each enrollment keeps the server it was made at. Until a person enrolls again, the service still checks their sessions in at the old server, and it refuses every policy it fetches from there, because that policy does not verify against the new server's keys. A call that needs such a policy is denied. So right after the install, each person runs `straza enroll` once more as themselves, and the service enrolls them at the new server. Their account has to exist there first: an admin creates it on a standalone server, and your identity manager provisions it to an enterprise server. The new enrollment ends the sessions the machine held for that person, so restart each harness window afterwards. `straza status` then names the new server on its `server` line.
+Each enrollment keeps the server it was made at. Until a person enrolls again, the service still checks their sessions in at the old server, and it refuses every policy it fetches from there, because that policy does not verify against the new server's keys. A call that needs such a policy is denied. So right after the install, each person runs `straza enroll` once more as themselves, and the service enrolls them at the new server. Their account has to exist there first: an admin creates it on a standalone server, and your IGA tool provisions it to an enterprise server. The new enrollment ends the sessions the machine held for that person, so restart each harness window afterwards. `straza status` then names the new server on its `server` line.
 
 An AI agent on the machine moves with its key. Create its identity on the new server and register its public key there with `strazactl users nhi-key set`, using the public key that `straza keygen` printed when you made the key. If you no longer have it, run `straza keygen --force` as the agent's user and register the new one. Then run `straza enroll --headless --user <agent>` as the agent's user, as [Headless agents]({{< relref "guides/govern-an-agent/headless-agents.md" >}}) shows.
 

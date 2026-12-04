@@ -190,7 +190,7 @@ func readView(ctx context.Context, rt Runtime, secret *Secret, uri string, liste
 	res, err := rt.ReadResource(ctx, secret, uri)
 	switch {
 	case err != nil:
-		return View{}, "reading it from the server failed: " + shown(err.Error()), serverAnswered(err)
+		return View{}, "reading it from the server failed: " + shown(err.Error()), ServerAnswered(err)
 	case len(res.Contents) != 1 || res.Contents[0] == nil:
 		return View{}, fmt.Sprintf("the server answered %d content items, and a view must be exactly one HTML document", len(res.Contents)), true
 	}
@@ -222,9 +222,9 @@ const (
 	sdkCodeRejected      = -32005
 )
 
-// serverAnswered reports whether err is a JSON-RPC error the server sent,
+// ServerAnswered reports whether err is a JSON-RPC error the server sent,
 // not a timeout, a transport failure or one of go-sdk's local codes.
-func serverAnswered(err error) bool {
+func ServerAnswered(err error) bool {
 	var rpcErr *jsonrpc.Error
 	if !errors.As(err, &rpcErr) {
 		return false

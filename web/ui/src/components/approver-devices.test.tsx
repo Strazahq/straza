@@ -4,22 +4,24 @@ import userEvent from "@testing-library/user-event";
 import { DevicesTab } from "./approver-devices";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError, type ApproverDeviceRow, listApproverDevices, readSelf, revokeApproverDevice } from "@/lib/api";
-import { shortID } from "@/lib/approval-model";
+import { deviceNeedsLook, devicePasses, shortID } from "@/lib/approval-model";
 import {
+  ATTESTATION_UNCHECKED,
   BY_PUSH,
+  DEVICE_CHIP,
   DEVICES_EMPTY_BODY,
   DEVICES_EMPTY_TITLE,
   DEVICES_LEGEND,
   HARDWARE_KEY,
+  KEY_HELP,
   MUST_CHECK,
   MUST_CHECK_LINE,
+  NOT_ATTESTED,
   REVOKE_DEVICE,
   SEEN_NEVER,
   SOFTWARE_BROWSER,
   SOFTWARE_KEY,
-  SOFTWARE_PHONE,
   SUBJECT_DEVICES,
-  attestedWords,
   devicesTotal,
   groupDevices,
   hideDevices,
@@ -94,22 +96,144 @@ describe("the approver devices tab", () => {
     expect(within(row("iPhone 15")).getByText(shortID(iphone.user_id))).toBeTruthy();
   });
 
-  const keys: [string, string, string, string][] = [
-    ["Pixel 8", HARDWARE_KEY, "text-ok", attestedWords("play-integrity")],
-    ["iPhone 15", SOFTWARE_KEY, "text-warn", SOFTWARE_PHONE],
-    ["Firefox on Windows", SOFTWARE_KEY, "", SOFTWARE_BROWSER],
+  // The app pill says which app a phone runs, so an admin knows whom to ask
+  // to update. A browser runs no app and gets none.
+  const apps: { name: string; device: ApproverDeviceRow; want: string | null }[] = [
+    { name: "a phone that reported its version and build", device: { ...pixel, app_version: "0.1.27", app_build: 29 }, want: "app 0.1.27 (29)" },
+    { name: "a phone that reported nothing", device: iphone, want: "app not reported" },
+    { name: "a phone that reported a build and no version", device: { ...iphone, app_build: 29 }, want: "app not reported" },
+    { name: "a phone that reported a version and no build", device: { ...iphone, app_version: "0.1.27" }, want: "app not reported" },
+    { name: "a browser", device: { ...firefox, app_version: "0.1.27", app_build: 29 }, want: null },
   ];
-  it.each(keys)("says where %s keeps its key, and what that means", async (name, word, tone, line) => {
+  it.each(apps)("shows the app of $name beside its kind", async ({ device, want }) => {
+    vi.mocked(listApproverDevices).mockResolvedValue([device]);
     mount();
-    await waitFor(() => expect(row(name)).toBeTruthy());
-    const badge = row(name).querySelector("[data-key]") as HTMLElement;
-    expect(badge.textContent).toBe(word);
-    if (tone) expect(badge.className).toContain(tone);
-    else {
-      expect(badge.className).not.toContain("text-warn");
-      expect(badge.className).not.toContain("text-ok");
+    await waitFor(() => expect(row(device.name)).toBeTruthy());
+    const pill = row(device.name).querySelector("[data-device-app]") as HTMLElement | null;
+    if (want === null) {
+      expect(pill).toBe(null);
+      return;
     }
-    expect(within(row(name)).getByText(line)).toBeTruthy();
+    expect(pill?.textContent).toBe(want);
+    // The app is a fact, so a borderless round pill beside the kind badge.
+    expect(pill?.className).toContain("rounded-pill");
+    expect(pill?.hasAttribute("data-tone")).toBe(false);
+    expect(pill?.previousElementSibling?.hasAttribute("data-device-kind")).toBe(true);
+  });
+
+  // The Key cell keeps two facts apart. A plain chip says where the device
+  // says its key lives, and on a phone a toned chip beside it says whether
+  // the phone sent an attestation. A browser sends none, so it gets
+  // no second chip, and its software key reads as normal.
+  const enclave: ApproverDeviceRow = {
+    id: "apd_01a0c2d8-77e1-4b90", user_id: "usr_01a0carol9d03", username: "carol",
+    name: "iPhone 16", platform: "ios", key_security_level: "secure-enclave",
+    attestation: "none", enrolled_at: at(-48 * HOUR), last_seen: at(-1 * HOUR), push_routes: 1,
+  };
+  type KeyRow = { name: string; device: ApproverDeviceRow; key: string; vouched: { text: string; tone: string; attr: string } | null; line: string | null };
+  const keys: KeyRow[] = [
+    { name: "a phone with a secure enclave and no attestation", device: enclave, key: HARDWARE_KEY, vouched: { text: NOT_ATTESTED, tone: "warn", attr: "no" }, line: null },
+    { name: "a phone with StrongBox and Play Integrity", device: pixel, key: HARDWARE_KEY, vouched: { text: ATTESTATION_UNCHECKED, tone: "warn", attr: "unchecked" }, line: null },
+    { name: "a phone with a software key and no attestation", device: iphone, key: SOFTWARE_KEY, vouched: { text: NOT_ATTESTED, tone: "warn", attr: "no" }, line: null },
+    { name: "a browser with a software key", device: firefox, key: SOFTWARE_KEY, vouched: null, line: SOFTWARE_BROWSER },
+    { name: "a phone with a hardware level and an empty attestation", device: { ...pixel, name: "Pixel 7", key_security_level: "tee", attestation: "" }, key: HARDWARE_KEY, vouched: { text: NOT_ATTESTED, tone: "warn", attr: "no" }, line: null },
+    { name: "a phone that reported no level and App Attest", device: { ...iphone, name: "iPhone 14", key_security_level: "", attestation: "app-attest" }, key: SOFTWARE_KEY, vouched: { text: ATTESTATION_UNCHECKED, tone: "warn", attr: "unchecked" }, line: null },
+    { name: "a phone with a software key and Play Integrity", device: { ...pixel, name: "Pixel 6", key_security_level: "software" }, key: SOFTWARE_KEY, vouched: { text: ATTESTATION_UNCHECKED, tone: "warn", attr: "unchecked" }, line: null },
+    { name: "a browser that reported a hardware level", device: { ...firefox, name: "Edge on Windows", key_security_level: "tee" }, key: HARDWARE_KEY, vouched: null, line: null },
+  ];
+  it.each(keys)("says where $name keeps its key, and whether it sent an attestation", async ({ device, key, vouched, line }) => {
+    vi.mocked(listApproverDevices).mockResolvedValue([device]);
+    mount();
+    await waitFor(() => expect(row(device.name)).toBeTruthy());
+    const badge = row(device.name).querySelector("[data-key]") as HTMLElement;
+    expect(badge.textContent).toBe(key);
+    expect(badge.getAttribute("data-tone")).toBe("plain");
+    const second = row(device.name).querySelector("[data-attested]") as HTMLElement | null;
+    if (vouched === null) expect(second).toBe(null);
+    else {
+      expect(second?.textContent).toBe(vouched.text);
+      expect(second?.getAttribute("data-tone")).toBe(vouched.tone);
+      expect(second?.getAttribute("data-attested")).toBe(vouched.attr);
+      // The two chips sit side by side on a line that wraps in the column,
+      // and the words of the second chip wrap inside their own chip.
+      expect(second?.previousElementSibling).toBe(badge);
+      expect(badge.parentElement?.className).toContain("flex-wrap");
+      expect(badge.parentElement?.className).not.toContain("flex-col");
+      expect(second?.className).toContain("whitespace-normal");
+      expect(second?.className).not.toContain("whitespace-nowrap");
+    }
+    if (line) expect(within(row(device.name)).getByText(line)).toBeTruthy();
+    else expect(within(row(device.name)).queryByText(SOFTWARE_BROWSER)).toBe(null);
+    // No sentence stands under a phone's software key.
+    expect(within(row(device.name)).queryByText("the phone's own claim, not attested")).toBe(null);
+  });
+
+  // The Not attested filter takes a phone that sent no attestation,
+  // whatever level the phone reported. A browser never counts.
+  const unattested: { name: string; device: ApproverDeviceRow; want: boolean }[] = [
+    { name: "a phone with a secure enclave and no attestation", device: enclave, want: true },
+    { name: "a phone with StrongBox and Play Integrity", device: pixel, want: false },
+    { name: "a phone with a software key and no attestation", device: iphone, want: true },
+    { name: "a browser with a software key", device: firefox, want: false },
+    { name: "a phone with a hardware level and an empty attestation", device: { ...pixel, key_security_level: "tee", attestation: "" }, want: true },
+    { name: "a phone with a software key and Play Integrity", device: { ...pixel, key_security_level: "software" }, want: false },
+    { name: "a browser with an empty attestation", device: { ...firefox, attestation: "" }, want: false },
+  ];
+  it.each(unattested)("counts $name as not attested: $want", ({ device, want }) => {
+    expect(devicePasses(device, "unattested")).toBe(want);
+  });
+
+  it("counts an unattested phone as one to look at, and an attested one not", () => {
+    // The enclave phone has a push route and was seen an hour ago, so only
+    // the missing attestation can put it on the list.
+    expect(deviceNeedsLook(enclave)).toBe(true);
+    expect(deviceNeedsLook({ ...enclave, attestation: "app-attest" })).toBe(false);
+  });
+
+  it("explains the Key column behind its help icon in the agreed words", async () => {
+    expect(KEY_HELP).toBe("Hardware or software is where the device says its signing key lives. Not attested means the phone sent no attestation. Straza does not check an attestation, so where the key lives is the phone's own word. A software key is normal for a browser.");
+    mount();
+    await waitFor(() => expect(row("Pixel 8")).toBeTruthy());
+    await userEvent.click(screen.getByRole("button", { name: "Help: Key" }));
+    expect((await screen.findAllByText(KEY_HELP)).length).toBeGreaterThan(0);
+  });
+
+  it("keeps a long address on one line in the Person column and shows it whole on hover", async () => {
+    const address = "maximilian.oberhausen-lindqvist@platform-engineering.example.com";
+    vi.mocked(listApproverDevices).mockResolvedValue([{ ...pixel, username: address }]);
+    mount();
+    await waitFor(() => expect(row("Pixel 8")).toBeTruthy());
+    const person = row("Pixel 8").querySelector("[data-person]") as HTMLElement;
+    expect(person.textContent).toBe(address);
+    expect(person.className).toContain("truncate");
+    expect((row("Pixel 8").closest("table") as HTMLElement).querySelectorAll("col")[1].style.width).toBe("200px");
+    await userEvent.hover(person);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(address);
+  });
+
+  // The name reads on its own line and the pills on the next, whatever the
+  // name's length, so every row of the column has the same shape.
+  const names: { name: string; device: ApproverDeviceRow }[] = [
+    { name: "a phone with a short name", device: { ...iphone, name: "iPhone" } },
+    { name: "a phone with a longer name", device: { ...pixel, name: "Pixel 4a" } },
+    { name: "a browser with a long name", device: { ...firefox, name: "Firefox Developer Edition on the build laptop" } },
+  ];
+  it.each(names)("puts the name and the pills of $name on separate lines", async ({ device }) => {
+    vi.mocked(listApproverDevices).mockResolvedValue([device]);
+    mount();
+    await waitFor(() => expect(row(device.name)).toBeTruthy());
+    const name = row(device.name).querySelector("[data-device-name]") as HTMLElement;
+    expect(name.textContent).toBe(device.name);
+    const lines = name.parentElement as HTMLElement;
+    expect(lines.className).toContain("flex-col");
+    expect(lines.children.length).toBe(3);
+    const [first, pills, id] = [...lines.children] as HTMLElement[];
+    expect(first).toBe(name);
+    expect(pills.className).toContain("flex-wrap");
+    expect(pills.querySelector("[data-device-kind]")).toBeTruthy();
+    expect(!!pills.querySelector("[data-device-app]")).toBe(device.platform !== "browser");
+    expect(name.querySelector("[data-device-kind]")).toBe(null);
+    expect(id.textContent).toBe(shortID(device.id));
   });
 
   it("marks the devices Straza cannot notify, and the one never seen", async () => {
@@ -143,7 +267,7 @@ describe("the approver devices tab", () => {
     await waitFor(() => expect(row("Pixel 8")).toBeTruthy());
     expect(row("Pixel 8").querySelector("[data-kind-icon]")?.getAttribute("data-kind-icon")).toBe("phone");
     expect(row("Firefox on Windows").querySelector("[data-kind-icon]")?.getAttribute("data-kind-icon")).toBe("browser");
-    expect((row("Pixel 8").closest("table") as HTMLElement).style.minWidth).toBe("880px");
+    expect((row("Pixel 8").closest("table") as HTMLElement).style.minWidth).toBe("984px");
   });
 
   it("says what could not be read when the first read never arrives", async () => {
@@ -241,8 +365,9 @@ describe("the approver devices tab", () => {
     // in a warning tone.
     const strip = screen.getByRole("group", { name: "Which devices to show" });
     expect(within(strip).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      "All 60", "Phones 45", "Browsers 15", "Must check 20", "Software key, phone 6", "Quiet for 30 days 4",
+      "All 60", "Phones 45", "Browsers 15", "Must check 20", "Not attested, phone 6", "Quiet for 30 days 4",
     ]);
+    expect(DEVICE_CHIP.unattested).toBe("Not attested, phone");
     expect(chip("all").getAttribute("aria-pressed")).toBe("true");
     expect(within(strip).getAllByRole("button").some((b) => b.className.includes("warn"))).toBe(false);
     expect(count()).toBe(matchWords(60, 60));
@@ -251,6 +376,10 @@ describe("the approver devices tab", () => {
     expect(document.querySelectorAll("[data-device]").length).toBe(20);
     expect(count()).toBe(matchWords(20, 60));
     expect([...document.querySelectorAll("[data-notified]")].every((el) => el.textContent === MUST_CHECK)).toBe(true);
+    // The Not attested chip leaves the six phones that sent no attestation.
+    await userEvent.click(chip("unattested"));
+    expect(document.querySelectorAll("[data-device]").length).toBe(6);
+    expect([...document.querySelectorAll("[data-attested]")].map((el) => el.getAttribute("data-attested"))).toEqual(Array(6).fill("no"));
   });
 
   // Typing into a list of fifty ran out of vitest's 5 s under make ui-test's

@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/redact"
 )
 
 // APNs sender for the native iOS approver app. Hand-rolled on the standard
@@ -268,7 +269,7 @@ func (a *apnsSender) sendOnce(ctx context.Context, deviceToken, kind, ref string
 	id := uuid.NewString()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.host+"/3/device/"+deviceToken, bytes.NewReader(body))
 	if err != nil {
-		return apnsResult{id: id}, err
+		return apnsResult{id: id}, redact.SanitizeURLError(err, redact.Host)
 	}
 	req.Header.Set("Authorization", "bearer "+token)
 	req.Header.Set("apns-id", id)
@@ -280,7 +281,7 @@ func (a *apnsSender) sendOnce(ctx context.Context, deviceToken, kind, ref string
 	req.Header.Set("apns-expiration", strconv.FormatInt(a.expiration(kind, exp), 10))
 	resp, err := doRequest(a.httpc, req)
 	if err != nil {
-		return apnsResult{id: id}, err
+		return apnsResult{id: id}, redact.SanitizeURLError(err, redact.Host)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))

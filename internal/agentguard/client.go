@@ -11,6 +11,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -211,7 +212,8 @@ type DecideResponse struct {
 // the delegate attribution of the call, sent beside the event for the
 // server's audit record and omitted when empty. The event's NativeTool rides
 // beside it too, because the event's JSON leaves it out, and so does input,
-// a classified tool's input for that record, when it is not nil.
+// a classified tool's input for that record and for the approval key, when
+// it is not nil.
 func (c *Client) Decide(ctx context.Context, sessionToken string, event policy.Event, agentType, agentID string, input *localapi.ToolInput) (DecideResponse, error) {
 	var out DecideResponse
 	body := map[string]any{"event": event}
@@ -417,13 +419,26 @@ func (c *Client) getJSON(ctx context.Context, path string, out any) error {
 
 // StatusError is a strazad HTTP refusal (status >= 400), distinguishable
 // from transport failures via errors.As: a 401 means "session refused",
-// a connection error means "try again".
+// a connection error means "try again". RetryAfter is the wait the
+// answer's Retry-After header names in seconds, and 0 when it names none.
 type StatusError struct {
-	Status int
-	Msg    string
+	Status     int
+	Msg        string
+	RetryAfter time.Duration
 }
 
 func (e *StatusError) Error() string { return e.Msg }
+
+// retryAfter is the wait a Retry-After of h names in whole seconds, and 0
+// for none, a date or a count past 32 bits, which keeps the product inside
+// a Duration.
+func retryAfter(h http.Header) time.Duration {
+	n, err := strconv.ParseUint(h.Get("Retry-After"), 10, 32)
+	if err != nil {
+		return 0
+	}
+	return time.Duration(n) * time.Second
+}
 
 func (c *Client) do(req *http.Request, out any) error {
 	resp, err := c.HTTP.Do(req)
@@ -446,7 +461,7 @@ func (c *Client) do(req *http.Request, out any) error {
 		}
 		_ = json.Unmarshal(buf, &apiErr)
 		msg := cmp.Or(apiErr.Description, apiErr.Error, fmt.Sprintf("HTTP %d", resp.StatusCode))
-		return fmt.Errorf("%s: %w", req.URL.Path, &StatusError{Status: resp.StatusCode, Msg: msg})
+		return fmt.Errorf("%s: %w", req.URL.Path, &StatusError{Status: resp.StatusCode, Msg: msg, RetryAfter: retryAfter(resp.Header)})
 	}
 	if out != nil && len(buf) > 0 {
 		return json.Unmarshal(buf, out)

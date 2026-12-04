@@ -154,6 +154,6 @@ Do not create an approver role for alice and name it in the rule: she would be i
 
 ## Where next
 
-- Enterprise: Postgres, SCIM from the identity manager, external sign-in and the managed install are https://docs.straza.ai/guides/operate/enterprise-shape/index.md, and `identity.md` maps the roles.
+- Enterprise: Postgres, SCIM from the IGA, external sign-in and the managed install are https://docs.straza.ai/guides/operate/enterprise-shape/index.md, and `identity.md` maps the roles.
 - Kubernetes: https://docs.straza.ai/guides/operate/run-it-on-kubernetes/index.md
 - The full demo stack with midPoint and Keycloak: https://docs.straza.ai/evaluate/try-it-on-the-demo-stack/index.md

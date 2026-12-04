@@ -91,9 +91,10 @@ straza:
 		}
 	}
 
-	// Exactly one mcp record for the granted call, with the revision 23
-	// fields. The probes above have records of their own, which name
-	// grantapp too, so the record is the one of the tool echo.
+	// Exactly one decision record for the granted call, with the revision
+	// 23 fields. The probes above have records of their own, which name
+	// grantapp too, so the record is the one of the tool echo, and the
+	// call's outcome record is not a decision.
 	var data map[string]any
 	deadline := time.Now().Add(10 * time.Second)
 	for {
@@ -103,7 +104,7 @@ straza:
 		}
 		var matches []string
 		for _, r := range recs {
-			if strings.Contains(r.CE, `"type":"straza.audit.mcp"`) && strings.Contains(r.CE, `"app":"grantapp"`) && strings.Contains(r.CE, `"toolName":"echo"`) {
+			if strings.Contains(r.CE, `"type":"straza.audit.mcp"`) && strings.Contains(r.CE, `"app":"grantapp"`) && strings.Contains(r.CE, `"toolName":"echo"`) && !strings.Contains(r.CE, `"outcome":`) {
 				matches = append(matches, r.CE)
 			}
 		}

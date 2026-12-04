@@ -25,7 +25,7 @@ import { type CredentialRow, needing } from "./credential-rows";
 import { teardown as pushTeardown } from "./push";
 import { type SelfTab, navigate, useSelfRoute } from "./router";
 import { signMessageB64 } from "./sign";
-import { type Enrollment, type StorageOutlook, loadEnrollment, patchEnrollment, storageAvailable, storageOutlook, wipeEnrollment } from "./store";
+import { type Enrollment, type StorageOutlook, loadEnrollment, patchEnrollment, storageAvailable, storageOutlook, storedToken, wipeEnrollment } from "./store";
 import * as W from "./words";
 
 const HomeTab = React.lazy(() => import("./home-tab").then((m) => ({ default: m.HomeTab })));
@@ -35,8 +35,9 @@ const DevicesTab = React.lazy(() => import("./devices-tab").then((m) => ({ defau
 const SetupDialog = React.lazy(() => import("./setup-dialog").then((m) => ({ default: m.SetupDialog })));
 const EnrollSheet = React.lazy(() => import("@/components/approver-enroll-sheet").then((m) => ({ default: m.EnrollSheet })));
 
-// BOOT_STORAGE_MS bounds the storage reads at boot: an IndexedDB open jammed
-// by another tab must not strand the page.
+// BOOT_STORAGE_MS bounds the storage reads at boot and the token read before
+// each approver call: an IndexedDB open jammed by another tab must not strand
+// the page.
 const BOOT_STORAGE_MS = 3000;
 
 function bounded<T>(p: Promise<T>): Promise<T> {
@@ -78,15 +79,16 @@ export function SelfServiceApp() {
 
   React.useEffect(() => { document.title = W.DOC_TITLE; }, []);
 
-  // bind puts a record into the approver lane with the two callbacks the
-  // refresh and revoke doctrine needs: a refreshed token is patched into
-  // the record, and a revoked device tears down its push route, wipes the
-  // record and tells the person in red.
+  // bind puts a record into the approver lane with the three callbacks the
+  // refresh and revoke doctrine needs: this device's stored token is read
+  // back, a refreshed token is patched into the record, and a revoked device
+  // tears down its push route, wipes the record and tells the person in red.
   const bind = React.useCallback((rec: Enrollment) => {
     bindDevice({
       id: rec.deviceId,
       token: rec.deviceToken,
       sign: (message) => signMessageB64(rec.keys.privateKey, message),
+      stored: () => bounded(storedToken(rec.deviceId)),
       onToken: async (token, expiresIn) => {
         rec.deviceToken = token;
         rec.tokenExpiresAt = Date.now() + expiresIn * 1000;

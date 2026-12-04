@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -108,6 +109,82 @@ func testAuditListFiltered(t *testing.T, s Store) {
 	// The zero filter narrows nothing (List equivalence).
 	if got := list(AuditFilter{}, 0, 100); len(got) != len(seed) {
 		t.Fatalf("zero filter returned %d rows, want %d", len(got), len(seed))
+	}
+}
+
+// TestAuditListFilteredOverANULRecord pins that a record whose JSON held a
+// NUL escape, in a key or in a value, does not stop a filtered list. The
+// outbox write spells the escape as text, so Postgres can cast every chained
+// row to jsonb, the user and effect filters answer over it, and q finds the
+// text.
+func TestAuditListFilteredOverANULRecord(t *testing.T) {
+	forEachStore(t, testAuditListFilteredOverANULRecord)
+}
+
+func testAuditListFilteredOverANULRecord(t *testing.T, s Store) {
+	ctx := context.Background()
+	one := OutboxEvent{Subject: "straza.audit.tool", CE: `{"id":"ce-n-1","type":"straza.audit.tool","data":{"user":"u-joe","command":"ls\u0000-la","k\u0000ey":"v","effect":"deny"}}`}
+	if _, err := s.Outbox().Insert(ctx, one); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Outbox().InsertBatch(ctx, []OutboxEvent{
+		{Subject: "straza.audit.tool", CE: `{"id":"ce-n-2","type":"straza.audit.tool","data":{"user":"u-kim","command":"ls","effect":"allow"}}`},
+		{Subject: "straza.audit.tool", CE: `{"id":"ce-n-3","type":"straza.audit.tool","data":{"user":"u-kim","command":"\u0000","effect":"allow"}}`},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Outbox().ListUnpublished(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The rows are chained as the audit consumer chains what the relay
+	// published, byte for byte.
+	events := make([]ChainEvent, len(rows))
+	for i, r := range rows {
+		var head struct{ ID string }
+		_ = json.Unmarshal([]byte(r.CE), &head)
+		events[i] = ChainEvent{CEID: head.ID, CE: r.CE}
+	}
+	if n, err := s.Audit().AppendChained(ctx, events, audit.Genesis, audit.Link); err != nil || n != 3 {
+		t.Fatalf("chained %d of 3 records: %v", n, err)
+	}
+	tests := []struct {
+		name   string
+		filter AuditFilter
+		recent bool
+		want   []string
+	}{
+		{"effect deny", AuditFilter{Effect: "deny"}, false, []string{"ce-n-1"}},
+		{"effect allow", AuditFilter{Effect: "allow"}, false, []string{"ce-n-2", "ce-n-3"}},
+		{"user", AuditFilter{UserID: "u-joe", Username: "joe"}, false, []string{"ce-n-1"}},
+		{"user and effect", AuditFilter{UserID: "u-kim", Username: "kim", Effect: "allow"}, false, []string{"ce-n-2", "ce-n-3"}},
+		{"newest window by user", AuditFilter{UserID: "u-kim", Username: "kim"}, true, []string{"ce-n-3", "ce-n-2"}},
+		{"q finds the text a NUL left", AuditFilter{Q: `\u0000`}, false, []string{"ce-n-1", "ce-n-3"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got []AuditRecord
+			var err error
+			if tt.recent {
+				got, err = s.Audit().ListRecentFiltered(ctx, tt.filter, 10)
+			} else {
+				got, err = s.Audit().ListFiltered(ctx, tt.filter, 0, 10)
+			}
+			if err != nil {
+				t.Fatalf("the filtered list failed over a record that held a NUL: %v", err)
+			}
+			ids := []string{}
+			for _, r := range got {
+				var ce map[string]any
+				if err := json.Unmarshal([]byte(r.CE), &ce); err != nil || holdsNUL(ce) {
+					t.Fatalf("chained record %s does not parse or still decodes to a NUL: %v", r.CE, err)
+				}
+				ids = append(ids, ce["id"].(string))
+			}
+			if strings.Join(ids, ",") != strings.Join(tt.want, ",") {
+				t.Fatalf("got %v, want %v", ids, tt.want)
+			}
+		})
 	}
 }
 

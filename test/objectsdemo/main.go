@@ -5,7 +5,8 @@
 // repo_list answers only to the listing token and every other tool only to
 // the app token, and whoami says which token a call carried, which proves
 // that the listing token never reaches a tool call. The tokens come from
-// OBJECTS_DEMO_APP_TOKEN and OBJECTS_DEMO_LISTING_TOKEN.
+// OBJECTS_DEMO_APP_TOKEN and OBJECTS_DEMO_LISTING_TOKEN. When
+// OBJECTS_DEMO_INSTRUCTIONS is set, its text is the server's instructions.
 //
 //	objectsdemo [-listen :3002] [-state /data/repos.json]
 //	objectsdemo add [-state /data/repos.json] <value> <id> <area>
@@ -72,7 +73,7 @@ func serve(args []string) error {
 		return errors.New("objects-demo needs OBJECTS_DEMO_APP_TOKEN and OBJECTS_DEMO_LISTING_TOKEN set to two different values. Set both, then start it again")
 	}
 	mux := http.NewServeMux()
-	mux.Handle("/mcp", newDemo(t, *state).handler())
+	mux.Handle("/mcp", newDemo(t, *state, os.Getenv("OBJECTS_DEMO_INSTRUCTIONS")).handler())
 	log.Printf("objects-demo serves MCP on %s/mcp with its repo list in %s", *listen, *state)
 	srv := &http.Server{Addr: *listen, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
 	return srv.ListenAndServe()

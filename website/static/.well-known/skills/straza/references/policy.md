@@ -82,7 +82,7 @@ The block is legal only beside `mode: approve` or `mode: confirm`.
 |---|---|---|
 | `class` | `hold` pauses the call for a bounded wait. `ticket` answers at once and leaves a day-scale request whose grant a later, possibly fresh, session consumes once. | default `hold` |
 | `roles` | Who may decide. Every name must be an approver-kind role, or `straza-admin` by name. The server checks this at activation. | |
-| `deciders` | Decider kinds resolved per record. Only `sponsor`: the requester's accountable human from the identity manager, resolved at request time and persisted on the record. Composable with `roles`. | |
+| `deciders` | Decider kinds resolved per record. Only `sponsor`: the requester's accountable human from the IGA, resolved at request time and persisted on the record. Composable with `roles`. | |
 | `selfApproval` | Whether the requester may decide their own request. An autonomous subject never decides its own request, whatever the rule says. | default `false` |
 | `timeoutSeconds` | hold only: how long the request stays open. | default 90, 1 to 3600 |
 | `retryTTLSeconds` | hold only: how long after the decision the held call or one identical retry may use the approval, once. | default 60, 1 to 600 |
@@ -115,7 +115,7 @@ So an enterprise set for a role opens its lane with an allow rule for the local 
 
 ## 2. The authoring loop
 
-Follow these steps in order. The walks with every command are at https://docs.straza.ai/guides/write-policy/first-deny/index.md and https://docs.straza.ai/guides/write-policy/simulate-and-coverage/index.md. You run step 2 yourself, offline. Steps 3 to 7 reach the server, so the person runs them in their own terminal on their admin API token and shares the output, as the SKILL.md section Reads, checks and changes says. The person reads the set in the draft before publishing it, because it may govern your own sessions.
+Follow these steps in order. The walks with every command are at https://docs.straza.ai/guides/write-policy/first-deny/index.md and https://docs.straza.ai/guides/write-policy/simulate-and-coverage/index.md. You run step 2 yourself, offline, when `strazactl` is on your PATH. When your user holds `straza-draft-config`, step 6's `straza__draft_submit` and `straza__draft_status` give you the server's check in place of steps 2 and 3. Steps 3 to 7 reach the server, so the person runs them in their own terminal on their admin API token and shares the output, as the SKILL.md section Reads, checks and changes says. The person reads the set in the draft before publishing it, because it may govern your own sessions.
 
 1. Write the document from the requirement. One rule per intent, one reason per rule, and the role in `match.roles` an application role. For the approval choices of one role, start from section 4.
 2. Validate offline. No server and no token are needed.
@@ -216,7 +216,7 @@ Every gate rule has the same frame: `tools: [mcp.call]`, `apps: [<server>]`, `ef
 | Choice | How the rule says it | Who decides |
 |---|---|---|
 | Some tools wait for an approver | `toolNames.allow: [<tools>]`, `approve: {roles: [<approver role>], timeoutSeconds: 300}` | A holder of the approver role who is not the requester, on an enrolled phone or in the console. The role must exist and be of kind approver, or be `straza-admin`. |
-| Some tools wait for the person behind the agent | `approve: {deciders: [sponsor], timeoutSeconds: 300}` | The agent's sponsor from the identity manager. |
+| Some tools wait for the person behind the agent | `approve: {deciders: [sponsor], timeoutSeconds: 300}` | The agent's sponsor from the IGA. |
 | One person governs their own agent | an `approve` block with no `roles`, no `deciders` and no `selfApproval` | An agent's sponsor. A person with no sponsor confirms their own call on their enrolled phone or browser. |
 | Some tools need a day-scale ticket | `approve: {class: ticket, ticketTTLSeconds: 86400, grantTTLSeconds: 3600}` with `roles` or `deciders` | The first call is refused and raises the ticket. After approval the same call runs once within the grant window, in this session or a later one. |
 | Every call needs approval | the same rule with no `toolNames` | As its approve block says. Tools the server adds later are held too. |

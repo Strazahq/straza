@@ -106,6 +106,7 @@ const device = {
   id: "apd_browser",
   token: "dt-live",
   sign: vi.fn(async (m: string) => "sig:" + m),
+  stored: vi.fn(async () => "dt-live"),
   onToken: vi.fn(async () => undefined),
   onRevoked: vi.fn(async () => undefined),
 };

@@ -57,7 +57,7 @@ func TestUnroutableApproveDeniesAtDecide(t *testing.T) {
 	sub := policy.Subject{User: "bot"}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
 
-	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, bareApproveDecision("r-bare"))
+	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, bareApproveDecision("r-bare"))
 	if dec.Effect != policy.EffectDeny || id != "" {
 		t.Fatalf("unroutable resolve = %+v id=%q, want deny with no record", dec, id)
 	}
@@ -83,7 +83,7 @@ func TestUnroutableApproveDeniesAtDecide(t *testing.T) {
 	// sit a day-scale decision window.
 	tk := bareApproveDecision("r-bare-ticket")
 	tk.Approve.Class = policy.ClassTicket
-	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ev, tk)
+	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ev, nil, tk)
 	if dec2.Effect != policy.EffectDeny || id2 != "" || !strings.Contains(dec2.Reason, "Straza: approval cannot be routed: ") {
 		t.Fatalf("unroutable ticket resolve = %+v id=%q, want routed-cause deny", dec2, id2)
 	}
@@ -115,7 +115,7 @@ func TestSponsorRoutedPendingReasonNamesSponsor(t *testing.T) {
 	sub := policy.Subject{User: "nova"}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
 
-	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, bareApproveDecision("r-bare"))
+	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, bareApproveDecision("r-bare"))
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("sponsor resolve = %+v id=%q, want deny + pending record", dec, id)
 	}
@@ -129,7 +129,7 @@ func TestSponsorRoutedPendingReasonNamesSponsor(t *testing.T) {
 	both.Approve.Roles = []string{"sec-approvers"}
 	both.Approve.Deciders = []string{policy.DeciderSponsor}
 	ev2 := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod --both"}
-	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ev2, both)
+	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ev2, nil, both)
 	if id2 == "" || !strings.Contains(dec2.Reason, "(notified grace and roles [sec-approvers])") {
 		t.Errorf("both-pools reason = %q, want person-first clause", dec2.Reason)
 	}
@@ -148,7 +148,7 @@ func TestSponsorlessPersonGetsAConfirmHold(t *testing.T) {
 	sub := policy.Subject{User: "kim"}
 
 	hold := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
-	dec, id := app.resolveApproveHook(ctx, claims, sub, hold, bareApproveDecision("r-bare"))
+	dec, id := app.resolveApproveHook(ctx, claims, sub, hold, nil, bareApproveDecision("r-bare"))
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("resolve = %+v id=%q, want a deny that carries a record", dec, id)
 	}
@@ -171,7 +171,7 @@ func TestSponsorlessPersonGetsAConfirmHold(t *testing.T) {
 	tk := bareApproveDecision("r-bare-ticket")
 	tk.Approve.Class = policy.ClassTicket
 	ticketEv := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-stage"}
-	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ticketEv, tk)
+	dec2, id2 := app.resolveApproveHook(ctx, claims, sub, ticketEv, nil, tk)
 	if dec2.Effect != policy.EffectDeny || id2 == "" {
 		t.Fatalf("ticket resolve = %+v id=%q, want a deny that carries a ticket", dec2, id2)
 	}

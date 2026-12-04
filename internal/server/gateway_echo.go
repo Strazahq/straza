@@ -31,13 +31,17 @@ const credentialEchoVerdict = "The MCP server %s answered a call of its tool %s 
 // tool.post, a deny that keeps the allowing rule and set, with the refusal
 // as its reason. A critical credentialEcho verdict then names that record
 // in its evidence, whether the sentinel runs or not, the counter of
-// withheld replies counts one for the server, and the agent reads the
-// refusal in place of the reply. None of it reads the database. Under audit
-// backpressure block, the two records together wait at most one submit
-// bound, and the verdict is not queued after a deny record the full queue
-// refused, so the refusal reaches the agent inside its request timeout.
-func (a *App) withholdEcho(w http.ResponseWriter, r *http.Request, req rpcRequest, rec mcpAuditRecord, srv *serverScope) {
-	until := time.Now().Add(auditSubmitBound)
+// withheld replies counts one for the server, the call's outcome record
+// end follows, and the agent reads the refusal in place of the reply. None
+// of it reads the database. Under audit backpressure block, the three
+// records together wait at most one submit bound, the outcome record no
+// longer than left, what rec's own wait left of its bound, and the verdict
+// is not queued after a deny record the full queue refused, so the refusal
+// reaches the agent inside its request timeout.
+func (a *App) withholdEcho(w http.ResponseWriter, r *http.Request, req rpcRequest, rec mcpAuditRecord, srv *serverScope, end callEnd, left time.Duration) {
+	until := time.Now().Add(a.audit.submitBound)
+	outcomeBy := time.Now().Add(left)
+	allow := rec
 	msg := fmt.Sprintf(credentialEchoMsg, rec.target.tool, rec.target.app)
 	a.metrics.ReplyWithheld(rec.target.app)
 	rec.event = policy.EventToolPost
@@ -45,6 +49,7 @@ func (a *App) withholdEcho(w http.ResponseWriter, r *http.Request, req rpcReques
 	rec.decision = refusedDecision(rec.decision, msg)
 	audited := a.auditMCP(r.Context(), rec)
 	a.raiseEchoVerdict(r.Context(), rec, audited, until)
+	a.auditOutcome(r.Context(), allow, end, outcomeBy)
 	writeRPCResult(w, req.ID, toolRefusal(msg, srv, deniedSlot(msg, audited, "")))
 }
 

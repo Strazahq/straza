@@ -33,6 +33,14 @@ export function patchEnrollment(patch: Partial<Enrollment>): Promise<Partial<Enr
   return patchRecord(patch);
 }
 
+// storedToken answers the device token in the stored record, or "" when
+// there is none or the record holds another device: another tab's renewal
+// lands there, and a tab never takes the token of another device.
+export async function storedToken(deviceId: string): Promise<string> {
+  const rec = await readRecord();
+  return (rec && rec.deviceId === deviceId && rec.deviceToken) || "";
+}
+
 // savePush and clearPush hold the one push registration this browser owns,
 // next to the enrolment, so a revoke takes the push state with it.
 export function savePush(registration: PushRegistration): Promise<unknown> {

@@ -434,7 +434,8 @@ func TestKeyCheckinBodyShapes(t *testing.T) {
 		wantCode  int
 		wantError string
 	}{
-		{"an id token and a counter", map[string]any{"id_token": idToken, "device_id": h.device, "counter": 5},
+		{"an id token and a counter", map[string]any{"id_token": idToken, "device_id": h.device, "counter": 5,
+			"harness": map[string]string{"name": "claude-code"}},
 			http.StatusBadRequest, counterWithTokenMsg},
 		{"a session token and a counter", map[string]any{"session_token": token, "counter": 5},
 			http.StatusBadRequest, counterWithTokenMsg},

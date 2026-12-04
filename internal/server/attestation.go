@@ -49,13 +49,16 @@ func verifyAttestation(p attestationPayload, harness string, expected []store.At
 }
 
 // adminHarnesses are the harness names the human web clients check in with
-// (embedded web console, the self-service page). Listing
-// here has exactly two effects: exemption from the checkin minAttestation
-// gate (bootstrap: admins must be able to log in before any hash is
-// registered; the gateway still refuses these tokens on the data plane
-// under the same minimum) and a blank wiring status in the sessions list.
-// "self-service" is the self-service page, which checks in under its own
-// name so the sessions list tells it from a console sign-in.
+// (embedded web console, the self-service page). A session of one of them is
+// the only session that codingHarnessSession lets onto the admin plane and
+// the routes that decide, so only a person checks in under these names, and
+// a kit's device credential opens no such session. On enterprise they are a
+// person's only id-token lane. They are exempt from the check-in
+// minAttestation gate (bootstrap: admins must be able to log in before any
+// hash is registered; the gateway still refuses these tokens on the data
+// plane under the same minimum), and their wiring status in the sessions
+// list stays blank. "self-service" is the self-service page, which checks in
+// under its own name so the sessions list tells it from a console sign-in.
 var adminHarnesses = map[string]bool{"console": true, "self-service": true}
 
 // --- /v1/admin/attestation-hashes: the expected-hash registry ---

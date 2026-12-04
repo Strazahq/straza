@@ -131,7 +131,7 @@ func tokenAccessRefusal(grants map[string]bool, method string) string {
 		held = "drafts:write"
 	}
 	need := "writing or checking a draft needs drafts:write"
-	if method == http.MethodGet {
+	if method == http.MethodGet || method == http.MethodHead {
 		need = "reading drafts needs drafts:read"
 	}
 	return "This token holds " + held + ", and " + need + ". Mint a token with the scopes drafts:read and drafts:write with strazactl api-token create."
@@ -223,11 +223,11 @@ func (c draftCaller) adminAPI() bool { return c.p.roles == nil }
 // a principal whose grants hold drafts at the method's verb, or a person
 // whose grants hold apps, identity or policy at that verb or who holds a
 // server's admin role. straza-global-mcp-admin passes on the apps grants
-// it carries. GET reads and every other method writes, as the admin API's
-// grants read a method.
+// it carries. GET and HEAD read and every other method writes, as the admin
+// API's grants read a method.
 func (c draftCaller) mayUse(method string) bool {
 	verb := "write"
-	if method == http.MethodGet {
+	if method == http.MethodGet || method == http.MethodHead {
 		verb = "read"
 	}
 	g := c.p.scope.Grants

@@ -15,7 +15,8 @@ import (
 )
 
 // adminReq performs an authenticated admin API call and decodes the JSON
-// response into out (which may be nil).
+// response into out (which may be nil). It sends the approver app build 29,
+// the minimum, so that a phone passes it on every approver route.
 func adminReq(t *testing.T, method, urlStr, bearer string, body any, out any) int {
 	t.Helper()
 	var reader *bytes.Reader
@@ -29,6 +30,7 @@ func adminReq(t *testing.T, method, urlStr, bearer string, body any, out any) in
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Header.Set("X-Straza-App-Build", "29")
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}

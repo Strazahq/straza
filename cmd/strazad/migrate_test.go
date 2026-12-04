@@ -154,8 +154,8 @@ func TestMigrateCommandRefuses(t *testing.T) {
 				}
 			},
 			want: func(head int) string {
-				return "the database is marked dirty at migration " + strconv.Itoa(head) + ", because a migration failed part way. " +
-					"Restore the backup taken before the upgrade, or repair the schema by hand, then run the command again"
+				return "the database is marked dirty at migration " + strconv.Itoa(head) + ", because a migration was stopped or failed part way. " +
+					"Restore the backup taken before the upgrade. Or read from the migration files of this release, internal/store/migrations in its source, which migration the schema is really at, and set it by hand: UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again"
 			},
 		},
 	}

@@ -22,6 +22,16 @@ const (
 		"Stop provisioning this agent to Straza in your identity manager, or take both kinds out of identity.entra.read."
 )
 
+// reviveRefusedMsg is the 500 detail of a create whose revive stopped,
+// because Deps.Deprovision left something the deactivated user held, and
+// reasonRevive is the reason on the record of each removal a revive runs.
+const (
+	reviveRefusedMsg = "Straza did not revive the deactivated user with this userName, because it could not remove " +
+		"every approver device, machine key and agent key that the user still held. The user stays deactivated. " +
+		"Send the create again, and if it fails again, the strazad log names the cause."
+	reasonRevive = "revived via SCIM"
+)
+
 // entraOwned writes the refusal and answers true when Microsoft Entra owns
 // any of users, so the write must not go on. A replace or a patch passes
 // the stored row and the row it would write, so a write that turns an agent
@@ -65,16 +75,23 @@ func (s *Server) entraOwnsDetail(u store.User) string {
 // not resurrect stale credentials. Fail-closed edges: an ACTIVE row keeps the
 // 409 (a live username is never stolen), a non-SCIM origin keeps the 409 (a
 // local account cannot be captured through the provisioning lane), and an
-// externalId held by another row still surfaces ErrConflict from Update.
-func (s *Server) reviveDeactivated(ctx context.Context, u store.User) (store.User, bool) {
+// externalId held by another row still surfaces ErrConflict from Update. An
+// error from Deps.Deprovision stops the revive and is answered.
+func (s *Server) reviveDeactivated(ctx context.Context, u store.User) (store.User, bool, error) {
 	existing, err := s.deps.Store.Users().GetByUsername(ctx, u.Username)
 	if err != nil || existing.Status != store.UserDisabled || existing.Origin != store.OriginSCIM {
-		return store.User{}, false
+		return store.User{}, false, nil
 	}
 	// A deactivated person or agent that Entra owns is not revived, whatever
 	// the create asks for, so the create keeps its 409.
 	if s.entraOwnsDetail(existing) != "" {
-		return store.User{}, false
+		return store.User{}, false, nil
+	}
+	// A deactivation by a release before 2.4.0, or one whose removal failed,
+	// left what the leaver held, so it is removed before the row is handed
+	// on.
+	if err := s.deps.Deprovision(ctx, existing, reasonRevive); err != nil {
+		return store.User{}, false, err
 	}
 	u.ID = existing.ID
 	if u.Attrs == "" {
@@ -82,12 +99,12 @@ func (s *Server) reviveDeactivated(ctx context.Context, u store.User) (store.Use
 	}
 	revived, err := s.deps.Store.Users().Update(ctx, u)
 	if err != nil {
-		return store.User{}, false
+		return store.User{}, false, nil
 	}
 	if revived.Status == store.UserActive {
 		s.deps.Reactivate(ctx, revived.ID)
 	}
-	return revived, true
+	return revived, true, nil
 }
 
 // handleUserReplace is PUT: full replace of the mapped attributes.

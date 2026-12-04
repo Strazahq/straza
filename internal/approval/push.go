@@ -175,40 +175,13 @@ func (p *pushDelivery) reconcile(Record) {}
 // decide envelope the create push sent; the mobile app posts it under a
 // stable notification id, so the reminder REPLACES rather than stacks (no new
 // push kind, no payload change).
-func (p *pushDelivery) reminder(rec Record) { p.created(rec) }
+func (p *pushDelivery) reminder(rec Record) { p.announce(rec, "reminder") }
 
 // created fans a "decide" push to every eligible approver of a freshly
 // created record. Eligibility: NOT an NHI, and
 // either role-eligible for the rule OR the self-approving requester; a
 // non-self record never nudges its own requester. Runs in its own goroutine.
-func (p *pushDelivery) created(rec Record) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-
-	targets, err := p.st.Approvers().ListPushTargets(ctx)
-	if err != nil {
-		p.log.Warn("approval push decide: list targets failed", "id", rec.ID, "err", err)
-		return
-	}
-	byUser := groupByUser(targets)
-	notified := 0
-	for userID, regs := range byUser {
-		if !p.eligibleDecider(ctx, rec, userID) {
-			continue
-		}
-		notified++
-		for _, reg := range regs {
-			p.transport(reg, pushKindDecide, rec.ID, rec.ExpiresAt)
-		}
-	}
-	// Pool-width honesty (revision 14): role membership drifts via the IdM
-	// long after a rule was authored, so the announce is where the real
-	// recipient number shows. The builder and validate warn at author time;
-	// this is the runtime backstop for the drifted pool.
-	if notified >= widePoolWarnRecipients {
-		p.log.Warn("approval push decide: wide pool", "id", rec.ID, "rule", rec.RuleID, "recipients", notified)
-	}
-}
+func (p *pushDelivery) created(rec Record) { p.announce(rec, "created") }
 
 // widePoolWarnRecipients is the announce fan-out above which the decide push
 // logs the wide-pool warning (each recipient is one phone rung per request).
@@ -243,35 +216,6 @@ func (p *pushDelivery) resolved(rec Record) {
 	}
 }
 
-// eligibleDecider applies the decide-push routing rule for one candidate user
-// (evaluated once per user, then reused for all their registrations).
-func (p *pushDelivery) eligibleDecider(ctx context.Context, rec Record, userID string) bool {
-	if nhi, _ := p.svc.isNHI(ctx, userID); userID == "" || nhi {
-		return false
-	}
-	if rec.Mode == policy.ModeConfirm {
-		// mode confirm: exactly one decider exists, so exactly one phone
-		// rings. Role resolution never enters it.
-		return userID == rec.UserID
-	}
-	if userID == rec.UserID {
-		// The requester is a target only on the self-approval lane; a non-self
-		// record never pushes decide to its own requester (even if role-eligible).
-		return rec.SelfApproval
-	}
-	// User-scoped pool first (revision 13): a sponsor's phone rings without
-	// any role resolution.
-	if userEligible(rec, p.svc.deciderUsername(ctx, userID)) {
-		return true
-	}
-	roles, err := p.svc.resolver.ResolveRoles(ctx, userID, p.svc.now())
-	if err != nil {
-		p.log.Warn("approval push decide: resolve roles failed", "id", rec.ID, "user", userID, "err", err)
-		return false
-	}
-	return roleEligible(rec, roleNameSet(roles))
-}
-
 // deliverOne is the real transport: it dispatches on the registration kind
 // (and, for unifiedpush, on whether the registration carries subscription
 // keys) and fires the network send in its own goroutine (best-effort, 5s
@@ -288,7 +232,8 @@ func (p *pushDelivery) deliverOne(reg store.ApproverPushTarget, kind, ref string
 		case p.relay != nil:
 			go func() { _ = p.sendRelay(reg, "fcm", kind, ref, exp) }() // #nosec G118 -- best-effort; sender logs + records
 		default:
-			p.log.Debug("approval push: fcm registration but no FCM backend or relay is configured", "device", reg.DeviceID)
+			p.log.Warn("approval push: an fcm route exists, but strazad has no Firebase sender and the relay is off, so this device is not notified. Turn on approval.push.relay or set approval.push.fcm",
+				"id", ref, "device", reg.DeviceID)
 		}
 	case "unifiedpush":
 		if _, _, _, keyed := splitKeyedEndpoint(reg.TokenOrEndpoint); keyed {
@@ -305,7 +250,8 @@ func (p *pushDelivery) deliverOne(reg store.ApproverPushTarget, kind, ref string
 		case p.relay != nil:
 			go func() { _ = p.sendRelay(reg, "apns", kind, ref, exp) }() // #nosec G118 -- best-effort; sender logs + records
 		default:
-			p.log.Debug("approval push: apns registration but no APNs backend or relay is configured", "device", reg.DeviceID)
+			p.log.Warn("approval push: an apns route exists, but strazad has no APNs key and the relay is off, so this device is not notified. Turn on approval.push.relay or set approval.push.apns.keyFile",
+				"id", ref, "device", reg.DeviceID)
 		}
 	default:
 		p.log.Debug("approval push: unknown push kind, skipped", "kind", reg.Kind, "device", reg.DeviceID)
@@ -362,9 +308,10 @@ func (p *pushDelivery) sendAPNS(reg store.ApproverPushTarget, kind, ref string, 
 	}
 	p.svc.recordDelivery(policy.NotifyPush, err, "apns send")
 	if err == nil {
+		p.logSent(reg, kind, ref, "apns", res.id)
 		return nil
 	}
-	p.log.Warn("approval push: apns send failed", "device", reg.DeviceID, "apns_id", res.id, "err", err)
+	p.log.Warn("approval push: apns send failed", append(pushAttrs(reg, kind, ref, "apns", res.id), "err", err)...)
 	switch classifyAPNS(res.status, res.reason) {
 	case apnsPrune:
 		notAfter := res.timestamp
@@ -414,9 +361,11 @@ func (p *pushDelivery) sendRelay(reg store.ApproverPushTarget, platform, kind, r
 	}
 	p.svc.recordDelivery(policy.NotifyPush, err, "relay send ("+platform+")")
 	if err == nil {
+		p.logSent(reg, kind, ref, "relay", res.apnsID)
 		return nil
 	}
-	p.log.Warn("approval push: relay send failed", "device", reg.DeviceID, "platform", platform, "err", err)
+	p.log.Warn("approval push: relay send failed",
+		append(pushAttrs(reg, kind, ref, "relay", res.apnsID), "platform", platform, "err", err)...)
 	if res.prune {
 		p.pruneDeadBefore(reg, attemptStart)
 	}
@@ -434,12 +383,13 @@ func (p *pushDelivery) sendFCM(reg store.ApproverPushTarget, kind, ref string) e
 	}
 	p.svc.recordDelivery(policy.NotifyPush, err, "fcm send")
 	if err != nil {
-		p.log.Warn("approval push: fcm send failed", "device", reg.DeviceID, "err", err)
+		p.log.Warn("approval push: fcm send failed", append(pushAttrs(reg, kind, ref, "fcm", ""), "err", err)...)
 		if isDead(status) {
 			p.pruneDead(reg)
 		}
 		return err
 	}
+	p.logSent(reg, kind, ref, "fcm", "")
 	return nil
 }
 
@@ -459,7 +409,7 @@ func (p *pushDelivery) sendUnifiedPush(reg store.ApproverPushTarget, kind, ref s
 	if !p.hostAllowed(reg.TokenOrEndpoint) {
 		err := p.endpointNotAllowed(reg.TokenOrEndpoint)
 		p.svc.recordDelivery(policy.NotifyPush, err, "unifiedpush send")
-		p.log.Warn("approval push: unifiedpush endpoint host not allowed, skipped", "device", reg.DeviceID)
+		p.log.Warn("approval push: unifiedpush endpoint host not allowed, skipped", pushAttrs(reg, kind, ref, "unifiedpush", "")...)
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), pushTimeout)
@@ -474,12 +424,13 @@ func (p *pushDelivery) sendUnifiedPush(reg store.ApproverPushTarget, kind, ref s
 	}
 	p.svc.recordDelivery(policy.NotifyPush, err, "unifiedpush send")
 	if err != nil {
-		p.log.Warn("approval push: unifiedpush send failed", "device", reg.DeviceID, "err", err)
+		p.log.Warn("approval push: unifiedpush send failed", append(pushAttrs(reg, kind, ref, "unifiedpush", ""), "err", err)...)
 		if isDead(status) {
 			p.pruneDead(reg)
 		}
 		return err
 	}
+	p.logSent(reg, kind, ref, "unifiedpush", "")
 	return nil
 }
 
@@ -493,7 +444,7 @@ func (p *pushDelivery) sendUnifiedPush(reg store.ApproverPushTarget, kind, ref s
 func (p *pushDelivery) sendWebPush(reg store.ApproverPushTarget, kind, ref string, exp time.Time) error {
 	fail := func(err error) error {
 		p.svc.recordDelivery(policy.NotifyPush, err, "webpush send")
-		p.log.Warn("approval push: webpush send failed", "device", reg.DeviceID, "kind", reg.Kind, "err", err)
+		p.log.Warn("approval push: webpush send failed", append(pushAttrs(reg, kind, ref, "webpush", ""), "err", err)...)
 		return err
 	}
 	if p.webpush == nil {
@@ -567,12 +518,13 @@ func (p *pushDelivery) sendWebPush(reg store.ApproverPushTarget, kind, ref strin
 	}
 	p.svc.recordDelivery(policy.NotifyPush, err, "webpush send")
 	if err != nil {
-		p.log.Warn("approval push: webpush send failed", "device", reg.DeviceID, "kind", reg.Kind, "err", err)
+		p.log.Warn("approval push: webpush send failed", append(pushAttrs(reg, kind, ref, "webpush", ""), "err", err)...)
 		if isDead(status) {
 			p.pruneDead(reg)
 		}
 		return err
 	}
+	p.logSent(reg, kind, ref, "webpush", "")
 	return nil
 }
 

@@ -108,6 +108,9 @@ type adminPrincipal struct {
 	// harness is the client name a session declared at check-in, empty for
 	// a login token and for an admin API token.
 	harness string
+	// session is the id of the session on the session lane, empty for a
+	// login token and for an admin API token.
+	session string
 }
 
 // areaRefusalNoGrants is the sentence a human admin gets when no role of
@@ -152,15 +155,23 @@ const codingHarnessRefusal = "this session belongs to the coding harness %q, and
 	"Use the console in your own browser, or run strazactl with STRAZA_API_TOKEN set to an admin API token, " +
 	"which a person mints in the console under Settings, API tokens."
 
+// codingHarnessSession reports whether a credential is a session that a
+// coding harness checked in: a session, whose id is sessionID, of any
+// client but the human clients in adminHarnesses, whatever harness name it
+// declared at check-in, an unknown or empty one included. A login token and
+// an admin API token carry no session, so their sessionID is empty.
+func codingHarnessSession(sessionID, harness string) bool {
+	return sessionID != "" && !adminHarnesses[harness]
+}
+
 // refuseCodingHarness answers 403 and reports true when the principal is a
-// session that a coding harness checked in, whatever roles the user holds:
-// the agent in that harness runs as the user and holds that session token.
-// A login token, an admin API token and the sessions of the human clients
-// in adminHarnesses pass. The harness name is the one the client declared
-// at check-in. A refused read logs one WARN line here, and the refusal
-// watch logs a refused write.
+// session that a coding harness checked in, by codingHarnessSession,
+// whatever roles the user holds: the agent in that harness runs as the user
+// and holds that session token. A login token, an admin API token and the
+// sessions of the human clients in adminHarnesses pass. A refused read logs
+// one WARN line here, and the refusal watch logs a refused write.
 func (a *App) refuseCodingHarness(w http.ResponseWriter, r *http.Request, p adminPrincipal) bool {
-	if p.harness == "" || adminHarnesses[p.harness] {
+	if !codingHarnessSession(p.session, p.harness) {
 		return false
 	}
 	if !watched(r) {
@@ -448,7 +459,7 @@ func (a *App) authenticateAdmin(w http.ResponseWriter, r *http.Request) (adminPr
 	if roles == nil {
 		roles = []store.Role{}
 	}
-	p := adminPrincipal{actor: auditActor{Name: username, ID: userID, Via: via}, roles: roles, harness: harness}
+	p := adminPrincipal{actor: auditActor{Name: username, ID: userID, Via: via}, roles: roles, harness: harness, session: ses.ID}
 	for _, role := range roles {
 		if role.Name == AdminRole {
 			p.root = true

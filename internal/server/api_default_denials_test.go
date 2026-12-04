@@ -118,6 +118,49 @@ func TestDefaultDenials(t *testing.T) {
 	}
 }
 
+// TestDefaultDenialsBesideHolds pins that the scan the decision block
+// shares leaves the tools denied by default as they were when it pairs a
+// held call with its request and its resolution: the hold's record names a
+// rule, so it still covers its tool, and an approval record counts for no
+// tool.
+func TestDefaultDenialsBesideHolds(t *testing.T) {
+	t.Parallel()
+	app, _ := testApp(t)
+	ctx := context.Background()
+	first, deny := time.Now().UTC().Add(-2*time.Hour), "deny"
+	seedToolRecords(t, app, first, []denialSeed{
+		{"other", "", "LSP", "claude-code/2.1.0", deny, ""},
+		{"other", "", "Probe", "claude-code/2.1.0", deny, ""},
+	})
+	seedDecisions(t, app, []decisionSeed{{ceType: "straza.audit.approval", when: first.Add(10 * time.Minute), hold: "h", summary: "LSP", rule: "r-hold", count: 1}})
+	seedToolRecords(t, app, first.Add(11*time.Minute), []denialSeed{{"other", "", "LSP", "claude-code/2.1.0", deny, "r-hold"}})
+	seedDecisions(t, app, []decisionSeed{{ceType: "straza.audit.approval", when: first.Add(12 * time.Minute), hold: "h", state: "denied", rule: "r-hold", count: 1}})
+
+	block, err := app.decisionsBlock(ctx)
+	if err != nil {
+		t.Fatalf("decisionsBlock: %v", err)
+	}
+	var denied, approval int
+	for _, b := range block.Buckets {
+		denied, approval = denied+b.Denied, approval+b.Approval
+	}
+	if denied != 3 || approval != 0 {
+		t.Errorf("the block counts %d denied and %d approval, want the two default denials and the denied hold as 3 denied", denied, approval)
+	}
+	since, denials, cut, err := app.defaultDenials(ctx)
+	if err != nil {
+		t.Fatalf("defaultDenials: %v", err)
+	}
+	out := defaultDenialsOf(since, denials, cut, nil)
+	var names []string
+	for _, tool := range out.Tools {
+		names = append(names, fmt.Sprintf("%s x%d", tool.Name, tool.Count))
+	}
+	if want := []string{"Probe x1"}; !reflect.DeepEqual(names, want) || len(out.Servers) != 0 || out.Truncated {
+		t.Errorf("default denials = %v with %d servers, truncated %v, want %v alone", names, len(out.Servers), out.Truncated, want)
+	}
+}
+
 // TestDefaultDenialCap pins that the scan tracks at most defaultDenialMax
 // tools, whatever names a harness sends, and says so.
 func TestDefaultDenialCap(t *testing.T) {
@@ -146,6 +189,23 @@ func TestDefaultDenialCap(t *testing.T) {
 				t.Errorf("truncated = %v with %d tools, want %v with %d", out.Truncated, len(out.Tools), tc.cut, defaultDenialMax)
 			}
 		})
+	}
+	// A tool keeps defaultDenialHarnessMax harness names, whatever names its
+	// records carry.
+	tally := denialTally{groups: map[string]*defaultDenial{}}
+	for i := range defaultDenialHarnessMax + 5 {
+		var ce decisionCE
+		ce.Type, ce.Data.Tool, ce.Data.ToolName, ce.Data.Effect = "straza.audit.tool", "other", "t", "deny"
+		ce.Data.Harness = fmt.Sprintf("harness-%d/1.0", i)
+		tally.tally(ce, int64(i+1))
+	}
+	if len(tally.groups) != 1 {
+		t.Fatalf("the tally holds %d tools, want 1", len(tally.groups))
+	}
+	for _, d := range tally.groups {
+		if d.count != defaultDenialHarnessMax+5 || len(d.harnesses) != defaultDenialHarnessMax {
+			t.Errorf("tool counted %d denials with %d harness names, want %d with %d", d.count, len(d.harnesses), defaultDenialHarnessMax+5, defaultDenialHarnessMax)
+		}
 	}
 	// A server whose records name no harness still answers a list.
 	out := defaultDenialsOf(time.Time{}, []defaultDenial{{kind: "mcp.call", app: "x", tool: "t", harnesses: map[string]bool{}, count: 1, lastSeq: 1}}, false, nil)

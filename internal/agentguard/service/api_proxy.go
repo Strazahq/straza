@@ -151,11 +151,14 @@ func (a *api) proxy(w http.ResponseWriter, r *http.Request, upstream string) {
 // own session or the refusal, so a revoked window never checks in again
 // from the proxy, and only a session start re-acquires it. With no window
 // named, the caller's newest live session of the harness is used, and one
-// is started when none is live, which spends one of the caller's start
-// tokens.
+// is started only when the lookup answers 409, because the harness holds
+// no window at all, which spends one of the caller's start tokens. Every
+// other refusal passes on, so a revoked window stays down on this lane too
+// until the harness starts a session.
 func (a *api) proxySession(ctx context.Context, c Caller, h localapi.Harness) (Session, error) {
 	s, err := a.creds.Session(ctx, c, h, false)
-	if err == nil || h.Session != "" {
+	var refused *Refused
+	if err == nil || h.Session != "" || !errors.As(err, &refused) || refused.Status != http.StatusConflict {
 		return s, err
 	}
 	if !a.starts.allow(c.UID) {

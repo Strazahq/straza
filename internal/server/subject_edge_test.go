@@ -231,12 +231,13 @@ func kimDenials(t *testing.T, app *App, kim store.User, session string, want int
 // a replica serves a cached subject only to a token whose rol claim hashes
 // that subject's roles. kim's session is cached on a and on b, an
 // administrator removes dev on b, and kim's refresh lands on b, which mints
-// a token without dev. a still holds the subject from before, so each
-// reader of the cache on a answers that token with the check-in-again 401
-// and writes no record, a refresh that lands on b again changes nothing on
-// a, and once a refresh lands on a the call meets the unknown tool with one
-// deny record. Before the removal a token b minted for the same roles is
-// served on a with no check-in.
+// a token without dev. a has not heard the change yet and still holds the
+// subject from before, so each reader of the cache on a answers that token
+// with the check-in-again 401 and writes no record, a refresh that lands on
+// b again changes nothing on a, and once a heard the change and a refresh
+// lands on a the call meets the unknown tool with one deny record. Before
+// the removal a token b minted for the same roles is served on a with no
+// check-in.
 func TestReplicaServesOnlyTheTokensRoles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -255,8 +256,6 @@ func TestReplicaServesOnlyTheTokensRoles(t *testing.T) {
 	if code := adminReq(t, http.MethodDelete, w.baseB+"/v1/admin/assignments/"+asg[0].ID, loginDeviceFlow(t, w.baseB, "boss", "hunter2!"), nil, nil); code != http.StatusOK {
 		t.Fatalf("unassign on b = %d", code)
 	}
-	w.a.convCons.Handle(ctx, "straza.identity.updated",
-		replicaEvent{"straza.identity.updated", map[string]any{"id": w.kim.ID}}.payload(t, w.b.instance))
 	tok = checkInAgain(t, w.baseB, tok)
 
 	errorOf := func(body map[string]any) string { s, _ := body["error"].(string); return s }
@@ -294,6 +293,8 @@ func TestReplicaServesOnlyTheTokensRoles(t *testing.T) {
 	if code, body, _ := mcpCall(t, w.baseA, tok, "tools/call", echoParams); code != http.StatusUnauthorized || errorOf(body) != sessionStateExpiredMsg {
 		t.Errorf("after a second refresh on b, a answered %d %v, want 401 %q", code, body, sessionStateExpiredMsg)
 	}
+	w.a.convCons.Handle(ctx, "straza.identity.updated",
+		replicaEvent{"straza.identity.updated", map[string]any{"id": w.kim.ID}}.payload(t, w.b.instance))
 	tok = checkInAgain(t, w.baseA, tok)
 	_, body, raw := mcpCall(t, w.baseA, tok, "tools/call", echoParams)
 	if rpcErr, _ := body["error"].(map[string]any); rpcErr["message"] != `unknown tool "echoapp__echo"` {

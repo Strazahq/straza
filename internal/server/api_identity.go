@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -141,12 +142,48 @@ type checkinResponse struct {
 	StartText *string `json:"start_text,omitempty"`
 }
 
+// checkinMaxValues is the most values, and checkinMaxDepth the deepest
+// nesting, of a check-in body. A Straza client sends fewer than twenty
+// values, nested three deep, and the route is open before sign-in.
+const (
+	checkinMaxValues = 1000
+	checkinMaxDepth  = 16
+)
+
+// checkinSizeMsg refuses a check-in over server.maxBodyBytes, and takes the
+// cap. checkinValuesMsg and checkinDepthMsg refuse one over checkinMaxValues
+// or checkinMaxDepth.
+const checkinSizeMsg = "This check-in was not read, because it is larger than %d bytes, the most strazad reads at check-in (server.maxBodyBytes). " +
+	"A Straza client sends far less, so find out what sent this request."
+
+var (
+	checkinValuesMsg = "This check-in was not read, because it holds more than " + thousands(checkinMaxValues) +
+		" values, the most strazad takes at check-in. A Straza client sends fewer than twenty, so find out what sent this request."
+	checkinDepthMsg = fmt.Sprintf("This check-in was not read, because it is nested more than %d levels deep, the most strazad takes at check-in. "+
+		"A Straza client never nests this deep, so find out what sent this request.", checkinMaxDepth)
+)
+
 // handleCheckin starts or refreshes a session after enrollment:
 // verifies identity, computes the attestation level, resolves roles, and
-// mints a session token.
+// mints a session token. Before anything else, on every lane, a body over
+// server.maxBodyBytes, checkinMaxValues or checkinMaxDepth answers 413. The
+// route is open before sign-in, so such a refusal logs nothing, as a
+// malformed body logs nothing.
 func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
+	body, over, capBytes, _ := readWithin(r.Body, checkinMaxValues, checkinMaxDepth)
+	switch over {
+	case "bytes":
+		apiError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf(checkinSizeMsg, capBytes))
+		return
+	case "values":
+		apiError(w, http.StatusRequestEntityTooLarge, checkinValuesMsg)
+		return
+	case "depth":
+		apiError(w, http.StatusRequestEntityTooLarge, checkinDepthMsg)
+		return
+	}
 	var req checkinRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := json.Unmarshal(body, &req); err != nil {
 		apiError(w, http.StatusBadRequest, "malformed JSON body")
 		return
 	}
@@ -285,59 +322,14 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// strazactl runs on an admin API token, so a check-in under its name is
-	// refused on every lane once the credential named the user.
-	if req.Harness.Name == strazactlHarness {
-		a.refuseStrazactl(w, r, authnFields{Via: via, User: u.Username, UserID: u.ID,
-			Session: sessionID, Harness: harnessLabel(req.Harness)})
+	// The gates after the credential are shared with the rebuild of a cached
+	// subject (subject_rebuild.go), so a rebuild never serves a session that
+	// a refresh of it would refuse.
+	door := sessionDoor{via: via, label: harnessLabel(req.Harness), declared: req.Harness.Name, harness: gateHarness,
+		proof: proof, u: u, sessionID: sessionID, deviceID: deviceID, cnf: cnf}
+	if no := a.doorRefusal(r.Context(), door); no.code != 0 {
+		a.answerGate(w, r, "device checkin", no)
 		return
-	}
-	// The human clients' harness names open the admin plane and the decide
-	// routes, so they are for people only, whatever credential is presented.
-	if adminHarnesses[gateHarness] && !personUser(u) {
-		a.emitAuthnLogin(r, "failure", authnFields{Via: via,
-			User: u.Username, UserID: u.ID, Harness: harnessLabel(req.Harness),
-			Reason: "only a person can open a human client session"})
-		apiError(w, http.StatusForbidden, fmt.Sprintf(
-			"the user %s is %s, and only a person can open a %s session. Sign in as yourself in your own browser",
-			u.Username, userTypeWord(u), gateHarness))
-		return
-	}
-	if via == "id-token" {
-		if sentence, reason := a.idTokenDoorRefusal(u, gateHarness, proof); sentence != "" {
-			a.emitAuthnLogin(r, "failure", authnFields{Via: via, User: u.Username, UserID: u.ID,
-				Harness: harnessLabel(req.Harness), Reason: reason})
-			apiError(w, http.StatusForbidden, sentence)
-			return
-		}
-	}
-
-	if deviceID != "" {
-		d, err := a.store.Devices().GetByID(r.Context(), deviceID)
-		if err != nil && a.answerOutage(w, r, "device checkin", err) {
-			return // a 403 here is terminal for the daemon; an outage is not
-		}
-		if err != nil || d.UserID != u.ID || d.Status != "active" {
-			a.emitAuthnLogin(r, "failure", authnFields{Via: via,
-				User: u.Username, UserID: u.ID, Harness: harnessLabel(req.Harness),
-				Reason: "device not enrolled for this user"})
-			apiError(w, http.StatusForbidden, "device not enrolled for this user")
-			return
-		}
-		if code, sentence, reason := a.keyDeviceRefusal(d, via, cnf, time.Now()); code != 0 {
-			a.emitAuthnLogin(r, "failure", authnFields{Via: via, User: u.Username, UserID: u.ID,
-				Session: sessionID, Harness: harnessLabel(req.Harness), Reason: reason})
-			apiError(w, code, sentence)
-			return
-		}
-		// Judged before the attestation exemption below, which a human
-		// client's name would otherwise grant to a kit credential.
-		if sentence, reason := deviceClientRefusal(d, gateHarness); sentence != "" {
-			a.emitAuthnLogin(r, "failure", authnFields{Via: via, User: u.Username, UserID: u.ID,
-				Session: sessionID, Harness: harnessLabel(req.Harness), Reason: reason})
-			apiError(w, http.StatusForbidden, sentence)
-			return
-		}
 	}
 
 	if attLevel == "" {
@@ -356,21 +348,8 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		attLevel = verifyAttestation(req.Attestation, req.Harness.Name, expected)
 	}
 
-	// Attestation gate: below the profile's minimum attestation level → no
-	// session, no token (the enterprise default minimum is "managed"). The
-	// admin CLI is exempt so operators can always log in to bootstrap the registry;
-	// its surface is role-gated, and an unattested token is still barred from
-	// the data plane because the gateway enforces the same minimum from token
-	// claims (gatewayAuth).
-	if minAtt := a.cfg.Governance.MinAttestation; minAtt != "" && !adminHarnesses[gateHarness] &&
-		config.AttestationRank(attLevel) < config.AttestationRank(minAtt) {
-		// Rev 21: this refusal rides the hash-chained authn subject.
-		a.emitAuthnLogin(r, "failure", authnFields{Via: via,
-			User: u.Username, UserID: u.ID, Harness: harnessLabel(req.Harness),
-			Reason: fmt.Sprintf("attestation level %q is below the required level %q", attLevel, minAtt)})
-		apiError(w, http.StatusForbidden, fmt.Sprintf(
-			"attestation level %q is below the required level %q. "+managedInstallStep,
-			attLevel, minAtt))
+	if no := a.attestationRefusal(door, attLevel); no.code != 0 {
+		a.answerGate(w, r, "device checkin", no)
 		return
 	}
 	hashesJSON, _ := json.Marshal(req.Attestation.Hashes)
@@ -413,36 +392,7 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		_ = a.store.Sessions().Touch(r.Context(), sessionID, time.Now())
 	}
 
-	// Cache the resolved subject for the DB-free /v1/decide path. The
-	// cached subject ends at the next window edge of these roles, so a role
-	// that starts or ends mid-session sends the next request back to check
-	// in, and settleRoles caches it only for roles whose config this replica
-	// applied (drafts_apply.go).
-	facts := sessionFacts{person: personUser(u), harness: gateHarness, entraAgentID: u.EntraAgentID}
-	settled, refusal, err := a.settleRoles(r.Context(), sessionID, u.ID, facts, func(roles []store.Role) policy.Subject {
-		names := make([]string, len(roles))
-		for i, role := range roles {
-			names[i] = role.Name
-		}
-		sub := policy.Subject{
-			User:        u.Username,
-			Roles:       names,
-			Attestation: attLevel,
-			// Honest false until a device-certificate factor exists (no
-			// platform CA, no issuance, no verification; a device ID proves
-			// enrollment, NOT cert possession). Both PEPs agree on false now:
-			// agentguard's subject says the same, so `require: {deviceCert}`
-			// denies identically everywhere instead of silently passing every
-			// enrolled session here.
-			DeviceCert: false,
-			Harness:    joinHarness(gateHarness, gateVersion),
-			UserType:   u.UserType,
-			AgencyMode: u.AgencyMode,
-			SwarmID:    u.SwarmID,
-		}
-		sub.Sponsor, sub.SponsorID = a.resolveSponsor(r.Context(), u)
-		return sub
-	})
+	settled, refusal, err := a.settleSession(r.Context(), sessionID, u, attLevel, gateHarness, gateVersion)
 	if refusal != "" {
 		w.Header().Set("Retry-After", loginOutageRetryAfter)
 		a.fail(w, r, http.StatusServiceUnavailable, refusal, err)
@@ -458,23 +408,7 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		roleIDs[i] = role.ID
 	}
 	roleNames := newSubject.Roles
-	// The prior subject was captured before the new one replaced it: a
-	// refresh check-in that re-resolves different roles (an IdM change reached
-	// the PDP mid session) must nudge THIS session's live MCP stream to
-	// re-list, because the gateway's per-session catalog overlay is keyed on
-	// the subject digest. The first check-in (no prior) never nudges: there
-	// is nothing stale to drop. A sponsor change nudges too, so a re-sponsored
-	// agent stops riding the old sponsor's connection at its next refresh.
-	prevSubject, hadPrev := settled.prev, settled.hadPrev
-	if hadPrev && a.gateway != nil &&
-		(!sameStringSet(prevSubject.Roles, newSubject.Roles) ||
-			prevSubject.UserType != newSubject.UserType ||
-			prevSubject.AgencyMode != newSubject.AgencyMode ||
-			prevSubject.SwarmID != newSubject.SwarmID ||
-			prevSubject.SponsorID != newSubject.SponsorID) {
-		a.gateway.dropOverlay(sessionID)
-		a.gateway.streams.notifySession(sessionID, listChangedNotification)
-	}
+	a.relistOnChange(sessionID, settled)
 
 	snapshotID := a.snapshots.Current().ID
 
@@ -513,6 +447,63 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		GitUpstreams: a.gitUpstreams(),
 		StartText:    &startText,
 	})
+}
+
+// settleSession caches the subject a check-in builds for the session
+// sessionID of u, through settleRoles, with the attestation level and the
+// harness name and version the session is minted for, and answers what
+// settleRoles answers. The rebuild of a cached subject caches through it
+// too, so both cache the same subject for the same session. The cached
+// subject ends at the next window edge of its roles, so a role that starts
+// or ends mid-session sends the next request back to the store, and
+// settleRoles caches it only for roles whose config this replica applied
+// (drafts_apply.go).
+func (a *App) settleSession(ctx context.Context, sessionID string, u store.User, attLevel, harness, version string) (settledRoles, string, error) {
+	facts := sessionFacts{person: personUser(u), harness: harness, entraAgentID: u.EntraAgentID}
+	return a.settleRoles(ctx, sessionID, u.ID, facts, func(roles []store.Role) policy.Subject {
+		names := make([]string, len(roles))
+		for i, role := range roles {
+			names[i] = role.Name
+		}
+		sub := policy.Subject{
+			User:        u.Username,
+			Roles:       names,
+			Attestation: attLevel,
+			// DeviceCert is false until a device-certificate factor exists,
+			// because a device ID proves enrollment and not that the device
+			// holds a certificate. agentguard's subject is false too, so
+			// `require: {deviceCert}` denies on both enforcement points.
+			DeviceCert: false,
+			Harness:    joinHarness(harness, version),
+			UserType:   u.UserType,
+			AgencyMode: u.AgencyMode,
+			SwarmID:    u.SwarmID,
+		}
+		sub.Sponsor, sub.SponsorID = a.resolveSponsor(ctx, u)
+		return sub
+	})
+}
+
+// relistOnChange nudges the session's live MCP stream to re-list when the
+// subject settled differs from the one it replaced. The prior subject was
+// captured before the new one replaced it: a refresh that re-resolves
+// different roles (an IdM change reached the PDP mid session) must nudge
+// THIS session's stream, because the gateway's per-session catalog overlay
+// is keyed on the subject digest. The first check-in (no prior) never
+// nudges: there is nothing stale to drop. A sponsor change nudges too, so a
+// re-sponsored agent stops riding the old sponsor's connection at its next
+// refresh.
+func (a *App) relistOnChange(sessionID string, s settledRoles) {
+	prev, next := s.prev, s.subject
+	if s.hadPrev && a.gateway != nil &&
+		(!sameStringSet(prev.Roles, next.Roles) ||
+			prev.UserType != next.UserType ||
+			prev.AgencyMode != next.AgencyMode ||
+			prev.SwarmID != next.SwarmID ||
+			prev.SponsorID != next.SponsorID) {
+		a.gateway.dropOverlay(sessionID)
+		a.gateway.streams.notifySession(sessionID, listChangedNotification)
+	}
 }
 
 func apiError(w http.ResponseWriter, code int, msg string) {

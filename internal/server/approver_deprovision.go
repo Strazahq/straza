@@ -7,14 +7,15 @@ import (
 	"github.com/strazahq/straza/internal/store"
 )
 
-// deprovisionApproverDevices deletes every approver device of a deleted
-// user, emits one straza.identity.updated per device, the event the admin
-// device revoke writes, with the reason, and chains one straza.audit.admin
-// record approver.revoke per device that names the device and the user. A
-// failed list or delete is logged and skipped, never returned: the user row
-// is already soft-deleted, so requireApprover refuses the user before the
-// device matters. A device already gone was revoked by its own lane and is
-// skipped. The caller passes a context that a client disconnect cannot
+// deprovisionApproverDevices deletes every approver device of a user that
+// an admin deleted or an identity manager deactivated, emits one
+// straza.identity.updated per device, the event the admin device revoke
+// writes, with the reason, and chains one straza.audit.admin record
+// approver.revoke per device that names the device and the user. A failed
+// list or delete is logged and skipped, never returned: the user row is
+// already deleted or disabled, so requireApprover refuses the user before
+// the device matters. A device already gone was revoked by its own lane and
+// is skipped. The caller passes a context that a client disconnect cannot
 // cancel.
 func (a *App) deprovisionApproverDevices(ctx context.Context, userID, username, reason string) {
 	if userID == "" {
@@ -46,5 +47,5 @@ func (a *App) deprovisionApproverDevices(ctx context.Context, userID, username, 
 }
 
 // actionApproverRevoke is the straza.audit.admin action of an approver
-// device that a user delete removed.
+// device that a user delete or a SCIM deactivation removed.
 const actionApproverRevoke = "approver.revoke"

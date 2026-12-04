@@ -313,18 +313,19 @@ func (r approvalRepo) FindConsumableHold(ctx context.Context, userID, sessionID,
 }
 
 // FindConsumableGrant resolves the live ticket grant bound to (userID,
-// argvHash) for the retry/plan-gate path: an approved, unconsumed ticket still
-// inside its consume window. Grants follow the requester + fingerprint, not the
-// session, so a fresh session can find one a planning session raised. Returns
-// ErrNotFound when none, and ties break by the soonest grant expiry
-// (use-it-before-you-lose-it). Consumption is still the atomic MarkConsumed by
-// id, and this lookup only selects the candidate.
-func (r approvalRepo) FindConsumableGrant(ctx context.Context, userID, argvHash string, now time.Time) (Approval, error) {
+// ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
+// ticket still inside its consume window. Grants follow the requester, the
+// rule and the fingerprint, not the session, so a fresh session can find one
+// a planning session raised. Returns ErrNotFound when none, and ties break by
+// the soonest grant expiry (use-it-before-you-lose-it). Consumption is still
+// the atomic MarkConsumed by id, and this lookup only selects the candidate.
+func (r approvalRepo) FindConsumableGrant(ctx context.Context, userID, ruleID, argvHash string, now time.Time) (Approval, error) {
 	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
 		WHERE user_id = $1 AND argv_hash = $2 AND class = 'ticket' AND state = 'approved'
-		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$3")+`
+		  AND rule_id = $3
+		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$4")+`
 		ORDER BY grant_expires_at LIMIT 1`,
-		userID, argvHash, r.s.tArg(now)))
+		userID, argvHash, ruleID, r.s.tArg(now)))
 }
 
 func (r approvalRepo) ListExpirable(ctx context.Context, at time.Time, limit int) ([]Approval, error) {

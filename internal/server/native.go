@@ -66,6 +66,11 @@ const (
 	// command or argv.
 	nativeMCPNotConcreteMsg = "Straza: approval_request needs action.app and action.tool_name for an mcp.call: the server and the tool of the later real call. Add both, then request again."
 	nativeMCPNoCommandMsg   = "Straza: an mcp.call action takes no action.command or action.argv, because the later real call is an MCP tool call and carries neither. Remove them, then request again."
+
+	// nativeLocalKindMsg refuses an action of any tool but mcp.call and
+	// shell.exec. The approval of such a call binds its paths and its input,
+	// which no described call carries, so its ticket could never be used.
+	nativeLocalKindMsg = "Straza: approval_request opens tickets for MCP calls and shell commands only. For any other tool, make the real call: a person is asked then."
 )
 
 // nativeTool is a built-in catalog entry: a bare (un-namespaced) tool the
@@ -97,7 +102,7 @@ var nativeStrazaTools = []nativeTool{
 					"required":             []any{"tool"},
 					"description":          "The concrete call to pre-authorize. The server fingerprints it (never trusts a client hash) so a later real call matches this approval.",
 					"properties": map[string]any{
-						"tool":      map[string]any{"type": "string", "description": "Canonical tool identity, e.g. mcp.call or shell.exec."},
+						"tool":      map[string]any{"type": "string", "description": "Tool identity: mcp.call or shell.exec."},
 						"app":       map[string]any{"type": "string", "description": "mcp.call: the upstream MCP server name."},
 						"tool_name": map[string]any{"type": "string", "description": "mcp.call: the upstream tool name."},
 						"args":      map[string]any{"type": "object", "description": "mcp.call: the EXACT tool arguments the later real call will use. Required when the gating rule covers the exact call (the default); the approval is consumable only by a call with these arguments."},
@@ -237,14 +242,17 @@ type nativeAction struct {
 // mcp.call needs app and tool_name, because its decision resolves the tool by
 // both, and takes no command or argv, because the key would bind them and a
 // real MCP call never carries them: such a request could only reopen a
-// denied call under a key no real call matches. Free-text or a bare tool is
-// rejected, never opened as an advisory ticket.
+// denied call under a key no real call matches. Any other tool than mcp.call
+// and shell.exec is refused with nativeLocalKindMsg. Free-text or a bare
+// tool is rejected, never opened as an advisory ticket.
 func (act nativeAction) event() (policy.Event, string) {
 	switch {
 	case act.Tool == policy.ToolMCPCall && (act.App == "" || act.ToolName == ""):
 		return policy.Event{}, nativeMCPNotConcreteMsg
 	case act.Tool == policy.ToolMCPCall && (act.Command != "" || act.Argv != nil):
 		return policy.Event{}, nativeMCPNoCommandMsg
+	case act.Tool != "" && act.Tool != policy.ToolMCPCall && act.Tool != policy.ToolShellExec:
+		return policy.Event{}, nativeLocalKindMsg
 	case act.Tool == "" || ((act.App == "" || act.ToolName == "") && act.Command == "" && len(act.Argv) == 0):
 		return policy.Event{}, "Straza: a concrete call is required. approval_request needs action.tool plus an app+tool_name, a command, or argv (free-text requests are rejected)"
 	}

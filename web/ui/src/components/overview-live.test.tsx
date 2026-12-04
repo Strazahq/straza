@@ -34,6 +34,17 @@ describe("the Live panel", () => {
     expect(screen.getByText(newSince(2))).toBeTruthy();
   });
 
+  it.each([
+    ["the end of an ok call", { outcome: "ok", durationMs: 212 }],
+    ["the end of a failed call", { outcome: "error", durationMs: 48, errorClass: "busy" }],
+  ])("gives %s no decision word", (_, end) => {
+    const ended: AuditRow = { seq: 13, ce: JSON.stringify({ type: "straza.audit.mcp", time: "2026-09-13T09:00:01Z", data: { event: "tool.post", app: "demo-tools", toolName: "get-env", call: "ce-11", ...end } }), username: "joe" };
+    mount({ on: true, rows: [ended], fresh: 1 });
+    const row = document.querySelector("[data-live=\"13\"]") as HTMLElement;
+    expect(row.querySelector("[data-tone]")).toBeNull();
+    expect(row.textContent).not.toMatch(/allowed|denied/);
+  });
+
   it("hands the switch back to its owner", async () => {
     const onChange = vi.fn();
     mount({ onChange });

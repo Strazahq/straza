@@ -3,7 +3,7 @@ import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SessionPage } from "./session-page";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ApiError, type AuditRow, type SessionRow, getSession, listApprovals, listApps, listAudit, listUsers, revokeSession, sessionTranscript } from "@/lib/api";
+import { ApiError, type AuditRow, type SessionRow, getSession, listApprovals, listApps, listAuditPage, listUsers, revokeSession, sessionTranscript } from "@/lib/api";
 import { notify } from "@/lib/notify";
 import { navigate } from "@/lib/router";
 import { adminAreas, snapshot } from "@/lib/session";
@@ -30,12 +30,16 @@ const RECORDS: AuditRow[] = [
   rec(1, "straza.audit.mcp", 10, { tool: "mcp.call", app: "github", toolName: "list_issues", effect: "allow", role: "github-readers" }),
 ];
 
+// page is the audit page the activity read answers, cut when the server
+// stopped it at its size bound.
+const page = (rows: AuditRow[], cut = false) => ({ rows, cut });
+
 const PENDING = { id: "apr-1", state: "pending", expiresAt: new Date(Date.now() + 100000).toISOString(), approverUsers: ["alice"], approverRoles: [], mode: "approve", user: "u-altair", username: "altair" };
 
 vi.mock("@/lib/api", async (orig) => ({
   ...(await orig<typeof import("@/lib/api")>()),
   getSession: vi.fn(),
-  listAudit: vi.fn(),
+  listAuditPage: vi.fn(),
   listApprovals: vi.fn(),
   listApps: vi.fn(),
   listUsers: vi.fn(),
@@ -58,7 +62,7 @@ describe("the page of one session", () => {
     vi.mocked(snapshot).mockReturnValue({ user: "carol", roles: [], grants: "full", expiresIn: 300, sessionID: "7c1f02aa-0000-7000-8000-000000000000" });
     vi.mocked(adminAreas).mockReturnValue(null);
     vi.mocked(getSession).mockReset().mockResolvedValue(altair);
-    vi.mocked(listAudit).mockReset().mockResolvedValue(RECORDS);
+    vi.mocked(listAuditPage).mockReset().mockResolvedValue(page(RECORDS));
     vi.mocked(listApprovals).mockReset().mockResolvedValue({ approvals: [PENDING] } as never);
     vi.mocked(listApps).mockReset().mockResolvedValue([{ name: "github" }] as never);
     vi.mocked(listUsers).mockReset().mockResolvedValue({ items: [{ id: "u-alice", username: "alice" }, { id: "u-alicex", username: "alicex" }], next_cursor: "" } as never);
@@ -172,7 +176,7 @@ describe("the page of one session", () => {
     await waitFor(() => expect(getSession).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(screen.queryByRole("button", { name: "Revoke session" })).toBeNull());
     expect(document.querySelector("[data-status-word]")?.textContent).toBe("revoked");
-    expect(listAudit).toHaveBeenCalledTimes(2);
+    expect(listAuditPage).toHaveBeenCalledTimes(2);
   });
 
   it("warns in the confirm that revoking the console's own session signs the reader out", async () => {
@@ -225,7 +229,7 @@ describe("the page of one session", () => {
     const handOver = (seq: number, s: number) => rec(seq, "straza.audit.tool", s, { tool: "mcp.call", app: "objects-demo", toolName: "repo_read", effect: "allow", ruleId: "",
       reason: "Straza: decision deferred to the gateway PEP, which evaluates current policy server-side on this call (single gate)" });
     const gateway = (seq: number, s: number) => rec(seq, "straza.audit.mcp", s, { tool: "mcp.call", app: "objects-demo", toolName: "repo_read", effect: "allow", role: "objects-demo-tools" });
-    vi.mocked(listAudit).mockResolvedValue([gateway(9, 70), handOver(8, 70), gateway(7, 60), handOver(6, 60), ...RECORDS]);
+    vi.mocked(listAuditPage).mockResolvedValue(page([gateway(9, 70), handOver(8, 70), gateway(7, 60), handOver(6, 60), ...RECORDS]));
     mount();
     await waitFor(() => expect(tiles()).toEqual(["allowed: 4 calls allowed", "waiting: 1 waiting for approval", "denied: 2 denied", "turns: 3 turns recorded"]));
     expect(activity()).toEqual([9, 7, 5, 4, 3, 2, 1]);
@@ -239,7 +243,7 @@ describe("the page of one session", () => {
       ...Array.from({ length: 999 }, (_, i) => rec(i + 2, "straza.audit.prompt", i % 500, { mode: "verbatim", contentHash: "sha256:aa" })),
       rec(1, "straza.audit.mcp", 1, { tool: "mcp.call", app: "github", toolName: "list_issues", effect: "allow", role: "github-readers" }),
     ];
-    vi.mocked(listAudit).mockResolvedValue(many);
+    vi.mocked(listAuditPage).mockResolvedValue(page(many));
     vi.mocked(getSession).mockResolvedValue({ ...altair, waiting: 0 });
     vi.mocked(sessionTranscript).mockResolvedValue({ session_id: ID, turns: [] } as never);
     mount();
@@ -248,16 +252,33 @@ describe("the page of one session", () => {
     expect(document.querySelector("[data-glance-row]")).toBeNull();
   });
 
+  // The read is whole only when the server did not cut the page and it
+  // holds fewer records than the limit. A cut page holds the newest
+  // records only, so it counts no allowed or denied calls and the foot
+  // opens Audit instead of counting them.
+  it.each<[string, boolean, string[], string]>([
+    ["counts the calls of a whole read and every record in the foot", false,
+      ["allowed: 2 calls allowed", "waiting: 1 waiting for approval", "denied: 2 denied", "turns: 3 turns recorded"], "All 5 records in Audit"],
+    ["leaves out the allowed and denied tiles and the count when the server cut the page short of its limit", true,
+      ["waiting: 1 waiting for approval", "turns: 3 turns recorded"], "Open all records in Audit"],
+  ])("%s", async (_name, cut, want, foot) => {
+    vi.mocked(listAuditPage).mockResolvedValue(page(RECORDS, cut));
+    mount();
+    await waitFor(() => expect(tiles()).toEqual(want));
+    expect(activity()).toEqual([5, 4, 3, 2, 1]);
+    expect(document.querySelector("[data-activity-foot]")?.textContent).toBe(foot);
+  });
+
   it("reads the whole chain for the session once, again on Reload, newest first at most 1000", async () => {
     mount();
     await waitFor(() => expect(activity().length).toBe(5));
-    expect(listAudit).toHaveBeenCalledTimes(1);
-    const q = new URLSearchParams(vi.mocked(listAudit).mock.calls[0][0]);
+    expect(listAuditPage).toHaveBeenCalledTimes(1);
+    const q = new URLSearchParams(vi.mocked(listAuditPage).mock.calls[0][0]);
     expect(q.get("q")).toBe('"session":"' + ID + '"');
     expect(q.get("limit")).toBe("1000");
     expect(q.get("order")).toBe("desc");
     await userEvent.click(screen.getByRole("button", { name: "Reload the activity" }));
-    await waitFor(() => expect(listAudit).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(listAuditPage).toHaveBeenCalledTimes(2));
     expect(getSession).toHaveBeenCalledTimes(1);
   });
 
@@ -270,7 +291,7 @@ describe("the page of one session", () => {
     vi.mocked(adminAreas).mockReturnValue(all);
     mount();
     expect((await screen.findByText(line)).hasAttribute("data-needs-area")).toBe(true);
-    expect(area === "audit" ? listAudit : sessionTranscript).not.toHaveBeenCalled();
+    expect(area === "audit" ? listAuditPage : sessionTranscript).not.toHaveBeenCalled();
     if (area === "audit") expect(screen.queryByRole("button", { name: "Reload the activity" })).toBeNull();
   });
 
@@ -289,7 +310,7 @@ describe("the session page's reads", () => {
     vi.mocked(snapshot).mockReturnValue({ user: "carol", roles: [], grants: "full", expiresIn: 300, sessionID: null });
     vi.mocked(adminAreas).mockReturnValue(null);
     vi.mocked(getSession).mockReset().mockResolvedValue(altair);
-    vi.mocked(listAudit).mockReset().mockResolvedValue(RECORDS);
+    vi.mocked(listAuditPage).mockReset().mockResolvedValue(page(RECORDS));
     vi.mocked(listApprovals).mockReset().mockResolvedValue({ approvals: [] } as never);
     vi.mocked(listApps).mockReset().mockResolvedValue([] as never);
     vi.mocked(listUsers).mockReset().mockResolvedValue({ items: [], next_cursor: "" } as never);
@@ -303,9 +324,9 @@ describe("the session page's reads", () => {
   it("never reads the activity on a timer", async () => {
     mount();
     await screen.findByRole("heading", { level: 1, name: "altair on Claude Code 2.2.0" });
-    await waitFor(() => expect(listAudit).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(listAuditPage).toHaveBeenCalledTimes(1));
     await act(async () => { await vi.advanceTimersByTimeAsync(120000); });
-    expect(listAudit).toHaveBeenCalledTimes(1);
+    expect(listAuditPage).toHaveBeenCalledTimes(1);
     expect(getSession).toHaveBeenCalledTimes(1);
   });
 });

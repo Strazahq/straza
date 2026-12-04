@@ -284,6 +284,125 @@ func TestAdminSessionRevokeReplayIdempotent(t *testing.T) {
 	}
 }
 
+// TestAdminSessionRevokeRecord pins the straza.audit.admin record of the
+// single admin session revoke: one sessions.revoke with the actor, the
+// session as target, the user whose session it was and the reason, beside
+// the one session.end of the revoke that ends the session, and neither
+// again for a replay. A 404, a write the database refused and a session
+// its owner ended first write no sessions.revoke. A revoke whose read of
+// the row fails writes the pair without the user, which is never made up.
+func TestAdminSessionRevokeRecord(t *testing.T) {
+	t.Parallel()
+	app, base, fs := testAppFault(t)
+	kim := seedIdentity(t, app)
+	grantAdmin(t, app, kim.ID)
+	admin, _ := checkinToken(t, app, base)
+	lee := mkHuman(t, app, "lee")
+	ctx := context.Background()
+
+	revoke := func(t *testing.T, id string) (int, map[string]any) {
+		t.Helper()
+		code, _, out := callJSON(t, http.MethodPost, base+"/v1/admin/sessions/"+id+"/revoke", admin, nil)
+		return code, out
+	}
+	leeSession := func(t *testing.T) (string, string) {
+		t.Helper()
+		ses, err := app.store.Sessions().Create(ctx, store.Session{UserID: lee.ID, HarnessName: "claude-code", Status: store.SessionActive})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ses.ID, lee.ID
+	}
+	revokedLeeSession := func(t *testing.T) (string, string) {
+		t.Helper()
+		id, owner := leeSession(t)
+		if code, out := revoke(t, id); code != http.StatusOK {
+			t.Fatalf("the first revoke = %d %v, want 200", code, out)
+		}
+		return id, owner
+	}
+	selfEndedSession := func(t *testing.T) (string, string) {
+		t.Helper()
+		tok, id := checkinToken(t, app, base)
+		if code, out := postJSONAuth(t, base+"/v1/session/revoke", tok, map[string]any{}); code != http.StatusOK {
+			t.Fatalf("the owner's own revoke = %d %v, want 200", code, out)
+		}
+		return id, kim.ID
+	}
+	records := func(id string) []map[string]any {
+		return matching(t, app, "straza.audit.admin", func(d map[string]any) bool {
+			return d["action"] == "sessions.revoke" && d["target"] == id
+		})
+	}
+
+	cases := []struct {
+		name    string
+		session func(t *testing.T) (id, owner string)
+		// fault is armed for the call: a store fault point, or
+		// "session-read" for the read of this session only.
+		fault  string
+		status int
+		// records and ends count the sessions.revoke and session.end
+		// records of the session after the call.
+		records, ends int
+		// named says that the pair names the session's user.
+		named bool
+	}{
+		{"a revoke that ends the session", leeSession, "", http.StatusOK, 1, 1, true},
+		{"a replay of a revoke that ended the session", revokedLeeSession, "", http.StatusOK, 1, 1, true},
+		{"a session its owner ended first", selfEndedSession, "", http.StatusOK, 0, 1, false},
+		{"an unknown session", func(*testing.T) (string, string) { return "no-such-session", "" }, "", http.StatusNotFound, 0, 0, false},
+		{"a write the database refused", leeSession, "sessions.revoke", http.StatusInternalServerError, 0, 0, false},
+		{"a revoke whose read of the session fails", leeSession, "session-read", http.StatusOK, 1, 1, false},
+		{"a replay whose read of the session fails", revokedLeeSession, "session-read", http.StatusInternalServerError, 1, 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			id, owner := tc.session(t)
+			switch tc.fault {
+			case "":
+			case "session-read":
+				fs.arm("session-read:"+id, pgDown)
+			default:
+				fs.arm(tc.fault, pgDown)
+			}
+			code, out := revoke(t, id)
+			fs.disarm()
+			if code != tc.status {
+				t.Fatalf("the revoke = %d %v, want %d", code, out, tc.status)
+			}
+			got, ends := records(id), sessionEnds(t, app, id)
+			if len(got) != tc.records || len(ends) != tc.ends {
+				t.Fatalf("%d sessions.revoke and %d session.end records, want %d and %d: %v %v", len(got), len(ends), tc.records, tc.ends, got, ends)
+			}
+			if tc.records == 0 {
+				return
+			}
+			rec, end := got[0], ends[0]
+			for k, v := range map[string]any{"actor": "kim", "actorId": kim.ID, "actorVia": "session",
+				"target": id, "reason": "revoked by admin"} {
+				if rec[k] != v {
+					t.Errorf("the record's %s = %v, want %v", k, rec[k], v)
+				}
+			}
+			if end["outcome"] != "revoked-admin" || end["reason"] != "revoked by admin" {
+				t.Errorf("the session.end = %v, want outcome revoked-admin and reason revoked by admin", end)
+			}
+			if _, has := end["actor"]; has {
+				t.Errorf("the session.end names an actor: %v", end)
+			}
+			user, hasUser := rec["user"]
+			userID, hasUserID := end["userId"]
+			if tc.named && (user != owner || userID != owner) {
+				t.Errorf("the record's user = %v and the session.end's userId = %v, want both %s", user, userID, owner)
+			}
+			if !tc.named && (hasUser || hasUserID) {
+				t.Errorf("the record's user = %v and the session.end's userId = %v, want neither, as the read failed", user, userID)
+			}
+		})
+	}
+}
+
 // revokeTarget is what one route of TestRevokeRefusedWriteChangesNothing
 // ends: a session, with its token when it has one, or a device with the key
 // holder that enrolled it, and the user that owns either.

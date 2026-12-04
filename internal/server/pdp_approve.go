@@ -2,14 +2,19 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/store"
 )
 
 // resolveApproveHook resolves a `mode: approve` allow on the HOOK lane
@@ -20,14 +25,24 @@ import (
 // reason. While a person's denial of the same call stands inside the hold's
 // decision window, it denies with who denied it and opens nothing.
 // Otherwise it creates (or dedupes onto) a pending record and answers
-// deny-with-reference so the model retries after a human approves. Any
-// approval-service error denies with the fail-closed reason. It never
-// blocks.
-func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub policy.Subject, ev policy.Event, decision policy.Decision) (policy.Decision, string) {
+// deny-with-reference so the model retries after a human approves. in is
+// the tool input the client sent beside a classified tool's event, nil when
+// it sent none. Any approval-service error denies with the fail-closed
+// reason. It never blocks.
+func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub policy.Subject, ev policy.Event, in *ToolInput, decision policy.Decision) (policy.Decision, string) {
+	input, refusal, err := a.hookInput(ctx, claims, ev, in)
+	if err != nil {
+		a.failClosed(ctx, "hook", decision.RuleID, err)
+		return storeDownApproveDeny(decision.RuleID, decision.SetName), ""
+	}
+	if refusal != "" {
+		return policy.Decision{Effect: policy.EffectDeny, RuleID: decision.RuleID, SetName: decision.SetName, Reason: refusal}, ""
+	}
 	// Fingerprint: the v2 key (per-rule binding; canonicalized mcp args when
-	// the client forwarded them, honest tool-scope degrade when it did not).
+	// the client forwarded them, the tool alone when it did not;
+	// a classified tool's paths, harness tool and input digest).
 	// Ambiguous args have no fingerprint: deny fail-closed.
-	key, err := approval.EventKeyV2(ev, decision.Approve.Binding)
+	key, err := approval.EventKeyV2(ev, decision.Approve.Binding, input)
 	if err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return policy.Decision{
@@ -39,11 +54,14 @@ func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub p
 	// hand): shell commands preview via the redacted command path, forwarded
 	// mcp args via the same bounded preview the gateway lane uses, a
 	// draft_submit as its digest, and an unclassified tool's forwarded args
-	// the same way, since the key binds them; the knob-off case returns
-	// empties.
+	// the same way, since the key binds them; a call of the five kinds shows
+	// what its key binds; the knob-off case returns empties.
 	prev := a.commandArgsPreview(ev.Command)
-	if (ev.Tool == policy.ToolMCPCall || ev.Tool == policy.ToolOther) && ev.Args != nil {
+	switch {
+	case (ev.Tool == policy.ToolMCPCall || ev.Tool == policy.ToolOther) && ev.Args != nil:
 		prev = a.callPreview(ev.App, ev.ToolName, ev.Args)
+	case bindsCall(ev):
+		prev = a.localToolPreview(ev, in, input.Shown != "")
 	}
 	// Ticket class takes a different lane: never block, cash a grant that
 	// follows the person rather than the session, or open/attach the one
@@ -141,16 +159,17 @@ func approvalNotifiedClause(rec approval.Record) string {
 }
 
 // resolveTicketHook is the hook-lane ticket resolver (class: ticket). It never
-// blocks: it consumes a live grant bound to the requester + fingerprint (any
-// session, plan-gate) for an allow-once; else, if a human already denied the
-// latest ticket for this exact call and its decision window is still open, it
-// denies FINAL without opening a new row, otherwise opens/dedupes the one
-// pending ticket and returns a deny-with-ticket the model can act on. A store
+// blocks: it consumes a live grant bound to the requester, the deciding rule
+// and the fingerprint (any session, plan-gate) for an allow-once; else, if a
+// human already denied the latest ticket for this exact call and its decision
+// window is still open, it denies FINAL without opening a new row, otherwise
+// opens/dedupes the one pending ticket and returns a deny-with-ticket the
+// model can act on. A store
 // error denies fail-closed. An expired or past-window prior ticket is neither
 // consumable nor deny-final, so a fresh call simply opens a new ticket.
 func (a *App) resolveTicketHook(ctx context.Context, claims authn.Claims, sub policy.Subject, ev policy.Event, decision policy.Decision, key string, prev argsPreview) (policy.Decision, string) {
 	// An error on the lookup denies: uncertainty never opens a ticket.
-	if rec, ok, err := a.approval.ConsumeGrant(ctx, claims.Subject, key, claims.Session); err != nil {
+	if rec, ok, err := a.approval.ConsumeGrant(ctx, claims.Subject, decision.RuleID, key, claims.Session); err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return storeDownApproveDeny(decision.RuleID, decision.SetName), ""
 	} else if ok {
@@ -441,10 +460,117 @@ func approveSummary(ev policy.Event) string {
 		}
 		return ev.Tool
 	default:
-		s := ev.Tool
-		if len(ev.Paths) > 0 {
-			s += ": " + strings.Join(ev.Paths, ", ")
+		s, paths := ev.Tool, ev.Paths
+		switch ev.Tool {
+		case policy.ToolFileRead, policy.ToolFileWrite, policy.ToolFileEdit:
+			paths = approval.BoundPaths(ev)
+		}
+		if len(paths) > 0 {
+			s += ": " + strings.Join(paths, ", ")
 		}
 		return s
 	}
+}
+
+// kitHarness is the harness name of a Python kit session. The kit sends its
+// own summary of a framework call and not the call's input, so no approval
+// key of such a session binds an input.
+const kitHarness = "python-sdk"
+
+// inputRelease is the first release whose hook client sends a classified
+// tool's input beside its event.
+var inputRelease = [3]int{2, 2, 0}
+
+// approvalOldClientReason is the hook lane's deny of a held call of the five
+// kinds from a hook client before 2.2.0, which sends no input, so no
+// approval could be tied to the call. It is a decision about the client, so
+// it writes no fail-closed record.
+const approvalOldClientReason = "Straza: this call needs an approval, but the Straza client on this machine is older than 2.2.0 and does not send the call's input, so an approval could not be tied to this exact call and the call did not run. Denied (fail-closed). Tell the user to update Straza on this machine to version 2.2.0 or later."
+
+// approvalBadHashReason is the hook lane's deny of a held call whose client
+// sent a shortened input under a hash that is not "sha256:" and 64 lowercase
+// hex digits. The model cannot fix it, and it writes no fail-closed record.
+const approvalBadHashReason = "Straza: this call needs an approval, but the Straza client sent a malformed hash of the call's input, so no approval could be tied to this exact call and the call did not run. Denied (fail-closed). Tell the user to reinstall or update the Straza client on this machine."
+
+// approvalSessionGoneReason is the hook lane's deny of a held call whose
+// session has no row any more, so its client version cannot be read. The
+// database answered, so it writes no fail-closed record.
+const approvalSessionGoneReason = "Straza: this call needs an approval, but its session is not known to the server any more, so the call did not run. Denied (fail-closed). Start a new session and make the call again."
+
+// bindsCall reports whether ev is of the five kinds whose approval key binds
+// the paths or folder of the call and its whole input.
+func bindsCall(ev policy.Event) bool {
+	return approval.LocalCallKind(ev.Tool)
+}
+
+// hookInput answers the input digest the approval key of ev binds, from the
+// tool input in that the client sent beside the event, or the sentence that
+// refuses the call. Only an event whose key binds an input reads in, and
+// never one of a Python kit session. A call of the five kinds with no input
+// from a hook client before 2.2.0 is refused, after a read of the session's
+// client version, and so is one whose session has no row any more. err
+// reports that the read failed.
+func (a *App) hookInput(ctx context.Context, claims authn.Claims, ev policy.Event, in *ToolInput) (digest approval.Input, refusal string, err error) {
+	if harness, _, _ := strings.Cut(claims.Harness, "/"); !approval.BindsInput(ev) || harness == kitHarness {
+		return approval.Input{}, "", nil
+	}
+	if in != nil {
+		if d, ok := inputDigest(in); ok {
+			return d, "", nil
+		}
+		return approval.Input{}, approvalBadHashReason, nil
+	}
+	if !bindsCall(ev) {
+		return approval.Input{}, "", nil
+	}
+	ses, err := a.store.Sessions().GetByID(ctx, claims.Session)
+	if errors.Is(err, store.ErrNotFound) {
+		return approval.Input{}, approvalSessionGoneReason, nil
+	}
+	if err != nil {
+		return approval.Input{}, "", err
+	}
+	if releaseBefore(ses.ClientVersion, inputRelease) {
+		return approval.Input{}, approvalOldClientReason, nil
+	}
+	return approval.Input{}, "", nil
+}
+
+// inputDigest answers what the approval key binds of in: "sha256:" and the
+// hex SHA-256 of the text the server received and its preview shows, and
+// beside it the client's hash of the whole input when the client sent the
+// text shortened. The server cannot check that hash against a text it never
+// received, so it never binds the hash alone. ok is false for a hash that is
+// not "sha256:" and 64 lowercase hex digits.
+func inputDigest(in *ToolInput) (digest approval.Input, ok bool) {
+	sum := sha256.Sum256([]byte(in.Text))
+	digest.Shown = "sha256:" + hex.EncodeToString(sum[:])
+	if in.Hash == "" {
+		return digest, true
+	}
+	h, tagged := strings.CutPrefix(in.Hash, "sha256:")
+	if !tagged || len(h) != 2*sha256.Size || strings.Trim(h, "0123456789abcdef") != "" {
+		return approval.Input{}, false
+	}
+	digest.Hash = in.Hash
+	return digest, true
+}
+
+// releaseBefore reports whether v names a release older than r, such as
+// 2.1.0 or v2.1.0. A version that is not a release, a build between
+// releases or no version at all, is not.
+func releaseBefore(v string, r [3]int) bool {
+	parts := strings.Split(strings.TrimPrefix(v, "v"), ".")
+	if len(parts) != 3 {
+		return false
+	}
+	var got [3]int
+	for i, p := range parts {
+		n, err := strconv.Atoi(p)
+		if err != nil || strings.Trim(p, "0123456789") != "" {
+			return false
+		}
+		got[i] = n
+	}
+	return slices.Compare(got[:], r[:]) < 0
 }

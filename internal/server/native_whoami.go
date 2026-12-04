@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"fmt"
 	"strings"
 
@@ -16,7 +17,8 @@ import (
 // calling session who it acts as and what it may do. It reads the session's
 // cache entry, the catalog and overlay its tools/list reads, the active
 // snapshot and the object lists, all in memory, so no database row serves
-// it. It answers no rule's patterns, no other subject's access, no
+// it unless the cache entry is missing and subjectFor rebuilds it. It
+// answers no rule's patterns, no other subject's access, no
 // credential and nobody who decides an approval.
 
 // whoamiNoSession refuses a call whose check-in this replica no longer
@@ -67,8 +69,8 @@ type whoamiAnswer struct {
 // when this replica no longer holds its check-in. sub is the subject the
 // gateway decided the call for. The tools are exactly the session's
 // tools/list, from the same catalog and overlay.
-func (a *App) whoami(claims authn.Claims, sub policy.Subject) (*mcp.CallToolResult, string) {
-	e, ok := a.subjects.forToken(claims)
+func (a *App) whoami(ctx context.Context, claims authn.Claims, sub policy.Subject) (*mcp.CallToolResult, string) {
+	e, ok := a.subjectFor(ctx, claims)
 	if !ok {
 		return nil, whoamiNoSession
 	}

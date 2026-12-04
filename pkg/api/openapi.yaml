@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: Straza platform API
-  version: 0.183.0
+  version: 0.195.0
   description: >
     Control-plane API of strazad. This document is the source of
     truth for the /v1 wire surface AND the unauthenticated infra and discovery
@@ -93,7 +93,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ReadyStatus" }
         "503":
-          description: One or more components degraded, same body with per-component errors
+          description: "One or more components did not answer their ping. Same body, with unavailable for each of them. Since 0.185.0 the body names no cause, and strazad's log does."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ReadyStatus" }
@@ -275,6 +275,7 @@ paths:
             keeps only the first 64 bytes of the commit.
         "401": { $ref: "#/components/responses/ProofRefused" }
         "403": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
 
   /v1/decide:
@@ -303,7 +304,7 @@ paths:
                   description: The harness's own name of a classified local tool, such as Bash for shell.exec, which a policy rule that names harness tools reads. Since 0.148.0. The canonical event stays harness-neutral, so the name rides here and a nativeTool inside the event is not read.
                 toolInput:
                   type: object
-                  description: The input of a classified local tool for the audit record, as the client cut it. No rule reads it and no approval binds it.
+                  description: "The input of a classified local tool, as the client cut it, for the audit record and the approval key. No rule reads it. Since 0.184.0 the approval key of a held file.read, file.write, file.edit, net.fetch or task.spawn call, and of a held shell.exec call with no command, binds the input as the server received it, the SHA-256 of text, and for a cut text also hash. An input sent whole and the same input sent cut never give the same key. A held call whose hash is not sha256: followed by 64 lowercase hex digits is denied. A held file, web fetch or subagent call without toolInput is denied when the session's client.version names a release before 2.2.0. From any other client its approval covers the harness tool and any paths or working folder the client sent, and not the content. A session whose harness.name is python-sdk is never denied for either reason, and its input is never bound."
                   properties:
                     text:
                       type: string
@@ -341,6 +342,8 @@ paths:
               schema: { $ref: "#/components/schemas/Decision" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/ProofRefused" }
+        "413": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/Error" }
 
   /v1/audit/batch:
     post:
@@ -616,7 +619,16 @@ paths:
       security: [{ adminBearer: [] }]
       parameters:
         - { name: after, in: query, schema: { type: integer } }
-        - { name: limit, in: query, schema: { type: integer } }
+        - name: limit
+          in: query
+          description:
+            The most records in one page, 1 to 1000, 100 when omitted. A page
+            also ends with the record that takes its record text to 16 MiB,
+            so it can hold fewer. Only an empty page means that no record
+            follows the after-cursor, unless type names no record type this
+            server writes. Such a type is matched within the page read, so a
+            page can be empty while matches follow.
+          schema: { type: integer }
         - name: q
           in: query
           description:
@@ -631,10 +643,26 @@ paths:
             carrying no decision effect (admin, identity, recording) are
             excluded. Applied server-side before the limit, composes with q.
           schema: { type: string, enum: [allow, deny] }
+        - name: type
+          in: query
+          description:
+            Narrow to records of one type, for example straza.audit.admin. A
+            record type this server writes is applied before the limit, so a
+            page is a page of matches. Any other value is matched as a prefix
+            within the page read.
+          schema: { type: string }
       responses:
         "400": { description: effect was neither allow nor deny }
+        "500": { $ref: "#/components/responses/Error" }
         "200":
           description: Audit records
+          headers:
+            X-Straza-Page-Cut:
+              description:
+                Present with the value true when the page ended at 16 MiB of
+                record text, so more records may follow although the page is
+                shorter than the limit.
+              schema: { type: string, enum: ["true"] }
           content:
             application/json:
               schema:
@@ -1642,11 +1670,14 @@ paths:
         - name: window
           in: query
           description: >
-            Adds the last hour by the minute to the decisions block, as
-            minutes. hour is the only value. Any other value answers 400
-            with a sentence that names it, and leaving the parameter out
-            answers the last 24 hours alone. Added in 0.140.0.
-          schema: { type: string, enum: [hour] }
+            hour adds the last hour by the minute to the decisions block,
+            as minutes, and makes its stopped calls, approvals and servers
+            the last hour's. 7d and 30d make the decisions block the last 7
+            or 30 days. Any other value answers 400 with a sentence that
+            names the three values, and leaving the parameter out answers
+            the last 24 hours. hour was added in 0.140.0, and 7d and 30d in
+            0.192.0.
+          schema: { type: string, enum: [hour, 7d, 30d] }
       responses:
         "400": { $ref: "#/components/responses/Error" }
         "200":
@@ -1696,20 +1727,26 @@ paths:
                   decisions:
                     type: object
                     description: >
-                      One day of decisions, counted from the
-                      straza.audit.tool and straza.audit.mcp records of the
-                      hash chain. The server counts them inside this
-                      config-area read, so an admin delegated config:read
-                      sees the block without a scope on the audit area, and
-                      the finished block is cached for 60 seconds.
+                      The decisions of the window the request asks for:
+                      the last 24 hours, 7 days or 30 days, counted from the
+                      straza.audit.tool, straza.audit.mcp and
+                      straza.audit.approval records of the hash chain. The
+                      server keeps an hourly count of the chain and answers
+                      every window from it while the count keeps up. While
+                      it is behind, the last 24 hours are counted from the
+                      chain itself, and 7d and 30d answer the count as far
+                      as it got, with counting. The server answers the block
+                      inside this config-area read, so an admin delegated
+                      config:read sees it without a scope on the audit area,
+                      and the finished block is cached for 60 seconds.
                     properties:
                       since:
                         type: string
                         format: date-time
-                        description: Start of the oldest bucket, the hour-aligned instant 23 hours before the current hour.
+                        description: Start of the oldest bucket, the hour-aligned instant 23, 167 or 719 hours before the current hour.
                       buckets:
                         type: array
-                        description: Always 24 entries, oldest first, one per hour-aligned hour ending with the current hour; an hour with no decisions carries zeros.
+                        description: One entry per hour of the window, 24, 168 or 720, oldest first, one per hour-aligned hour ending with the current hour; an hour with no decisions carries zeros. window=hour answers the 24 hours.
                         items:
                           type: object
                           properties:
@@ -1719,14 +1756,16 @@ paths:
                               description: >
                                 Tool calls policy allowed in this hour. Counts
                                 the records whose data.effect is allow, except
-                                a call held for approval, which counts in
-                                approval, and a catalog read, which counts in
-                                catalog. An allowed view read, a
+                                a catalog read, which counts in catalog, and a
+                                call held for a person's approval, which
+                                counts here only once a person approved its
+                                hold and it ran. An allowed view read, a
                                 straza.audit.mcp record whose data.event is
                                 resources.read, counts here. Before 0.139.0
-                                this number included catalog reads.
-                            approval: { type: integer, description: "Calls policy sent for a person's approval. Counts a decision record paired with the approval request of the same session and rule inside twice the gateway hold, or a request no decision record answered." }
-                            denied: { type: integer, description: "Records whose data.effect is deny." }
+                                this number included catalog reads. Before
+                                0.187.0 every held call counted in approval.
+                            approval: { type: integer, description: "Calls held for a person's approval whose hold has no resolution yet. A held call is a decision record paired with the approval request of the same session and rule inside twice the gateway hold, or a request no decision record answered. The straza.audit.approval record with phase resolution and the request's approvalId says how the hold ended, and a held call whose resolution is not in the window counts here. Before 0.187.0 every held call counted here, however its hold ended." }
+                            denied: { type: integer, description: "Records whose data.effect is deny, except a held call, and the held calls whose hold a person denied or that expired, each once. A held call whose hold has no resolution counts in approval. The deny record of a hold that a person approved counts nowhere, because the call that then runs writes its own allow record, as the retry on the hook lane does. Before 0.187.0 every held call counted in approval." }
                             catalog:
                               type: integer
                               description: >
@@ -1749,7 +1788,9 @@ paths:
                           carries zeros. The server counts them from a scan
                           of the last hour alone, by the rules of buckets,
                           and caches that count for 5 seconds. The stopped
-                          list stays the day's. Added in 0.140.0.
+                          calls, approvals and servers of the same read are
+                          the last hour's, and before 0.192.0 the stopped
+                          list stayed the day's. Added in 0.140.0.
                         items:
                           type: object
                           description: One minute, in the shape of a buckets entry. Each count means for this minute what it means there for an hour.
@@ -1767,10 +1808,49 @@ paths:
                           properties:
                             app: { type: string, description: "The MCP server the call targeted; empty on a hook-lane record, which names no server." }
                             tool: { type: string }
-                            outcome: { type: string, enum: [denied, approval] }
+                            outcome: { type: string, enum: [denied, approval], description: "denied for calls that did not run because policy denied them, a person denied their hold or the hold expired. approval for held calls whose hold has no resolution yet, which the console shows as needs approval. A held call that a person approved and that ran is not stopped and is in no group. Before 0.187.0 every held call was approval." }
                             count: { type: integer }
-                            reason: { type: string, description: "The reason sentence this group carried most often, verbatim from the record." }
+                            reason: { type: string, description: "The reason sentence of the newest record in this group, verbatim from the record." }
                             seq: { type: integer, format: int64, description: "The audit seq of the newest record in this group that carries reason, read back with GET /v1/admin/audit?after=<seq - 1>&limit=1 (0.153.0)." }
+                      approvals:
+                        type: object
+                        description: The holds for a person's approval that ended in the window, by how they ended. Added in 0.192.0.
+                        properties:
+                          approved: { type: integer }
+                          denied: { type: integer }
+                          expired: { type: integer }
+                      servers:
+                        type: array
+                        description: The six MCP servers with the most calls in the window, by calls and then by name, each listed only when its calls are above zero. Added in 0.192.0.
+                        items:
+                          type: object
+                          properties:
+                            app: { type: string, description: "The MCP server; empty for the hook lane, which names no server." }
+                            calls: { type: integer, description: "Its calls that were allowed, held or denied. A catalog read is not a call." }
+                            denied: { type: integer, description: "Its calls counted in denied." }
+                            failed: { type: integer, description: "Its calls that ran and whose outcome record says error, timeout or tool_error." }
+                      before:
+                        type: object
+                        description: The calls of the period of the same length before the window, by outcome, present on the 24 hours, 7d and 30d while the count keeps up. Added in 0.192.0.
+                        properties:
+                          allowed: { type: integer }
+                          approval: { type: integer }
+                          denied: { type: integer }
+                      approvalsBefore:
+                        type: object
+                        description: The holds that ended in the period of the same length before the window, by how they ended, present whenever before is. Added in 0.192.0.
+                        properties:
+                          approved: { type: integer }
+                          denied: { type: integer }
+                          expired: { type: integer }
+                      counting:
+                        type: object
+                        description: Present on 7d and 30d while the hourly count is behind the chain, so the window misses the records it has not counted yet. Added in 0.192.0.
+                        properties:
+                          through: { type: string, format: date-time, description: "When the last record the count holds was written; absent when it holds none." }
+                      namesCut:
+                        type: boolean
+                        description: True when an hour of the window had more than 500 server and tool names, so the stopped calls and servers can miss some; absent otherwise. Added in 0.192.0.
 
   /v1/admin/attestation-hashes:
     get:
@@ -4227,10 +4307,10 @@ paths:
         signs with the staged key yet. Two reload intervals later the
         rotation janitor on any replica promotes it: the staged key becomes
         active and the previous key becomes retiring, which still verifies.
-        The retiring key is retired once every credential it could have
-        signed has expired, the 30-day enroll and approver device
-        credentials included, plus one reload interval; a raised
-        governance.deviceTokenTTL lengthens that wait. The response carries
+        The retiring key is retired after governance.deviceTokenTTL, and
+        never less than 30 days, plus one reload interval. Every credential
+        it could have signed has expired by then, the 7-day approver device
+        tokens included. The response carries
         both timings in seconds. A call while a staged key exists answers
         with that key and creates no second one. Every call writes one
         straza.audit.admin record with action signing-keys.rotate, purpose
@@ -5046,6 +5126,8 @@ paths:
                     enrolled_at: { type: string, format: date-time }
                     last_seen: { type: string, format: date-time }
                     push_routes: { type: integer }
+                    app_version: { type: string, description: "The approver app version of the last valid pair of X-Straza-App-Version and X-Straza-App-Build headers the phone sent. Omitted until the phone sends one, and a browser never does. Since 0.188.0." }
+                    app_build: { type: integer, description: "The approver app build number of the last valid pair of X-Straza-App-Version and X-Straza-App-Build headers the phone sent. Omitted until the phone sends one, and a browser never does. Since 0.188.0." }
 
   /v1/admin/approvers/{id}:
     delete:
@@ -5067,7 +5149,7 @@ paths:
         Consumes the one-time enroll token and registers a hardware ECDSA P-256
         key. The public_key is base64 X.509 SubjectPublicKeyInfo DER; the curve
         is read from the key itself (the SPKI OID is authoritative), so a lying
-        key_alg cannot steer the server. Returns a 30-day use=approver device
+        key_alg cannot steer the server. Returns a 7-day use=approver device
         token. key_security_level and attestation.kind are recorded as posture,
         never trusted as claims. When the deployment carries a public Firebase
         app config, the response also hands the phone the fcm object
@@ -5076,6 +5158,9 @@ paths:
         response also carries webpush.vapid_public_key (see
         ApproverEnrollResponse); absent, only the legacy keyless UnifiedPush
         lane exists.
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       requestBody:
         description: "The one-time enroll token and the device's public key, name, platform and reported key posture."
         required: true
@@ -5104,7 +5189,13 @@ paths:
             a valid code failed there with 500 before, after it had spent
             the code. A NUL character in device.platform is refused with 401
             by the token's channel, as any platform outside the enum is.
-        "401": { $ref: "#/components/responses/Error" }
+        "401":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            The enroll token opened no enrollment: it is empty, unknown or
+            expired, its person is not active, or it was made for the other
+            kind of device. That answer carries no code. Since 0.188.0 a
+            token that was already spent answers with code enroll_token_used.
 
   /v1/approver/refresh/challenge:
     post:
@@ -5119,6 +5210,9 @@ paths:
         a leak. Reuses the approver_challenges table under a refresh sentinel
         (no schema change). An unknown/revoked device is 404; there is nothing
         to retire here.
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       requestBody:
         description: "The id of the approver device that signs the challenge."
         required: true
@@ -5140,17 +5234,25 @@ paths:
     post:
       operationId: approverRefresh
       tags: ["The approver surface"]
-      summary: Exchange a device-key signature over a refresh challenge for a fresh 30-day token (no bearer)
+      summary: Exchange a device-key signature over a refresh challenge for a fresh 7-day token (no bearer)
       description: >
         signature = ECDSA-P256/SHA-256, ASN.1 DER, base64, over the exact byte
         string "refresh" + "\n" + approver_device_id + "\n" + challenge, a
         distinct domain from the decide message, so a decide signature can never
         be replayed as a refresh. The server verifies against the enrolled key,
         re-checks the device row (revocation) and bound-user activity, consumes
-        the challenge atomically (single-use), then mints the SAME 30-day
-        use=approver token (no scope change). On failure it returns a
-        machine-readable 401 code (device_revoked ⇒ the app destroys its key;
+        the challenge atomically (single-use), then mints the SAME 7-day
+        use=approver token (no scope change). The new token replaces the
+        device's current one. Since 0.189.0 the token it replaced stays accepted
+        on every route that takes an approver token until the device first uses
+        the new one, and from then on it answers 401 token_expired. A renewal
+        before the device used the token it replaces keeps the older token
+        accepted instead. On failure
+        it returns a machine-readable 401 code (device_revoked ⇒ the app destroys its key;
         token_invalid / user_inactive ⇒ it does not).
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       requestBody:
         description: "The device id, the challenge it received and the device key's signature over the refresh string."
         required: true
@@ -5185,6 +5287,8 @@ paths:
       security: [{ approverBearer: [] }]
       parameters:
         - { name: scope, in: query, schema: { type: string, enum: [decidable, mine] }, description: "Default decidable." }
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       responses:
         "429": { $ref: "#/components/responses/ApproverThrottled" }
         "200":
@@ -5193,6 +5297,11 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: "#/components/schemas/ApproverRow" } }
         "401": { $ref: "#/components/responses/ApproverError" }
+        "426":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            The phone's approver app is older than strazad accepts, with code
+            app_outdated and min_app_build. The app keeps its key and pairing.
         "503": { $ref: "#/components/responses/ApproverError" }
 
   /v1/approver/decide:
@@ -5233,6 +5342,9 @@ paths:
         body), 404 (unknown id), 410 (expired) and the 409 final-state body are
         plain (no code).
       security: [{ approverBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       requestBody:
         description: "The request id, the verdict, the challenge, the client timestamp, the device key's signature and optionally the decider's reason."
         required: true
@@ -5245,9 +5357,22 @@ paths:
           description: Resolved
           content:
             application/json:
-              schema: { type: object, properties: { state: { type: string, enum: [approved, denied] } } }
+              schema:
+                type: object
+                properties:
+                  state: { type: string, enum: [approved, denied] }
+                  device_token: { type: string, description: "A fresh use=approver token for this device, present only when the request set renew_token and strazad minted and recorded it. It replaces the token the request carried. Since 0.189.0 that token stays accepted until the device first uses the fresh one, and from then on it answers 401 token_expired. Since 0.189.0 device_token is also absent when the token the request carried is not the device's current one, because a newer token replaced it, or another request replaced it first, while a device with no current token recorded gets one from its first decision that asks. Without it the device keeps the token it has, and its absence is never an error. Since 0.188.0." }
+                  expires_in: { type: integer, description: "Seconds until device_token expires, 604800. Present only with device_token. Since 0.188.0." }
+                  project:
+                    $ref: "#/components/schemas/ProjectRef"
+                    description: "The deployment's project, the same id and name as in the enroll answer, present only together with device_token. The app may store the name when the id equals the id of its enrollment and must never key on the name. Since 0.194.0."
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/ApproverError" }
+        "426":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            The phone's approver app is older than strazad accepts, with code
+            app_outdated and min_app_build. The app keeps its key and pairing.
         "503": { $ref: "#/components/responses/ApproverError" }
         "403": { $ref: "#/components/responses/ApproverError" }
         "404": { $ref: "#/components/responses/Error" }
@@ -5262,7 +5387,7 @@ paths:
     put:
       operationId: approverPushRegister
       tags: ["The approver surface"]
-      summary: Register (or dedupe) a push route for this approver device
+      summary: Register a push route for this approver device, replacing its earlier route of the same kind
       description: >
         kind=unifiedpush and kind=webpush endpoints must be https with a host
         present in approval.push.allowedPushHosts ("*.suffix" entries match
@@ -5277,8 +5402,14 @@ paths:
         registrations are never flipped); WITH keys it opts in to the same
         encrypted protocol (UnifiedPush spec 3). apns delivers when
         approval.push.apns is configured, and an apns registration is stored
-        but not delivered while it is not.
+        but not delivered while it is not. Since 0.188.0 a registration
+        replaces the device's earlier route of the same kind, for every kind,
+        so a device holds at most one route per kind. A DELETE of a route
+        that a later registration replaced answers 200 and changes nothing.
       security: [{ approverBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       requestBody:
         description: "The push route to register: its kind, the token or endpoint, and for Web Push the subscription keys."
         required: true
@@ -5296,6 +5427,9 @@ paths:
       tags: ["The approver surface"]
       summary: Remove a push route for this approver device (idempotent)
       security: [{ approverBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       requestBody:
         description: "The push route to remove, addressed by the same kind, token or endpoint and keys it registered with."
         required: true
@@ -5317,6 +5451,8 @@ paths:
       parameters:
         - { name: limit, in: query, schema: { type: integer, maximum: 200, default: 50 }, description: "Page size; over-max is clamped to 200, not rejected." }
         - { name: cursor, in: query, schema: { type: string }, description: "Opaque next_cursor from a previous page; absent = newest page. A stale/garbled cursor is 400 invalid_cursor. Drop it and re-fetch from the top." }
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       responses:
         "429": { $ref: "#/components/responses/ApproverThrottled" }
         "200":
@@ -5335,6 +5471,11 @@ paths:
                 required: [items, next_cursor]
         "400": { $ref: "#/components/responses/ApproverError" }
         "401": { $ref: "#/components/responses/ApproverError" }
+        "426":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            The phone's approver app is older than strazad accepts, with code
+            app_outdated and min_app_build. The app keeps its key and pairing.
         "503": { $ref: "#/components/responses/ApproverError" }
 
   /v1/approver/enrollment:
@@ -5356,6 +5497,9 @@ paths:
         best-effort before destroying its local key; a repeat call answers
         401 device_revoked (idempotence lives at the credential layer).
       security: [{ approverBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
       responses:
         "429": { $ref: "#/components/responses/ApproverThrottled" }
         "204":
@@ -5482,6 +5626,38 @@ components:
         the jti to refuse a replay, and a Postgres store cannot hold that
         character, so such a proof answered 503 there before. A proof sent
         with a key-bound session token is unchanged.
+    appVersion:
+      name: X-Straza-App-Version
+      in: header
+      schema: { type: string, pattern: "^[A-Za-z0-9._+-]{1,32}$", examples: ["0.1.27"] }
+      description: >
+        The approver app's version, Android versionName or iOS
+        CFBundleShortVersionString, 1 to 32 characters from A-Z, a-z, 0-9,
+        dot, plus, underscore and hyphen. The Straza approver app sends it on
+        every /v1/approver call. When a request with the approver token
+        passes strazad's checks, strazad stores the version and the build
+        for the device list as a pair, and only when both headers are valid.
+        A missing or invalid version stores nothing and never refuses a
+        request. The two refresh routes neither store nor judge the headers.
+        The browser approver sends none. Since 0.188.0.
+    appBuild:
+      name: X-Straza-App-Build
+      in: header
+      schema: { type: string, pattern: "^[0-9]{1,9}$", examples: ["29"] }
+      description: >
+        The approver app's build number, Android versionCode or iOS
+        CFBundleVersion, 1 to 9 decimal digits with a value of 1 or more.
+        The Straza approver app sends it on every /v1/approver call. When a
+        request with the approver token passes strazad's checks, strazad
+        stores the build and the version for the device list as a pair, and
+        only when both headers are valid. On GET /v1/approver/pending, POST
+        /v1/approver/decide and GET /v1/approver/history a phone whose build
+        header is missing, in any other form or below the lowest build
+        strazad accepts is refused with 426 app_outdated. The other approver
+        routes never refuse on it, so registration, renewal and removal work
+        in an outdated app. The two refresh routes neither store nor judge
+        the headers. A browser device sends none and is never judged. Since
+        0.188.0.
   headers:
     DPoPNonce:
       description: >
@@ -5637,9 +5813,13 @@ components:
         Approver-surface error envelope. `error` is the reason in plain words;
         `code` is a machine-readable classifier present on every requireApprover
         401, on /v1/approver/refresh failures, on the /v1/approver/decide 401/403
-        outcomes, and on the history feed's 400 invalid_cursor (only bare-prose
+        outcomes, on the history feed's 400 invalid_cursor, on the 426
+        app_outdated and on the enroll 401 enroll_token_used (only bare-prose
         approver errors, malformed-JSON 400s and the like, omit it). The app
-        branches on it before touching its hardware key: token_expired ⇒ attempt
+        branches on it before touching its hardware key: token_expired ⇒ the
+        token expired, or a newer token of the same device replaced it and,
+        since 0.189.0, it is not the one replaced token strazad keeps accepted
+        until the device first uses its current token: attempt
         a device-key-signed refresh (KEEP the key); device_revoked ⇒ the device
         was retired, DESTROY the key; missing_token / token_invalid /
         user_inactive ⇒ the credential is unusable and a refresh cannot fix it
@@ -5650,8 +5830,19 @@ components:
         bound user may not decide THIS record (role, four-eyes, or the user is no longer a person), key untouched;
         invalid_cursor ⇒ a 400 on history, so drop the cursor and re-fetch from the
         top (NOT an auth failure; the key is untouched).
-        service_unavailable ⇒ a 503, the store behind the check was down: retry
+        service_unavailable ⇒ a 503, the store behind the check was down, or a
+        500, strazad could not read the device or record a renewed token: retry
         later, key untouched (neither device_revoked nor user_inactive).
+        app_outdated ⇒ a 426 on pending, decide and history (since 0.188.0):
+        the phone's X-Straza-App-Build is missing, invalid or below
+        min_app_build, so
+        KEEP the key and the pairing, show the update screen and stop polling
+        until the app is opened again. It is never a 401, and strazad sends
+        no Upgrade header with it.
+        enroll_token_used ⇒ a 401 on enroll (since 0.188.0): the one-time
+        enroll token was already spent, so delete only the key made for this
+        enrollment, because strazad holds no device for it, keep an existing
+        pairing, and show the error.
         Every answer also carries an X-Request-Id header.
       content:
         application/json:
@@ -5661,7 +5852,13 @@ components:
               error: { type: string }
               code:
                 type: string
-                enum: [missing_token, token_expired, token_invalid, device_revoked, user_inactive, challenge_rejected, not_authorized, invalid_cursor, service_unavailable]
+                enum: [missing_token, token_expired, token_invalid, device_revoked, user_inactive, challenge_rejected, not_authorized, invalid_cursor, service_unavailable, app_outdated, enroll_token_used]
+              min_app_build:
+                type: integer
+                description: >
+                  The lowest approver app build strazad accepts, present only
+                  on the 426 app_outdated answer, so the app can name the
+                  build it needs. Since 0.188.0.
               correlation_id:
                 type: string
                 description: >
@@ -5794,10 +5991,10 @@ components:
         consumedAt: { type: string, format: date-time, description: "When a call used the approval, a ticket's grant or a hold's one run. Omitted while unused." }
         consumedBy: { type: string, description: "The session that used the approval. Omitted while unused." }
         argsPreview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
-        argsTruncated: { type: boolean, description: "True when argsPreview was head+tail elided past the 2 KiB cap." }
+        argsTruncated: { type: boolean, description: "True when argsPreview does not show the whole input. A JSON object over 2 KiB is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
         argsBytes: { type: integer, description: "The byte length of the redacted preview before truncation, the size a person could have seen at full length. Not the raw pre-redaction size and not the audit copy's size." }
         argvHashPrefix: { type: string, description: "First 12 hex of the argv_hash digest (no 'sha256:' prefix); the visible non-binding tag beside the honesty line. Present only with argsPreview." }
-        bindingScope: { type: string, enum: [call, tool_identity], description: "What the record's fingerprint covers. call means the concrete call including canonicalized mcp arguments under approve.binding call; tool_identity means MCP server and tool name only, from an explicit binding tool rule, arguments the server never observed, or an older record. Drives the honesty-line wording. Present only with argsPreview." }
+        bindingScope: { type: string, enum: [call, tool_identity, paths], description: "What the record's fingerprint covers. call means the concrete call including canonicalized mcp arguments under approve.binding call, and since 0.184.0 for a held file, web fetch or subagent call the harness tool, the paths or working folder and the input as the server received it, with its hash when the client cut it; tool_identity means MCP server and tool name only, from an explicit binding tool rule, arguments the server never observed, or an older record, and for such a call that carried no input, path or folder its kind and harness tool. paths, since 0.184.0, means the harness tool and the paths or working folder of such a call and not its content, because the client sent no input, as the Python kit does. Drives the honesty-line wording. Present only with argsPreview." }
     ApprovalDecideBody:
       description: >
         Optional body for the console's decide lane. The endpoints predate
@@ -5867,8 +6064,8 @@ components:
       type: object
       properties:
         approver_device_id: { type: string, description: "apd_ prefixed." }
-        device_token: { type: string, description: "use=approver, ~30 day TTL; opens only /v1/approver/*." }
-        expires_in: { type: integer }
+        device_token: { type: string, description: "use=approver, 7-day TTL; opens only /v1/approver/*." }
+        expires_in: { type: integer, description: "Seconds until device_token expires, 604800." }
         project: { $ref: "#/components/schemas/ProjectRef" }
         fcm: { $ref: "#/components/schemas/FCMAppConfig" }
         webpush: { $ref: "#/components/schemas/WebPushAdvert" }
@@ -5896,8 +6093,11 @@ components:
     ApproverRefreshResponse:
       type: object
       properties:
-        device_token: { type: string, description: "A fresh use=approver token, same 30-day TTL and scope as enroll's." }
-        expires_in: { type: integer, description: "Seconds until the new device token expires (~30 days)." }
+        device_token: { type: string, description: "A fresh use=approver token, same 7-day TTL and scope as enroll's." }
+        expires_in: { type: integer, description: "Seconds until the new device token expires, 604800." }
+        project:
+          $ref: "#/components/schemas/ProjectRef"
+          description: "The deployment's project, the same id and name as in the enroll answer. The app may store the name when the id equals the id of its enrollment and must never key on the name. Since 0.194.0."
     FCMAppConfig:
       description: >
         The deployment's public Firebase app config for the bring-your-own
@@ -6019,10 +6219,10 @@ components:
         consumed_at: { type: string, format: date-time, description: "When a call used the approval. Omitted while unused." }
         consumed_by: { type: string, description: "The session that used the approval. Omitted while unused." }
         args_preview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
-        args_truncated: { type: boolean, description: "True when args_preview was head+tail elided past the 2 KiB cap." }
+        args_truncated: { type: boolean, description: "True when args_preview does not show the whole input. A JSON object over 2 KiB is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
         args_bytes: { type: integer, description: "The byte length of the redacted preview before truncation, the size a person could have seen at full length. Not the raw pre-redaction size and not the audit copy's size." }
         argv_hash_prefix: { type: string, description: "First 12 hex of the argv_hash digest (no 'sha256:' prefix); the visible non-binding tag beside the honesty line. Present only with args_preview." }
-        binding_scope: { type: string, enum: [call, tool_identity], description: "What the record's fingerprint covers. call means the concrete call including canonicalized mcp arguments under approve.binding call; tool_identity means MCP server and tool name only, from an explicit binding tool rule, arguments the server never observed, or an older record. Drives the honesty-line wording. Present only with args_preview." }
+        binding_scope: { type: string, enum: [call, tool_identity, paths], description: "What the record's fingerprint covers. call means the concrete call including canonicalized mcp arguments under approve.binding call, and since 0.184.0 for a held file, web fetch or subagent call the harness tool, the paths or working folder and the input as the server received it, with its hash when the client cut it; tool_identity means MCP server and tool name only, from an explicit binding tool rule, arguments the server never observed, or an older record, and for such a call that carried no input, path or folder its kind and harness tool. paths, since 0.184.0, means the harness tool and the paths or working folder of such a call and not its content, because the client sent no input, as the Python kit does. Drives the honesty-line wording. Present only with args_preview." }
         lane: { type: string, enum: [hook, gateway], description: "The lane that raised the request, the hook on the agent's machine or the MCP gateway. The gateway lane includes its approval_request tool. A hold the hook raised runs only on the agent's retry after the yes. Absent on an older server." }
     ApproverDecideRequest:
       type: object
@@ -6034,6 +6234,7 @@ components:
         signature: { type: string, description: "base64 ECDSA-P256/SHA-256, ASN.1 DER (variable length)." }
         ts: { type: integer, description: "Client unix seconds; ±5m window." }
         reason: { type: string, description: "The decider's optional own words on either verdict, at most 500 bytes of plain text. No control characters beyond newline and tab, and no invisible direction or zero-width characters (U+202A..U+202E, U+2066..U+2069, U+200E, U+200F, U+061C, U+200B, U+FEFF), while ZWJ and ZWNJ stay legal; a failed check is a 400. When present, the signature must cover the five-line string whose fifth line is the lowercase hex sha256 of the reason; when absent, the four-line string verifies unchanged as the canonical reason-less form. A reason can therefore never be attached, stripped, or swapped in transit." }
+        renew_token: { type: boolean, description: "Asks for a fresh approver token in the answer, as device_token and expires_in. Send it only from a client that stores that token, because the fresh token replaces the one this request carries. It is not part of the signed message. Since 0.188.0." }
     ApproverPushRequest:
       type: object
       required: [kind, token_or_endpoint]
@@ -7156,7 +7357,7 @@ components:
         status: { type: string, enum: [ok, degraded] }
         components:
           type: object
-          description: Per-component "ok" or the ping error string (store, bus)
+          description: "Per component, ok or unavailable. Since 0.185.0 the cause of an unavailable component is in strazad's log only, because this route answers without a token."
           additionalProperties: { type: string }
       required: [status, components]
     VersionStatus:

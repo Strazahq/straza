@@ -4,8 +4,8 @@ description: Let the people who own one MCP server administer it and nothing els
 summary: >-
   Registering an MCP server creates its server admin role, `mcp-admin-` followed by the server's
   name. A holder changes that server and no other, its version, secrets and the roles that reach
-  it, but never its address, runtime or removal. Your IGA, or an admin on standalone, hands the
-  role out like any other.
+  it, but never its address, git address, runtime or removal. Your IGA, or an admin on
+  standalone, hands the role out like any other.
 pagetype: how-to
 weight: 105
 draft: false
@@ -150,17 +150,24 @@ Every other area is refused with the sentence that names all three ways in, so a
 ```
 
 
-Two changes to a server the holder does own are refused as well. A `command` or `oci` runtime is a process on the strazad host, so choosing one is not a delegated act:
+Three changes to a server the holder does own are refused as well. A `command` or `oci` runtime is a process on the strazad host, so choosing one is not a delegated act:
 
 ```json
 {"error":"changing a server's runtime needs the scope apps:write or the role straza-global-mcp-admin, because a command or oci runtime is a process on the gateway host. Ask a holder of straza-global-mcp-admin to make that change."}
 ```
 
 
-The other is the address of a remote server. The server's secret, each caller's sign-in or pasted token and an agent's own token all travel to wherever the address points, so whoever can move a server can collect them at a host of their choice. Registering a server and choosing its address therefore stay with the global MCP admin, and the dry run and the save both answer:
+The second is the address of a remote server. The server's secret, each caller's sign-in or pasted token and an agent's own token all travel to wherever the address points, so whoever can move a server can collect them at a host of their choice. Registering a server and choosing its address therefore stay with the global MCP admin, and the dry run and the save both answer:
 
 ```json
 {"error":"changing a server's address needs the scope apps:write or the role straza-global-mcp-admin, because the server's credentials and every caller's token are sent to that address. Ask a holder of straza-global-mcp-admin to make that change."}
+```
+
+
+The third is the git address of a server that serves git, `straza.git.url` and `straza.git.upstream`, which decide where every agent machine sends its git requests and pushes:
+
+```json
+{"error":"changing straza.git.url or straza.git.upstream of a server needs the scope apps:write or the role straza-global-mcp-admin, because these two fields decide where every agent machine sends its git requests and pushes. Ask a holder of straza-global-mcp-admin to make that change."}
 ```
 
 

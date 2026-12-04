@@ -81,11 +81,12 @@ type Rec = { r: AuditRow; type: string; time: string; at: number; d: Record<stri
 const text = (v: unknown) => (v === undefined || v === null ? "" : String(v));
 
 // notACall says a decision record decided no call: a served catalog, which
-// the server counts apart from the calls, a client's loss record, or the
-// hook's hand-over of a call to the gateway, whose own record is the call.
+// the server counts apart from the calls, a client's loss record, the
+// hook's hand-over of a call to the gateway, whose own record is the call,
+// or the gateway's record of how a call ended, which carries no effect.
 function notACall(p: Rec): boolean {
   const event = text(p.d.event);
-  return (p.type === GATEWAY && (event === "tools.list" || event === "resources.list")) || event === "audit.dropped" ||
+  return (p.type === GATEWAY && (event === "tools.list" || event === "resources.list" || !p.d.effect)) || event === "audit.dropped" ||
     (p.type === HOOK && text(p.d.reason).startsWith(GATEWAY_DEFERRED));
 }
 

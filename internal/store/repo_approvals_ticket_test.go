@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -84,7 +85,7 @@ func TestMarkDecidedStampsGrant(t *testing.T) {
 			t.Errorf("grant_ttl_seconds round-trip = %d, want 3600", got.GrantTTLSeconds)
 		}
 		// A pending ticket has no grant deadline yet → not consumable.
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "h-tk", now); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "r", "h-tk", now); !errors.Is(err, ErrNotFound) {
 			t.Errorf("pending ticket must not be consumable: %v", err)
 		}
 
@@ -103,7 +104,7 @@ func TestMarkDecidedStampsGrant(t *testing.T) {
 			t.Errorf("grant_expires_at = %v, want %v", got.GrantExpiresAt, grantExp)
 		}
 		// The approved ticket is consumable.
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "h-tk", at.Add(time.Minute)); err != nil {
+		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "r", "h-tk", at.Add(time.Minute)); err != nil {
 			t.Errorf("approved ticket not consumable after stamp: %v", err)
 		}
 
@@ -247,24 +248,24 @@ func TestFindConsumableGrant(t *testing.T) {
 			}
 			return out
 		}
-		want := mk(Approval{SessionID: "s1", UserID: "u-kim", ArgvHash: "sha256:deploy",
+		want := mk(Approval{SessionID: "s1", UserID: "u-kim", RuleID: "r-1", ArgvHash: "sha256:deploy",
 			Class: "ticket", State: "approved", GrantExpiresAt: &grantExp})
 		// Distractors that must NOT be returned for (u-kim, sha256:deploy).
 		past := now.Add(-time.Minute)
-		mk(Approval{SessionID: "s2", UserID: "u-kim", ArgvHash: "sha256:deploy",
+		mk(Approval{SessionID: "s2", UserID: "u-kim", RuleID: "r-1", ArgvHash: "sha256:deploy",
 			Class: "ticket", State: "approved", GrantExpiresAt: &past}) // expired grant
-		mk(Approval{SessionID: "s3", UserID: "u-other", ArgvHash: "sha256:deploy",
+		mk(Approval{SessionID: "s3", UserID: "u-other", RuleID: "r-1", ArgvHash: "sha256:deploy",
 			Class: "ticket", State: "approved", GrantExpiresAt: &grantExp}) // wrong user
-		mk(Approval{SessionID: "s4", UserID: "u-kim", ArgvHash: "sha256:other",
+		mk(Approval{SessionID: "s4", UserID: "u-kim", RuleID: "r-1", ArgvHash: "sha256:other",
 			Class: "ticket", State: "approved", GrantExpiresAt: &grantExp}) // wrong fingerprint
 		// A hold row on the exact tuple, carrying a grant deadline it could
 		// never legitimately have: only the class filter keeps it out, so this
 		// pins the doc comment's "a hold is never a consumable grant" claim
 		// even against a row that satisfies every other predicate.
-		mk(Approval{SessionID: "s5", UserID: "u-kim", ArgvHash: "sha256:deploy",
+		mk(Approval{SessionID: "s5", UserID: "u-kim", RuleID: "r-1", ArgvHash: "sha256:deploy",
 			State: "approved", GrantExpiresAt: &grantExp}) // class defaults 'hold'
 
-		got, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "sha256:deploy", now)
+		got, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "r-1", "sha256:deploy", now)
 		if err != nil {
 			t.Fatalf("FindConsumableGrant: %v", err)
 		}
@@ -276,8 +277,55 @@ func TestFindConsumableGrant(t *testing.T) {
 		if _, err := s.Approvals().MarkConsumed(ctx, want.ID, "sess-X", now, now); err != nil {
 			t.Fatalf("MarkConsumed: %v", err)
 		}
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "sha256:deploy", now); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "r-1", "sha256:deploy", now); !errors.Is(err, ErrNotFound) {
 			t.Errorf("consumed grant still findable: %v", err)
+		}
+	})
+}
+
+// TestFindConsumableGrantBindsRule pins the rule on the grant lookup: a live
+// grant is found for the same person, key and rule only, and a used grant or
+// one past its window is not found under its own rule either.
+func TestFindConsumableGrantBindsRule(t *testing.T) {
+	rows := []struct {
+		name       string
+		window     time.Duration
+		used       bool
+		user, rule string
+		want       bool
+	}{
+		{"the same person, key and rule", time.Hour, false, "u-kim", "r-1", true},
+		{"another rule", time.Hour, false, "u-kim", "r-2", false},
+		{"another person", time.Hour, false, "u-other", "r-1", false},
+		{"a used grant", time.Hour, true, "u-kim", "r-1", false},
+		{"a grant past its window", -time.Minute, false, "u-kim", "r-1", false},
+	}
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		now := time.Now().UTC().Truncate(time.Microsecond)
+		for i, row := range rows {
+			t.Run(row.name, func(t *testing.T) {
+				key := fmt.Sprintf("v2:call:sha256:rule-%02d", i)
+				exp := now.Add(row.window)
+				g, err := s.Approvals().Insert(ctx, Approval{SessionID: "s1", UserID: "u-kim", RuleID: "r-1",
+					ArgvHash: key, Class: "ticket", State: "approved", CreatedAt: now,
+					ExpiresAt: now.Add(24 * time.Hour), GrantExpiresAt: &exp})
+				if err != nil {
+					t.Fatalf("Insert: %v", err)
+				}
+				if row.used {
+					if won, err := s.Approvals().MarkConsumed(ctx, g.ID, "s-use", now, now); !won || err != nil {
+						t.Fatalf("MarkConsumed = %v, %v", won, err)
+					}
+				}
+				got, err := s.Approvals().FindConsumableGrant(ctx, row.user, row.rule, key, now)
+				switch {
+				case row.want && (err != nil || got.ID != g.ID):
+					t.Errorf("find = %s, %v, want the grant %s", got.ID, err, g.ID)
+				case !row.want && !errors.Is(err, ErrNotFound):
+					t.Errorf("find = %s, %v, want ErrNotFound", got.ID, err)
+				}
+			})
 		}
 	})
 }

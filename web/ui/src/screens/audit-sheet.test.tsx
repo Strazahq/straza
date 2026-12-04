@@ -77,10 +77,10 @@ describe("the record sheet on Audit", () => {
     expect((await screen.findByRole("dialog")).querySelector("h2")?.textContent).toBe("Record 1 sign-in");
   });
 
-  it("reads a record that served a tool or resource list as that read", async () => {
+  it("reads a record that served a tool or view list as that read, with its server and its count", async () => {
     mount();
     await screen.findByRole("button", { name: "Open 3" });
-    expect(cell(2, WHAT)).toBe("tool list read");
-    expect(cell(3, WHAT)).toBe("resource list read");
+    expect(cell(2, WHAT)).toBe("tool list read4 tools");
+    expect(cell(3, WHAT)).toBe("view list readdashboards2 views");
   });
 });

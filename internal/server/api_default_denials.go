@@ -23,6 +23,10 @@ import (
 // one window can make strazad hold.
 const defaultDenialMax = 200
 
+// defaultDenialHarnessMax caps the harness names the scan keeps for one
+// tool, because a caller chooses the harness name its record carries.
+const defaultDenialHarnessMax = 16
+
 // defaultDenial accumulates the default denials of one tool: a tool of an
 // MCP server, or a harness tool, which has no server.
 type defaultDenial struct {
@@ -73,7 +77,7 @@ func (t *denialTally) tally(ce decisionCE, seq int64) {
 		groups[key] = g
 	}
 	g.count, g.covered, g.lastSeq, g.lastTime = g.count+1, false, seq, ce.Time.UTC()
-	if name, _, _ := strings.Cut(ce.Data.Harness, "/"); name != "" {
+	if name, _, _ := strings.Cut(ce.Data.Harness, "/"); name != "" && len(g.harnesses) < defaultDenialHarnessMax {
 		g.harnesses[name] = true
 	}
 }

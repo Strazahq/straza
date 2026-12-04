@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTimeZone } from "./timezone";
-import { agoLong, agoWord, dayWord, matcherWords, matchesTool, probeWords } from "./words";
+import { agoLong, agoWord, dayWord, eventRow, matcherWords, matchesTool, probeWords } from "./words";
 
 describe("a past stamp", () => {
   it("reads a past stamp in days once it is older than a day, so a column holds it", () => {
@@ -123,5 +123,18 @@ describe("a server's health reason", () => {
     "inventory drift: +[forbidden_words] -[], changed check (input schema)",
   ])("keeps a drift reason whose tool names spell a failure word: %s", (reason) => {
     expect(probeWords(reason, "https://mcp.example")).toBe(reason);
+  });
+});
+
+describe("a server's Activity line of a gateway record", () => {
+  const record = (data: Record<string, unknown>) => ({ seq: 7, username: "joe", ce: JSON.stringify({ type: "straza.audit.mcp", time: "2026-11-29T10:00:01Z", data: { event: "tool.post", tool: "mcp.call", app: "billing-api", toolName: "get_invoice", ...data } }) });
+  it.each([
+    ["the end of an ok call", record({ call: "ce-6", outcome: "ok", durationMs: 212 }), null],
+    ["the end of a failed call", record({ call: "ce-6", outcome: "error", durationMs: 48, errorClass: "busy" }), null],
+    ["a withheld reply of the old shape", record({ effect: "deny", reason: "Straza: the reply was withheld." }), { tone: "danger", src: "denied call", who: "joe", text: " called get_invoice. Denied: Straza: the reply was withheld." }],
+  ])("reads %s", (_, row, want) => {
+    const line = eventRow(row, "billing-api");
+    if (want === null) expect(line).toBeNull();
+    else expect(line).toMatchObject(want);
   });
 });

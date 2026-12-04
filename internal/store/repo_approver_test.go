@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -111,36 +113,334 @@ func TestApproverDeviceList(t *testing.T) {
 	})
 }
 
-func TestApproverEnrollTokenOneTime(t *testing.T) {
+// TestApproverDeviceTokenID pins how the approver tokens of a device are
+// recorded. A new device reads no token. A set without a held token makes
+// the new token current, and makes the old current token the replaced one
+// unless a replaced token is recorded already, which stays. A set with a
+// held token records only while that token is current, or the row names no
+// current token, and the held token then becomes the replaced one.
+// Otherwise it records nothing and answers ErrTokenNotCurrent. A clear
+// empties the replaced token while the token it names is current. A write
+// touches no other device, and a set on a device that is gone answers
+// ErrNotFound.
+func TestApproverDeviceTokenID(t *testing.T) {
+	type op struct {
+		dev     int    // index into the case's two devices, -1 for one that is gone
+		clear   bool   // ClearDevicePrevToken naming token, instead of a set
+		token   string // the token set, or the token a clear names
+		held    string // the token the device proved it holds
+		wantErr error
+	}
+	set := func(dev int, token, held string) op { return op{dev: dev, token: token, held: held} }
+	clearPrev := func(dev int, token string) op { return op{dev: dev, clear: true, token: token} }
+	notCurrent := func(o op) op { o.wantErr = ErrTokenNotCurrent; return o }
+	type row struct{ token, prev string }
+	cases := []struct {
+		name string
+		ops  []op
+		want [2]row
+	}{
+		{"a new device reads no token", nil, [2]row{}},
+		{"a set without a held token on a new device records no replaced token",
+			[]op{set(0, "jti-a", "")}, [2]row{{"jti-a", ""}, {}}},
+		{"a set without a held token makes the current token the replaced one",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", "")}, [2]row{{"jti-b", "jti-a"}, {}}},
+		{"a set without a held token leaves a replaced token that is recorded",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", ""), set(0, "jti-c", "")}, [2]row{{"jti-c", "jti-a"}, {}}},
+		{"a set without a held token after a clear makes the current token the replaced one",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", ""), clearPrev(0, "jti-b"), set(0, "jti-c", "")}, [2]row{{"jti-c", "jti-b"}, {}}},
+		{"a set held by the current token makes it the replaced one",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", "jti-a")}, [2]row{{"jti-b", "jti-a"}, {}}},
+		{"a set held by the current token replaces a replaced token that is recorded",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", ""), set(0, "jti-c", "jti-b")}, [2]row{{"jti-c", "jti-b"}, {}}},
+		{"a set held by the replaced token records nothing",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", ""), notCurrent(set(0, "jti-c", "jti-a"))}, [2]row{{"jti-b", "jti-a"}, {}}},
+		{"a set held by a token that is neither current nor replaced records nothing",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", ""), notCurrent(set(0, "jti-c", "jti-x"))}, [2]row{{"jti-b", "jti-a"}, {}}},
+		{"a set held by any token on a row that names none makes it the replaced one",
+			[]op{set(0, "jti-b", "jti-x")}, [2]row{{"jti-b", "jti-x"}, {}}},
+		{"a clear naming the current token empties the replaced one",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", ""), clearPrev(0, "jti-b")}, [2]row{{"jti-b", ""}, {}}},
+		{"a clear naming a token that is no longer current changes nothing",
+			[]op{set(0, "jti-a", ""), set(0, "jti-b", ""), clearPrev(0, "jti-a")}, [2]row{{"jti-b", "jti-a"}, {}}},
+		{"each device keeps its own tokens",
+			[]op{set(0, "jti-a", ""), set(1, "jti-b", ""), set(1, "jti-c", "jti-b"), clearPrev(0, "jti-a")},
+			[2]row{{"jti-a", ""}, {"jti-c", "jti-b"}}},
+		{"a set without a held token on a missing device answers ErrNotFound",
+			[]op{{dev: -1, token: "jti-a", wantErr: ErrNotFound}}, [2]row{}},
+		{"a set with a held token on a missing device answers ErrNotFound",
+			[]op{{dev: -1, token: "jti-a", held: "jti-x", wantErr: ErrNotFound}}, [2]row{}},
+		{"a clear on a missing device answers no error", []op{clearPrev(-1, "jti-a")}, [2]row{}},
+	}
 	forEachStore(t, func(t *testing.T, s Store) {
 		ctx := context.Background()
-		now := time.Now().UTC().Truncate(time.Microsecond)
-		if _, err := s.Approvers().InsertEnrollToken(ctx, ApproverEnrollToken{
-			TokenHash: "hash-a", UserID: "u-1", CreatedAt: now, ExpiresAt: now.Add(10 * time.Minute),
-		}); err != nil {
-			t.Fatalf("InsertEnrollToken: %v", err)
+		for ci, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				user := fmt.Sprintf("u-token-%d", ci)
+				var devs [2]string
+				for i := range devs {
+					d, err := s.Approvers().InsertDevice(ctx, ApproverDevice{UserID: user, Name: "phone"})
+					if err != nil {
+						t.Fatalf("InsertDevice: %v", err)
+					}
+					devs[i] = d.ID
+				}
+				for i, o := range tc.ops {
+					id := "apd_missing"
+					if o.dev >= 0 {
+						id = devs[o.dev]
+					}
+					var err error
+					if o.clear {
+						err = s.Approvers().ClearDevicePrevToken(ctx, id, o.token)
+					} else {
+						err = s.Approvers().SetDeviceTokenID(ctx, id, o.token, o.held)
+					}
+					if !errors.Is(err, o.wantErr) {
+						t.Fatalf("op %d on %s (%+v) = %v, want %v", i, id, o, err, o.wantErr)
+					}
+				}
+				listed, err := s.Approvers().ListDevices(ctx, user)
+				if err != nil || len(listed) != 2 {
+					t.Fatalf("ListDevices = %d devices, %v; want 2", len(listed), err)
+				}
+				for i, id := range devs {
+					got, err := s.Approvers().GetDevice(ctx, id)
+					if err != nil {
+						t.Fatalf("device %d GetDevice: %v", i, err)
+					}
+					for _, d := range []ApproverDevice{got, listed[0].ApproverDevice, listed[1].ApproverDevice} {
+						if d.ID == id && (row{d.TokenID, d.PrevTokenID}) != tc.want[i] {
+							t.Errorf("device %d reads token %q and replaced %q, want %q and %q",
+								i, d.TokenID, d.PrevTokenID, tc.want[i].token, tc.want[i].prev)
+						}
+					}
+				}
+			})
 		}
-		// First consume wins and returns the bound user.
-		tok, err := s.Approvers().ConsumeEnrollToken(ctx, "hash-a", now.Add(time.Minute))
-		if err != nil || tok.UserID != "u-1" || tok.UsedAt == nil {
-			t.Fatalf("ConsumeEnrollToken = %+v, %v", tok, err)
+	})
+}
+
+// TestApproverDeviceTokenIDCrossing pins that of eight records held by one
+// token that run at once, exactly one records, on each driver, and the
+// others answer ErrTokenNotCurrent, so that of decisions sent together
+// exactly one gets a fresh token. The held token is the row's current one,
+// or any token of a row that names none.
+func TestApproverDeviceTokenIDCrossing(t *testing.T) {
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		for round := 0; round < 20; round++ {
+			d, err := s.Approvers().InsertDevice(ctx, ApproverDevice{UserID: fmt.Sprintf("u-cross-%d", round), Name: "phone"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Odd rounds keep the row naming no token.
+			if round%2 == 0 {
+				if err := s.Approvers().SetDeviceTokenID(ctx, d.ID, "jti-held", ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			errs := make([]error, 8)
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for i := range errs {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					<-start
+					errs[i] = s.Approvers().SetDeviceTokenID(ctx, d.ID, fmt.Sprintf("jti-new-%d", i), "jti-held")
+				}()
+			}
+			close(start)
+			wg.Wait()
+			won := -1
+			for i, err := range errs {
+				switch {
+				case err == nil && won >= 0:
+					t.Fatalf("round %d: records %d and %d both recorded", round, won, i)
+				case err == nil:
+					won = i
+				case !errors.Is(err, ErrTokenNotCurrent):
+					t.Fatalf("round %d: record %d = %v, want nil or ErrTokenNotCurrent", round, i, err)
+				}
+			}
+			got, err := s.Approvers().GetDevice(ctx, d.ID)
+			if err != nil || won < 0 || got.TokenID != fmt.Sprintf("jti-new-%d", won) || got.PrevTokenID != "jti-held" {
+				t.Fatalf("round %d: winner %d, the row names %q and replaced %q, %v", round, won, got.TokenID, got.PrevTokenID, err)
+			}
 		}
-		// Second consume loses (one-time).
-		if _, err := s.Approvers().ConsumeEnrollToken(ctx, "hash-a", now.Add(2*time.Minute)); !errors.Is(err, ErrNotFound) {
-			t.Errorf("replayed enroll token = %v, want ErrNotFound", err)
+	})
+}
+
+// TestApproverDeviceAppVersion pins the app version and build a device
+// reported last. InsertDevice stores them, a device inserted without them
+// reads an empty version and build 0, SetDeviceApp replaces both, and
+// GetDevice and ListDevices read them back. A set touches no other device,
+// and a set on a device that is gone answers ErrNotFound.
+func TestApproverDeviceAppVersion(t *testing.T) {
+	type set struct {
+		dev     int // index into the case's two devices, -1 for one that is gone
+		version string
+		build   int
+		wantErr error
+	}
+	type app struct {
+		version string
+		build   int
+	}
+	cases := []struct {
+		name   string
+		insert [2]app
+		sets   []set
+		want   [2]app
+	}{
+		{"insert with version and build reads both back",
+			[2]app{{"0.1.27", 28}, {}}, nil, [2]app{{"0.1.27", 28}, {}}},
+		{"insert without them reads empty and 0",
+			[2]app{}, nil, [2]app{}},
+		{"SetDeviceApp changes both",
+			[2]app{{"0.1.27", 28}, {}}, []set{{0, "0.1.28", 29, nil}}, [2]app{{"0.1.28", 29}, {}}},
+		{"SetDeviceApp on a device inserted without them",
+			[2]app{}, []set{{0, "0.1.28", 29, nil}}, [2]app{{"0.1.28", 29}, {}}},
+		{"ListDevices carries both, and each device keeps its own",
+			[2]app{{"0.1.27", 28}, {"1.0.0", 31}}, []set{{1, "1.0.1", 32, nil}}, [2]app{{"0.1.27", 28}, {"1.0.1", 32}}},
+		{"the same values set again answer no error",
+			[2]app{{"0.1.27", 28}, {}}, []set{{0, "0.1.27", 28, nil}}, [2]app{{"0.1.27", 28}, {}}},
+		{"a set on a missing device answers ErrNotFound",
+			[2]app{}, []set{{-1, "0.1.28", 29, ErrNotFound}}, [2]app{}},
+	}
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		for ci, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				user := fmt.Sprintf("u-app-%d", ci)
+				var devs [2]string
+				for i := range devs {
+					d, err := s.Approvers().InsertDevice(ctx, ApproverDevice{UserID: user, Name: "phone", Platform: "android",
+						AppVersion: tc.insert[i].version, AppBuild: tc.insert[i].build})
+					if err != nil {
+						t.Fatalf("InsertDevice: %v", err)
+					}
+					if d.AppVersion != tc.insert[i].version || d.AppBuild != tc.insert[i].build {
+						t.Errorf("device %d InsertDevice answered app %q %d, want %q %d",
+							i, d.AppVersion, d.AppBuild, tc.insert[i].version, tc.insert[i].build)
+					}
+					devs[i] = d.ID
+				}
+				for i, st := range tc.sets {
+					id := "apd_missing"
+					if st.dev >= 0 {
+						id = devs[st.dev]
+					}
+					if err := s.Approvers().SetDeviceApp(ctx, id, st.version, st.build); !errors.Is(err, st.wantErr) {
+						t.Fatalf("set %d SetDeviceApp(%s, %s, %d) = %v, want %v", i, id, st.version, st.build, err, st.wantErr)
+					}
+				}
+				listed, err := s.Approvers().ListDevices(ctx, user)
+				if err != nil {
+					t.Fatalf("ListDevices: %v", err)
+				}
+				if len(listed) != 2 {
+					t.Fatalf("ListDevices = %d devices, want 2", len(listed))
+				}
+				for i, id := range devs {
+					got, err := s.Approvers().GetDevice(ctx, id)
+					if err != nil || got.AppVersion != tc.want[i].version || got.AppBuild != tc.want[i].build {
+						t.Errorf("device %d GetDevice app = %q %d, %v, want %q %d",
+							i, got.AppVersion, got.AppBuild, err, tc.want[i].version, tc.want[i].build)
+					}
+					for _, info := range listed {
+						if info.ID == id && (info.AppVersion != tc.want[i].version || info.AppBuild != tc.want[i].build) {
+							t.Errorf("device %d ListDevices app = %q %d, want %q %d",
+								i, info.AppVersion, info.AppBuild, tc.want[i].version, tc.want[i].build)
+						}
+					}
+				}
+			})
 		}
-		// An expired token cannot be consumed.
-		if _, err := s.Approvers().InsertEnrollToken(ctx, ApproverEnrollToken{
-			TokenHash: "hash-b", UserID: "u-1", CreatedAt: now, ExpiresAt: now.Add(time.Minute),
-		}); err != nil {
-			t.Fatalf("InsertEnrollToken b: %v", err)
-		}
-		if _, err := s.Approvers().ConsumeEnrollToken(ctx, "hash-b", now.Add(2*time.Minute)); !errors.Is(err, ErrNotFound) {
-			t.Errorf("expired enroll token = %v, want ErrNotFound", err)
-		}
-		n, err := s.Approvers().PurgeEnrollTokensBefore(ctx, now.Add(time.Hour))
-		if err != nil || n == 0 {
-			t.Errorf("PurgeEnrollTokensBefore = %d, %v", n, err)
+	})
+}
+
+// TestApproverEnrollTokenOneTime pins the one-time enroll code. The first
+// consume of an unused, unexpired code wins and returns the bound user. A
+// code that was used answers ErrEnrollTokenUsed, also past its expiry until
+// the purge removes it. An unknown code and an expired unused code answer
+// ErrNotFound, and a failed consume marks nothing used.
+func TestApproverEnrollTokenOneTime(t *testing.T) {
+	type consume struct {
+		code    int           // index into the case's codes, -1 for one never inserted
+		at      time.Duration // after the case's start
+		purge   bool          // purge the codes expired at at, instead of a consume
+		wantErr error
+	}
+	cases := []struct {
+		name     string
+		expires  []time.Duration // one code per entry, expiring that long after the start
+		consumes []consume
+	}{
+		{"first consume wins", []time.Duration{10 * time.Minute}, []consume{
+			{code: 0, at: time.Minute},
+		}},
+		{"second consume answers ErrEnrollTokenUsed", []time.Duration{10 * time.Minute}, []consume{
+			{code: 0, at: time.Minute},
+			{code: 0, at: 2 * time.Minute, wantErr: ErrEnrollTokenUsed},
+		}},
+		{"expired unused answers ErrNotFound", []time.Duration{time.Minute}, []consume{
+			{code: 0, at: 2 * time.Minute, wantErr: ErrNotFound},
+		}},
+		{"expired unused answers ErrNotFound again, because a failed consume marks nothing", []time.Duration{time.Minute}, []consume{
+			{code: 0, at: 2 * time.Minute, wantErr: ErrNotFound},
+			{code: 0, at: 3 * time.Minute, wantErr: ErrNotFound},
+		}},
+		{"unknown answers ErrNotFound", nil, []consume{
+			{code: -1, at: time.Minute, wantErr: ErrNotFound},
+		}},
+		{"used and past its expiry before the purge answers ErrEnrollTokenUsed", []time.Duration{10 * time.Minute}, []consume{
+			{code: 0, at: time.Minute},
+			{code: 0, at: 11 * time.Minute, wantErr: ErrEnrollTokenUsed},
+		}},
+		{"used and purged answers ErrNotFound", []time.Duration{10 * time.Minute}, []consume{
+			{code: 0, at: time.Minute},
+			{purge: true, at: 11 * time.Minute},
+			{code: 0, at: 12 * time.Minute, wantErr: ErrNotFound},
+		}},
+		{"a used code leaves another code of the same user unused", []time.Duration{10 * time.Minute, 10 * time.Minute}, []consume{
+			{code: 0, at: time.Minute},
+			{code: 1, at: 2 * time.Minute},
+			{code: 0, at: 3 * time.Minute, wantErr: ErrEnrollTokenUsed},
+		}},
+	}
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		for ci, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				// Each case starts a day after the one before, so a purge
+				// removes no code of a later case.
+				start := time.Now().UTC().Truncate(time.Microsecond).Add(time.Duration(ci) * 24 * time.Hour)
+				hash := func(code int) string { return fmt.Sprintf("hash-%d-%d", ci, code) }
+				for i, exp := range tc.expires {
+					if _, err := s.Approvers().InsertEnrollToken(ctx, ApproverEnrollToken{
+						TokenHash: hash(i), UserID: "u-1", Channel: "mobile", CreatedAt: start, ExpiresAt: start.Add(exp),
+					}); err != nil {
+						t.Fatalf("InsertEnrollToken %d: %v", i, err)
+					}
+				}
+				for i, c := range tc.consumes {
+					if c.purge {
+						if n, err := s.Approvers().PurgeEnrollTokensBefore(ctx, start.Add(c.at)); err != nil || n == 0 {
+							t.Fatalf("step %d PurgeEnrollTokensBefore = %d, %v, want at least one row", i, n, err)
+						}
+						continue
+					}
+					tok, err := s.Approvers().ConsumeEnrollToken(ctx, hash(c.code), start.Add(c.at))
+					if !errors.Is(err, c.wantErr) {
+						t.Fatalf("step %d ConsumeEnrollToken(code %d) = %v, want %v", i, c.code, err, c.wantErr)
+					}
+					if c.wantErr == nil && (tok.UserID != "u-1" || tok.Channel != "mobile" || tok.UsedAt == nil) {
+						t.Errorf("step %d ConsumeEnrollToken = %+v, want the bound user and channel, marked used", i, tok)
+					}
+				}
+			})
 		}
 	})
 }
@@ -219,6 +519,148 @@ func TestApproverPushDedupe(t *testing.T) {
 		// Delete of an absent registration is idempotent.
 		if err := s.Approvers().DeletePush(ctx, d.ID, "fcm", "tok-1"); err != nil {
 			t.Errorf("idempotent DeletePush: %v", err)
+		}
+	})
+}
+
+// TestReplacePushKeepsOneRowPerKind pins ReplacePush for every kind, apns,
+// fcm, webpush and unifiedpush: the device keeps one row of that kind, the
+// token or endpoint it registered last. Rows of other kinds and of other
+// devices stay, a value registered again is refreshed, and each call counts
+// the rows it removed. Steps marked upsert seed rows through UpsertPush,
+// which can leave several rows of one kind on a device.
+func TestReplacePushKeepsOneRowPerKind(t *testing.T) {
+	type step struct {
+		upsert  bool
+		dev     int
+		kind    string
+		tok     string
+		removed int64
+	}
+	// row is one remaining registration; at is the index of the step that
+	// registered it last, which is its registered_at in minutes after t0.
+	type row struct {
+		dev  int
+		kind string
+		tok  string
+		at   int
+	}
+	cases := []struct {
+		name  string
+		steps []step
+		want  []row
+	}{
+		{"apns A then B leaves B", []step{
+			{dev: 0, kind: "apns", tok: "A"},
+			{dev: 0, kind: "apns", tok: "B", removed: 1},
+		}, []row{{0, "apns", "B", 1}}},
+		{"apns A, B, A leaves A", []step{
+			{dev: 0, kind: "apns", tok: "A"},
+			{dev: 0, kind: "apns", tok: "B", removed: 1},
+			{dev: 0, kind: "apns", tok: "A", removed: 1},
+		}, []row{{0, "apns", "A", 2}}},
+		{"apns A and fcm F, then apns B, leaves B and F", []step{
+			{dev: 0, kind: "apns", tok: "A"},
+			{dev: 0, kind: "fcm", tok: "F"},
+			{dev: 0, kind: "apns", tok: "B", removed: 1},
+		}, []row{{0, "apns", "B", 2}, {0, "fcm", "F", 1}}},
+		{"fcm F then G leaves G", []step{
+			{dev: 0, kind: "fcm", tok: "F"},
+			{dev: 0, kind: "fcm", tok: "G", removed: 1},
+		}, []row{{0, "fcm", "G", 1}}},
+		{"webpush W1 then W2 leaves W2", []step{
+			{dev: 0, kind: "webpush", tok: "https://push.example/w1"},
+			{dev: 0, kind: "webpush", tok: "https://push.example/w2", removed: 1},
+		}, []row{{0, "webpush", "https://push.example/w2", 1}}},
+		{"unifiedpush U1, U2, U1 leaves U1", []step{
+			{dev: 0, kind: "unifiedpush", tok: "https://ntfy.example/u1"},
+			{dev: 0, kind: "unifiedpush", tok: "https://ntfy.example/u2", removed: 1},
+			{dev: 0, kind: "unifiedpush", tok: "https://ntfy.example/u1", removed: 1},
+		}, []row{{0, "unifiedpush", "https://ntfy.example/u1", 2}}},
+		{"the same token again refreshes registered_at and removes nothing", []step{
+			{dev: 0, kind: "apns", tok: "A"},
+			{dev: 0, kind: "apns", tok: "A"},
+		}, []row{{0, "apns", "A", 1}}},
+		{"two devices of one user keep one row each", []step{
+			{dev: 0, kind: "apns", tok: "A"},
+			{dev: 1, kind: "apns", tok: "B"},
+			{dev: 0, kind: "apns", tok: "C", removed: 1},
+		}, []row{{0, "apns", "C", 2}, {1, "apns", "B", 1}}},
+		{"two older apns rows both go", []step{
+			{upsert: true, dev: 0, kind: "apns", tok: "A1"},
+			{upsert: true, dev: 0, kind: "apns", tok: "A2"},
+			{dev: 0, kind: "apns", tok: "B", removed: 2},
+		}, []row{{0, "apns", "B", 2}}},
+		{"two older rows of each kind leave one row of each", []step{
+			{upsert: true, dev: 0, kind: "webpush", tok: "https://push.example/w1"},
+			{upsert: true, dev: 0, kind: "webpush", tok: "https://push.example/w2"},
+			{upsert: true, dev: 0, kind: "unifiedpush", tok: "https://ntfy.example/u1"},
+			{upsert: true, dev: 0, kind: "unifiedpush", tok: "https://ntfy.example/u2"},
+			{dev: 0, kind: "apns", tok: "A"},
+			{dev: 0, kind: "fcm", tok: "F"},
+			{dev: 0, kind: "apns", tok: "B", removed: 1},
+			{dev: 0, kind: "fcm", tok: "G", removed: 1},
+			{dev: 0, kind: "webpush", tok: "https://push.example/w3", removed: 2},
+			{dev: 0, kind: "unifiedpush", tok: "https://ntfy.example/u3", removed: 2},
+		}, []row{
+			{0, "apns", "B", 6},
+			{0, "fcm", "G", 7},
+			{0, "webpush", "https://push.example/w3", 8},
+			{0, "unifiedpush", "https://ntfy.example/u3", 9},
+		}},
+	}
+	t0 := time.Date(2026, 8, 7, 12, 0, 0, 0, time.UTC)
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				devs := make([]string, 2)
+				for i := range devs {
+					d, err := s.Approvers().InsertDevice(ctx, ApproverDevice{UserID: "u-1", Name: "phone"})
+					if err != nil {
+						t.Fatalf("InsertDevice: %v", err)
+					}
+					devs[i] = d.ID
+				}
+				for i, st := range tc.steps {
+					p := ApproverPush{DeviceID: devs[st.dev], Kind: st.kind, TokenOrEndpoint: st.tok,
+						RegisteredAt: t0.Add(time.Duration(i) * time.Minute)}
+					if st.upsert {
+						if err := s.Approvers().UpsertPush(ctx, p); err != nil {
+							t.Fatalf("step %d UpsertPush: %v", i, err)
+						}
+						continue
+					}
+					removed, err := s.Approvers().ReplacePush(ctx, p)
+					if err != nil {
+						t.Fatalf("step %d ReplacePush: %v", i, err)
+					}
+					if removed != st.removed {
+						t.Errorf("step %d ReplacePush %s %s removed %d rows, want %d", i, st.kind, st.tok, removed, st.removed)
+					}
+				}
+				targets, err := s.Approvers().ListPushTargets(ctx)
+				if err != nil {
+					t.Fatalf("ListPushTargets: %v", err)
+				}
+				got := map[row]bool{}
+				for _, x := range targets {
+					for i, id := range devs {
+						if x.DeviceID == id {
+							at := int(x.RegisteredAt.Sub(t0) / time.Minute)
+							got[row{i, x.Kind, x.TokenOrEndpoint, at}] = true
+						}
+					}
+				}
+				if len(got) != len(tc.want) {
+					t.Errorf("rows = %v, want %v", got, tc.want)
+				}
+				for _, w := range tc.want {
+					if !got[w] {
+						t.Errorf("row %+v missing; rows = %v", w, got)
+					}
+				}
+			})
 		}
 	})
 }

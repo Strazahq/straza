@@ -352,6 +352,9 @@ type AuditRecord struct {
 	PrevHash  string
 	Hash      string
 	CreatedAt time.Time
+	// CEType is the stored ce_type, audit.TypeOf(CE) when the record was
+	// filed, and nil while it is not filed yet.
+	CEType *string
 }
 
 // ConversationTurn is one captured prompt or reply (spec/events revision 5).
@@ -438,7 +441,11 @@ type Approval struct {
 	// 2 KiB-capped glance of the concrete call arguments the fingerprint
 	// binds, computed at request time. ArgsPreview is scrubbed BEFORE it is
 	// measured/truncated; ArgsBytes is the redacted length before any
-	// truncation; ArgsTruncated flags a head+tail elision. All zero for a
+	// truncation. ArgsTruncated says the preview does not show the whole
+	// input: a JSON object over the cap is cut inside its long text values
+	// and stays valid JSON when it fits that way, anything else is cut in
+	// the middle, and a held call whose client sent its input shortened is
+	// marked too. All zero for a
 	// pre-feature row or when the preview knob is off.
 	ArgsPreview   string
 	ArgsTruncated bool
@@ -508,6 +515,10 @@ type ApproverDevice struct {
 	AttestationBlob  string
 	CreatedAt        time.Time
 	LastSeenAt       *time.Time
+	TokenID          string // id of the approver token given last; empty accepts any
+	PrevTokenID      string // id of the token TokenID replaced, accepted until TokenID's first use; empty when none
+	AppVersion       string // app version the device reported last; empty when none
+	AppBuild         int    // app build the device reported last; 0 when none
 }
 
 // ApproverEnrollToken is a one-time, short-TTL enrolment credential the user

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,10 +17,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
-	"github.com/strazahq/straza/internal/version"
 )
 
 // fakeGateway is an authed in-process /mcp plus the /v1 endpoints the proxy
@@ -279,8 +280,7 @@ func buildProxyFor(t *testing.T, g *fakeGateway, store *Store, server string) (c
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	srv := mcp.NewServer(&mcp.Implementation{Name: "straza", Version: version.Version}, proxyServerOptions(server))
-	p := newMCPProxy(srv)
+	p := newMCPProxy(nil)
 	p.ctx = ctx // scheduled/periodic resyncs the new tests drive need a context
 	p.server = server
 	// Production wiring: boot and revival share the dialer (redial tests
@@ -291,7 +291,7 @@ func buildProxyFor(t *testing.T, g *fakeGateway, store *Store, server string) (c
 		t.Fatalf("connect gateway: %v", err)
 	}
 	t.Cleanup(func() { _ = p.session().Close() })
-	p.cs = cs
+	srv := p.serve(cs)
 	p.resync(ctx)
 
 	ct, st := mcp.NewInMemoryTransports()
@@ -362,6 +362,101 @@ func TestMCPProxyNamesItsHarness(t *testing.T) {
 			h.Get(localapi.HeaderHarnessSession) != "" || h.Get("Authorization") != "" {
 			t.Fatalf("request headers = %v, want the harness named, no session and no credential", h)
 		}
+	}
+}
+
+// TestMCPProxyPassesTheServiceRefusal pins what the agent reads when the
+// service refuses the bridge's calls before it sends them, as it does once
+// the harness's session was revoked. A 4xx refusal other than 429 that
+// carries the service's mark and sentence reaches the agent as that
+// sentence on every call, also when the bridge must dial a new gateway
+// session first, because a refused dial starts no reconnect backoff, and
+// never as a bare HTTP status. A refusal without the mark or the sentence,
+// and a 429 or 503 the bridge words with its retry step, keep the bridge's
+// own wording. Once the service takes calls again, after the harness started a
+// session, the next call goes through at once.
+func TestMCPProxyPassesTheServiceRefusal(t *testing.T) {
+	const (
+		revoked = "session revoked (kill-switch push from the server). Tool calls stay denied until a new session " +
+			"starts and checks in again. If only this session was revoked, that check-in starts a new session. " +
+			"If the device or user was disabled, the check-in is refused until an administrator re-enables it. " +
+			"Inform the user and stop."
+		retry   = ". Try the call once more in a minute. If it fails again, tell the user to run `straza doctor`."
+		unknown = ". The gateway's answer to this call did not arrive. The call may or may not have run. " +
+			"Check whether its effect happened, or ask the user, before you send the call again"
+	)
+	rows := []struct {
+		name     string
+		status   int
+		marked   bool // the answer carries the service's not-sent mark
+		sentence bool // the answer carries the refusal sentence
+		closed   bool // the gateway session is closed first, so the bridge dials a new one
+		end      string
+	}{
+		{name: "the service refused the call", status: http.StatusForbidden, marked: true, sentence: true},
+		{name: "the service refused the new gateway session", status: http.StatusForbidden, marked: true, sentence: true, closed: true},
+		{name: "the service's refusal without a sentence", status: http.StatusForbidden, marked: true, end: "Forbidden" + retry},
+		{name: "a 403 without the service's mark", status: http.StatusForbidden, sentence: true, end: "Forbidden" + unknown},
+		{name: "the service's 429", status: http.StatusTooManyRequests, marked: true, sentence: true, end: "Too Many Requests" + retry},
+		{name: "the service's 503", status: http.StatusServiceUnavailable, marked: true, sentence: true, end: "Service Unavailable" + retry},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			g := newFakeGateway(t)
+			svc := proxyService(t, g)
+			var refusing atomic.Bool
+			inner := svc.mcp
+			svc.mcp = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if !refusing.Load() {
+					inner.ServeHTTP(w, r)
+					return
+				}
+				if row.marked {
+					w.Header().Set(localapi.HeaderNotSent, "1")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(row.status)
+				if row.sentence {
+					_ = json.NewEncoder(w).Encode(localapi.Refusal{Error: revoked})
+				}
+			})
+			ctx, p, harness := buildProxy(t, g, svc.store(t))
+			// A backoff that a refused dial would hold open for the whole test.
+			p.redialBase, p.redialCap = 30*time.Second, 30*time.Second
+			call := func() (*mcp.CallToolResult, error) {
+				return harness.CallTool(ctx, &mcp.CallToolParams{Name: "everything__echo", Arguments: map[string]any{"text": "pay"}})
+			}
+			if row.closed {
+				_ = p.session().Close()
+			}
+			refusing.Store(true)
+			steps := []string{"the first call after the refusal began", "the next call", "the call after that"}
+			if row.end != "" {
+				steps = steps[:1] // the bridge's own wording differs once it must dial again
+			}
+			for _, step := range steps {
+				_, err := call()
+				var rpcErr *jsonrpc.Error
+				if !errors.As(err, &rpcErr) {
+					t.Fatalf("%s: the bridge must answer with a JSON-RPC error, got: %v", step, err)
+				}
+				msg := rpcErr.Message
+				if row.end == "" && msg != "Straza: "+revoked {
+					t.Errorf("%s: the agent reads:\n%s\nwant the service's sentence:\nStraza: %s", step, msg, revoked)
+				}
+				if row.end != "" && (strings.Contains(msg, revoked) || !strings.HasPrefix(msg, "Straza: gateway call failed: ") || !strings.HasSuffix(msg, row.end)) {
+					t.Errorf("%s: the agent reads:\n%s\nwant the bridge's own text ending:\n%s", step, msg, row.end)
+				}
+			}
+			refusing.Store(false)
+			out, err := call()
+			if err != nil {
+				t.Fatalf("the first call after the refusal ended: %v", err)
+			}
+			if txt := out.Content[0].(*mcp.TextContent).Text; txt != "gateway: pay" {
+				t.Errorf("result = %q", txt)
+			}
+		})
 	}
 }
 

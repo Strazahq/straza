@@ -20,16 +20,17 @@ import (
 // them fail closed.
 
 // ConsumeGrant is the ticket-class analog of ConsumeHold, but session-agnostic:
-// it resolves the live approved grant bound to (userID,
-// argvHash) and atomically consumes it once. A hit returns (grant, true, nil)
+// it resolves the live approved grant bound to (userID, ruleID, argvHash),
+// the rule being the one whose approvers decided it, and atomically consumes
+// it once. A hit returns (grant, true, nil)
 // with the "consumed" audit emitted (carrying the consuming session); no
 // grant, an already-consumed grant, an expired consume window, or losing the
 // single-use race all return (_, false, nil). A store error returns
 // (_, false, err) so the PEP fails closed. Grants follow the human, so a fresh
 // session consumes one an earlier session raised (plan-gate).
-func (s *Service) ConsumeGrant(ctx context.Context, userID, argvHash, consumingSession string) (Record, bool, error) {
+func (s *Service) ConsumeGrant(ctx context.Context, userID, ruleID, argvHash, consumingSession string) (Record, bool, error) {
 	now := s.now()
-	g, err := s.st.Approvals().FindConsumableGrant(ctx, userID, argvHash, now)
+	g, err := s.st.Approvals().FindConsumableGrant(ctx, userID, ruleID, argvHash, now)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return Record{}, false, nil // no live grant → PEP denies (with/without a ticket)

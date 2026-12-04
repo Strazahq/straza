@@ -77,8 +77,10 @@ func auditRecordsOf(t *testing.T, app *App, ceType string, sel func(map[string]a
 // refusal and no byte of the credential, the call keeps its allow record and
 // gains exactly one tool.post deny record with the refusal as reason, one
 // critical credentialEcho verdict names that record in its evidence, and
-// the counter of withheld replies counts each one for the server. A clean
-// reply of the same server passes with no second record.
+// the counter of withheld replies counts each one for the server. The call
+// also gets its one outcome record, error with reply_withheld and no
+// credential field, so it writes three records. A clean reply of the same
+// server passes with its outcome record and no deny record.
 func TestGatewayWithholdsCredentialEcho(t *testing.T) {
 	t.Parallel()
 	for _, sentinelOn := range []bool{false, true} {
@@ -140,7 +142,7 @@ spec:
 			const refusal = "Straza: the reply of the tool leak on the MCP server leaky was withheld, because it held the credential Straza injects for that server. The same call will be withheld again. Tell the user."
 			isLeak := func(event string) func(map[string]any) bool {
 				return func(d map[string]any) bool {
-					return d["app"] == "leaky" && d["toolName"] == "leak" && d["event"] == event
+					return d["app"] == "leaky" && d["toolName"] == "leak" && d["event"] == event && d["outcome"] == nil
 				}
 			}
 
@@ -179,8 +181,11 @@ spec:
 						t.Fatalf("%s: the answer holds %q: %s", c.name, leak, raw)
 					}
 				}
-				awaitMCPRecords(t, app, n, isLeak("tool.pre"))
+				allow := awaitMCPRecords(t, app, n, isLeak("tool.pre"))[n-1]
 				withheld := awaitMCPRecords(t, app, n, isLeak("tool.post"))[n-1]
+				_, allowIDs := auditRecordsOf(t, app, "straza.audit.mcp", isLeak("tool.pre"))
+				out := awaitMCPRecords(t, app, n, isOutcome("leak"))[n-1]
+				checkOutcomeRecord(t, c.name, allow, out, allowIDs[n-1], "error", "reply_withheld")
 				for k, v := range map[string]any{
 					"effect": "deny", "reason": refusal, "ruleId": "allow-leaky", "setName": "leaky-policy",
 					"session": sid, "user": user.ID, "credentialSource": "shared",
@@ -223,10 +228,15 @@ spec:
 				t.Fatalf("clean call = %s", raw)
 			}
 			isEcho := func(event string) func(map[string]any) bool {
-				return func(d map[string]any) bool { return d["toolName"] == "echo" && d["event"] == event }
+				return func(d map[string]any) bool {
+					return d["toolName"] == "echo" && d["event"] == event && d["outcome"] == nil
+				}
 			}
 			awaitMCPRecords(t, app, 1, isEcho("tool.pre"))
 			awaitMCPRecords(t, app, 0, isEcho("tool.post"))
+			if out := awaitMCPRecords(t, app, 1, isOutcome("echo"))[0]; out["outcome"] != "ok" {
+				t.Errorf("the clean call's outcome record = %v, want outcome ok", out)
+			}
 		})
 	}
 }
@@ -256,13 +266,14 @@ func withheldCounter(t *testing.T, app *App, server string) float64 {
 
 // TestWithholdEchoUnderFullAuditQueue pins the withheld reply while the
 // audit queue stays full under block: its deny record waits out the submit
-// bound and is refused, so no verdict is queued after it, and the agent
-// reads the refusal after one bound, not two, well inside its own request
-// timeout. One Error line says the verdict was not queued.
+// bound and is refused, so no verdict is queued after it, the outcome
+// record is refused within the same bound and counted as dropped, and the
+// agent reads the refusal after one bound, not two, well inside its own
+// request timeout. One Error line says the verdict was not queued.
 func TestWithholdEchoUnderFullAuditQueue(t *testing.T) {
 	t.Parallel()
 	const bound = 500 * time.Millisecond
-	app, _, _, buf := heldAuditApp(t, true, bound, func(*App, string) {})
+	app, _, sp, buf := heldAuditApp(t, true, bound, func(*App, string) {})
 	rec := mcpAuditRecord{
 		claims: authn.Claims{Session: "sess-held", Subject: "user-held"},
 		ev:     policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolMCPCall, App: "leaky", ToolName: "leak"},
@@ -270,7 +281,8 @@ func TestWithholdEchoUnderFullAuditQueue(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	start := time.Now()
-	app.withholdEcho(w, httptest.NewRequest(http.MethodPost, "/mcp", nil), rpcRequest{ID: json.RawMessage("1")}, rec, nil)
+	app.withholdEcho(w, httptest.NewRequest(http.MethodPost, "/mcp", nil), rpcRequest{ID: json.RawMessage("1")}, rec, nil,
+		callEnd{outcome: "error", errorClass: "reply_withheld"}, bound)
 	if took := time.Since(start); took > bound+bound/2 {
 		t.Errorf("the refusal took %s under a full queue, want about one submit bound of %s", took, bound)
 	}
@@ -279,5 +291,8 @@ func TestWithholdEchoUnderFullAuditQueue(t *testing.T) {
 	}
 	if n := strings.Count(buf.String(), "the credentialEcho verdict of a withheld reply could not be queued"); n != 1 {
 		t.Errorf("%d Error lines for the verdict, want 1:\n%s", n, buf.String())
+	}
+	if d := sp.dropped.Load(); d != 1 {
+		t.Errorf("dropped = %d, want the one outcome record", d)
 	}
 }

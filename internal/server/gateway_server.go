@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/strazahq/straza/internal/authn"
@@ -13,11 +14,13 @@ import (
 
 // serverCatalog is one proxied server's part of a tier-1 catalog: its
 // catalog entries in catalog order, with their upstream _meta, whether the
-// server's views are on, and the views the manager serves for it.
+// server's views are on, the views the manager serves for it, and the
+// instructions text the manager serves for it, empty for none.
 type serverCatalog struct {
-	tools   []gwTool
-	viewsOn bool
-	views   []manager.View
+	tools        []gwTool
+	viewsOn      bool
+	views        []manager.View
+	instructions string
 }
 
 // serverScope is the reach of one request on a server's own endpoint,
@@ -69,6 +72,69 @@ func serverTools(name string, sc *serverCatalog, ov *catalogOverlay) []gwTool {
 		out = append(out, t)
 	}
 	return out
+}
+
+// instructionsHead opens one server's block in the instructions of /mcp. It
+// takes the server's name twice, the second time as the prefix buildCatalog
+// gives the server's tools.
+const instructionsHead = "The MCP server %s sends the instructions quoted below for its tools, whose names start with %s__:"
+
+// gatewayInstructions answers the instructions of an initialize answer, empty
+// for none. A server's own endpoint answers the server's text as it is. /mcp
+// answers, in name order, one block for each server of the caller's catalog
+// that has a text and of which the session's overlay leaves a tool, as
+// serverScopeFor decides it: instructionsHead, then the text as
+// quoteInstructions quotes it, with one empty line between blocks. Only the
+// head lines stand unquoted, so a text cannot pass as another server's block
+// or as Straza's own words. It reads the same in-memory catalog and overlay
+// as tools/list, never the database.
+func (a *App) gatewayInstructions(session string, sub policy.Subject, srv *serverScope) string {
+	if srv != nil {
+		return srv.cat.instructions
+	}
+	tier1 := a.catalogFor(sub.Roles)
+	var names []string
+	for name, sc := range tier1.servers {
+		if sc.instructions != "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return ""
+	}
+	slices.Sort(names)
+	ov := a.overlayFor(session, sub, tier1)
+	var blocks []string
+	for _, name := range names {
+		sc := tier1.servers[name]
+		if quoted := quoteInstructions(sc.instructions); quoted != "" && len(serverTools(name, sc, ov)) > 0 {
+			blocks = append(blocks, fmt.Sprintf(instructionsHead, name, name)+"\n"+quoted)
+		}
+	}
+	return strings.Join(blocks, "\n\n")
+}
+
+// lineBreaks reads each line break Unicode makes mandatory as "\n", so no
+// form of one starts a line that quoteInstructions leaves unquoted.
+var lineBreaks = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+
+// quoteInstructions answers text with its trailing line breaks dropped and
+// each line after "> ", an empty line as ">". It answers "" for a text of
+// line breaks alone.
+func quoteInstructions(text string) string {
+	text = strings.TrimRight(lineBreaks.Replace(text), "\n")
+	if text == "" {
+		return ""
+	}
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if line == "" {
+			lines[i] = ">"
+		} else {
+			lines[i] = "> " + line
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // catalogName is the catalog's namespaced name of the server's tool.

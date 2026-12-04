@@ -153,10 +153,13 @@ export function WhatRan({ data }: { data: Record<string, unknown> }) {
   };
   const argsCut = data.argumentsTruncated === true && typeof data.argumentsHash === "string" ? { kept: args, bytes: 0, sha256: data.argumentsHash.replace(/^sha256:/, "") } : null;
   const cut = kind === "command" ? cutOfCommand(data, command) : kind === "arguments" ? argsCut : null;
+  // A draft submit's record holds the size of its arguments in place of
+  // them, which the verdict card shows, so it does not say it holds none.
+  const none = typeof data.argumentsSize === "number" ? null : <p className="text-caption text-muted-foreground">{ARGS_NONE}</p>;
 
   let readable: React.ReactNode;
   if (kind === "command") readable = <ShellSteps src={cut ? cut.kept : command} cut={!!cut} />;
-  else if (kind === "arguments") readable = !args ? <p className="text-caption text-muted-foreground">{ARGS_NONE}</p> : parsed && Object.keys(parsed).length ? <ArgsTable args={parsed} /> : <RawBox text={raw} />;
+  else if (kind === "arguments") readable = !args ? none : parsed && Object.keys(parsed).length ? <ArgsTable args={parsed} /> : <RawBox text={raw} />;
   else readable = (
     <div className="flex flex-col gap-1.5" data-paths>
       <div className="rounded-md border border-border bg-card px-3 py-2.5 font-mono text-caption [overflow-wrap:anywhere]">
@@ -184,7 +187,7 @@ export function WhatRan({ data }: { data: Record<string, unknown> }) {
         </div>
         <Notices text={kind === "arguments" ? args : command} cut={cut} input={kind === "arguments"} />
         <TabsContent value="readable" className="min-w-0">{readable}</TabsContent>
-        <TabsContent value="raw" className="min-w-0">{kind === "arguments" && !args ? <p className="text-caption text-muted-foreground">{ARGS_NONE}</p> : <RawBox text={raw} />}</TabsContent>
+        <TabsContent value="raw" className="min-w-0">{kind === "arguments" && !args ? none : <RawBox text={raw} />}</TabsContent>
       </Tabs>
     </Section>
   );

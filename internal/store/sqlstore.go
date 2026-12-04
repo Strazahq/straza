@@ -221,9 +221,11 @@ func (s *sqlStore) migrator() (*migrate.Migrate, error) {
 }
 
 // Migrate applies all pending embedded migrations. It refuses a database
-// older than the first embedded migration, which no step here upgrades.
+// older than the first embedded migration, which no step here upgrades, a
+// database marked dirty and a database ahead of the newest embedded
+// migration, each with the migration and the next step.
 func (s *sqlStore) Migrate(_ context.Context) error {
-	first, _, err := s.migrationRange()
+	first, head, err := s.migrationRange()
 	if err != nil {
 		return err
 	}
@@ -231,8 +233,18 @@ func (s *sqlStore) Migrate(_ context.Context) error {
 	if err != nil {
 		return err
 	}
-	if cur, _, err := m.Version(); err == nil && cur < first {
-		return belowFirstRefusal(cur, first)
+	if cur, dirty, err := m.Version(); err == nil {
+		switch {
+		case dirty:
+			return dirtyRefusal(cur)
+		case cur < first:
+			return belowFirstRefusal(cur, first)
+		case cur > head:
+			return fmt.Errorf("the database is at migration %d, and this strazad knows migrations up to %d, so it did not start. "+
+				"Start a strazad release that has migration %d. Or, to go back to this release, "+
+				"first move the database down to migration %d with that newer release: strazad migrate --to moves it one migration per run",
+				cur, head, cur, head)
+		}
 	}
 	return s.withMigrationFKs(func() error {
 		if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {

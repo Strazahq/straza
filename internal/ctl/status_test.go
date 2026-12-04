@@ -43,14 +43,53 @@ func TestStatusHealthy(t *testing.T) {
 }
 
 func TestStatusDegraded(t *testing.T) {
-	srv := fakeStrazad(t, http.StatusServiceUnavailable, `{"status":"degraded","components":{"store":"ok","bus":"nats gone"}}`)
+	srv := fakeStrazad(t, http.StatusServiceUnavailable, `{"status":"degraded","components":{"store":"ok","bus":"unavailable"}}`)
 	var out strings.Builder
 	err := Status(context.Background(), srv.URL, &out)
 	if err == nil || !strings.Contains(err.Error(), "degraded") {
 		t.Fatalf("want degraded error, got %v", err)
 	}
-	if !strings.Contains(out.String(), "nats gone") {
+	if !strings.Contains(out.String(), "bus        unavailable") {
 		t.Errorf("output should show the failing component:\n%s", out.String())
+	}
+}
+
+// TestStatusDegradedSentence pins the sentence status ends with when strazad
+// is degraded: it names each component that is not ok and the log lines that
+// hold the cause. An older server that answers the ping error as the value
+// still gets the sentence, and its text stays on the component's line.
+func TestStatusDegradedSentence(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		want     string
+		wantLine string
+	}{
+		{"one component", `{"status":"degraded","components":{"store":"ok","bus":"unavailable"}}`,
+			`strazad is degraded, because its bus does not answer. strazad's log names the cause on a line that starts with "readiness:". Fix that and run strazactl status again`,
+			"bus        unavailable\n"},
+		{"two components", `{"status":"degraded","components":{"store":"unavailable","bus":"unavailable"}}`,
+			`strazad is degraded, because its bus and store do not answer. strazad's log names the cause on lines that start with "readiness:". Fix that and run strazactl status again`,
+			"store      unavailable\n"},
+		{"an older server's error text", `{"status":"degraded","components":{"store":"ok","bus":"nats gone"}}`,
+			`strazad is degraded, because its bus does not answer. strazad's log names the cause on a line that starts with "readiness:". Fix that and run strazactl status again`,
+			"bus        nats gone\n"},
+		{"degraded while every component reads ok", `{"status":"degraded","components":{"store":"ok","bus":"ok"}}`,
+			"strazad is degraded",
+			"status     degraded\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := fakeStrazad(t, http.StatusServiceUnavailable, tc.body)
+			var out strings.Builder
+			err := Status(context.Background(), srv.URL, &out)
+			if err == nil || err.Error() != tc.want {
+				t.Fatalf("Status error\n got %v\nwant %s", err, tc.want)
+			}
+			if !strings.Contains(out.String(), tc.wantLine) {
+				t.Errorf("output lacks %q:\n%s", tc.wantLine, out.String())
+			}
+		})
 	}
 }
 

@@ -22,11 +22,15 @@
 .overview-monitor-side { border-left:1px solid var(--border); padding-left:24px; }
 .overview-monitor-side { align-self:stretch; }
 .overview-monitor-lower { margin-top:26px; padding-top:24px; border-top:1px solid var(--border); }
+/* Under the monitor: the stopped table beside Approval requests, then Calls by server across the page. */
+.overview-lower-row { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:28px; align-items:start; }
+.overview-lower-row>[data-panel]+[data-panel] { border-left:1px solid var(--border); padding-left:24px; align-self:stretch; }
+.overview-lower-row2 { margin-top:26px; padding-top:24px; border-top:1px solid var(--border); }
 .overview-page [data-panel] { background:transparent; border:0; border-radius:0; overflow:visible; }
 .overview-page [data-panel]>header { padding:0 0 16px; border:0; gap:8px; }
-.overview-page [data-panel]>header h2 { font-size:var(--fs-body); }
+.overview-page [data-panel]>header h2 { font-size:var(--fs-body); flex-wrap:wrap; }
 .overview-page [data-panel]>div { padding-inline:0; }
-.overview-page :is([data-panel="decisions"],[data-panel="changed"])>div { padding-block:0; }
+.overview-page :is([data-panel="decisions"],[data-panel="changed"],[data-panel="approvals"])>div { padding-block:0; }
 .overview-page [data-panel="attention"]>header { padding-bottom:10px; }
 .overview-page [data-panel="attention"] h2 { font-size:var(--fs-dense); }
 .overview-page [data-attention] { padding:12px 0; gap:8px; }
@@ -44,10 +48,29 @@
 .overview-change-row>b { grid-row:2; font-size:var(--fs-caption); font-weight:400; color:var(--muted); }
 .overview-change-row>span:first-of-type { grid-row:1; color:var(--text); font-size:var(--fs-dense); }
 .overview-change-row>span:last-child { grid-row:1; grid-column:2; font-size:var(--fs-caption); }
-.overview-page [data-panel="stopped"] table { table-layout:fixed; }
-.overview-page [data-panel="stopped"] th { padding:8px 8px 8px 0; font-size:var(--fs-caption); text-transform:none; letter-spacing:0; font-weight:400; }
-.overview-page [data-panel="stopped"] td { padding:12px 8px 12px 0; overflow-wrap:anywhere; }
+/* The two sibling tables share one layout, and keep their heads when empty. */
+.overview-page :is([data-panel="stopped"],[data-panel="servers"]) table { table-layout:fixed; }
+.overview-page :is([data-panel="stopped"],[data-panel="servers"]) th { padding:8px 8px 8px 0; font-size:var(--fs-caption); text-transform:none; letter-spacing:0; font-weight:400; }
+.overview-page :is([data-panel="stopped"],[data-panel="servers"]) td { padding:12px 8px 12px 0; overflow-wrap:anywhere; }
+.overview-page [data-panel="servers"] :is(th,td).text-right { padding-right:24px; }
+.overview-page :is([data-panel="stopped"],[data-panel="servers"]) td.overview-table-empty { padding:14px 0 4px; }
 .overview-page [data-panel="stopped"] [data-stopped] { cursor:default; }
+.overview-server-link { display:inline-flex; max-width:100%; border-radius:var(--radius); }
+.overview-server-link:hover>span { border-color:var(--accent); }
+.overview-server-link:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+/* Approval requests: the three counts in a row where the panel is wide, stacked beside their labels where it is not. */
+.overview-page [data-panel="approvals"] { container-type:inline-size; }
+.overview-approval-totals { display:flex; flex-direction:column; gap:14px; margin:4px 0; }
+.overview-approval-totals>div { display:grid; grid-template-columns:auto 1fr; grid-template-rows:auto auto; column-gap:14px; align-items:center; }
+.overview-approval-totals b { grid-row:1/3; min-width:2ch; font-size:var(--fs-stat); line-height:1.15; font-weight:600; letter-spacing:-.035em; font-variant-numeric:tabular-nums; }
+.overview-approval-totals .total-label { display:flex; align-items:center; gap:7px; color:var(--text-2); font-size:var(--fs-caption); }
+.overview-approval-totals [data-before] { justify-self:start; margin-top:4px; }
+@container (min-width:520px) {
+  .overview-approval-totals { display:grid; grid-template-columns:repeat(3,minmax(0,max-content)); gap:24px; }
+  .overview-approval-totals>div { display:block; }
+  .overview-approval-totals b { display:block; }
+  .overview-approval-totals .total-label, .overview-approval-totals [data-before] { margin-top:8px; }
+}
 .overview-system { display:flex; flex-direction:column; gap:24px; }
 .overview-system>[data-panel] { border-top:1px solid var(--border); padding-top:20px; }
 .overview-system .overview-tiles { background:var(--panel); }
@@ -69,6 +92,8 @@
 @media(max-width:1200px) {
   .overview-content { padding-inline:24px; }.overview-page [data-page-head] { padding-inline:24px; }
   .overview-inventory { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
+  .overview-lower-row { grid-template-columns:minmax(0,1fr); gap:0; }
+  .overview-lower-row>[data-panel]+[data-panel] { border-left:0; padding-left:0; margin-top:26px; padding-top:24px; border-top:1px solid var(--border); }
 }
 @media(max-width:1050px) {
   .overview-monitor { grid-template-columns:minmax(0,1fr); }

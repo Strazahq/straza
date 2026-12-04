@@ -23,8 +23,9 @@ import (
 // Decide budgets. renewBudget bounds the session's renewal, policyBudget
 // the snapshot, classifyBudget the classifier and onlineBudget one
 // /v1/decide call with its 401 bounce (decide 2 s, the bounce 3 s, the
-// retry 2 s). decideBudget caps the whole decision below the thin client's
-// timeout, so the hook never denies while the service still decides.
+// retry 2 s) or its asks after a 429 (two waits of at most 2 s).
+// decideBudget caps the whole decision below the thin client's timeout, so
+// the hook never denies while the service still decides.
 const (
 	renewBudget    = 2 * time.Second
 	policyBudget   = 2 * time.Second
@@ -291,11 +292,30 @@ func policyRefusedReason(why string) string {
 		why + " Tool calls stay denied until straza can fetch the current policy, and `straza doctor` shows this reason."
 }
 
+// serverBusy is the deny reason of a 429 from /v1/decide that carries no
+// sentence of strazad's, as from a proxy in front of it. It names no cause,
+// because only strazad's own sentence knows one.
+const serverBusy = "Straza: this tool call was not decided, because the Straza server answered that it is too busy right now (HTTP 429). " +
+	"Try the call again in a few seconds."
+
 // onlineDenyReason words a dead online gate: unreachable only when no
-// answer came, and the server's refusal when it answered and refused.
+// answer came, and the server's refusal when it answered and refused. A
+// 413 with strazad's own sentence refused the call's size and not the
+// session, so that sentence, which names the limit, is the reason. A 413
+// without it came from something in front of strazad and keeps the
+// wording of every other refusal. A 429 left after Decide's retries
+// refused nothing about the session either, so strazad's own sentence is
+// the reason, and serverBusy when it sent none.
 func onlineDenyReason(err error, action, tail string) string {
 	var refuse *agentguard.StatusError
 	if errors.As(err, &refuse) {
+		own := strings.HasPrefix(refuse.Msg, "Straza: ")
+		switch {
+		case own && (refuse.Status == http.StatusRequestEntityTooLarge || refuse.Status == http.StatusTooManyRequests):
+			return refuse.Msg
+		case refuse.Status == http.StatusTooManyRequests:
+			return serverBusy
+		}
 		return fmt.Sprintf(
 			"Straza: the server refused this session for %s (%s) and re-checkin could not restore it. Denied (fail-closed); restart the session or run `straza doctor`",
 			action, strings.TrimPrefix(refuse.Msg, "Straza: "))

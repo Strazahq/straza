@@ -1,11 +1,19 @@
 /* Outcome colours use the shared palette; only this chart owns the layout. */
-.overview-decision-totals { display:grid; grid-template-columns:repeat(3,minmax(0,max-content)); gap:24px; margin:4px 0 20px; }
+/* The three totals and Tool list reads share one row; when it does not fit, data-compact drops Tool list reads under them as one line. */
+.overview-decision-totals { display:grid; grid-template-columns:repeat(3,max-content) minmax(max-content,1fr); column-gap:24px; row-gap:12px; align-items:start; margin:4px 0 20px; }
+.overview-decision-totals[data-compact] { grid-template-columns:repeat(3,max-content); }
 .overview-decision-totals b { display:block; font-size:var(--fs-stat); line-height:1.15; font-weight:600; letter-spacing:-.035em; font-variant-numeric:tabular-nums; }
-.overview-decision-totals span { display:flex; align-items:center; gap:7px; color:var(--text-2); font-size:var(--fs-caption); margin-top:8px; }
-.overview-decisions .chart-swatch { display:inline-block; flex-shrink:0; width:7px; height:7px; border-radius:2px; }
-.overview-decisions .chart-allowed { background:linear-gradient(to top,color-mix(in srgb,var(--decision-allowed) 78%,var(--panel)),var(--decision-allowed)); }
-.overview-decisions .chart-denied { background:linear-gradient(to top,color-mix(in srgb,var(--danger) 88%,var(--panel)),var(--danger)); }
+.overview-decision-totals .total-label { display:flex; align-items:center; gap:7px; color:var(--text-2); font-size:var(--fs-caption); margin-top:8px; }
+.overview-decision-totals [data-before] { margin-top:8px; }
+.overview-decision-totals [data-total="catalog"] { justify-self:end; text-align:right; color:var(--muted); font-size:var(--fs-caption); white-space:nowrap; }
+.overview-decision-totals [data-total="catalog"] b { font-size:var(--fs-title); line-height:1.25; letter-spacing:0; color:var(--text); }
+.overview-decision-totals[data-compact] [data-total="catalog"] { grid-column:1/-1; justify-self:start; text-align:left; }
+.overview-decision-totals[data-compact] [data-total="catalog"] b { display:inline; font-size:var(--fs-dense); margin-right:6px; }
+:is(.overview-decisions,.overview-approval-totals) .chart-swatch { display:inline-block; flex-shrink:0; width:7px; height:7px; border-radius:2px; }
+:is(.overview-decisions,.overview-approval-totals) .chart-allowed { background:linear-gradient(to top,color-mix(in srgb,var(--decision-allowed) 78%,var(--panel)),var(--decision-allowed)); }
+:is(.overview-decisions,.overview-approval-totals) .chart-denied { background:linear-gradient(to top,color-mix(in srgb,var(--danger) 88%,var(--panel)),var(--danger)); }
 .overview-decisions .chart-approval { background:repeating-linear-gradient(135deg,var(--warn),var(--warn) 2px,color-mix(in srgb,var(--warn) 55%,var(--panel)) 2px,color-mix(in srgb,var(--warn) 55%,var(--panel)) 4px); }
+.overview-approval-totals .chart-expired { background:var(--control-border); }
 .overview-decision-footer { display:flex; justify-content:flex-end; margin-top:24px; }
 .overview-chart { margin-top:24px; }
 .overview-chart .chart-caption { display:flex; justify-content:space-between; margin:0 0 14px 28px; font-size:var(--fs-caption); color:var(--muted); }
@@ -24,9 +32,19 @@
 .overview-chart .chart-stack { position:relative; width:100%; max-width:24px; display:flex; flex-direction:column; border-radius:4px 4px 0 0; overflow:hidden; transition:height .2s ease; }
 .overview-chart .chart-stack>span { display:block; min-height:1px; }
 .overview-chart .chart-stack>span+span { box-shadow:inset 0 1px color-mix(in srgb,var(--panel) 60%,transparent); }
-/* Sixty minute columns share the width 24 hour columns have, so they sit closer. */
+/* Sixty minute columns share the width 24 hour columns have, so they sit closer, and the 168 hours of 7 days touch. */
 .overview-chart[data-minutes] .chart-columns { gap:1px; }.overview-chart[data-minutes] .chart-columns button { padding:0 1px; }
+.overview-chart[data-dense] .chart-columns { gap:0; }.overview-chart[data-dense] .chart-columns button { padding:0 .5px; border-radius:1px 1px 0 0; }
+.overview-chart[data-dense] .chart-stack { border-radius:1px 1px 0 0; }
+/* The bars the server has not counted yet, while it counts older records. */
+.overview-chart .chart-hatch { position:absolute; top:0; bottom:0; right:0; pointer-events:none; background:repeating-linear-gradient(135deg,color-mix(in srgb,var(--muted) 22%,transparent) 0 1px,transparent 1px 7px); border-left:1px dashed var(--control-border); }
 .overview-chart .chart-x { display:flex; justify-content:space-between; margin:12px 0 0 28px; font-size:var(--fs-caption); color:var(--muted); font-variant-numeric:tabular-nums; }
+/* Days stand under their own bar, each with a tick. */
+.overview-chart .chart-x[data-ticks] { display:block; position:relative; height:18px; }
+.overview-chart .chart-x[data-ticks] span { position:absolute; top:0; transform:translateX(-50%); white-space:nowrap; }
+.overview-chart .chart-x[data-ticks] span::before { content:""; position:absolute; left:50%; top:-12px; height:6px; border-left:1px solid var(--control-border); }
+.overview-chart .chart-x[data-ticks] span[data-edge="first"] { transform:none; }.overview-chart .chart-x[data-ticks] span[data-edge="first"]::before { left:0; }
+.overview-chart .chart-x[data-ticks] span[data-edge="last"] { transform:translateX(-100%); }.overview-chart .chart-x[data-ticks] span[data-edge="last"]::before { left:auto; right:0; }
 .overview-chart .chart-tooltip { position:absolute; top:-110px; z-index:3; width:196px; max-width:100%; padding:12px 14px; pointer-events:none; background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:var(--radius); box-shadow:0 6px 22px #0002; font-size:var(--fs-caption); }
 .overview-chart .chart-tooltip>strong { display:block; margin-bottom:10px; font-size:var(--fs-caption); }
 .overview-chart .chart-tooltip>strong span { color:var(--muted); font-size:var(--fs-caption); font-weight:400; margin-left:4px; }
@@ -37,6 +55,6 @@
   .overview-chart .chart-columns { gap:1px; }.overview-chart .chart-columns button { padding:0 1px; }
   .overview-chart[data-minutes] .chart-columns button { padding:0; }
   .overview-chart .chart-plot { height:140px; }.overview-chart .chart-tooltip { top:-120px; }
-  .overview-decision-totals { gap:16px; }.overview-decision-totals span { font-size:var(--fs-caption); }
+  .overview-decision-totals { column-gap:16px; }
 }
 @media(prefers-reduced-motion:reduce) { .overview-chart .chart-stack { transition:none; } }

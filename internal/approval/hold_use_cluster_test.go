@@ -177,7 +177,7 @@ func TestConsumeHeldRefusesOtherRecords(t *testing.T) {
 			if !tc.grantLeft {
 				return
 			}
-			if _, ok, err := h.svc.ConsumeGrant(ctx, nova.ID, "sha256:k1", "s-2"); !ok || err != nil {
+			if _, ok, err := h.svc.ConsumeGrant(ctx, nova.ID, "r-1", "sha256:k1", "s-2"); !ok || err != nil {
 				t.Fatalf("ticket grant after the refused held call = %v, %v, want it still usable", ok, err)
 			}
 		})

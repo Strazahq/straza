@@ -167,7 +167,7 @@ func TestApprovalUseClientGone(t *testing.T) {
 				} else {
 					seedHoldApproval(t, app, kim.ID, "gated", ev)
 				}
-				dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, d)
+				dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 				if dec.Effect != policy.EffectDeny {
 					t.Errorf("hook effect = %s, want deny", dec.Effect)
 				}

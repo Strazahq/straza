@@ -115,6 +115,18 @@ type fakeStrazad struct {
 	echoStatus int
 	echoes     int
 	echoBody   string
+	// decideStatus, when set, is the status /v1/decide answers a bound
+	// request, with decideMsg as its sentence.
+	decideStatus int
+	decideMsg    string
+	// decideBusy is how many more bound /v1/decide requests get a 429 with
+	// busyMsg as its sentence, or no body when busyMsg is empty, and
+	// busyAfter as its Retry-After when set. decideAt is the arrival time of
+	// every bound /v1/decide request.
+	decideBusy int
+	busyMsg    string
+	busyAfter  string
+	decideAt   []time.Time
 	// checkinRefuse, when set, is the 403 sentence every key check-in gets
 	// after its proof, before the counter, as the sign-in deadline is.
 	checkinRefuse string
@@ -472,9 +484,34 @@ func (f *fakeStrazad) serve(w http.ResponseWriter, r *http.Request) {
 	case "/v1/grants/resolve", "/v1/grants":
 		f.grants(w, r)
 	case "/v1/decide":
-		if _, ok := f.bound(w, r); ok {
-			f.ok(w, map[string]any{"effect": "allow", "ruleId": "r1"})
+		f.mu.Lock()
+		status, msg := f.decideStatus, f.decideMsg
+		f.mu.Unlock()
+		if _, ok := f.bound(w, r); !ok {
+			return
 		}
+		f.mu.Lock()
+		f.decideAt = append(f.decideAt, time.Now())
+		busy, busyMsg, after := f.decideBusy > 0, f.busyMsg, f.busyAfter
+		if busy {
+			f.decideBusy--
+		}
+		f.mu.Unlock()
+		if busy && after != "" {
+			w.Header().Set("Retry-After", after)
+		}
+		switch {
+		case busy && busyMsg == "":
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		case busy:
+			f.fail(w, http.StatusTooManyRequests, busyMsg)
+			return
+		case status != 0:
+			f.fail(w, status, msg)
+			return
+		}
+		f.ok(w, map[string]any{"effect": "allow", "ruleId": "r1"})
 	case "/v1/audit/batch":
 		f.mu.Lock()
 		fail := f.auditFail

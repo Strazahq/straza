@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
+	"github.com/strazahq/straza/internal/version"
 )
 
 // `straza mcp <server>` is the one-server bridge. It fronts the gateway's
@@ -90,20 +91,49 @@ func gatewayEndpoint(server string) string {
 	return localapi.BaseURL + localapi.RouteMCP + "/" + url.PathEscape(server)
 }
 
-// proxyServerOptions returns the stdio server's options. The combined bridge
-// keeps the SDK defaults (nil). The one-server bridge advertises resources and
-// the MCP Apps extension from the start, because a host reads capabilities once
-// at initialize, before any view is mirrored. Logging stays as in the defaults.
-func proxyServerOptions(server string) *mcp.ServerOptions {
+// proxyServerOptions returns the stdio server's options. Both bridges send
+// instructions, which the SDK leaves out of initialize when empty. The
+// combined bridge keeps the SDK's default capabilities (nil). The one-server
+// bridge advertises resources and the MCP Apps extension from the start,
+// because a host reads capabilities once at initialize, before any view is
+// mirrored. Logging stays as in the defaults.
+func proxyServerOptions(server, instructions string) *mcp.ServerOptions {
+	opts := &mcp.ServerOptions{Instructions: instructions}
 	if server == "" {
-		return nil
+		return opts
 	}
 	caps := &mcp.ServerCapabilities{
 		Logging:   &mcp.LoggingCapabilities{},
 		Resources: &mcp.ResourceCapabilities{ListChanged: true},
 	}
 	caps.AddExtension(uiExtension, nil)
-	return &mcp.ServerOptions{Capabilities: caps}
+	opts.Capabilities = caps
+	return opts
+}
+
+// serve adopts the boot session cs and makes the stdio server, which hands
+// the harness the instructions of cs's initialize answer. The SDK fixes them
+// when it makes a server, so the server comes after the boot dial. The
+// session is set before the server is attached, because a resync may run
+// from then on.
+func (p *mcpProxy) serve(cs *mcp.ClientSession) *mcp.Server {
+	text := cs.InitializeResult().Instructions
+	p.csMu.Lock()
+	p.cs, p.instructions = cs, text
+	p.csMu.Unlock()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "straza", Version: version.Version}, proxyServerOptions(p.server, text))
+	p.attach(srv)
+	return srv
+}
+
+// attach wires srv as the stdio server, with the middleware that sends a
+// call outside the mirror to the gateway. p.srv is written under p.mu,
+// because a list_changed handler may read it while the server is attached.
+func (p *mcpProxy) attach(srv *mcp.Server) {
+	srv.AddReceivingMiddleware(p.forwardUnmirrored)
+	p.mu.Lock()
+	p.srv = srv
+	p.mu.Unlock()
 }
 
 // serverRefusal turns a failed boot dial of the one-server bridge into the
@@ -142,6 +172,9 @@ func (p *mcpProxy) resyncViews(ctx context.Context) {
 func (p *mcpProxy) listAllViews(ctx context.Context) ([]*mcp.Resource, bool) {
 	for attempt := 0; attempt < resyncListAttempts; attempt++ {
 		cs := p.session()
+		if cs == nil {
+			return nil, false // not connected yet; the connect step resyncs
+		}
 		var views []*mcp.Resource
 		var lastErr error
 		for v, err := range cs.Resources(ctx, nil) {
@@ -240,6 +273,9 @@ func (p *mcpProxy) reconcileViews(views []*mcp.Resource) {
 func (p *mcpProxy) readView(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
 	params := &mcp.ReadResourceParams{URI: req.Params.URI}
 	cs := p.session()
+	if cs == nil {
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: p.notConnected()}
+	}
 	out, err := cs.ReadResource(ctx, params)
 	if err != nil && sessionDeadErr(err) {
 		fresh, rerr := p.revive(ctx, cs)

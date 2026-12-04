@@ -47,13 +47,52 @@ The 512 MB row leaves seven times the 100-agent peak, and the 1 GB row three tim
 
 The chart's defaults are the enterprise rows. The demo stack's enterprise strazad, with its demo agents connected, holds 43 MiB and uses 0.8 percent of one core. Its Postgres holds 62 MiB and its NATS 15 MiB.
 
-The 1,000-agent run peaked at 326 MiB, inside the chart's 512Mi limit, but it ran the standalone profile on SQLite. No replica on Postgres ran at that load, so about 1,000 agents per replica under the default limit is an estimate. Above that, raise the memory limit or add replicas.
+The 1,000-agent run peaked at 326 MiB, inside the chart's 512Mi limit, but it ran the standalone profile on SQLite. Two replicas on Postgres held 3,000 agents between them in a test run with no memory cap, so about 1,000 agents per replica under the default limit is an estimate. Above that, raise the memory limit or add replicas. Calls are limited as well. A session gets 20 calls a second to a remote MCP server whose manifest sets no `limits.rps`, and all sessions of one user share five times that. Each replica counts these calls on its own.
 
 A database outage needs memory too. Under `block`, the enterprise default of `governance.auditBackpressure`, a replica whose audit queue is full holds each new decision for up to 25 seconds before it refuses it. [The security model]({{< relref "security/security-model.md#audit-records-can-be-lost" >}}) gives the decision rate at which those held decisions reach the chart's memory limit.
+
+
+At start strazad reads the memory limit of its container or systemd service and sets Go's memory limit to four fifths of it, about 410 MiB under the chart's 512Mi, so the runtime collects memory before the container's limit is reached. It logs one line with both numbers. Set the `GOMEMLIMIT` environment variable to choose another value. On a host with no memory limit strazad sets none.
+
+Large audit records hold memory in strazad and in NATS for some seconds after they arrive, so each replica passes audit records to NATS within a budget of bytes a second. The budget is one fiftieth of that Go limit, about 8 MiB a second under the chart's limit, and 8 MiB a second where there is no limit. An ordinary record is about 1 KB, so ordinary load stays far below it: a run of 230,000 records in 45 seconds never met it. Captured prompts and replies count too, at up to 64 KiB each. A client that uploads records of 200,000 bytes as fast as the upload route allows does meet it. While the relay holds records back, audit uploads get `429`, and strazad logs `The relay is holding audit records back` at most once a minute. A straza client keeps the refused records in its spool and sends them again. In a test with three such clients, all 3,000 ordinary records of a fourth client reached the chain, half of them within 0.5 seconds and the last within 8. A higher memory limit raises the budget with it.
+
+The bundled NATS runs with `GOMEMLIMIT=200MiB` under its 256Mi limit. Without that variable, three such clients got the NATS container killed for memory after 19 seconds. With it, NATS took 34 MB a second from a strazad under a 2 GiB limit for one minute. If you run your own NATS, give it a memory limit and a `GOMEMLIMIT` of about four fifths of that limit.
 
 A replica opens up to 16 Postgres connections, or 4 for each processor the Go runtime uses when that is more. Go takes that processor count from the container's CPU limit, so a replica under the chart's limit of 1 opens up to 16. Postgres allows 100 connections unless you raise `max_connections`, and the bundled Postgres keeps that default. Six replicas come close to it, and the chart's autoscaler, once you turn it on, allows 10 replicas by default, which can open up to 160.
 
 The audit stream on NATS keeps a copy of each audit record for 60 days, and at most 2 GiB by default. It drops the oldest records first, so it fits the chart's 5Gi volume.
+
+### Requests in flight
+
+
+strazad keeps a memory budget for the requests it is working on at the MCP gateway and at `POST /v1/decide`. When many large requests arrive at once, the ones that do not fit are told to retry, so the requests at these two doors together stay inside the budget. The budget is half of Go's memory limit, so it is two fifths of the memory limit of strazad's container or service:
+
+| Memory limit | Budget |
+|---|---|
+| 512Mi, the chart's default | 204 MiB |
+| 4Gi | About 1.6 GiB |
+| None found, as for a binary on a host with no limit | 204 MiB, the budget of a 512 MiB pod |
+| `GOMEMLIMIT` set | Half of `GOMEMLIMIT` |
+
+The budget has no setting of its own. strazad logs it once at start, as [Doctor and logs]({{< relref "guides/operate/doctor-and-logs.md" >}}) shows.
+
+strazad charges each request before it reads the body, by the body's `Content-Length`, and again once it has read the body, by its bytes and the number of JSON values in it. In the table, b is the body's bytes, v its values and n the number of active policy sets that carry Rego.
+
+| Door | While the body is read | Once it is read |
+|---|---|---|
+| MCP gateway | Twice `Content-Length`, or twice `server.mcpMaxBodyBytes` when the length is not given or is larger | `b*24 + v*350` |
+| `POST /v1/decide` | Twice `Content-Length`, or twice `server.maxBodyBytes` when the length is not given or is larger | `b*12` |
+| Either door, when n is 1 or more | Nothing more | Adds `b*(3+2n) + v*(700+200n)` |
+
+Once a gateway call is allowed and its tool runs, or while it waits for a person's approval, its charge drops to three times its body. At every step a request is charged at least 128 KiB.
+
+Under the chart's 512Mi with no Rego set, a 4 MiB call that carries a file's content as one string is charged 96 MiB, so two such calls fit at once. With one Rego set active, the same call is charged 116 MiB, and one fits. A small call, such as one of 2 KiB, is charged the 128 KiB floor, so about 1,600 fit at once.
+
+The floor comes from a measurement: on a server with a 512 MiB memory limit, a small call that waited on a slow tool held 80 to 128 KB. A pod therefore holds at most its budget divided by 128 KiB in flight at once: about 1,600 requests under 512Mi and about 13,000 under 4Gi. A call keeps its charge until its tool answers. Tools that take long therefore keep more calls in flight, and they need more memory for the same number of agents.
+
+A request whose charge is above the whole budget is charged as the whole budget. strazad runs it only when no other request is in flight, and until then its caller reads that the request needs more memory than the server has for one request. On a busy small pod that answer repeats until you raise the memory limit or the caller sends less data in one call.
+
+Answers of MCP servers, audit uploads and policy drafts in YAML are not counted against the budget. A refused request writes no audit record, because nothing was decided. [What the agent reads back]({{< relref "guides/govern-an-agent/what-the-agent-reads-back.md" >}}) gives the sentences the caller reads, and [Metrics and alerts]({{< relref "guides/operate/metrics-and-alerts.md" >}}) gives the three metrics that show how full the budget is and how often it refused a request.
 
 ### The client
 

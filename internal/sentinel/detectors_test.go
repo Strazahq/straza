@@ -370,6 +370,89 @@ func TestToolMixAnomaly(t *testing.T) {
 	})
 }
 
+// TestOutcomeRecordsAreNoDecisions pins that the record that ends a gateway
+// call, which carries an outcome and no effect, is no decision to the
+// detectors that count decisions: denyBurst counts none of them as a deny,
+// and toolMix builds its baseline from the call's decision alone, so its
+// floor of 50 events still means 50 decisions. Only the gateway's
+// straza.audit.mcp record is an outcome record: a straza.audit.tool record,
+// which a client uploads with any data, still counts with an outcome member.
+func TestOutcomeRecordsAreNoDecisions(t *testing.T) {
+	outcome := func(t *testing.T, id string, at time.Time) event {
+		t.Helper()
+		raw := fmt.Sprintf(`{"id":%q,"type":"straza.audit.mcp","time":%q,"data":{"session":"s1","user":"alice",`+
+			`"harness":"claude-code/2.1.0","event":"tool.post","tool":"mcp.call","app":"github","toolName":"list_issues",`+
+			`"ruleId":"r1","setName":"baseline","snapshot":"sha256:1","call":"c-%s","outcome":"error","durationMs":12,"errorClass":"upstream_failed"}}`,
+			id, at.Format(time.RFC3339Nano), id)
+		ev, ok := parseCE([]byte(raw), at)
+		if !ok {
+			t.Fatalf("parseCE dropped the outcome record %s", raw)
+		}
+		return ev
+	}
+	allow := func(id, toolName string, at time.Time) event {
+		return event{ID: id, Kind: "mcp", At: at, Session: "s1", User: "alice",
+			Tool: policy.ToolMCPCall, App: "github", ToolName: toolName, Effect: policy.EffectAllow}
+	}
+	deny := func(id string, at time.Time) event {
+		ev := allow(id, "list_issues", at)
+		ev.Effect = policy.EffectDeny
+		return ev
+	}
+	cases := []struct {
+		name string
+		run  func(t *testing.T, e *engine)
+	}{
+		{"denyBurst counts no outcome record as a deny", func(t *testing.T, e *engine) {
+			for i := 0; i < 20; i++ {
+				wantFired(t, e.observe(outcome(t, fmt.Sprintf("o%d", i), t0.Add(time.Duration(i)*time.Second))))
+			}
+			// Four denies stay under the warn threshold of five only when no
+			// outcome record counted.
+			for i := 0; i < 4; i++ {
+				wantFired(t, e.observe(deny(fmt.Sprintf("d%d", i), t0.Add(time.Duration(20+i)*time.Second))))
+			}
+		}},
+		{"toolMix builds its baseline from decisions alone", func(t *testing.T, e *engine) {
+			for i := 0; i < 25; i++ {
+				at := t0.Add(time.Duration(i) * time.Second)
+				wantFired(t, e.observe(allow(fmt.Sprintf("a%d", i), "list_issues", at)))
+				wantFired(t, e.observe(outcome(t, fmt.Sprintf("o%d", i), at)))
+			}
+			// 25 decisions are below the floor, so a new tool is still baseline.
+			wantFired(t, e.observe(allow("early", "delete_repo", t0.Add(time.Minute))))
+			for i := 0; i < 24; i++ {
+				e.observe(allow(fmt.Sprintf("b%d", i), "list_issues", t0.Add(2*time.Minute)))
+			}
+			// The control: 50 decisions establish the baseline.
+			wantFired(t, e.observe(allow("novel", "create_repo", t0.Add(time.Hour/2))), "toolMixAnomaly/info")
+		}},
+		{"toolMix still judges a client tool record that carries an outcome member", func(t *testing.T, e *engine) {
+			upload := func(id, tool, extra string, at time.Time) event {
+				raw := fmt.Sprintf(`{"id":%q,"type":"straza.audit.tool","time":%q,"data":{"session":"s1","user":"alice",`+
+					`"event":"tool.pre","tool":%q,"effect":"allow"%s}}`, id, at.Format(time.RFC3339Nano), tool, extra)
+				ev, ok := parseCE([]byte(raw), at)
+				if !ok {
+					t.Fatalf("parseCE dropped %s", raw)
+				}
+				return ev
+			}
+			for i := 0; i < 50; i++ {
+				wantFired(t, e.observe(upload(fmt.Sprintf("a%d", i), policy.ToolFileRead, "", t0.Add(time.Duration(i)*time.Second))))
+			}
+			// A tool outside the established mix, on a client record that adds
+			// an outcome member to its allow.
+			wantFired(t, e.observe(upload("novel", policy.ToolNetFetch, `,"outcome":"ok"`, t0.Add(time.Hour))), "toolMixAnomaly/info")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := testEngine()
+			tc.run(t, e)
+		})
+	}
+}
+
 func TestSessionEvictionAndCaps(t *testing.T) {
 	t.Run("idle sessions evict after the TTL", func(t *testing.T) {
 		e, clk := testEngine()

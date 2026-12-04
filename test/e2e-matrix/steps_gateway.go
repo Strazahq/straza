@@ -24,7 +24,9 @@ func (s *scenarioRun) serverStep(ctx context.Context, st *step) (attempt, error)
 
 // mcpStep sends one tools/list or tools/call through the identity's service
 // to the gateway, in the harness window the identity's session.start steps
-// opened, so the call rides that window's session.
+// opened, so the call rides that window's session. With unnamed: true it
+// names no window, as `straza mcp` and `straza connect` send a call, so the
+// service picks the newest session of the harness itself.
 func (s *scenarioRun) mcpStep(ctx context.Context, st *step, args, want map[string]any) (attempt, error) {
 	as := st.str("as")
 	msg := map[string]any{"jsonrpc": "2.0", "id": 1}
@@ -40,7 +42,11 @@ func (s *scenarioRun) mcpStep(ctx context.Context, st *step, args, want map[stri
 		msg["method"], msg["params"] = "tools/call", params
 	}
 	raw, _ := json.Marshal(msg)
-	code, body, err := s.clients[as].mcp(ctx, s.harness, s.window(as), raw)
+	window := s.window(as)
+	if unnamed, _ := args["unnamed"].(bool); unnamed {
+		window = ""
+	}
+	code, body, err := s.clients[as].mcp(ctx, s.harness, window, raw)
 	if err != nil {
 		return attempt{}, err
 	}

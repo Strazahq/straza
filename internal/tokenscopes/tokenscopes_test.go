@@ -129,6 +129,8 @@ func TestScopeAllowsArea(t *testing.T) {
 		{"scim:read", "PATCH", false, "scim:write"},
 		{"scim:write", "POST", true, "scim:write"},
 		{"scim:write", "GET", false, "scim:read"},
+		{"scim:read", "HEAD", true, "scim:read"},
+		{"scim:write", "HEAD", false, "scim:read"},
 		{"apps:read", "GET", false, "scim:read"},
 		{"full", "DELETE", true, ""},
 	} {

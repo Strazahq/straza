@@ -109,7 +109,7 @@ The note under the controls reads `What the sentinel, Straza's audit watcher, fl
 
 {{< shot name="audit-sentinel" caption="Verdicts under **Sentinel alerts**, with the severity under **Outcome**, the detector, its evidence and **Revoke session** on a critical one." >}}
 
-Select a row to open the record. A strip at the top repeats the severity, the detector and the session, with `Alert only. The sentinel never revokes.` Open **The record as stored** to read the evidence ids, which you can search for in Audit.
+Select a row to open the record. A strip at the top repeats the severity, the detector and the session, with `Alert only. The sentinel never revokes.` Under the strip, a card holds the reason, **Window** and **Evidence**, the count of records the verdict points at. Open **The record as stored** to read the evidence ids, which you can search for in Audit.
 {{< /console >}}
 
 {{< cli >}}

@@ -66,8 +66,9 @@ func (a *App) projectName() string {
 	return "straza-" + hexed[len(hexed)-4:]
 }
 
-// projectRef is the {id,name} pair embedded in enroll responses and the
-// enroll QR payload, so one phone can enroll with several deployments.
+// projectRef is the {id,name} pair embedded in enroll responses, the enroll
+// QR payload and every approver answer with a fresh device token, so one
+// phone can enroll with several deployments and learns a renamed one.
 type projectRef struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`

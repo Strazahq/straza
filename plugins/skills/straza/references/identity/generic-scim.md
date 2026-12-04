@@ -2,7 +2,7 @@
 
 Straza implements a strict, documented subset of SCIM 2.0, and an operation or filter outside it is refused with a proper SCIM error. A user attribute Straza does not map is ignored on every write, a PATCH included. A mapped attribute with a value Straza does not accept still answers `400` with `invalidValue`. Users are created, read, updated and deactivated by your client. Roles are created in Straza and appear to your client as groups whose only writable fact is membership. The endpoint is the same in both profiles, so any SCIM 2.0 client, a commercial IGA, a script or an identity provider, can master who exists. The public page is https://docs.straza.ai/guides/connect-identity/generic-scim/index.md, walked with curl against strazad at `http://localhost:8420`.
 
-You need an admin API token for `strazactl` in `STRAZA_API_TOKEN`, which a person mints in the console under Settings, API tokens, and `curl` on a machine that reaches strazad. The examples hold the token in `ADMIN_API_TOKEN`. That token is the identity manager's credential and never yours, because `scim:write` assigns roles through membership. The person mints it, revokes it and runs the requests that carry it and every `strazactl` command in their own terminal, because you hold no Straza credential.
+You need an admin API token for `strazactl` in `STRAZA_API_TOKEN`, which a person mints in the console under Settings, API tokens, and `curl` on a machine that reaches strazad. The examples hold the token in `ADMIN_API_TOKEN`. That token is the IGA's credential and never yours, because `scim:write` assigns roles through membership. The person mints it, revokes it and runs the requests that carry it and every `strazactl` command in their own terminal, because you hold no Straza credential.
 
 ## 1. Mint the token
 
@@ -97,7 +97,7 @@ curl -s -H "Authorization: Bearer $ADMIN_API_TOKEN" -H 'Content-Type: applicatio
 {"displayName":"<role>","members":["<username>"],"grants":["<app>:echo","<app>:get-sum"]}
 ```
 
-Creating a group answers `501` with `"roles are born in Straza, so the IdM cannot create or delete one over SCIM. Create the role in Straza, import it as a group, and assign membership from the IdM"` in `detail`, and so does deleting one. The code is `501` rather than `403` because identity manager runbooks read `403` as broken credentials.
+Creating a group answers `501` with `"roles are born in Straza, so the IdM cannot create or delete one over SCIM. Create the role in Straza, import it as a group, and assign membership from the IdM"` in `detail`, and so does deleting one. The code is `501` rather than `403` because IGA runbooks read `403` as broken credentials.
 
 ## Undo
 
@@ -105,11 +105,11 @@ Revoke the token when the client is retired. `strazactl api-token revoke <token 
 
 ## What a certifier sees
 
-A group read is what a certifier reviews: `displayName` is the role, `members` are the direct holders apart from those that a role group in Entra gave, and the extension carries `roleKind`, `plane`, `description` and the computed `apps`, `tools` and `policies`. The `tools` list above is the same access `strazactl catalog preview --user <username>` shows as `visible` for any holder. A user read carries the direct assignments under `groups`, the `userType`, `agencyMode` and `sponsor` the identity manager writes, and Straza's own `kind`, `origin` and `locked`.
+A group read is what a certifier reviews: `displayName` is the role, `members` are the direct holders apart from those that a role group in Entra gave, and the extension carries `roleKind`, `plane`, `description` and the computed `apps`, `tools` and `policies`. The `tools` list above is the same access `strazactl catalog preview --user <username>` shows as `visible` for any holder. A user read carries the direct assignments under `groups`, the `userType`, `agencyMode` and `sponsor` the IGA writes, and Straza's own `kind`, `origin` and `locked`.
 
 ## Caveats
 
-- A token with `scim:write` can assign `straza-admin`, because Straza roles render as groups like every other role and a members add on that group is an assignment. The token deserves the protection of an admin credential, and the approval on those memberships in the identity manager is your guard.
-- Straza never removes an account the identity manager created. The cost is a list of disabled rows that only an administrator's delete clears.
+- A token with `scim:write` can assign `straza-admin`, because Straza roles render as groups like every other role and a members add on that group is an assignment. The token deserves the protection of an admin credential, and the approval on those memberships in the IGA is your guard.
+- Straza never removes an account the IGA created. The cost is a list of disabled rows that only an administrator's delete clears.
 - Where `identity.entra.read` lists `people`, Microsoft Entra ID owns every person, and a create, PUT, PATCH or DELETE of a person answers `403` with a detail that names that setting. Reads, group membership and agents work as before, as `identity/entra-role-groups.md` says. Where it lists `agentUsers` or `agentIdentities`, Entra owns the agents that are in Entra, and a create, PUT, PATCH or DELETE of an agent of the origin `entra` or one that carries an `entraAgentId` answers `403` the same way. Other agents and services work as before.
 - The PUT of a user leaves absent typology attributes untouched, so a client that maps only the core attributes cannot wipe `userType`, `agencyMode` or `sponsor` on a reconciliation. Clearing one is an explicit PATCH `remove`.

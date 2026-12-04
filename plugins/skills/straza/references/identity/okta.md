@@ -77,7 +77,7 @@ curl -s -H "Authorization: Bearer $ADMIN_API_TOKEN" -H 'Content-Type: applicatio
 {"id":"<user id>","userName":"<username>","active":false}
 ```
 
-A `DELETE` answers `204` and deactivates as well. Straza never removes a row the identity manager created, so a later create with the same `userName` revives it with the same id and the assignments it held, which is what happens when Okta re-assigns the app to a returning employee.
+A `DELETE` answers `204` and deactivates as well. Straza never removes a row the IGA created, so a later create with the same `userName` revives it with the same id and the assignments it held, which is what happens when Okta re-assigns the app to a returning employee.
 
 ## 5. Roles as groups
 

@@ -92,6 +92,7 @@ func (a *App) scimServer() *scim.Server {
 		Authenticate: a.scimAuthenticate,
 		Deactivate:   a.scimDeactivate,
 		Reactivate:   a.liftUserSCIMCtx,
+		Deprovision:  a.deprovisionLeaver,
 		IdentityChanged: func(ctx context.Context, subject, id string) {
 			a.resolver.Bump()
 			a.emitEventCtx(ctx, subject, map[string]any{"id": id, "origin": "scim"})
@@ -155,22 +156,10 @@ const (
 		"The strazad log names the cause under request id %s."
 )
 
-// scimDeactivate is the SCIM Deactivate seam. It writes the disabled status
-// with the user's revocation row and straza.revocation.user event in one
-// transaction, then runs the rest of the kill switch and removes the user's
-// grants, also after a write whose answer was lost when updateUserFields
-// shows that it committed. A refused write leaves the status active, so the
-// identity manager's next reconciliation sends the deactivation again. Until
-// then this server refuses the user, because the identity manager asked for
-// that and this server can do it without the database.
-func (a *App) scimDeactivate(ctx context.Context, userID, reason string) (store.User, error) {
-	return a.deactivateUser(ctx, userID, reason, store.RevocationOriginSCIM)
-}
-
 // deactivateUser disables the user for the identity source origin, scim or
-// entra, as scimDeactivate describes. The status write also removes the
-// user's local password, so an admin's later enable does not bring the old
-// password back.
+// entra, as scimDeactivate describes, up to the grants. The status write also
+// removes the user's local password, so an admin's later enable does not
+// bring the old password back.
 func (a *App) deactivateUser(ctx context.Context, userID, reason, origin string) (store.User, error) {
 	disabled, noPassword := store.UserDisabled, ""
 	revoke, err := a.userRevocation(ctx, userID, reason, origin)

@@ -33,7 +33,7 @@ func approversCmd(client func() *ctl.Client) *cobra.Command {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tUSER\tNAME\tPLATFORM\tKEY\tATTESTATION\tPUSH\tENROLLED\tLAST SEEN")
+			fmt.Fprintln(tw, "ID\tUSER\tNAME\tPLATFORM\tAPP\tKEY\tATTESTATION\tPUSH\tENROLLED\tLAST SEEN")
 			for _, d := range devs {
 				user := d.Username
 				if user == "" {
@@ -46,8 +46,14 @@ func approversCmd(client func() *ctl.Client) *cobra.Command {
 				if d.PushRoutes == 0 {
 					push = "none (never notified)"
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					d.ID, user, d.Name, d.Platform, d.KeySecurityLevel, d.Attestation,
+				// The app's version and build, as the phone reported them on its
+				// last call. A browser reports neither.
+				app := "-"
+				if d.AppVersion != "" && d.AppBuild > 0 {
+					app = fmt.Sprintf("%s (%d)", d.AppVersion, d.AppBuild)
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					d.ID, user, d.Name, d.Platform, app, d.KeySecurityLevel, d.Attestation,
 					push, approverTime(d.EnrolledAt), approverTime(d.LastSeen))
 			}
 			return tw.Flush()

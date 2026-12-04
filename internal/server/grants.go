@@ -144,6 +144,10 @@ func (a *App) handleGrant(w http.ResponseWriter, r *http.Request) {
 			"ref": v.approval.ref, "expiresAt": v.approval.expiresAt.UTC().Format(time.RFC3339)}})
 	case v.refusal != "":
 		apiError(w, http.StatusForbidden, v.refusal)
+	// The decision can hold the request for a person's approval, so a
+	// disable, lock or revoke made meanwhile refuses the grant here, with
+	// the call's one record, as it refuses a tools/call.
+	case a.refuseBlocked(w, r, claims, v.rec, v.decision):
 	default:
 		a.issueGrant(w, r, g, repo, v)
 	}
@@ -162,9 +166,9 @@ func (a *App) grantSession(w http.ResponseWriter, r *http.Request) (authn.Claims
 		apiError(w, http.StatusForbidden, grantUnboundMsg)
 		return authn.Claims{}, policy.Subject{}, false, false
 	}
-	e, ok := a.subjects.forToken(claims)
+	e, ok := a.subjectFor(r.Context(), claims)
 	if !ok {
-		apiError(w, http.StatusUnauthorized, sessionStateExpiredMsg)
+		a.refuseNoSubject(w, r, claims, "gateway")
 		return authn.Claims{}, policy.Subject{}, false, false
 	}
 	return claims, sub, e.facts.person, true

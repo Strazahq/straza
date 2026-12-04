@@ -481,6 +481,13 @@ func TestCallFailedMsg(t *testing.T) {
 				"Try the call once more in a minute. If it fails again, tell the user."},
 		{"the session runs a call on each of its connections at the cap", alive, &manager.BusyError{Server: "pg"},
 			"Straza: this session already runs 64 calls at once on the MCP server pg, each on its own connection. Wait for one to finish, then call again."},
+		{"the server's answer is over 16 MiB", alive, fmt.Errorf("calling \"tools/call\": %w", &manager.AnswerTooLargeError{}),
+			"Straza: an answer from pg was larger than 16 MiB, so it was dropped and that connection was closed. Your call may have run. " +
+				"If it asked for a lot, ask for less, for example a smaller range or one page at a time. Check whether it took effect before you send it again."},
+		{"a command server's line over 16 MiB ended the call, which may have run", alive,
+			errors.Join(fmt.Errorf("the MCP server pg gave no answer to the call that Straza could read, so %w", manager.ErrMayHaveRun), &manager.AnswerTooLargeError{}),
+			"Straza: an answer from pg was larger than 16 MiB, so it was dropped and that connection was closed. Your call may have run. " +
+				"If it asked for a lot, ask for less, for example a smaller range or one page at a time. Check whether it took effect before you send it again."},
 	}
 	refusal := func(status int) error {
 		return fmt.Errorf("calling: %w", &manager.RefusedError{Server: "pg", Status: status})

@@ -171,6 +171,34 @@ func (a faultApprovers) GetDevice(ctx context.Context, id string) (store.Approve
 	return a.ApproverRepo.GetDevice(ctx, id)
 }
 
+// InsertDevice fails while "approvers.insert" is armed, the device insert
+// of an enrollment that has spent its code.
+func (a faultApprovers) InsertDevice(ctx context.Context, d store.ApproverDevice) (store.ApproverDevice, error) {
+	if err := a.f.fault("approvers.insert"); err != nil {
+		return store.ApproverDevice{}, err
+	}
+	return a.ApproverRepo.InsertDevice(ctx, d)
+}
+
+// SetDeviceTokenID fails while "approvers.settoken" is armed. The key apart
+// from "approvers" lets a refresh read its device row and then lose the
+// write of the new token's id.
+func (a faultApprovers) SetDeviceTokenID(ctx context.Context, id, tokenID, heldID string) error {
+	if err := a.f.fault("approvers.settoken"); err != nil {
+		return err
+	}
+	return a.ApproverRepo.SetDeviceTokenID(ctx, id, tokenID, heldID)
+}
+
+// ClearDevicePrevToken fails while "approvers.clearprev" is armed, the end
+// of a replaced token's grace that the approver gate writes.
+func (a faultApprovers) ClearDevicePrevToken(ctx context.Context, id, tokenID string) error {
+	if err := a.f.fault("approvers.clearprev"); err != nil {
+		return err
+	}
+	return a.ApproverRepo.ClearDevicePrevToken(ctx, id, tokenID)
+}
+
 // testAppFault boots a full standalone strazad over a fault-injecting store.
 func testAppFault(t *testing.T) (*App, string, *faultStore) {
 	t.Helper()
@@ -231,6 +259,8 @@ func testAppFaultLog(t *testing.T, log *slog.Logger) (*App, string, *faultStore)
 }
 
 // callJSON posts (or gets) and returns status, headers, and the decoded body.
+// It sends the approver app build 29, the minimum, so that a phone passes it
+// on every approver route.
 func callJSON(t *testing.T, method, url, bearer string, body any) (int, http.Header, map[string]any) {
 	t.Helper()
 	var rd io.Reader
@@ -243,6 +273,7 @@ func callJSON(t *testing.T, method, url, bearer string, body any) (int, http.Hea
 		t.Fatal(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Straza-App-Build", "29")
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}

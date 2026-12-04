@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/exec"
@@ -34,6 +35,11 @@ type Runtime interface {
 	// broker-resolved app-level credential for runtimes that authenticate
 	// per request (remote); spawn-injected runtimes ignore it.
 	Tools(ctx context.Context, secret *Secret) ([]*mcp.Tool, error)
+	// Instructions answers the instructions the upstream sent in the
+	// initialize answer of the session Tools lists on, "" for none, with
+	// the credential Tools takes. A caller's own session is never read, so
+	// an agent gets only a text the drift check saw.
+	Instructions(ctx context.Context, secret *Secret) (string, error)
 	// Call invokes one upstream tool.
 	Call(ctx context.Context, in CallInput) (*mcp.CallToolResult, error)
 	// Resources lists the upstream's resources and ReadResource reads one,
@@ -111,6 +117,16 @@ type mayHaveRun struct {
 func (e *mayHaveRun) Error() string        { return e.text }
 func (e *mayHaveRun) Is(target error) bool { return target == ErrMayHaveRun }
 
+// Unwrap hands on the AnswerTooLargeError of a call that a line over the
+// cap ended, so the gateway answers the cap's sentence, and nothing else
+// of the cause.
+func (e *mayHaveRun) Unwrap() error {
+	if tooLarge := (*AnswerTooLargeError)(nil); errors.As(e.cause, &tooLarge) {
+		return tooLarge
+	}
+	return nil
+}
+
 // mayHaveRunErr is the mayHaveRun error of a call, what happened to it, and
 // cause.
 func mayHaveRunErr(what string, cause error) error {
@@ -165,6 +181,9 @@ type CommandRuntime struct {
 	// Views makes the upstream initialize advertise the MCP Apps extension
 	// (straza.exposure.views). Set it before Start.
 	Views bool
+	// Log, when set, gets the warning of a line over maxAnswerBytes. Set it
+	// before Start.
+	Log *slog.Logger
 
 	name     string
 	spec     CommandSpec
@@ -266,10 +285,19 @@ func (r *CommandRuntime) connect(ctx context.Context) (*mcp.ClientSession, error
 
 	cctx, cancel := context.WithTimeout(ctx, r.ConnectTimeout)
 	defer cancel()
-	// The session outlives cctx: CommandTransport connections live on the
+	// The session outlives cctx: commandTransport connections live on the
 	// process pipes, and the SDK detaches session lifetime from the connect
 	// context.
-	return newClient(r.Views).Connect(cctx, &mcp.CommandTransport{Command: cmd}, nil)
+	return newClient(r.Views).Connect(cctx, &commandTransport{cmd: cmd, tripped: r.answerTooLarge}, nil)
+}
+
+// answerTooLarge logs a line over maxAnswerBytes once, with the server and
+// no session: the line ends every call in flight on the process, of any
+// session, and nothing tells which call it answered.
+func (r *CommandRuntime) answerTooLarge() {
+	if r.Log != nil {
+		r.Log.Warn((&AnswerTooLargeError{}).Error(), "app", r.name)
+	}
 }
 
 // childEnv builds the environment a child receives from the parent entries:
@@ -340,6 +368,16 @@ func (r *CommandRuntime) Tools(ctx context.Context, _ *Secret) ([]*mcp.Tool, err
 	return listTools(ctx, s)
 }
 
+// Instructions answers the instructions the process sent in the initialize
+// answer of its live session. The secret is ignored, as Tools ignores it.
+func (r *CommandRuntime) Instructions(_ context.Context, _ *Secret) (string, error) {
+	s, err := r.session()
+	if err != nil {
+		return "", err
+	}
+	return s.InitializeResult().Instructions, nil
+}
+
 // Resources lists the upstream's resources. The secret is ignored, as Tools
 // ignores it.
 func (r *CommandRuntime) Resources(ctx context.Context, _ *Secret) ([]*mcp.Resource, error) {
@@ -364,15 +402,17 @@ func (r *CommandRuntime) ReadResource(ctx context.Context, _ *Secret, uri string
 // injection). A call the process read and gave no answer Straza could read,
 // because it stopped answering, exited or answered something that does not
 // decode, may have run, so its error matches ErrMayHaveRun, and
-// Manager.Call logs the cause. A JSON-RPC error the process sent, and the
-// end of ctx, keep their own errors.
+// Manager.Call logs the cause. A line over maxAnswerBytes ends every call
+// in flight on the process the same way, and the error still wraps the
+// AnswerTooLargeError. A JSON-RPC error the process sent, and the end of
+// ctx, keep their own errors.
 func (r *CommandRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolResult, error) {
 	s, err := r.session()
 	if err != nil {
 		return nil, err
 	}
 	res, err := callTool(ctx, s, in)
-	if err != nil && ctx.Err() == nil && !serverAnswered(err) {
+	if err != nil && ctx.Err() == nil && !ServerAnswered(err) {
 		return nil, mayHaveRunErr(fmt.Sprintf("the MCP server %s gave no answer to the call that Straza could read", r.name), err)
 	}
 	return res, err

@@ -450,7 +450,12 @@ func (s *Server) handleUserCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.deps.Store.Users().Create(r.Context(), u)
 	if errors.Is(err, store.ErrConflict) {
-		if revived, ok := s.reviveDeactivated(r.Context(), u); ok {
+		revived, ok, err := s.reviveDeactivated(r.Context(), u)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "", reviveRefusedMsg)
+			return
+		}
+		if ok {
 			s.deps.IdentityChanged(r.Context(), "straza.identity.created", revived.ID)
 			s.userCreated(r.Context(), revived)
 			w.Header().Set("Location", "/scim/v2/Users/"+revived.ID)

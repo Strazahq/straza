@@ -1,6 +1,6 @@
 # Straza skills for AI coding agents
 
-Skills that teach Claude Code, Gemini CLI and Codex how to operate [Straza](https://straza.ai), the control plane between your identity manager and your AI agents. This directory is the plugin root inside the Straza repository: `.claude-plugin/` for Claude Code, `gemini-extension.json` for Gemini CLI and `.codex-plugin/` for Codex, all reading the one skill under `skills/`. The docs site serves the same skill from https://docs.straza.ai/.well-known/skills/ with a marketplace file beside it.
+Skills that teach Claude Code, Gemini CLI and Codex how to operate [Straza](https://straza.ai), the control plane between your IGA and your AI agents. This directory is the plugin root inside the Straza repository: `.claude-plugin/` for Claude Code, `gemini-extension.json` for Gemini CLI and `.codex-plugin/` for Codex, all reading the one skill under `skills/`. The docs site serves the same skill from https://docs.straza.ai/.well-known/skills/ with a marketplace file beside it.
 
 ## The skill
 
@@ -13,7 +13,7 @@ One skill, `straza`, whose body is a map and whose reference files carry the job
 | Replay a role's recent real decisions through a local policy file before it is published | `scripts/replay-recent.sh` |
 | Explain a deny from the audit record to the rule to the fix | `references/policy.md` |
 | Add an MCP server end to end: manifest, credential, application role, approvals, phone, assignment | `references/servers.md` |
-| Map identity-manager roles to Straza roles and provision agents with sponsors | `references/identity.md` and `references/identity/` |
+| Map IGA roles to Straza roles and provision agents with sponsors | `references/identity.md` and `references/identity/` |
 | Build audit evidence, SIEM queries and a control mapping from the audit chain | `references/evidence.md` |
 
 Every command is quoted from the public docs at https://docs.straza.ai/ and the skill defers to the docs when they disagree.

@@ -16,11 +16,12 @@ import (
 func TestDoctorSpoolChecks(t *testing.T) {
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
-		name        string
-		spool       localapi.SpoolStatus
-		wantSpool   string
-		spoolDetail []string
-		wantDropped string // "" = no audit-dropped line
+		name          string
+		spool         localapi.SpoolStatus
+		wantSpool     string
+		spoolDetail   []string
+		wantDropped   string // "" = no audit-dropped line
+		droppedDetail string
 	}{
 		{name: "empty and never uploaded",
 			wantSpool: checkOK, spoolDetail: []string{"no pending audit events", "no successful upload recorded yet"}},
@@ -32,7 +33,10 @@ func TestDoctorSpoolChecks(t *testing.T) {
 			wantSpool: checkWarn, spoolDetail: []string{"3 audit event(s) awaiting upload", "last successful upload 1h0m0s ago", "The last upload failed: the server answered HTTP 503"}},
 		{name: "dropped records fail loudly",
 			spool:     localapi.SpoolStatus{Dropped: 2},
-			wantSpool: checkOK, wantDropped: checkFail},
+			wantSpool: checkOK, wantDropped: checkFail, droppedDetail: "2 record(s) never reached the server"},
+		{name: "records the service could not write, counted only in its memory",
+			spool:     localapi.SpoolStatus{Dropped: 40},
+			wantSpool: checkOK, wantDropped: checkFail, droppedDetail: "40 record(s) never reached the server"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -53,9 +57,10 @@ func TestDoctorSpoolChecks(t *testing.T) {
 			case tt.wantDropped == "" && d != nil:
 				t.Fatalf("audit-dropped line with nothing dropped: %+v", d)
 			case tt.wantDropped != "" && (d == nil || d.Status != tt.wantDropped || d.Hint == "" ||
-				!strings.Contains(d.Detail, "2 record(s) never reached the server") ||
+				!strings.Contains(d.Detail, tt.droppedDetail) ||
+				!strings.Contains(d.Hint, "or the service could not write to its spool") ||
 				!strings.Contains(d.Hint, "reports this loss to strazad with its next upload")):
-				t.Fatalf("audit-dropped = %+v, want a %s naming the 2 records and the report to strazad", d, tt.wantDropped)
+				t.Fatalf("audit-dropped = %+v, want a %s naming %q, the causes and the report to strazad", d, tt.wantDropped, tt.droppedDetail)
 			}
 		})
 	}

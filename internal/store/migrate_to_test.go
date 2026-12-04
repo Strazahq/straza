@@ -176,8 +176,8 @@ func TestMigrateToRefuses(t *testing.T) {
 			to:      func(_, head uint) uint { return head - 1 },
 			prepare: func(t *testing.T, sq *sqlStore, _, _ uint) { setSchemaRow(t, sq, "dirty", true) },
 			restore: func(t *testing.T, sq *sqlStore, _, _ uint) { setSchemaRow(t, sq, "dirty", false) },
-			want: []string{"the database is marked dirty at migration {head}, because a migration failed part way",
-				"Restore the backup taken before the upgrade, or repair the schema by hand, then run the command again"},
+			want: []string{"the database is marked dirty at migration {head}, because a migration was stopped or failed part way",
+				"Restore the backup taken before the upgrade. Or read from the migration files of this release, internal/store/migrations in its source, which migration the schema is really at, and set it by hand: UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again"},
 		},
 		{
 			name:    "a database ahead of this binary",
@@ -245,6 +245,66 @@ func TestMigrateToRefuses(t *testing.T) {
 				}
 				if after, dirtyAfter := schemaVersion(t, sq); after != before || dirtyAfter != dirtyBefore {
 					t.Errorf("the refusal moved the database from %d dirty=%v to %d dirty=%v", before, dirtyBefore, after, dirtyAfter)
+				}
+			})
+		}
+	})
+}
+
+// TestMigrateAtStartSaysWhatToDo pins the start-up refusals on both drivers,
+// which replace the raw migrate error: a database marked dirty, which
+// a kill during a migration leaves, and a database ahead of this binary,
+// which a rollback of the release without the move down leaves. Each names
+// the migration and the next step, and leaves the schema row as it was.
+func TestMigrateAtStartSaysWhatToDo(t *testing.T) {
+	forEachStore(t, func(t *testing.T, s Store) {
+		sq := s.(*sqlStore)
+		_, head, err := sq.migrationRange()
+		if err != nil {
+			t.Fatal(err)
+		}
+		tests := []struct {
+			name             string
+			prepare, restore func()
+			want             []string
+		}{
+			{
+				name:    "a database marked dirty",
+				prepare: func() { setSchemaRow(t, sq, "dirty", true) },
+				restore: func() { setSchemaRow(t, sq, "dirty", false) },
+				want: []string{
+					fmt.Sprintf("the database is marked dirty at migration %d, because a migration was stopped or failed part way", head),
+					"UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again",
+				},
+			},
+			{
+				name:    "a database ahead of this binary",
+				prepare: func() { setSchemaRow(t, sq, "version", int64(head)+1) },
+				restore: func() { setSchemaRow(t, sq, "version", int64(head)) },
+				want: []string{
+					fmt.Sprintf("the database is at migration %d, and this strazad knows migrations up to %d, so it did not start", head+1, head),
+					fmt.Sprintf("Start a strazad release that has migration %d", head+1),
+					fmt.Sprintf("first move the database down to migration %d with that newer release: strazad migrate --to moves it one migration per run", head),
+				},
+			},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				tt.prepare()
+				t.Cleanup(tt.restore)
+				err := s.Migrate(context.Background())
+				if err == nil {
+					t.Fatal("Migrate started, want a refusal")
+				}
+				for _, w := range tt.want {
+					if !strings.Contains(err.Error(), w) {
+						t.Errorf("refusal %q lacks %q", err, w)
+					}
+				}
+				for _, raw := range []string{"Dirty database", "no migration found"} {
+					if strings.Contains(err.Error(), raw) {
+						t.Errorf("refusal %q carries the raw sentence %q", err, raw)
+					}
 				}
 			})
 		}

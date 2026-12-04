@@ -1,0 +1,17 @@
+{
+  "specversion": "1.0",
+  "id": "01a21d02-5c63-7f29-8d52-3e4f5a6b7c82",
+  "type": "straza.audit.authn",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-11-27T14:05:31.204Z",
+  "data": {
+    "action": "login",
+    "outcome": "failure",
+    "via": "approver-token",
+    "user": "judy",
+    "userId": "0197fa3d-2222-7abc-9def-000000000002",
+    "device": "apd_01a21cf1-2e35-7c4f-b2d4-6f7a8b9c0d1e",
+    "reason": "the approver app is older than strazad accepts",
+    "sourceIp": "203.0.113.7"
+  }
+}

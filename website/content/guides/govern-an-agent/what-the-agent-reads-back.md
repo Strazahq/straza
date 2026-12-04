@@ -109,6 +109,27 @@ Rate limit for all sessions of one user together on that server, used up
 Gateway call whose request body is larger than `server.mcpMaxBodyBytes`, 4 MiB by default
 : The JSON-RPC error -32600 `Straza: this MCP request was not read, because its body is larger than <limit> bytes, the most the Straza gateway reads in one request (server.mcpMaxBodyBytes). Send less in one call, for example a file's path or address instead of its content, or ask a Straza administrator to raise server.mcpMaxBodyBytes.` The Straza server never read the call, so it decided nothing and wrote no audit record.
 
+Gateway call whose request holds more than 100,000 values
+: The JSON-RPC error -32600 `Straza: this MCP request was not read, because it holds more than 100,000 values, the most the Straza gateway takes in one request. Send the data in smaller calls, or pass a file's path or address instead of its content.` The Straza server counted the values before it decoded the call, so it decided nothing and wrote no audit record. No setting changes this limit.
+
+Gateway call whose request is nested more than 128 levels deep
+: The JSON-RPC error -32600 `Straza: this MCP request was not read, because it is nested more than 128 levels deep, the most the Straza gateway takes in one request. Flatten the arguments.` As with the limit on values, nothing was decided and no audit record was written.
+
+Gateway call while the Straza server's memory budget is full
+: The JSON-RPC error -32000 `Straza: this MCP request was not run, because this Straza server is handling as many large requests as its memory allows right now. Nothing was done. Try the call again in a few seconds, or send less data in one call.` It comes on HTTP 200 with the call's id, so the MCP connection stays open. When the budget is so full that the server refuses the call before it reads its body, it answers HTTP 429 with `Retry-After: 2` and no call id, and the straza bridge ends the agent's line with `The Straza server was too busy to take this call, so nothing was done. Try the call again in a few seconds, or send less data in one call. If it keeps failing, tell the user that the Straza server refuses calls as too busy.` Nothing was decided and no audit record was written. [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#requests-in-flight" >}}) gives the budget and what each call is charged.
+
+Gateway call that needs more memory than the whole budget
+: The JSON-RPC error -32000 `Straza: this MCP request was not run, because it needs more memory than this Straza server has for one request while other requests are running. Nothing was done. Send less data in one call, or ask an admin to raise the server's memory limit.` The server runs such a call only while no other request is in flight, so on a busy server the agent keeps getting this answer until it sends less in one call or you raise the server's memory limit. Nothing was decided and no audit record was written.
+
+Call under a rule with `mode: serverCheck` whose input is over a limit of the Straza server
+: The call is denied with one of three sentences. Over 100,000 values: `Straza: this tool call was not decided, because its input holds more than 100,000 values, the most Straza takes for one decision. Split the input into smaller calls.` Nested more than 128 levels deep: `Straza: this tool call was not decided, because its input is nested more than 128 levels deep, the most Straza takes for one decision. Flatten the input.` Larger than `server.maxBodyBytes`, 1 MiB by default: `Straza: this tool call was not decided, because its input is larger than <limit> bytes, the most Straza reads for one decision (server.maxBodyBytes). Send less in one call, for example a file's path instead of its content, or ask a Straza administrator to raise server.maxBodyBytes.` A straza client up to 2.3.0 puts the sentence inside `Straza: the server refused this session for <action> (...) and re-checkin could not restore it`, although the session is not lost.
+
+Call under a rule with `mode: serverCheck`, or under a rule that needs approval, while the Straza server's memory budget is full
+: The straza client asks the server again by itself, at most twice, and waits up to two seconds before each try. If the budget is still full, the call is denied with `Straza: this tool call was not decided, because the Straza server is handling as many large requests as its memory allows right now. Try the call again in a few seconds.` When the input alone needs more memory than the whole budget and other requests are running, the sentence is `Straza: this tool call was not decided, because its input needs more memory than the Straza server has for one request while other requests are running. Split the input into smaller calls, or ask an admin to raise the server's memory limit.` Nothing ran, and the session keeps working. A straza client up to 2.3.0 asks once and denies with `Straza: the server refused this session for <action> (...) and re-checkin could not restore it`. That sentence goes on to ask for a restart of the session, but the session is fine and needs none.
+
+Gateway call whose answer from the MCP server holds a message larger than 16 MiB
+: The JSON-RPC error -32000 `Straza: an answer from <server> was larger than 16 MiB, so it was dropped and that connection was closed. Your call may have run. If it asked for a lot, ask for less, for example a smaller range or one page at a time. Check whether it took effect before you send it again.` An answer from a server is capped at 16 MiB for each message, and no setting changes that cap. On a server that runs as a command or in a container, every call in flight on that server when the answer arrives gets this error, because they share one connection.
+
 
 The gateway leaves a tool that policy denies out of the session's tool list, so a call to it gets `unknown tool`. With `apps.catalog.policyFilter` set to false, the tool stays listed and the call gets the policy's reason instead.
 
@@ -147,7 +168,7 @@ The argument sentences come before any role is read, so a session with a role on
 Straza fails closed. When a hook cannot prove its decision, it denies, and the reason says what is wrong and what to do.
 
 No background service on the machine
-: ``Straza: Straza's background service isn't running on this machine, so this command can't reach your Straza session. Run `straza doctor` to see why, or ask IT to reinstall Straza. On Linux, `systemctl status straza-service` shows why.`` On Windows the last sentence reads ``On Windows, `Get-Service straza-service` shows whether it runs, and the Application event log under straza-service shows why it stopped.`` A service started with `STRAZA_HOME` set is named by that path instead, with the hint to start it with `straza service` in a shell that has the same `STRAZA_HOME`.
+: ``Straza: Straza's background service isn't running on this machine, so this command can't reach your Straza session. Run `straza doctor` to see why, or ask IT to reinstall Straza. On Linux, `systemctl status straza-service` shows why.`` On Windows the last sentence reads ``On Windows, `Get-Service straza-service` shows whether it runs, and the Application event log under straza-service shows why it stopped.``, and on macOS ``On macOS, `sudo launchctl print system/ai.straza.service` shows whether it runs, and /opt/straza/log/service.log shows why it stopped.`` A service started with `STRAZA_HOME` set is named by that path instead, with the hint to start it with `straza service` in a shell that has the same `STRAZA_HOME`.
 
 No enrollment for the user in the service
 : ``Straza: This machine isn't enrolled for you yet. A person runs `straza enroll --server <strazad url>` and signs in with their work account. An AI agent runs `straza enroll --server <strazad url> --headless` with its registered key or the client secret IT installed for it.``
@@ -167,8 +188,8 @@ Token expired past the offline grace
 Renewal refused by the server
 : `Straza: session revoked (<the server's sentence>).`, then the same sentences as a revocation push gives, because a refused renewal marks the session revoked
 
-Newer policy on the server that the machine could not fetch
-: `Straza: this session's policy is out of date: the server holds a newer policy that straza could not fetch.`, then the cause of the failed fetch and a sentence that says tool calls stay denied until straza can fetch the current policy
+Newer policy on the server that the machine could not fetch or store
+: `Straza: this session's policy is out of date: the server holds a newer policy that straza could not fetch.`, then the cause, such as a snapshot the machine cannot verify, and a sentence that says tool calls stay denied until straza can fetch the current policy. On a full disk the cause reads `The server sent the newer policy, but straza could not check or store the snapshot on this machine: <folder>: <cause>.`
 
 Approval needed while the server cannot be reached
 : `Straza: security layer unreachable for an approval-gated action. Denied (fail-closed). This is a connection problem, not a policy decision. Try the call once more in a minute, and if it is denied again, tell the user.`
@@ -212,7 +233,21 @@ After a person approves, the same call made again is allowed once, within the ru
 Straza: approval denied by alice (ref 01a112cf-d923-7402-af47-66128f1954a3). A person denied this exact call, so it did not run, and the same call stays denied until 2026-11-05T09:12:00Z. Change the call, or tell the user that it was denied.
 ```
 
-A call with other arguments asks again. `straza__approval_status` and `straza__approval_await` also report a denial, as `"state":"denied"`.
+`straza__approval_status` and `straza__approval_await` also report a denial, as `"state":"denied"`.
+
+A call with other arguments asks again, unless the rule sets `binding: tool`. A file, web fetch or subagent call asks again when it names another path or address, comes from another tool, or carries other content or another prompt. For a Python kit call, and for a call whose harness sent no input, only the tool and the path count. While a request waits, a call from the same session that its approval would cover joins it. Any other call opens its own request.
+
+
+Three answers deny a call that needs an approval, by a hold or by a ticket. No request opens and nobody is asked:
+
+Straza client older than 2.2.0, on a file, web fetch or subagent call
+: `Straza: this call needs an approval, but the Straza client on this machine is older than 2.2.0 and does not send the call's input, so an approval could not be tied to this exact call and the call did not run. Denied (fail-closed). Tell the user to update Straza on this machine to version 2.2.0 or later.`
+
+Malformed hash of the call's input, sent by the client
+: `Straza: this call needs an approval, but the Straza client sent a malformed hash of the call's input, so no approval could be tied to this exact call and the call did not run. Denied (fail-closed). Tell the user to reinstall or update the Straza client on this machine.`
+
+Session the server no longer knows, on a file, web fetch or subagent call whose client sent no input
+: `Straza: this call needs an approval, but its session is not known to the server any more, so the call did not run. Denied (fail-closed). Start a new session and make the call again.`
 
 A rule that names no approver role sends the request to the person behind the agent, its sponsor. A person with no sponsor confirms their own call, and the answer reads:
 
@@ -259,7 +294,7 @@ A ticket rule, `class: ticket`, never holds a call. The hook and the gateway bot
 Straza: approval ticket 01a112cf-d975-7948-b32d-d685093bcab1 is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/), the console, or an enrolled phone. Wait for the decision with the straza__approval_await tool (ref 01a112cf-d975-7948-b32d-d685093bcab1), or retry this exact call after approval; it fails if denied or expired.
 ```
 
-After an approval, the next call that matches the ticket exactly runs once, from any session of the same person, within the rule's `grantTTLSeconds`. After a denial, the same call stays denied until the ticket's window closes:
+After an approval, the next call that matches the ticket exactly runs once, within the rule's `grantTTLSeconds`. It must come under a rule with the same id, and it may come from any session of the same person. After a denial, the same call stays denied until the ticket's window closes:
 
 ```text
 Straza: ticket 01a112c8-cd1f-7512-a37e-66adb0e987b6 was denied by admin; this call stays denied until 2026-10-07T19:55:12Z
@@ -284,7 +319,7 @@ The gateway serves three tools of its own, under the server name `straza`, which
 
 | Tool | Arguments | What it answers |
 |---|---|---|
-| `straza__approval_request` | `action`, the concrete call: `tool` with `app`, `tool_name` and the exact `args` for an MCP call, or `tool` with `command` or `argv` for a command. `reason`, optional words for the approver. | It opens a ticket for that call, or joins the one already pending, and answers `ref`, `state` and `expires_at`. Only a ticket rule accepts it. |
+| `straza__approval_request` | `action`, the concrete call: `tool` with `app`, `tool_name` and the exact `args` for an MCP call, or `tool` with `command` or `argv` for a command. `tool` is `mcp.call` or `shell.exec`, and any other tool is refused. `reason`, optional words for the approver. | It opens a ticket for that call, or joins the one already pending, and answers `ref`, `state` and `expires_at`. Only a ticket rule accepts it. |
 | `straza__approval_status` | `ref` | The request's `state`, `class` and `expires_at`, and once they are set `decided_by`, `grant_expires_at`, `consumed_at` and `consumed_by`. It changes nothing. |
 | `straza__approval_await` | `ref`, and `max_wait_seconds` from 1 to 60, 30 by default | The same fields and `timed_out`, after waiting up to that bound for a decision. A timeout is not a deny, and the request stays open. |
 
@@ -328,6 +363,9 @@ Nobody who can be asked for the approval
 Database out of reach while the server looks up an approval
 : `Straza: this call needs an approval, and the Straza server could not reach its database to check for one, so the call did not run. Denied (fail-closed). Try the call once more in a minute. If it is denied again, tell the user to ask the Straza administrator to check the server's database connection.`
 
+Action that names a tool other than `mcp.call` or `shell.exec`
+: `Straza: approval_request opens tickets for MCP calls and shell commands only. For any other tool, make the real call: a person is asked then.`
+
 Not a concrete call
 : `Straza: a concrete call is required. approval_request needs action.tool plus an app+tool_name, a command, or argv (free-text requests are rejected)`
 
@@ -367,6 +405,6 @@ straza:
 - whoami: runs without approval
 ```
 
-The same facts come as structured content for a client that reads it. The answer never shows a rule's patterns, another user's access, a credential or who decides an approval. Each call of `straza__whoami` writes one audit record, as any tool call does.
+The same facts come as structured content for a client that reads it. The answer never shows a rule's patterns, another user's access, a credential or who decides an approval. Each call of `straza__whoami` writes one audit record.
 
 A rule that denies `whoami` on the `straza` app turns it off. With `apps.catalog.policyFilter` on, the default, the tool then leaves the session's tool list, and the banner leaves out its sentence. With the filter off, the tool stays listed and a call gets the rule's reason.

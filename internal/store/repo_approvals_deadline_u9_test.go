@@ -69,7 +69,7 @@ func TestUseDeadlineComparedAsTime(t *testing.T) {
 					if class == "hold" {
 						found, err = s.Approvals().FindConsumableHold(ctx, row.UserID, row.SessionID, row.RuleID, row.ArgvHash, tc.asOf)
 					} else {
-						found, err = s.Approvals().FindConsumableGrant(ctx, row.UserID, row.ArgvHash, tc.asOf)
+						found, err = s.Approvals().FindConsumableGrant(ctx, row.UserID, row.RuleID, row.ArgvHash, tc.asOf)
 					}
 					switch {
 					case want && (err != nil || found.ID != row.ID):

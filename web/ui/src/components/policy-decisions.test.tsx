@@ -68,6 +68,20 @@ describe("the Decisions tab", () => {
     expect(first.textContent).toContain("no-destructive-delete");
   });
 
+  // The gateway's record of how a call ended names the policy that allowed
+  // the call, but decided nothing itself.
+  it.each([
+    ["the end of an ok call", { outcome: "ok", durationMs: 212 }],
+    ["the end of a failed call", { outcome: "error", durationMs: 48, errorClass: "rate_limited" }],
+  ])("lists no decision for %s", async (_, end) => {
+    const ended = record(71, "alice", { event: "tool.post", tool: "mcp.call", app: "demo-tools", toolName: "get-env", ruleId: "no-env", setName: NAME, session: "s2", call: "ce-69", ...end }, ago(HOUR / 2), "straza.audit.mcp");
+    vi.mocked(listAudit).mockResolvedValue([ended, ...ROWS]);
+    mount();
+    await waitFor(() => expect(seqs().length).toBe(3));
+    expect(seqs()).toEqual(["70", "69", "68"]);
+    expect(outcomes()).toEqual([OUTCOME_WORD.denied, OUTCOME_WORD.denied, OUTCOME_WORD.approval]);
+  });
+
   it("keeps a floor under the table, so Call keeps room in a narrow window", async () => {
     mount();
     await waitFor(() => expect(seqs().length).toBe(3));

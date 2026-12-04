@@ -41,6 +41,9 @@ const (
 var (
 	// ErrEnrollTokenInvalid: the enroll token is unknown, expired, or already used (→401).
 	ErrEnrollTokenInvalid = errors.New("approval: enroll token invalid, expired, or already used")
+	// ErrEnrollTokenUsed: the enroll token was used already, by an
+	// enrollment or by a refused one that spent it (→401 enroll_token_used).
+	ErrEnrollTokenUsed = errors.New("approval: enroll token already used")
 	// ErrBadEnrollChannel: a mint named a channel other than mobile or
 	// browser, so the token would enroll no platform or any platform.
 	ErrBadEnrollChannel = errors.New("approval: enroll channel must be mobile or browser")
@@ -58,7 +61,8 @@ var (
 	// lock-revoked on the denylist lane (→401).
 	ErrUserInactive = errors.New("approval: approver device's bound user is not active")
 	// ErrStoreUnavailable: the store behind a device/user read was
-	// unreachable or timed out. Distinct from
+	// unreachable or timed out, or a device read failed for a reason other
+	// than a missing row, such as a schema error. Distinct from
 	// ErrDeviceRevoked/ErrUserInactive on purpose: those two make the app
 	// destroy its key, an outage must read as "retry later, key untouched".
 	// Wraps the cause so the handler can log it; the body stays generic.
@@ -77,6 +81,8 @@ type EnrollInput struct {
 	KeySecurityLevel string
 	AttestationKind  string
 	AttestationBlob  string
+	AppVersion       string // the app version the device reported, empty when none
+	AppBuild         int    // the app build the device reported, 0 when none
 }
 
 // EnrollResult is what the API needs to mint the device token after enrolment
@@ -204,8 +210,11 @@ func (s *Service) MintEnrollToken(ctx context.Context, userID, channel string) (
 // Enroll consumes a one-time enroll token and registers an approver device. The
 // public key is parsed as SPKI and REQUIRED to be ECDSA on P-256: the curve is
 // read from the key, so a lying key_alg cannot steer the server. Fail closed:
-// any bad key, spent/expired token, or disabled/lock-revoked bound user denies
-// enrolment with one coarse ErrEnrollTokenInvalid (no oracle for WHY it died).
+// a bad key is ErrBadKey and spends nothing, a token used already is
+// ErrEnrollTokenUsed, and an unknown or expired token, a channel mismatch or
+// a disabled or lock-revoked bound user is ErrEnrollTokenInvalid. Only the
+// holder of the code learns that it was used. A code refused on its first
+// use does not say why.
 func (s *Service) Enroll(ctx context.Context, in EnrollInput) (EnrollResult, error) {
 	if in.EnrollToken == "" {
 		return EnrollResult{}, ErrEnrollTokenInvalid
@@ -215,6 +224,9 @@ func (s *Service) Enroll(ctx context.Context, in EnrollInput) (EnrollResult, err
 		return EnrollResult{}, ErrBadKey
 	}
 	tok, err := s.st.Approvers().ConsumeEnrollToken(ctx, sha256hex(in.EnrollToken), s.now())
+	if errors.Is(err, store.ErrEnrollTokenUsed) {
+		return EnrollResult{}, ErrEnrollTokenUsed
+	}
 	if err != nil {
 		return EnrollResult{}, ErrEnrollTokenInvalid
 	}
@@ -243,6 +255,7 @@ func (s *Service) Enroll(ctx context.Context, in EnrollInput) (EnrollResult, err
 		UserID: tok.UserID, Name: in.Name, Platform: in.Platform, KeyAlg: in.KeyAlg,
 		PublicKey: in.PublicKeyB64, KeySecurityLevel: in.KeySecurityLevel,
 		AttestationKind: in.AttestationKind, AttestationBlob: in.AttestationBlob,
+		AppVersion: in.AppVersion, AppBuild: in.AppBuild,
 	})
 	if err != nil {
 		return EnrollResult{}, err
@@ -449,7 +462,7 @@ func (s *Service) DecideSigned(ctx context.Context, in SignedDecision) (Record, 
 		return Record{}, ErrStaleTimestamp
 	}
 	dev, err := s.st.Approvers().GetDevice(ctx, in.DeviceID)
-	if err != nil && store.IsUnavailable(err) {
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return Record{}, fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
 	}
 	if err != nil || dev.UserID != in.DeciderUserID {
@@ -515,8 +528,9 @@ type PushRegistration struct {
 	Auth            string
 }
 
-// RegisterPush validates and stores (deduped) a push registration for the
-// device. A keyed subscription is stored as one canonical endpoint+keys
+// RegisterPush validates a push registration and stores it as the device's
+// one route of its kind, replacing the device's earlier route of that kind.
+// A keyed subscription is stored as one canonical endpoint+keys
 // value: endpoint and keys change together on every resubscribe, so they
 // are one credential.
 func (s *Service) RegisterPush(ctx context.Context, deviceID string, in PushRegistration) error {
@@ -527,7 +541,7 @@ func (s *Service) RegisterPush(ctx context.Context, deviceID string, in PushRegi
 	if err != nil {
 		return err
 	}
-	return s.st.Approvers().UpsertPush(ctx, store.ApproverPush{
+	return s.storePush(ctx, store.ApproverPush{
 		DeviceID: deviceID, Kind: in.Kind, TokenOrEndpoint: stored,
 	})
 }

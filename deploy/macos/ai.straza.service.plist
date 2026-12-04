@@ -22,6 +22,6 @@
 	<key>ExitTimeOut</key>
 	<integer>15</integer>
 	<key>StandardErrorPath</key>
-	<string>/var/log/straza-service/service.log</string>
+	<string>/opt/straza/log/service.log</string>
 </dict>
 </plist>

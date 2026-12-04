@@ -34,7 +34,7 @@ To let people administer one MCP server and nothing else, give them that server'
 ## Pick the areas
 
 
-A scope is an area and a verb, written `area:read` or `area:write`, and the verb follows the HTTP method of the request: a GET is a read and everything else is a write. The twelve areas are the same ones that admin API tokens use, so a scope list reads the same wherever you meet it. Every admin route belongs to exactly one area, and a route that no area covers is refused, never let through.
+A scope is an area and a verb, written `area:read` or `area:write`, and the verb follows the HTTP method of the request: a GET or a HEAD is a read and everything else is a write. The twelve areas are the same ones that admin API tokens use, so a scope list reads the same wherever you meet it. Every admin route belongs to exactly one area, and a route that no area covers is refused, never let through.
 
 | Area | What it covers |
 |---|---|

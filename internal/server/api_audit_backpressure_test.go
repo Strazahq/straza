@@ -3,10 +3,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
+	"runtime/debug"
+	"strings"
 	"testing"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/spine"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -77,4 +82,67 @@ func TestAuditIngestBacklogGate(t *testing.T) {
 	if resp := postBatch(t, base, token); resp.StatusCode != http.StatusTooManyRequests {
 		t.Fatalf("batch over backlog = %d, want 429", resp.StatusCode)
 	}
+}
+
+// TestAuditIngestRelayHeld pins the relay gate: while the relay holds audit
+// records back for its byte budget, an upload answers 429 with Retry-After
+// and stores nothing, and once the relay caught up the same upload answers
+// 200. The relay goes into debt the way it does in production, through one
+// pass over rows whose bytes are more than its budget for one second.
+func TestAuditIngestRelayHeld(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t) // the test config turns the rate and backlog gates off
+	seedIdentity(t, app)
+	token, _ := checkinToken(t, app, base)
+
+	// A pass checks the budget before each batch of 128 rows, so it ends held
+	// when its full batches published more than one second of budget.
+	const rowBytes = 250 << 10
+	batches := int(spine.RelayBudget(debug.SetMemoryLimit(-1))/(128*rowBytes)) + 1
+	data := strings.Repeat("x", rowBytes)
+	rows := make([]store.OutboxEvent, 0, 128*batches)
+	for i := range 128 * batches {
+		rows = append(rows, store.OutboxEvent{Subject: "straza.audit.tool",
+			CE: fmt.Sprintf(`{"specversion":"1.0","id":"held-%d","type":"straza.audit.tool","source":"straza","data":{"command":%q}}`, i, data)})
+	}
+	if _, err := app.store.Outbox().InsertBatch(context.Background(), rows); err != nil {
+		t.Fatal(err)
+	}
+	app.relay.Nudge()
+	waitFor(t, "the relay holds audit records back", app.relay.Held)
+
+	resp := postBatch(t, base, token)
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusTooManyRequests || resp.Header.Get("Retry-After") != "30" ||
+		!strings.Contains(string(body), "audit backlog at capacity; the spool retries") {
+		t.Fatalf("upload while the relay is held = %d, Retry-After %q, body %s; want 429, 30 and the backlog answer",
+			resp.StatusCode, resp.Header.Get("Retry-After"), body)
+	}
+	if uploadStored(t, app) {
+		t.Fatal("the upload refused with 429 was stored")
+	}
+
+	waitFor(t, "the relay catches up", func() bool { return !app.relay.Held() })
+	if resp := postBatch(t, base, token); resp.StatusCode != http.StatusOK {
+		t.Fatalf("upload after the relay caught up = %d, want 200", resp.StatusCode)
+	}
+	if !uploadStored(t, app) {
+		t.Fatal("the upload answered 200 was not stored")
+	}
+}
+
+// uploadStored reports whether the newest outbox rows hold the record that
+// postBatch uploads for this test.
+func uploadStored(t *testing.T, app *App) bool {
+	t.Helper()
+	recent, err := app.store.Outbox().ListRecent(context.Background(), 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range recent {
+		if strings.Contains(e.CE, `"bp-`+t.Name()+`"`) {
+			return true
+		}
+	}
+	return false
 }

@@ -177,7 +177,7 @@ func TestHookFailClosedLogsExactlyOnceAcrossLayers(t *testing.T) {
 		Effect: policy.EffectAllow, RuleID: "r-approve",
 		Approve: &policy.ApproveSpec{Roles: []string{"sec-approvers"}, TimeoutSeconds: 90, RetryTTLSeconds: 60},
 	}
-	dec, id := app.resolveApproveHook(ctx, claims, policy.Subject{}, policy.Event{Tool: policy.ToolShellExec, Command: "x"}, decision)
+	dec, id := app.resolveApproveHook(ctx, claims, policy.Subject{}, policy.Event{Tool: policy.ToolShellExec, Command: "x"}, nil, decision)
 	if dec.Effect != policy.EffectDeny || id != "" {
 		t.Fatalf("resolve = %+v id=%q, want deny + empty id", dec, id)
 	}

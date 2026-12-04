@@ -15,6 +15,27 @@ const checkinTextMax = 256
 // A straza client cuts a longer folder to this length and keeps its end.
 const checkinFolderMax = 1024
 
+// checkinTokenMax is the most bytes of an id_token, a session_token or a
+// device_token that a check-in may carry. The JWT parser decodes a token's
+// header into values before any signature check, so without the bound a
+// token of 1 MB from a caller who is not signed in costs about 100 times
+// its size.
+const checkinTokenMax = 32 << 10
+
+// tokenTooLongMsg refuses a check-in whose token is over checkinTokenMax
+// bytes. It takes the field with its article, the length sent and the
+// bound.
+const tokenTooLongMsg = "This check-in carries %s of %d bytes, and strazad accepts at most %d, " +
+	"because it reads a token before it can check who sent it. " +
+	"A straza client sends tokens of a few thousand bytes, " +
+	"so a program other than a straza client likely made this check-in. Find out what sent it, or reinstall straza."
+
+// harnessNameMissingMsg is the refusal of a check-in that starts a session
+// and whose harness.name is empty or missing.
+const harnessNameMissingMsg = "This check-in names no harness. " +
+	"Send the name of the harness the session runs under in harness.name, such as claude-code. " +
+	"A straza client always sends it, so find out what made this check-in."
+
 // The refusals of a check-in whose text is over checkinTextMax bytes, each
 // with the length sent and the bound.
 const (
@@ -57,8 +78,12 @@ const (
 		"Update the harness, or find out what made this check-in."
 )
 
-// checkinTextRefusal answers the refusal of req when its harness name,
-// harness version, client version or host is over checkinTextMax bytes, its
+// checkinTextRefusal answers the refusal of req when its id_token,
+// session_token or device_token is over checkinTokenMax bytes, checked
+// first because a token is parsed before it is verified, when it carries no
+// session token, so it starts a session, and its harness name is empty or
+// missing, when its harness name, harness version, client version
+// or host is over checkinTextMax bytes, its
 // folder is over checkinFolderMax, or when one of them, the client commit or
 // a key or value of the attestation hashes holds a NUL character, and ""
 // when all fit. These are the fields the session keeps. It refuses and never
@@ -67,6 +92,16 @@ const (
 // the session record a value the client never sent.
 func checkinTextRefusal(req checkinRequest) string {
 	switch {
+	case len(req.IDToken) > checkinTokenMax:
+		return fmt.Sprintf(tokenTooLongMsg, "an id_token", len(req.IDToken), checkinTokenMax)
+	case len(req.SessionToken) > checkinTokenMax:
+		return fmt.Sprintf(tokenTooLongMsg, "a session_token", len(req.SessionToken), checkinTokenMax)
+	case len(req.DeviceToken) > checkinTokenMax:
+		return fmt.Sprintf(tokenTooLongMsg, "a device_token", len(req.DeviceToken), checkinTokenMax)
+	case req.Harness.Name == "" && req.SessionToken == "":
+		// A refresh keeps the harness its session row names, so an older
+		// client may refresh without one.
+		return harnessNameMissingMsg
 	case len(req.Harness.Name) > checkinTextMax:
 		return fmt.Sprintf(harnessNameTooLongMsg, len(req.Harness.Name), checkinTextMax)
 	case len(req.Harness.Version) > checkinTextMax:

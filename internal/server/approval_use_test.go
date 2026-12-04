@@ -52,11 +52,11 @@ func (a faultApprovals) FindConsumableHold(ctx context.Context, userID, sessionI
 	return a.ApprovalRepo.FindConsumableHold(ctx, userID, sessionID, ruleID, argvHash, now)
 }
 
-func (a faultApprovals) FindConsumableGrant(ctx context.Context, userID, argvHash string, now time.Time) (store.Approval, error) {
+func (a faultApprovals) FindConsumableGrant(ctx context.Context, userID, ruleID, argvHash string, now time.Time) (store.Approval, error) {
 	if err := a.f.fault("approval-lookup"); err != nil {
 		return store.Approval{}, err
 	}
-	return a.ApprovalRepo.FindConsumableGrant(ctx, userID, argvHash, now)
+	return a.ApprovalRepo.FindConsumableGrant(ctx, userID, ruleID, argvHash, now)
 }
 
 func (a faultApprovals) MarkConsumed(ctx context.Context, id, consumedBy string, now, asOf time.Time) (bool, error) {
@@ -282,7 +282,7 @@ func TestApprovalUseStoreDown(t *testing.T) {
 					fs.arm(fault, errors.New("db down"))
 					var reason string
 					if lane == "hook" {
-						dec, _ := app.resolveApproveHook(ctx, claims, policy.Subject{User: "kim"}, ev, d)
+						dec, _ := app.resolveApproveHook(ctx, claims, policy.Subject{User: "kim"}, ev, nil, d)
 						reason = dec.Reason
 					} else {
 						reason, _ = app.resolveApprove(ctx, app.approval, claims, policy.Subject{User: "kim"}, ev, d, "why", ev.Args)
