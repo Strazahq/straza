@@ -62,11 +62,14 @@ type CheckInput struct {
 // check is one run of Check: its inputs, the World after the draft, the
 // sets of each world parsed, the implication closures and holders of each
 // world, the two policy engines once step 4 compiled them, the prober of
-// steps 5 to 7, the loosenings once read, and the verdict so far.
+// steps 5 to 7, the loosenings once read, and the verdict so far. rd holds
+// the tree and the policy document of every text the steps read, each read
+// once for the check.
 type check struct {
 	w, after                  World
 	d                         Draft
 	in                        CheckInput
+	rd                        *Read
 	docsW, docsA              map[string]policy.Document
 	clW, clA                  *closures
 	hW, hA                    holding
@@ -87,7 +90,7 @@ type check struct {
 // rather than nil, and each sorts by object, then code. in.RefusalsOnly
 // stops the reading after the refusals.
 func Check(w World, d Draft, in CheckInput) Verdict {
-	c := &check{w: w, d: d, in: in, v: Verdict{
+	c := &check{w: w, d: d, in: in, rd: new(Read), v: Verdict{
 		Draft: d.ID, Revision: d.Revision, Snapshot: w.SnapshotID, CheckedAt: in.Now.UTC().Format(time.RFC3339),
 		Refused: []Finding{}, Risks: []Finding{}, Warnings: []Finding{}, Unchecked: []Finding{},
 		Passed: []Finding{}, Info: []Finding{}, Gains: []Gain{},
@@ -139,13 +142,13 @@ func (c *check) run() {
 		return
 	}
 	var errW, errA error
-	c.docsW, errW = parseSets(c.w.Policies, nil, nil)
-	c.docsA, errA = parseSets(c.after.Policies, c.w.Policies, c.docsW)
+	c.docsW, errW = parseSets(c.rd, c.w.Policies, nil, nil)
+	c.docsA, errA = parseSets(c.rd, c.after.Policies, c.w.Policies, c.docsW)
 	c.clW, c.clA = newClosures(c.w.Implies), newClosures(c.after.Implies)
-	fs := checkRefusals(c.w, c.after, c.docsW, c.docsA, c.d, c.in.Apps, c.in.HarnessTools)
+	fs := checkRefusals(c.rd, c.w, c.after, c.docsW, c.docsA, c.d, c.in.Apps, c.in.HarnessTools)
 	agent := agentDraft(c.d, c.in.Proposer)
 	if agent {
-		fs = append(fs, agentRefusals(c.w, c.after, c.docsW, c.docsA, c.d, c.in.Proposer)...)
+		fs = append(fs, agentRefusals(c.rd, c.w, c.after, c.docsW, c.docsA, c.d, c.in.Proposer)...)
 		guard, _, _ := c.guardrail()
 		fs = append(fs, guard...)
 	}
@@ -187,7 +190,7 @@ func (c *check) signals(agent bool) {
 	c.v.Objects = c.coverage()
 	var scanned []Finding
 	for _, it := range c.d.Items {
-		scanned = append(scanned, ScanSecrets(it)...)
+		scanned = append(scanned, scanSecrets(c.rd, it)...)
 	}
 	c.v.Risks = append(c.v.Risks, c.risks(rows)...)
 	c.v.Warnings = append(c.v.Warnings, c.warnings(rows, scanned)...)
@@ -226,11 +229,14 @@ func (c *check) refuse(fs []Finding) bool {
 // appFacts is the facts of every App the draft puts, each offering the
 // tools a Contact read for its document, so Overlay takes them where the
 // live list no longer describes the server. A Contact keeps tool names
-// only, so none of them carries a read-only or destructive hint.
+// only, so none of them carries a read-only or destructive hint. A rest
+// server keeps the tools and the hints its document declares.
 func (c *check) appFacts() map[string]App {
 	apps := make(map[string]App, len(c.in.Apps))
 	for name, app := range c.in.Apps {
-		app.Offered, app.ReadOnly, app.Destructive = slices.Clone(c.in.Contacted[string(KindApp)+"/"+name]), nil, nil
+		if app.Runtime != runtimeRest {
+			app.Offered, app.ReadOnly, app.Destructive = slices.Clone(c.in.Contacted[string(KindApp)+"/"+name]), nil, nil
+		}
 		apps[name] = app
 	}
 	return apps
@@ -290,10 +296,11 @@ func needs(w, after World, d Draft, apps map[string]App) []Need {
 
 // standingNeeded words the standing item it needs, what today's direct
 // routes need for the same change. A new server, a change under
-// straza.runtime and a switch to client credentials need an area grant or
-// the MCP admin role, as does any App change whose facts the server did
-// not hand in. Another App change may also be made by the server's admin
-// role. A global role, a role whose server is gone included, needs
+// straza.runtime, a switch to client credentials and a change to or from
+// a service token or under its block need an area grant or the MCP admin
+// role, as does any App change whose facts the server did not hand in.
+// Another App change may also be made by the server's admin role. A
+// global role, a role whose server is gone included, needs
 // identity:write; a change of its access row alone needs what the access
 // row routes need, and together with any other change both. A role a
 // server owns follows its server's routes: identity:write, apps:write, the
@@ -305,7 +312,8 @@ func standingNeeded(w, after World, it Item, apps map[string]App) string {
 	case KindApp:
 		live, ok := w.Apps[it.Name]
 		next, known := apps[it.Name]
-		if it.Op == OpRemove || !ok || !known || live.AdminRole == "" || runtimeChanged(live, next) || agentTokensChanged(live, next) || viewsChanged(live, next) {
+		if it.Op == OpRemove || !ok || !known || live.AdminRole == "" || runtimeChanged(live, next) || agentTokensChanged(live, next) || viewsChanged(live, next) ||
+			serviceTokenChanged(live, next) {
 			return needApps
 		}
 		return "the scope apps:write, the role " + MCPAdminRole + ", or the server's admin role " + live.AdminRole
@@ -387,6 +395,37 @@ func viewsOf(manifest string) (views, ok bool) {
 		return false, false
 	}
 	return m.Straza.Exposure.Views, true
+}
+
+// serviceTokenChanged reports whether next switches the server to or from
+// credential.kind service_token, or changes a field under
+// credential.serviceToken while either side has that kind, reading both
+// manifests as JSON as runtimeChanged does. A manifest that does not read
+// counts as changed, so the higher standing is asked.
+func serviceTokenChanged(live, next App) bool {
+	kindA, a, okA := serviceTokenOf(live.Manifest)
+	kindB, b, okB := serviceTokenOf(next.Manifest)
+	if !okA || !okB {
+		return true
+	}
+	return (kindA == credentialServiceToken || kindB == credentialServiceToken) && (kindA != kindB || !reflect.DeepEqual(a, b))
+}
+
+// serviceTokenOf answers the credential kind of a manifest in JSON and its
+// credential.serviceToken block.
+func serviceTokenOf(manifest string) (kind string, block any, ok bool) {
+	var m struct {
+		Straza struct {
+			Credential struct {
+				Kind         string `json:"kind"`
+				ServiceToken any    `json:"serviceToken"`
+			} `json:"credential"`
+		} `json:"straza"`
+	}
+	if err := json.Unmarshal([]byte(manifest), &m); err != nil {
+		return "", nil, false
+	}
+	return m.Straza.Credential.Kind, m.Straza.Credential.ServiceToken, true
 }
 
 // agentTokensChanged reports whether next switches the server to

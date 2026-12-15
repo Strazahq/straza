@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info: {title: Cred OAuth2 Implicit, version: 1.0.0}
+servers: [{url: 'https://api.example.com/v1'}]
+components:
+  securitySchemes:
+    browserAuth:
+      type: oauth2
+      flows:
+        implicit:
+          authorizationUrl: https://login.example.com/authorize
+          scopes: {}
+paths:
+  /me:
+    get:
+      operationId: me.Get
+      description: Reads the signed-in user.

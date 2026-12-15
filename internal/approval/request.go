@@ -191,8 +191,9 @@ func (s *Service) Request(ctx context.Context, in RequestInput) (Record, error) 
 	// preview lane already arrives escaped, this pins the invariant at the
 	// one place every caller shares. Username is deliberately untouched: it
 	// is a server-verified identity field joined against users, not display
-	// text, and escaping it would break those joins.
-	in.Summary = clampDisplay(redact.Neutralize(in.Summary))
+	// text, and escaping it would break those joins. The summary is one line,
+	// so its line breaks and tabs are escaped too.
+	in.Summary = clampDisplay(redact.NeutralizeLine(in.Summary))
 	in.Justification = clampDisplay(redact.Neutralize(in.Justification))
 	in.ArgsPreview = redact.Neutralize(in.ArgsPreview)
 	if existing, err := s.findPendingDedupe(ctx, in, in.ArgvHash); err == nil {
@@ -312,10 +313,13 @@ func (s *Service) Request(ctx context.Context, in RequestInput) (Record, error) 
 //     fresh session re-raising the same call attaches to the ticket already in
 //     front of a human instead of minting a duplicate and pushing again.
 //
-// ErrNotFound (nothing to attach to) is the caller's signal to mint.
+// The rule is the rule in its policy set, because a rule id is unique only
+// inside one set, so a request under another set's rule of the same id
+// raises its own record before that set's approvers. ErrNotFound (nothing
+// to attach to) is the caller's signal to mint.
 func (s *Service) findPendingDedupe(ctx context.Context, in RequestInput, key string) (store.Approval, error) {
 	if in.Spec.Class == policy.ClassTicket {
-		return s.st.Approvals().FindOpenTicketByUser(ctx, in.UserID, in.RuleID, key)
+		return s.st.Approvals().FindOpenTicketByUser(ctx, in.UserID, in.SetName, in.RuleID, key)
 	}
-	return s.st.Approvals().FindPendingByKey(ctx, in.SessionID, in.RuleID, key)
+	return s.st.Approvals().FindPendingByKey(ctx, in.SessionID, in.SetName, in.RuleID, key)
 }

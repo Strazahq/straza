@@ -278,36 +278,47 @@ func (a *App) runAppsWatcher(ctx context.Context) {
 // The Error lines of an audit or conversation consumer that stopped.
 const (
 	auditConsumerStopped = "The audit consumer stopped at an error and is started again. " +
-		"Its records wait in the stream and none is lost. If this line repeats, check that NATS is reachable. " +
-		"Where NATS runs inside strazad, restart strazad."
+		"Records in the stream STRAZA_AUDIT wait there. If this line repeats, check that NATS is reachable and that the stream exists. " +
+		"strazad makes the stream only when it starts, so restart strazad when the stream is gone. " +
+		"Records that were in a deleted stream and not yet chained are lost to the chain. " +
+		"Where NATS runs inside strazad, restart strazad too."
 	conversationConsumerStopped = "The conversation consumer stopped at an error and is started again. " +
-		"Its prompts and replies wait in the stream and none is lost. If this line repeats, check that NATS is reachable. " +
-		"Where NATS runs inside strazad, restart strazad."
+		"Prompts and replies in the stream STRAZA_AUDIT wait there. If this line repeats, check that NATS is reachable and that the stream exists. " +
+		"strazad makes the stream only when it starts, so restart strazad when the stream is gone. " +
+		"Prompts and replies that were in a deleted stream and not yet stored are lost to the transcripts. " +
+		"Where NATS runs inside strazad, restart strazad too."
 )
 
 // runAuditConsumer consumes the audit stream into the hash-chained audit_log.
 func (a *App) runAuditConsumer(ctx context.Context) {
-	restartConsumer(ctx, a.log, auditConsumerStopped, time.Second, a.auditCons.Run)
+	restartConsumer(ctx, a.log, auditConsumerStopped, time.Second, time.Now, a.auditCons.Run)
 }
 
 // runConversationConsumer maintains the conversation-turns read model (capture).
 func (a *App) runConversationConsumer(ctx context.Context) {
-	restartConsumer(ctx, a.log, conversationConsumerStopped, time.Second, a.turnsCons.Run)
+	restartConsumer(ctx, a.log, conversationConsumerStopped, time.Second, time.Now, a.turnsCons.Run)
 }
 
 // restartConsumer runs run until ctx is done. When run returns before ctx
 // is done, it logs msg at Error with the error and the backoff, and runs it
 // again after the backoff. The backoff starts at pause and doubles while it
 // is under thirty times pause, so a pause of one second grows to 32 seconds
-// as the revocation consumer's does. A second run is sound for both
+// as the revocation consumer's does. A run that lasted one minute or longer
+// by now sets the backoff back to pause. A second run is sound for both
 // consumers: each binds its durable JetStream consumer again, and the
 // stream keeps every unacked record.
-func restartConsumer(ctx context.Context, log *slog.Logger, msg string, pause time.Duration, run func(context.Context) error) {
+func restartConsumer(ctx context.Context, log *slog.Logger, msg string, pause time.Duration, now func() time.Time, run func(context.Context) error) {
 	backoff := pause
 	for {
+		start := now()
 		err := run(ctx)
 		if ctx.Err() != nil {
 			return
+		}
+		// A run of one minute or longer worked, so one failed fetch after
+		// days of work waits the first pause and not the longest.
+		if now().Sub(start) >= time.Minute {
+			backoff = pause
 		}
 		log.Error(msg, "err", err, "backoff", backoff)
 		select {

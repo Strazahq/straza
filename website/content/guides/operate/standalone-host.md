@@ -63,6 +63,12 @@ The output is trimmed to the lines that matter, and the lines for the harness-co
 {{< now title="Store both passwords now" >}}The first boot prints them once and never again. `admin` is your first administrator. `break-glass` is the standing emergency account, which the server refuses to deactivate, lock or delete, so that no mistake in an IGA tool can lock you out.{{< /now >}}
 
 
+{{< fails >}}
+`strazad: another strazad process is running on the data folder`
+: Another strazad already runs on the database in the folder that the sentence names. One database takes one strazad, and by default the database sits in the data directory. While it runs, strazad holds a lock on `straza.db.strazad.lock` beside the database. Stop the other strazad, or start this one with a data directory of its own.
+{{< /fails >}}
+
+
 The first boot created the data directory and everything in it. List it from a second terminal in the same directory:
 
 {{< command terminal="Terminal 2" purpose="on the host" >}}
@@ -73,24 +79,26 @@ ls -la data data/approver-tls
 
 ```text
 data:
-drwx------    2 root     root          4096 Nov  2 14:33 approver-tls
-drwxr-x---    2 root     root          4096 Nov  2 14:33 apps
-drwx------    3 root     root          4096 Nov  2 14:33 nats
--rw-------    1 root     root            32 Nov  2 14:33 secret.key
--rw-------    1 root     root          4096 Nov  2 14:33 straza.db
--rw-------    1 root     root         32768 Nov  2 14:33 straza.db-shm
--rw-------    1 root     root       1545032 Nov  2 14:33 straza.db-wal
+drwx------    2 root     root          4096 Dec 14 17:57 approver-tls
+drwxr-x---    2 root     root          4096 Dec 14 17:57 apps
+drwx------    3 root     root          4096 Dec 14 17:57 nats
+-rw-------    1 root     root            32 Dec 14 17:57 secret.key
+-rw-------    1 root     root          4096 Dec 14 17:57 straza.db
+-rw-------    1 root     root         32768 Dec 14 17:57 straza.db-shm
+-rw-------    1 root     root       1948792 Dec 14 17:57 straza.db-wal
+-rw-r--r--    1 root     root             0 Dec 14 17:57 straza.db.strazad.lock
 
 data/approver-tls:
--rw-r--r--    1 root     root           676 Nov  2 14:33 cert.pem
--rw-------    1 root     root           227 Nov  2 14:33 key.pem
+-rw-r--r--    1 root     root           676 Dec 14 17:57 cert.pem
+-rw-------    1 root     root           227 Dec 14 17:57 key.pem
 ```
 
 
 | Entry | What it is |
 |---|---|
 | `straza.db`, with `-shm` and `-wal` | The SQLite store, with its write-ahead log beside it. Only its owner can read it, and strazad narrows an older database to that mode when it starts. |
-| `straza.db-tmp` | A folder for the store's temporary files, which only its owner can open. strazad creates it when it starts on a host with no temp folder it may write, as the container image is. It is often empty, and a backup does not need it. The listing above was recorded before strazad made it. |
+| `straza.db.strazad.lock` | strazad's lock, taken at start. Empty, it stays after a stop and travels with a backup. |
+| `straza.db-tmp` | A folder for the store's temporary files, which only its owner can open. strazad creates it when it starts on a host with no temp folder it may write, as the container image is. It needs no backup. |
 | `nats` | The storage of the embedded event bus. |
 | `apps` | The directory the server watches for declarative MCP server manifests. |
 | `secret.key` | The 32-byte key-encryption key that seals stored credentials. |
@@ -206,7 +214,7 @@ For a one-off run, flags override the file: `--config`, `--profile`, `--data-dir
 Three unauthenticated endpoints tell you the server is up:
 
 - `/healthz` answers as soon as the process serves.
-- `/readyz` also pings the store and the event bus.
+- `/readyz` also pings the store and the event bus. It answers 503 with `relay` or `chain` as `unavailable` when audit records stall for 30 seconds, and the `relay: drain`, `audit: append batch` or `The audit consumer stopped` lines say why.
 - `/version` names the build and the profile.
 
 {{< command terminal="Terminal 2" purpose="on the host" >}}
@@ -217,11 +225,11 @@ curl -s http://127.0.0.1:8420/version
 ```
 {{< /command >}}
 
-{{< see >}}`"status":"ok"` from the first two, the second with `bus` and `store` both `ok`, and a version answer with the profile `standalone`.{{< /see >}}
+{{< see >}}`"status":"ok"` from the first two, the second with `bus`, `chain`, `relay` and `store` all `ok`, and a version answer with the profile `standalone`.{{< /see >}}
 
 ```text
 {"status":"ok"}
-{"status":"ok","components":{"bus":"ok","store":"ok"}}
+{"status":"ok","components":{"bus":"ok","chain":"ok","relay":"ok","store":"ok"}}
 {"version":"v1.1.0-117-g106081a8","commit":"106081a8","go":"go1.26.6","os":"linux","arch":"amd64","profile":"standalone","runtimes":["remote","command"],"approver":{"public_url":"https://172.17.0.4:8443","tls_spki_pin":"sha256/0/a6IgEJ2vSWckKKADsDBYt0ZyD2m+Aix9Fdjr6iNkw=","cert_not_after":"2029-01-03T21:37:33Z","auto_minted":true,"cert_file":"/var/lib/straza/approver-tls/cert.pem"}}
 ```
 

@@ -206,7 +206,7 @@ straza:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.broker.Set(ctx, row.ID, dev.ID, token); err != nil {
+	if _, err := app.broker.Set(ctx, row.ID, dev.ID, store.CredStatic, token); err != nil {
 		t.Fatal(err)
 	}
 	app.manager.SecretUpdated(ctx, row.ID)

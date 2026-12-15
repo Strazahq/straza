@@ -1,0 +1,30 @@
+openapi: 3.0.0
+info: {title: Deep Object, version: 1.0.0}
+servers: [{url: 'https://api.example.com/'}]
+paths:
+  /v1/customers:
+    get:
+      operationId: GetCustomers
+      description: Lists customers.
+      parameters:
+        - name: expand
+          in: query
+          style: deepObject
+          explode: true
+          description: Fields to expand.
+          schema: {type: array, items: {type: string, maxLength: 5000}}
+        - name: created
+          in: query
+          style: deepObject
+          explode: true
+          required: true
+          schema:
+            type: object
+            required: [gt]
+            properties:
+              gt: {type: integer, description: After this time.}
+              lt: {type: integer}
+        - name: ids
+          in: query
+          explode: false
+          schema: {type: array, items: {type: string}}

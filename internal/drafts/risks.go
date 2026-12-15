@@ -24,6 +24,9 @@ const (
 	codeExposureWider  = "server.exposure-wider"
 	codeScopesWider    = "server.scopes-wider"
 	codeSharedAccount  = "server.shared-account"
+	codeToolChanged    = "server.tool-changed"
+	codeHeadersChanged = "server.headers-changed"
+	codeSecretSent     = "server.secret-sent" // #nosec G101 -- a finding code, not a credential
 	codeStrazaReach    = "role.straza-reach"
 	codeUngated        = "access.ungated"
 	codeSelfApproval   = "access.self-approval"
@@ -42,13 +45,21 @@ const (
 	codeIdentityScoped = "policy.identity-scoped-change"
 	codeAgentGuardrail = "agent.guardrail"
 	codeAgentOwnReach  = "agent.own-reach"
+	// The risks of a service_token server's token address, apart from those
+	// of its base address.
+	codeTokenCredentialHost = "server.token-credential-host" // #nosec G101 -- a finding code, not a credential
+	codeTokenUnusualHost    = "server.token-unusual-host"    // #nosec G101 -- a finding code, not a credential
+	codeTokenPlainHTTP      = "server.token-plain-http"      // #nosec G101 -- a finding code, not a credential
+	codeTokenNewHost        = "server.token-new-host"        // #nosec G101 -- a finding code, not a credential
 )
 
 // typedRisks are the risks a publisher acknowledges by typing the risk's
 // Typed text, because republishing the old state cannot undo them: code
 // on the Straza host, a credential sent to a host the server has not
 // used, calls sent over plain http where the server used https, a host
-// strazad should not reach, a credential shared with agents, wider OAuth
+// strazad should not reach, the last three also for a token address, a
+// secret sent itself where only something made with it went, a
+// credential shared with agents, wider OAuth or service token
 // scopes, whose tokens stay valid when the scopes narrow again, reach into
 // a Straza role, a held role gaining a tool that runs with no gate or that
 // its requester may approve, recording turned on, a Rego module, a server
@@ -58,7 +69,7 @@ const (
 var typedRisks = map[string]bool{
 	codeRunsCode: true, codeCredentialHost: true, codePlainHTTP: true, codeUnusualHost: true, codeAgentsCred: true, codeScopesWider: true,
 	codeStrazaReach: true, codeUngated: true, codeSelfApproval: true, codeRecordingOn: true, codeRego: true, codeRemoval: true, codeAgentGuardrail: true,
-	codeAgentOwnReach: true,
+	codeAgentOwnReach: true, codeTokenCredentialHost: true, codeTokenPlainHTTP: true, codeTokenUnusualHost: true, codeSecretSent: true,
 }
 
 // agentsSponsor is the agents value that lets an agent without a
@@ -93,17 +104,26 @@ func (c *check) risks(rows []gainRow) []Finding {
 	return c.grouped(foldRisks(out))
 }
 
+// maxFoldedSentences is how many sentences a folded risk lists before one
+// more sentence counts the rest.
+const maxFoldedSentences = 20
+
 // foldRisks folds the risks of one code and object into one finding, in
-// the order each pair first comes: its sentences, each once, joined by a
-// space, and its Before and After words, each sorted and de-duplicated
-// and joined with "; ". A typed part makes the whole typed. Its rows are
-// the rows of every part, sorted by server and tool as the verdict's gains
-// of one role are, each once, and its rule, server and tools are those of
-// its parts where every part names the same, and none otherwise.
+// the order each pair first comes: its sentences, each once, the first
+// maxFoldedSentences of them joined by a space and then one sentence that
+// counts the rest, and its Before and After words, each sorted and
+// de-duplicated and joined with "; ". A typed part makes the whole typed.
+// Its rows are the rows of every part, sorted by server and tool as the
+// verdict's gains of one role are, each once, and its rule, server and
+// tools are those of its parts where every part names the same, and none
+// otherwise.
 func foldRisks(parts []Finding) []Finding {
 	var out []Finding
 	at := map[string]int{}
-	var before, after [][]string
+	var before, after, sentences [][]string
+	// A set beside each list of sentences finds a repeated sentence without
+	// reading the list, so the fold grows in step with its parts.
+	var seen []map[string]bool
 	for _, p := range parts {
 		key := p.Code + "\n" + p.Object
 		i, ok := at[key]
@@ -112,14 +132,16 @@ func foldRisks(parts []Finding) []Finding {
 			at[key] = i
 			p.Rows = slices.Clone(p.Rows)
 			out, before, after = append(out, p), append(before, nil), append(after, nil)
+			sentences, seen = append(sentences, nil), append(seen, map[string]bool{})
 		} else {
-			if !slices.Contains(strings.Split(out[i].Sentence, "\x00"), p.Sentence) {
-				out[i].Sentence += "\x00" + p.Sentence
-			}
 			out[i].Rows = append(out[i].Rows, p.Rows...)
 			if out[i].Rule != p.Rule || out[i].Server != p.Server || !slices.Equal(out[i].Tools, p.Tools) {
 				out[i].Rule, out[i].Server, out[i].Tools = "", "", nil
 			}
+		}
+		if !seen[i][p.Sentence] {
+			seen[i][p.Sentence] = true
+			sentences[i] = append(sentences[i], p.Sentence)
 		}
 		before[i], after[i] = append(before[i], p.Before), append(after[i], p.After)
 		if p.Ack == AckTyped {
@@ -127,7 +149,7 @@ func foldRisks(parts []Finding) []Finding {
 		}
 	}
 	for i := range out {
-		out[i].Sentence = strings.ReplaceAll(out[i].Sentence, "\x00", " ")
+		out[i].Sentence = foldedSentence(sentences[i])
 		out[i].Before, out[i].After = joinParts(before[i]), joinParts(after[i])
 		slices.SortFunc(out[i].Rows, func(x, y ToolRow) int {
 			return cmp.Or(strings.Compare(x.Server, y.Server), strings.Compare(x.Tool, y.Tool))
@@ -135,6 +157,15 @@ func foldRisks(parts []Finding) []Finding {
 		out[i].Rows = slices.Compact(out[i].Rows)
 	}
 	return out
+}
+
+// foldedSentence joins the first maxFoldedSentences of sentences with a
+// space, and when there are more, adds one sentence that counts the rest.
+func foldedSentence(sentences []string) string {
+	if len(sentences) <= maxFoldedSentences {
+		return strings.Join(sentences, " ")
+	}
+	return strings.Join(sentences[:maxFoldedSentences], " ") + " " + fmt.Sprintf("And %s more like these.", thousands(len(sentences)-maxFoldedSentences))
 }
 
 // joinParts joins the non-empty words of parts, sorted and each once, with

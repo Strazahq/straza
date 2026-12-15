@@ -225,13 +225,15 @@ var AdminRouteArea = map[string]string{
 	"POST /v1/admin/apps/{id}/bindings": "apps",
 	"GET /v1/admin/bindings":            "apps",
 	"DELETE /v1/admin/bindings/{id}":    "apps",
-	// The server wizard's lanes: secrets by scope, the registry import, the
-	// provider list its credential step reads, and the access rows no rule
-	// names. The apps grant is the one that installs and binds, so it owns them.
+	// The server wizard's lanes: secrets by scope, the registry and OpenAPI
+	// imports, the provider list its credential step reads, and the access
+	// rows no rule names. The apps grant is the one that installs and binds,
+	// so it owns them.
 	"GET /v1/admin/apps/{id}/secrets":           "apps",
 	"DELETE /v1/admin/apps/{id}/secrets":        "apps",
 	"DELETE /v1/admin/apps/{id}/secrets/{role}": "apps",
 	"POST /v1/admin/apps/import":                "apps",
+	"POST /v1/admin/apps/import/openapi":        "apps",
 	"GET /v1/admin/oauth/providers":             "apps",
 	"GET /v1/admin/access/grant-only":           "apps",
 	// The object list of one server and the credential that lists it.

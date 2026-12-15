@@ -1,0 +1,17 @@
+{
+  "specversion": "1.0",
+  "id": "01a2e1c0-3a17-7c40-8d11-2a3b4c5d6e81",
+  "type": "straza.audit.admin",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-05T10:03:41.877Z",
+  "data": {
+    "action": "admin.refused",
+    "actor": "kim",
+    "actorId": "0197fa3d-4444-7abc-9def-000000000014",
+    "actorVia": "session",
+    "route": "POST /v1/connect/callback",
+    "httpStatus": 403,
+    "reason": "the state names another user",
+    "target": "01a14dd5-81eb-76d2-b8ad-de5c87259abf"
+  }
+}

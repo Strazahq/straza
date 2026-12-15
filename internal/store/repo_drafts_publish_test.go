@@ -430,6 +430,32 @@ func TestPublishWritesServers(t *testing.T) {
 				}
 			},
 		},
+		{
+			name: "a removed server's admin role takes its stored secret on another server with it",
+			setup: func(t *testing.T, s Store) {
+				seedServers(t, s, "demo", "other")
+				ctx := context.Background()
+				demo, _ := s.Apps().GetByName(ctx, "demo")
+				other, _ := s.Apps().GetByName(ctx, "other")
+				for _, c := range []Credential{
+					{AppID: other.ID, Scope: CredScopeRole, OwnerID: demo.AdminRoleID, Kind: CredStatic, EncPayload: []byte("sealed")},
+					{AppID: other.ID, Scope: CredScopeApp, OwnerID: other.ID, Kind: CredStatic, EncPayload: []byte("sealed")},
+				} {
+					if _, err := s.Credentials().Put(ctx, c); err != nil {
+						t.Fatal(err)
+					}
+				}
+			},
+			items: func(*testing.T, Store) []PlanItem { return []PlanItem{removal(kindApp, "demo")} },
+			check: func(t *testing.T, s Store, _ PublishResult) {
+				ctx := context.Background()
+				other, _ := s.Apps().GetByName(ctx, "other")
+				rows, err := s.Credentials().ListByApp(ctx, other.ID)
+				if err != nil || len(rows) != 1 || rows[0].Scope != CredScopeApp || rows[0].OwnerID != other.ID {
+					t.Errorf("the stored secrets of other are %+v, %v; want other's own row alone, with the row of demo's admin role gone", rows, err)
+				}
+			},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -501,6 +527,7 @@ func subjects(as []RoleAssignment) string {
 
 func TestPublishWritesRoles(t *testing.T) {
 	var bindingID string
+	var keptSecrets []string
 	business := func(name, description string) Role {
 		return Role{Name: name, Description: description, Kind: RoleKindBusiness, Plane: RolePlaneAccess}
 	}
@@ -617,6 +644,64 @@ func TestPublishWritesRoles(t *testing.T) {
 				var n int
 				if err := s.(*sqlStore).queryRow(context.Background(), `SELECT COUNT(*) FROM role_assignments`).Scan(&n); err != nil || n != 0 {
 					t.Errorf("%d memberships left, %v; want none", n, err)
+				}
+			},
+		},
+		{
+			name: "a removed role takes its stored secrets with it",
+			setup: func(t *testing.T, s Store) {
+				seedServers(t, s, "demo", "demo2")
+				seedRoles(t, s, "reader", "writer")
+				seedDeveloper(t, s, "demo", "reader")
+				ctx := context.Background()
+				demo, _ := s.Apps().GetByName(ctx, "demo")
+				demo2, _ := s.Apps().GetByName(ctx, "demo2")
+				dev, _ := s.Roles().GetByName(ctx, "developer")
+				writer, _ := s.Roles().GetByName(ctx, "writer")
+				if _, err := s.ToolBindings().Create(ctx, ToolBinding{RoleID: writer.ID, AppID: demo2.ID, ToolMatcher: `["*"]`}); err != nil {
+					t.Fatal(err)
+				}
+				// developer's rows on both servers go. writer's row, demo's own
+				// row and the user rows stay, the last one a user's row whose
+				// owner id is developer's.
+				keptSecrets = nil
+				for i, c := range []Credential{
+					{AppID: demo.ID, Scope: CredScopeRole, OwnerID: dev.ID},
+					{AppID: demo2.ID, Scope: CredScopeRole, OwnerID: dev.ID},
+					{AppID: demo2.ID, Scope: CredScopeRole, OwnerID: writer.ID},
+					{AppID: demo.ID, Scope: CredScopeApp, OwnerID: demo.ID},
+					{AppID: demo.ID, Scope: CredScopeUser, OwnerID: "u-1"},
+					{AppID: demo2.ID, Scope: CredScopeUser, OwnerID: dev.ID},
+				} {
+					c.Kind, c.EncPayload = CredStatic, []byte("sealed")
+					row, err := s.Credentials().Put(ctx, c)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if i >= 2 {
+						keptSecrets = append(keptSecrets, row.ID)
+					}
+				}
+			},
+			items: []PlanItem{removal(kindRole, "developer")},
+			check: func(t *testing.T, s Store, _ PublishResult) {
+				ctx := context.Background()
+				var got []string
+				for _, name := range []string{"demo", "demo2"} {
+					app, _ := s.Apps().GetByName(ctx, name)
+					rows, err := s.Credentials().ListByApp(ctx, app.ID)
+					if err != nil {
+						t.Fatal(err)
+					}
+					for _, c := range rows {
+						got = append(got, c.ID)
+					}
+				}
+				want := append([]string(nil), keptSecrets...)
+				sort.Strings(got)
+				sort.Strings(want)
+				if !reflect.DeepEqual(got, want) {
+					t.Errorf("the stored secrets of demo and demo2 are %v; want %v, with developer's two rows gone and the other four kept", got, want)
 				}
 			},
 		},

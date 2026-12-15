@@ -28,7 +28,7 @@ strazactl apps [flags]
 * [strazactl apps disable](/reference/cli/strazactl/strazactl_apps_disable/): Pause a server: stop it and keep it stopped until re-enabled
 * [strazactl apps enable](/reference/cli/strazactl/strazactl_apps_enable/): Clear a server's admin pause and (re)start it
 * [strazactl apps export](/reference/cli/strazactl/strazactl_apps_export/): Print a server's stored manifest as app.yaml on stdout, the document apps install takes
-* [strazactl apps import](/reference/cli/strazactl/strazactl_apps_import/): Convert an MCP registry server.json into an App manifest, by the registry import rules of the app manifest specification
+* [strazactl apps import](/reference/cli/strazactl/strazactl_apps_import/): Convert a registry server.json or an OpenAPI file into an App manifest, on this machine
 * [strazactl apps install](/reference/cli/strazactl/strazactl_apps_install/): Install or update MCP servers from app.yaml manifests
 * [strazactl apps list](/reference/cli/strazactl/strazactl_apps_list/): List MCP servers with live status, the reason behind it and the roles that reach each
 * [strazactl apps logs](/reference/cli/strazactl/strazactl_apps_logs/): Show recent runtime log lines for a server

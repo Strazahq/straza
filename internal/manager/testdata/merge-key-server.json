@@ -1,0 +1,3 @@
+{"apiVersion": "straza.dev/v1beta1", "kind": "App", "metadata": {"name": "hostile-keys"},
+ "server": {"name": "example.com/hostile-keys", "version": "1.0.0", "keys": {"<<": "k0", "=": "k1"}},
+ "straza": {"runtime": {"kind": "remote", "remote": {"url": "https://mcp.example.com/mcp"}}}}

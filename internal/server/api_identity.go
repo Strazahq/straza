@@ -299,6 +299,7 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 				return // Postgres down must not read as "login not accepted"
 			}
 			a.log.Warn("session exchange: login not accepted", "err", err)
+			a.bootstrapAdminHint(r.Context(), err)
 			a.emitAuthnLogin(r, "failure", authnFields{Via: via,
 				Harness: harnessLabel(req.Harness), Reason: "login not accepted"})
 			apiError(w, http.StatusUnauthorized, "login not accepted")

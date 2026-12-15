@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -72,7 +71,13 @@ type removalSpec struct {
 // becomes no item, and the server reads each App item with the manifest
 // parser, which this package does not import.
 func ParseBundle(documents []string) ([]Item, []Finding) {
-	items, out, _ := readBundle(documents)
+	return new(Read).ParseBundle(documents)
+}
+
+// ParseBundle is the package's ParseBundle, every document read from r, so
+// a door that read the texts with ReadYAML reads none of them again.
+func (r *Read) ParseBundle(documents []string) ([]Item, []Finding) {
+	items, out, _ := readBundle(r, documents)
 	return items, out
 }
 
@@ -90,10 +95,11 @@ type Place struct {
 // client that sent the texts and knows what each one is, such as the file
 // it read.
 func Places(documents []string) map[int]Place {
-	_, _, docs := readBundle(documents)
+	r := new(Read)
+	_, _, docs := readBundle(r, documents)
 	out := make(map[int]Place, len(docs))
 	for i, d := range docs {
-		out[i+1] = placeOf(d)
+		out[i+1] = placeOf(r, d)
 	}
 	return out
 }
@@ -107,14 +113,14 @@ type bundleDoc struct {
 }
 
 // readBundle is ParseBundle with where each numbered document sits, the
-// document numbered k at index k-1.
-func readBundle(documents []string) ([]Item, []Finding, []bundleDoc) {
+// document numbered k at index k-1, every text and part read from r.
+func readBundle(r *Read, documents []string) ([]Item, []Finding, []bundleDoc) {
 	var items []Item
 	var out []Finding
 	var docs []bundleDoc
 	n := 0
 	for t, text := range documents {
-		parts, bad, clean, whole := splitStream(text)
+		parts, bad, clean, whole := splitRead(r, text)
 		if len(bad) > 0 {
 			for i, part := range parts {
 				docs = append(docs, bundleDoc{t, i + 1, part})
@@ -138,7 +144,7 @@ func readBundle(documents []string) ([]Item, []Finding, []bundleDoc) {
 		for i, part := range parts {
 			n++
 			docs = append(docs, bundleDoc{t, i + 1, part})
-			it, fs := readDocument(n, part)
+			it, fs := readDocument(r, n, part)
 			out = append(out, numbered(n, fs...)...)
 			if len(fs) == 0 {
 				it.Number = n
@@ -160,13 +166,13 @@ func numbered(n int, fs ...Finding) []Finding {
 // placeOf is the Place of d, with its kind and name when headOf reads them
 // as plain text. A document whose kind or name a tag, an alias or a merge
 // key writes shows neither, since what it seems to say may not be what
-// Straza reads.
-func placeOf(d bundleDoc) Place {
+// Straza reads. Its part is read from r.
+func placeOf(r *Read, d bundleDoc) Place {
 	p := Place{Text: d.text, Doc: d.doc}
 	if d.doc == 0 {
 		return p
 	}
-	if head, err := headOf(d.part); err == nil || errors.Is(err, errNoName) {
+	if head, err := headOf(r, d.part); err == nil || errors.Is(err, errNoName) {
 		p.Kind, p.Name = visible(head.Kind), visible(head.Name)
 	}
 	return p
@@ -179,6 +185,12 @@ func placeOf(d bundleDoc) Place {
 // document and the decoder reads the whole text as that many documents,
 // which whole counts.
 func splitStream(text string) (parts []string, bad map[int]error, clean bool, whole int) {
+	return splitRead(nil, text)
+}
+
+// splitRead is splitStream with the text and each part read from r, so a
+// text that is one part is read once.
+func splitRead(r *Read, text string) (parts []string, bad map[int]error, clean bool, whole int) {
 	var cur strings.Builder
 	var raw []string
 	for _, line := range strings.SplitAfter(text, "\n") {
@@ -193,7 +205,7 @@ func splitStream(text string) (parts []string, bad map[int]error, clean bool, wh
 	bad = map[int]error{}
 	clean = true
 	for _, p := range raw {
-		count, err := yamlDocuments(p)
+		count, err := yamlDocuments(r, p)
 		if err == nil && count == 0 {
 			continue
 		}
@@ -203,28 +215,22 @@ func splitStream(text string) (parts []string, bad map[int]error, clean bool, wh
 		clean = clean && count == 1
 		parts = append(parts, p)
 	}
-	whole, err := yamlDocuments(text)
+	whole, err := yamlDocuments(r, text)
 	return parts, bad, clean && err == nil && whole == len(parts), whole
 }
 
-// yamlDocuments counts the documents a YAML decoder reads in text, leaving
-// out the empty document it reads after a --- that nothing follows.
-func yamlDocuments(text string) (int, error) {
-	dec := yaml.NewDecoder(strings.NewReader(text))
+// yamlDocuments counts the documents a YAML decoder reads in text, as r
+// holds them, leaving out the empty document it reads after a --- that
+// nothing follows.
+func yamlDocuments(r *Read, text string) (int, error) {
+	docs, err := r.documents(text)
 	n := 0
-	for {
-		var node yaml.Node
-		err := dec.Decode(&node)
-		if errors.Is(err, io.EOF) {
-			return n, nil
-		}
-		if err != nil {
-			return n, err
-		}
-		if !emptyDocument(&node) {
+	for _, node := range docs {
+		if !emptyDocument(node) {
 			n++
 		}
 	}
+	return n, err
 }
 
 // emptyDocument reports whether node is a document with nothing written in
@@ -239,9 +245,10 @@ func emptyDocument(node *yaml.Node) bool {
 
 // readDocument reads document n of a bundle, one YAML document, into an
 // item, or answers why it cannot. The item is named by the name the strict
-// parsers read, the manifest parser's included.
-func readDocument(n int, text string) (Item, []Finding) {
-	head, err := headOf(text)
+// parsers read, the manifest parser's included. Its tree and its policy
+// document come from r.
+func readDocument(r *Read, n int, text string) (Item, []Finding) {
+	head, err := headOf(r, text)
 	switch {
 	case errors.Is(err, errHiddenHead):
 		return Item{}, []Finding{hiddenHead(n)}
@@ -274,7 +281,7 @@ func readDocument(n int, text string) (Item, []Finding) {
 		}
 		return Item{Kind: KindRole, Name: name, Op: OpPut, Doc: roleText(doc)}, nil
 	case string(KindPolicySet):
-		if _, fs := readPolicy(Item{Kind: KindPolicySet, Name: name}, text); len(fs) > 0 {
+		if _, fs := readPolicy(r, Item{Kind: KindPolicySet, Name: name}, text); len(fs) > 0 {
 			return Item{}, fs
 		}
 	}
@@ -287,10 +294,11 @@ func readDocument(n int, text string) (Item, []Finding) {
 // alias or a merge key on the kind, the metadata, the name or a key beside
 // them, or on a Removal's spec.kind. It answers errHiddenHead, errNoKind or
 // errNoName, or the decoder's own error, such as a key written twice, and
-// the kind as written whenever the kind itself reads.
-func headOf(text string) (docHead, error) {
-	var doc yaml.Node
-	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
+// the kind as written whenever the kind itself reads. It reads the first
+// document of text, as r holds it.
+func headOf(r *Read, text string) (docHead, error) {
+	doc, err := r.first(text)
+	if err != nil {
 		return docHead{}, err
 	}
 	if len(doc.Content) != 1 || doc.Content[0].Kind != yaml.MappingNode {
@@ -355,9 +363,9 @@ func plainKeys(n *yaml.Node) bool {
 // YAML document. The manifest and policy parsers read only a text's first
 // document, so a second one, broken or whole, would be stored and shown
 // and never read, which the direct policy route refuses for the same
-// reason.
-func oneDocument(n int, it Item) []Finding {
-	count, err := yamlDocuments(it.Doc)
+// reason. It counts the documents r holds for the text.
+func oneDocument(r *Read, n int, it Item) []Finding {
+	count, err := yamlDocuments(r, it.Doc)
 	switch {
 	case err != nil:
 		return []Finding{notYAML(n, it.Object(), err.Error())}
@@ -414,7 +422,7 @@ func readRole(name, text string) (RoleDoc, []Finding) {
 	doc, err := ParseRole(text)
 	if err != nil {
 		return RoleDoc{}, []Finding{refusal(codeRoleParse, string(KindRole)+"/"+name,
-			fmt.Sprintf("Role %s does not read as a Role document: %v.", visible(name), err),
+			fmt.Sprintf("Role %s does not read as a Role document: %s", visible(name), ParseProblem(err)),
 			fmt.Sprintf("Compare it with strazactl roles export %s and send the draft again.", visible(name)))}
 	}
 	return doc, roleShape(name, doc)
@@ -438,12 +446,37 @@ func roleShape(name string, doc RoleDoc) []Finding {
 	return out
 }
 
-// readPolicy reads the PolicySet text of it with the policy parser and
-// answers the parser's sentence as its refusal.
-func readPolicy(it Item, text string) (policy.Document, []Finding) {
-	doc, err := policy.Parse([]byte(text))
+// policyTypeWords names the Go types the policy parser decodes a PolicySet
+// into in the words of their YAML paths.
+var policyTypeWords = typeWords(
+	"[]policy.Rule", "the list of rules",
+	"policy.Document", "the document",
+	"policy.Metadata", "metadata",
+	"policy.Spec", "spec",
+	"policy.Capture", "capture",
+	"policy.IdentityMatch", "identity",
+	"policy.Match", "match",
+	"policy.Rule", "a rule",
+	"policy.ApproveSpec", "approve",
+	"policy.AllowDeny", "an allow and deny list",
+	"policy.CommandMatch", "command",
+	"policy.Require", "require",
+	"policy.Escape", "escape",
+)
+
+// policyDecodeStart is what the policy parser and yaml.v3 write before the
+// problems of a strict decode. A refusal leaves it out, as a Role's does,
+// so its sentence starts at the line of the first problem.
+const policyDecodeStart = "policy: parse: yaml: unmarshal errors:"
+
+// readPolicy reads the PolicySet text of it with the policy parser, once
+// for r, and answers the parser's sentence, with the Go types it names in
+// the document's words, as its refusal.
+func readPolicy(r *Read, it Item, text string) (policy.Document, []Finding) {
+	doc, err := r.policy(text)
 	if err != nil {
-		return policy.Document{}, []Finding{refusal(codePolicyParse, it.Object(), err.Error(), "")}
+		problems := errors.New(strings.TrimPrefix(plainTypeErrors(err.Error(), policyTypeWords), policyDecodeStart))
+		return policy.Document{}, []Finding{refusal(codePolicyParse, it.Object(), policyTypeWords.Replace(ParseProblem(problems)), "Correct that in the document, then send the draft again.")}
 	}
 	return doc, nil
 }
@@ -501,7 +534,7 @@ func (f Finding) ForChange(it Item) Finding {
 	case f.Code == codeBundleSplit:
 		// The draft door's words speak of items, so the sentence is made
 		// again from the document count.
-		if count, err := yamlDocuments(it.Doc); err == nil {
+		if count, err := yamlDocuments(nil, it.Doc); err == nil {
 			f.Sentence, f.Fix = fmt.Sprintf("%s holds %d documents, and a change takes one.", lead, count), changeSplitFix
 		}
 	case strings.HasPrefix(s, "Document 1 "):
@@ -512,4 +545,54 @@ func (f Finding) ForChange(it Item) Finding {
 	f.Sentence = strings.Replace(strings.Replace(f.Sentence, "document 1 ", object+" ", 1), scanWhy, changeWhy, 1)
 	f.Fix = strings.Replace(strings.Replace(f.Fix, "send the draft again", changeAgain, 1), "publish the draft", "make the change", 1)
 	return f
+}
+
+// OneManifest refuses doc, the manifest of the server name that one
+// request changes, unless it is one YAML document, with intake's check and
+// in the words the install of that server answers, or answers nil.
+func OneManifest(name, doc string) []Finding {
+	it := Item{Kind: KindApp, Name: name, Op: OpPut, Doc: doc}
+	fs := oneDocument(nil, 1, it)
+	for i := range fs {
+		fs[i] = fs[i].ForChange(it)
+	}
+	return fs
+}
+
+// maxProblemBytes bounds the text of one parse problem a refusal quotes.
+const maxProblemBytes = 300
+
+// ManifestProblem is the sentence for a manifest that manager.Parse refused
+// with err: ParseProblem of a YAML error that lists one problem on each
+// line, and the error's own text otherwise, since the manifest's own rules
+// list their problems in one sentence that the operator needs whole.
+func ManifestProblem(err error) string {
+	if errors.As(err, new(*yaml.TypeError)) {
+		return ParseProblem(err)
+	}
+	return err.Error()
+}
+
+// ParseProblem answers the first problem of a parse error and counts the
+// rest. yaml.v3 writes one line for each problem, and an alias repeats its
+// node's problems once for each time it appears, so the whole error can
+// grow far past the draft. The first line is cut at maxProblemBytes.
+func ParseProblem(err error) string {
+	lines := strings.Split(strings.TrimSpace(err.Error()), "\n")
+	text := strings.TrimSpace(lines[0])
+	rest := lines[1:]
+	if strings.HasSuffix(text, ":") && len(rest) > 0 {
+		text += " " + strings.TrimSpace(rest[0])
+		rest = rest[1:]
+	}
+	if len(text) > maxProblemBytes {
+		text = strings.ToValidUTF8(text[:maxProblemBytes], "") + "…"
+	}
+	if len(rest) > 0 {
+		text += fmt.Sprintf(" (and %s more)", thousands(len(rest)))
+	}
+	if !strings.HasSuffix(text, ".") {
+		text += "."
+	}
+	return text
 }

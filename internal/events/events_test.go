@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"log/slog"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ func startTestBus(t *testing.T) *Bus {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	t.Cleanup(cancel)
-	b, err := Start(ctx, cfg)
+	b, err := Start(ctx, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -118,7 +119,7 @@ func TestJetStreamPersistsAcrossRestart(t *testing.T) {
 	cfg := config.Config{DataDir: dir, Events: config.Events{Embedded: true}}
 	ctx := context.Background()
 
-	b, err := Start(ctx, cfg)
+	b, err := Start(ctx, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -128,7 +129,7 @@ func TestJetStreamPersistsAcrossRestart(t *testing.T) {
 	}
 	b.Close()
 
-	b2, err := Start(ctx, cfg)
+	b2, err := Start(ctx, cfg, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatalf("restart: %v", err)
 	}

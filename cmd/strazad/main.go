@@ -4,9 +4,12 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 
 	"github.com/spf13/cobra"
@@ -113,6 +116,23 @@ func serveCmd() *cobra.Command {
 			// budget is read from the Go memory limit this sets.
 			setMemoryLimit(log, "/proc/self/cgroup", "/sys/fs/cgroup")
 			if cfg.Store.Driver == config.DriverSQLite {
+				release, resolved, folder, err := lockDatabase(cfg, true)
+				lockName := filepath.Base(resolved) + store.DatabaseLockSuffix
+				switch {
+				case errors.Is(err, store.ErrDatabaseLocked) && cfg.Store.DSN != "":
+					return fmt.Errorf("another strazad process is running on the database %s, so this one did not start. "+
+						"Stop the other process, or point this one at a database of its own with store.dsn", resolved)
+				case errors.Is(err, store.ErrDatabaseLocked):
+					return fmt.Errorf("another strazad process is running on the data folder %s, so this one did not start. "+
+						"Stop the other process, or give this one a data folder of its own with --data-dir", filepath.Dir(resolved))
+				case err != nil:
+					return fmt.Errorf("strazad cannot take the lock file %s in the %s (%v), so it did not start. "+
+						"Make sure that the user strazad runs as can create and write the file %s in that folder and that the file system supports file locks, then start strazad again",
+						lockName, folder, err, lockName)
+				}
+				// The deferred call keeps the lock file open, and so the lock
+				// held, until serve returns and the process ends.
+				defer release()
 				if err := store.OwnerOnly(cfg.SQLitePath(), log); err != nil {
 					return err
 				}
@@ -132,6 +152,29 @@ func serveCmd() *cobra.Command {
 	cmd.Flags().StringVar(&flags.listen, "listen", "", "HTTP listen address (default 127.0.0.1:8420 standalone, :8420 enterprise)")
 	cmd.Flags().StringVar(&flags.logLevel, "log-level", "", "log level: debug, info, warn or error (default info)")
 	return cmd
+}
+
+// lockDatabase takes the lock that keeps a second strazad off cfg's SQLite
+// database while serve or migrate works on it, and answers its release, the
+// database's real path and the words that name its folder in the caller's
+// sentence: the data folder when the database sits there by default, else
+// the database folder. makeFolder is store.LockDatabase's: serve may make a
+// missing folder, and migrate, whose database file exists, makes none.
+// Config load has refused a Postgres address as the database path, so the
+// path is safe to print. A database another process holds answers
+// store.ErrDatabaseLocked, and any other failure the operating system's
+// reason without the path.
+func lockDatabase(cfg config.Config, makeFolder bool) (func(), string, string, error) {
+	resolved, release, err := store.LockDatabase(cfg.SQLitePath(), makeFolder)
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		err = pathErr.Err
+	}
+	folder := "data folder " + filepath.Dir(resolved)
+	if cfg.Store.DSN != "" {
+		folder = "database folder " + filepath.Dir(resolved)
+	}
+	return release, resolved, folder, err
 }
 
 func versionCmd() *cobra.Command {

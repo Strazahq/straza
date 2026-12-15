@@ -85,7 +85,7 @@ func TestMarkDecidedStampsGrant(t *testing.T) {
 			t.Errorf("grant_ttl_seconds round-trip = %d, want 3600", got.GrantTTLSeconds)
 		}
 		// A pending ticket has no grant deadline yet → not consumable.
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "r", "h-tk", now); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "", "r", "h-tk", now); !errors.Is(err, ErrNotFound) {
 			t.Errorf("pending ticket must not be consumable: %v", err)
 		}
 
@@ -104,7 +104,7 @@ func TestMarkDecidedStampsGrant(t *testing.T) {
 			t.Errorf("grant_expires_at = %v, want %v", got.GrantExpiresAt, grantExp)
 		}
 		// The approved ticket is consumable.
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "r", "h-tk", at.Add(time.Minute)); err != nil {
+		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "", "r", "h-tk", at.Add(time.Minute)); err != nil {
 			t.Errorf("approved ticket not consumable after stamp: %v", err)
 		}
 
@@ -134,7 +134,7 @@ func TestFindLatestTicketByKey(t *testing.T) {
 		ctx := context.Background()
 		now := time.Now().UTC().Truncate(time.Microsecond)
 
-		if _, err := s.Approvals().FindLatestTicketByKey(ctx, "u", "r", "h-none"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindLatestTicketByKey(ctx, "u", "", "r", "h-none"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("empty lookup = %v, want ErrNotFound", err)
 		}
 
@@ -152,7 +152,7 @@ func TestFindLatestTicketByKey(t *testing.T) {
 		_ = mk("denied", now.Add(-2*time.Hour))
 		newest := mk("pending", now.Add(-time.Hour))
 
-		got, err := s.Approvals().FindLatestTicketByKey(ctx, "u", "r", "h")
+		got, err := s.Approvals().FindLatestTicketByKey(ctx, "u", "", "r", "h")
 		if err != nil {
 			t.Fatalf("FindLatestTicketByKey: %v", err)
 		}
@@ -167,7 +167,7 @@ func TestFindLatestTicketByKey(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("Insert hold: %v", err)
 		}
-		if _, err := s.Approvals().FindLatestTicketByKey(ctx, "u2", "r2", "h2"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindLatestTicketByKey(ctx, "u2", "", "r2", "h2"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("hold row must not match a ticket lookup: %v", err)
 		}
 	})
@@ -265,7 +265,7 @@ func TestFindConsumableGrant(t *testing.T) {
 		mk(Approval{SessionID: "s5", UserID: "u-kim", RuleID: "r-1", ArgvHash: "sha256:deploy",
 			State: "approved", GrantExpiresAt: &grantExp}) // class defaults 'hold'
 
-		got, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "r-1", "sha256:deploy", now)
+		got, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "", "r-1", "sha256:deploy", now)
 		if err != nil {
 			t.Fatalf("FindConsumableGrant: %v", err)
 		}
@@ -277,7 +277,7 @@ func TestFindConsumableGrant(t *testing.T) {
 		if _, err := s.Approvals().MarkConsumed(ctx, want.ID, "sess-X", now, now); err != nil {
 			t.Fatalf("MarkConsumed: %v", err)
 		}
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "r-1", "sha256:deploy", now); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "", "r-1", "sha256:deploy", now); !errors.Is(err, ErrNotFound) {
 			t.Errorf("consumed grant still findable: %v", err)
 		}
 	})
@@ -318,7 +318,7 @@ func TestFindConsumableGrantBindsRule(t *testing.T) {
 						t.Fatalf("MarkConsumed = %v, %v", won, err)
 					}
 				}
-				got, err := s.Approvals().FindConsumableGrant(ctx, row.user, row.rule, key, now)
+				got, err := s.Approvals().FindConsumableGrant(ctx, row.user, "", row.rule, key, now)
 				switch {
 				case row.want && (err != nil || got.ID != g.ID):
 					t.Errorf("find = %s, %v, want the grant %s", got.ID, err, g.ID)

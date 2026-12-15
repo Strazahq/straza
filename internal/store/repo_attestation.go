@@ -19,11 +19,22 @@ func scanAttestationHash(row scanner) (AttestationHash, error) {
 func (r attestationRepo) Create(ctx context.Context, h AttestationHash) (AttestationHash, error) {
 	h.ID = newID()
 	h.CreatedAt = now()
-	_, err := r.s.exec(ctx, `INSERT INTO attestation_hashes (id, artifact, harness, platform, hash, note, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+	// Every start registers the same hashes again. A plain insert would make
+	// Postgres log each duplicate as an ERROR line, so the row is skipped and
+	// the count of written rows tells the conflict.
+	res, err := r.s.exec(ctx, `INSERT INTO attestation_hashes (id, artifact, harness, platform, hash, note, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)
+		ON CONFLICT (artifact, harness, platform, hash) DO NOTHING`,
 		h.ID, h.Artifact, h.Harness, h.Platform, h.Hash, h.Note, r.s.tArg(h.CreatedAt))
 	if err != nil {
 		return AttestationHash{}, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return AttestationHash{}, err
+	}
+	if n == 0 {
+		return AttestationHash{}, ErrConflict
 	}
 	return h, nil
 }

@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/strazahq/straza/internal/manager"
+	"github.com/strazahq/straza/internal/store"
 )
 
 // startEchoUpstream serves a real MCP server over streamable HTTP for remote
@@ -207,6 +211,109 @@ func TestAppsAdminAPI(t *testing.T) {
 	// The admin surface requires the admin role.
 	if code := adminReq(t, "GET", base+"/v1/admin/apps", "", nil, nil); code != http.StatusUnauthorized {
 		t.Errorf("unauthenticated list = %d, want 401", code)
+	}
+}
+
+// TestToolsListAccess pins the access field of GET /v1/admin/tools: a tool
+// of a rest server carries the mark its document gives, a tool of a remote
+// server carries no access key at all, and a paused rest server lists no
+// tools.
+func TestToolsListAccess(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	user := seedIdentity(t, app)
+	grantAdmin(t, app, user.ID)
+	bearer := loginDeviceFlow(t, base, "kim", "hunter2!")
+	ctx := context.Background()
+	up := startEchoUpstream(t)
+	for _, doc := range []string{
+		restDoc("marks", petBase, petList+petAdd+
+			"        - {name: drop_pets, access: destructive, description: Delete every pet., request: {method: DELETE, path: /pets}}\n", ""),
+		echoManifest(up.URL),
+	} {
+		mf, err := managerParse(t, doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.manager.Install(ctx, mf, store.AppSourceAPI); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catWaitRunning(t, app, "marks")
+	catWaitRunning(t, app, "echoapp")
+
+	// The rows run in order: the second pauses the rest server first. want
+	// maps each listed tool id to its access mark, "" for no access key.
+	rows := []struct {
+		name  string
+		pause bool
+		want  map[string]string
+	}{
+		{name: "the rest server running", want: map[string]string{
+			"marks:list_pets": "read", "marks:add_pet": "write", "marks:drop_pets": "destructive", "echoapp:echo": "",
+		}},
+		{name: "the rest server paused", pause: true, want: map[string]string{"echoapp:echo": ""}},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.pause {
+				if code := adminReq(t, "POST", base+"/v1/admin/apps/marks/disable", bearer, nil, nil); code != http.StatusOK {
+					t.Fatalf("disable marks = %d, want 200", code)
+				}
+			}
+			var tools []map[string]any
+			if code := adminReq(t, "GET", base+"/v1/admin/tools", bearer, nil, &tools); code != http.StatusOK {
+				t.Fatalf("list tools = %d", code)
+			}
+			got := map[string]string{}
+			for _, tl := range tools {
+				id, _ := tl["id"].(string)
+				access, has := tl["access"]
+				switch {
+				case tc.want[id] == "" && has:
+					t.Errorf("the tool %s carries the access key %v, want no key", id, access)
+				case tc.want[id] != "" && !has:
+					t.Errorf("the tool %s carries no access key, want %q", id, tc.want[id])
+				}
+				s, _ := access.(string)
+				got[id] = s
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("tools list = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestRestAccess pins the lookup the tools list builds once for each
+// server: the access mark of each tool of a rest server's document, and
+// nothing for a server of another kind, a rest server without its block, or
+// a tool the document does not name.
+func TestRestAccess(t *testing.T) {
+	t.Parallel()
+	rest := &manager.RestSpec{Tools: []manager.RestTool{{Name: "list_pets", Access: "read"}, {Name: "drop_pets", Access: "destructive"}}}
+	manifest := func(kind string, r *manager.RestSpec) manager.Manifest {
+		var mf manager.Manifest
+		mf.Straza.Runtime = manager.RuntimeSpec{Kind: kind, Rest: r}
+		return mf
+	}
+	rows := []struct {
+		name, tool, want string
+		mf               manager.Manifest
+	}{
+		{name: "a rest tool marked read", mf: manifest(manager.RuntimeRest, rest), tool: "list_pets", want: "read"},
+		{name: "a rest tool marked destructive", mf: manifest(manager.RuntimeRest, rest), tool: "drop_pets", want: "destructive"},
+		{name: "a tool the document does not name", mf: manifest(manager.RuntimeRest, rest), tool: "add_pet"},
+		{name: "a rest server without its rest block", mf: manifest(manager.RuntimeRest, nil), tool: "list_pets"},
+		{name: "a remote server that carries a rest block", mf: manifest(manager.RuntimeRemote, rest), tool: "list_pets"},
+		{name: "a command server", mf: manifest(manager.RuntimeCommand, nil), tool: "list_pets"},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := restAccess(tc.mf)[tc.tool]; got != tc.want {
+				t.Errorf("restAccess(...)[%q] = %q, want %q", tc.tool, got, tc.want)
+			}
+		})
 	}
 }
 

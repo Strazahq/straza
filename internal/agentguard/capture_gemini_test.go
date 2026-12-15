@@ -77,7 +77,7 @@ func TestTranscriptDeltaGeminiSessionState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	off, governed := readWatermark(store, path)
+	off, governed, _ := readWatermark(store, path)
 	if off != fi.Size() || !governed {
 		t.Errorf("watermark = (%d, %v), want (%d, true)", off, governed, fi.Size())
 	}

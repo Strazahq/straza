@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/manager"
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/redact"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -46,7 +48,7 @@ func (a *App) serveToolsList(w http.ResponseWriter, r *http.Request, req rpcRequ
 	pageSize := a.cfg.Apps.Catalog.PageSize
 	if pageSize <= 0 {
 		if err := a.auditToolsList(r.Context(), claims, server, len(tools)); err != nil {
-			a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err)
+			a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err, slog.LevelError)
 			return
 		}
 		writeRPCResult(w, req.ID, map[string]any{"tools": tools})
@@ -77,7 +79,7 @@ func (a *App) serveToolsList(w http.ResponseWriter, r *http.Request, req rpcRequ
 		result["nextCursor"] = catalogCursor(tier1, overlay, server, end)
 	}
 	if err := a.auditToolsList(r.Context(), claims, server, end-offset); err != nil {
-		a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err)
+		a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err, slog.LevelError)
 		return
 	}
 	writeRPCResult(w, req.ID, result)
@@ -152,22 +154,33 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 
 	// The credential is resolved before the record is spooled so the record
 	// names the credential row the call uses and whose it is; resolution is
-	// in-memory, but for an agent's client token that is not in memory yet,
-	// which the provider is asked for within that lane's own limit. Every
+	// in-memory, but for an agent's client token or a server's own token
+	// that is not in memory yet, which is fetched within its lane's own
+	// limit and the call's time, which the step and the send share. Every
 	// field of the caller comes from the verified session and none from the
 	// request. The Entra agent id is the token's eai claim, which gatewayAuth
 	// matched with the cached subject that sub came from, so the call runs as
 	// the identity it was decided for even if that subject is dropped now.
-	resolved, err := a.manager.Credential(r.Context(), target.app, manager.Caller{
-		UserID: claims.Subject, User: sub.User, Roles: sub.Roles, GrantingRole: target.role,
+	timeout := a.upstreamTimeout(target.app)
+	credCtx, credCancel := context.WithTimeout(r.Context(), timeout)
+	defer credCancel()
+	stepStart := time.Now()
+	resolved, err := a.manager.Credential(credCtx, target.app, manager.Caller{
+		UserID: claims.Subject, User: sub.User, GrantingRole: target.role,
 		Agent: sub.UserType == store.UserTypeAgent, Sponsor: sub.Sponsor, SponsorID: sub.SponsorID,
 		Session: claims.Session, EntraAgentID: claims.EntraAgentID,
 	})
+	sendTime := timeout - time.Since(stepStart)
 	if err == nil && resolved.Source == manager.SourceSponsor && a.denylist.userBlocked(resolved.Owner) {
 		// A lock leaves the sponsor's status active, and the cached subject
 		// names the sponsor until the agent checks in again, so a lock or a
 		// disable must bite here, on every call.
 		err = blockedSponsorRefusal(sub, target.app)
+	}
+	if sendTime <= 0 || errors.Is(credCtx.Err(), context.DeadlineExceeded) {
+		// The step used the call's whole time, so nothing is sent and the
+		// call's one record is the deny below.
+		err = fmt.Errorf(noTimeLeftMsg, target.app, timeout)
 	}
 	if err != nil {
 		rec.decision = refusedDecision(decision, err.Error())
@@ -182,7 +195,7 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 			writeRPCResult(w, req.ID, toolRefusal(text, srv, deniedSlot(text, audited, "")))
 			return
 		}
-		a.rpcFail(w, r, req.ID, -32000, fmt.Sprintf(credentialRefusedMsg, target.app, sentenceOf(err)), err)
+		a.rpcFail(w, r, req.ID, -32000, fmt.Sprintf(credentialRefusedMsg, target.app, sentenceOf(err)), err, credentialRefusedLevel(err))
 		return
 	}
 	secret := resolved.Secret
@@ -208,34 +221,44 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 	left := max(a.audit.submitBound-time.Since(queued), 0)
 
 	// Bound the upstream call so a slow/hung MCP server cannot pin a gateway
-	// goroutine indefinitely.
-	timeout := a.upstreamTimeout(target.app)
-	callCtx, cancel := context.WithTimeout(r.Context(), timeout)
+	// goroutine indefinitely, with the call's time less what the credential
+	// step took. The server's answer is charged on the request's lease,
+	// which is released when the answer is written.
+	chargeCtx, charge := withAnswerCharge(r.Context())
+	callCtx, cancel := context.WithTimeout(chargeCtx, sendTime)
 	defer cancel()
 	// handleMCP refused a malformed label before the body was read.
 	conn, _ := connLabel(r)
 	start := time.Now()
 	res, err := a.manager.Call(callCtx, claims.Session, conn, target.app, target.tool, callArgs, secret, objectMeta(gate))
+	// A reader of the server that still runs books nothing more.
+	charge.close()
 	end := callEnd{took: time.Since(start)}
 	end.outcome, end.errorClass = callOutcome(callCtx, res, err)
 	// The failure's sentence reads callCtx now, because the outcome record's
 	// wait for room below can outlast the call's deadline.
-	failed := ""
+	failed, level := "", slog.LevelError
 	if err != nil {
-		failed = callFailedMsg(callCtx, target.app, timeout, credentialFix(target.app, resolved.Source, sub), err)
+		failed, level = callFailedMsg(callCtx, target.app, target.tool, target.readOnly, timeout,
+			credentialFix(target.app, resolved.Source, sub), err, charge.markedTooLarge())
 	}
 	if errors.Is(err, manager.ErrCredentialEcho) {
 		a.withholdEcho(w, r, req, rec, srv, end, left)
 		return
 	}
 	// The call ran or failed by now, so its answer goes out whether or not
-	// the outcome record is queued.
+	// the outcome record is queued. The status goes into the record and
+	// never to the agent.
+	end.httpStatus = manager.AnswerStatus(res, err)
 	a.auditOutcome(r.Context(), rec, end, time.Now().Add(left))
+	// The write of an answer whose charge raised the lease has a deadline,
+	// so that an agent that stops reading cannot keep the charge.
+	boundAnswerWrite(w, charge)
 	if err != nil {
-		a.rpcFail(w, r, req.ID, -32000, failed, err)
+		a.rpcFail(w, r, req.ID, -32000, failed, err, level)
 		return
 	}
-	writeRPCResult(w, req.ID, withoutUpstreamSlot(res))
+	writeRPCResult(w, req.ID, withoutUpstreamSlot(manager.WithoutAnswerStatus(res)))
 }
 
 // The JSON-RPC error messages of a call on /mcp that did not reach a result.
@@ -247,12 +270,15 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 // call may have run. credentialRejectedMsg takes the server, the HTTP status
 // and its text, and who renews the credential, and refusedCallMsg the
 // refusal of a call the server answered with another 4xx status.
+// unsafeCredentialMsg takes the server and who sets its credential again.
 const (
 	credentialRefusedMsg = "Straza: the call was not sent to the MCP server %s: %s." // #nosec G101 -- a refusal sentence, not a credential
 	upstreamFailedMsg    = "Straza: the call to the MCP server %s failed: %s. Try the call once more in a minute. If it fails again, tell the user."
 	mayHaveRunMsg        = "Straza: the MCP server %s %s, so the call may have taken effect, and Straza does not send it again. " +
 		"Check whether it took effect before you try it once more."
 	credentialRejectedMsg = "Straza: the MCP server %s refused the credential Straza sent with the call (HTTP %d %s), so the call did not run. " +
+		"Tell the user, so that %s."
+	unsafeCredentialMsg = "Straza: the call was not sent to the MCP server %s, because the credential Straza holds for it has a line break or another character that an HTTP header cannot carry. " +
 		"Tell the user, so that %s."
 	refusedCallMsg = "Straza: %s. The same call gets the same answer, so tell the user."
 	// answerTooLargeMsg takes the server whose answer passed the cap on one
@@ -261,40 +287,106 @@ const (
 	// call whose own answer was small too.
 	answerTooLargeMsg = "Straza: an answer from %s was larger than 16 MiB, so it was dropped and that connection was closed. Your call may have run. " +
 		"If it asked for a lot, ask for less, for example a smaller range or one page at a time. Check whether it took effect before you send it again."
+	// answerNoRoomMsg and answerOverBudgetMsg take the server whose answer
+	// was dropped because the memory budget had no room for it, the second
+	// when it needs more than the whole budget.
+	answerNoRoomMsg = "Straza: the answer from %s was dropped, because this Straza server is holding as many large answers as its memory allows right now. Your call may have run. " +
+		"If it only reads, send it again in a few seconds or ask for less data in one call. If it changes something, check the result before you send it again."
+	answerOverBudgetMsg = "Straza: the answer from %s was dropped, because it needs more memory than this Straza server may use for one answer. Your call may have run. " +
+		"Ask for less data in one call, with a filter or a smaller page. An administrator can raise the memory limit of the Straza server."
+	// toolAnswerTooLargeMsg takes the rest server, the limit of its tool
+	// and the tool, and waitMsg the rest server and the seconds its API's
+	// 429 asked to wait.
+	toolAnswerTooLargeMsg = "Straza: %s answered with more than %s, the most the tool %s may return, so Straza dropped the answer. " +
+		"The API got the call, so do not send it again to get the answer. Ask for less, for example a smaller range or one page at a time."
+	waitMsg = "Straza: the API of %s answered that it got too many requests (HTTP 429) and asks to wait %d seconds, so the call did not run. " +
+		"Wait that long before you call the tool again."
+	// untrustedCertMsg takes the server and the certificate error with which
+	// the TLS handshake refused its certificate. The call was not sent, and
+	// the same certificate is refused again, so no retry is offered.
+	untrustedCertMsg = "Straza: the call was not sent to the MCP server %s, because Straza does not trust its certificate: %s. " +
+		"Sending it again will not help, so tell the user, who can ask an administrator to check the server's certificate."
+	// readTimeoutMsg takes the server, the call's time and the tool, which
+	// the catalog marks as one that only reads, so a second call cannot
+	// change anything twice.
+	readTimeoutMsg = "Straza: the MCP server %s did not answer within %s. The tool %s only reads, so you can call it once more."
+	// noTimeLeftMsg takes the server and the call's time, which its
+	// credential step used whole, and goes inside credentialRefusedMsg.
+	noTimeLeftMsg = "getting the credential of %s took the call's whole time of %s, so there was none left to send it. Try the call once more"
 )
 
-// callFailedMsg is the answer on /mcp to a call of the MCP server app that
-// failed with err under callCtx, whose time was timeout. A call that may
-// have run, because the runtime says so with manager.ErrMayHaveRun or
-// callCtx ended before an answer came, says so and to check whether it took
-// effect, and never advises a retry. A call the server refused with a 4xx
-// status says it did not run: a refused credential names who renews it,
-// credFix, a 429 offers the bounded retry, and any other status says the
-// same call gets the same answer. Any other failure names its cause and the
-// bounded retry. A call refused with manager.BusyError answers its sentence
-// alone, which says when to call again. An answer over the runtime's cap
-// answers answerTooLargeMsg.
-func callFailedMsg(callCtx context.Context, app string, timeout time.Duration, credFix string, err error) string {
+// credentialRefusedLevel is the level of the log line of a call whose
+// credential err refused: Error when manager.ServerFault says a failure of
+// this strazad caused it, and Warn for a refusal that names a fix for the
+// caller, such as a key the caller has not set.
+func credentialRefusedLevel(err error) slog.Level {
+	if manager.ServerFault(err) {
+		return slog.LevelError
+	}
+	return slog.LevelWarn
+}
+
+// callFailedMsg is the answer on /mcp to a call of the tool tool of the MCP
+// server app that failed with err under callCtx, whose time was timeout,
+// and the level of its log line, Warn for an end the server, the network to
+// it or the agent caused and Error for one that may be Straza's own. A call that may
+// have run, as manager.ErrMayHaveRun or the end of callCtx says, says so
+// and to check whether it took effect, with no retry, unless the catalog
+// marks the tool readOnly and its time ran out. A 4xx says the call did not
+// run: a refused credential names who renews it, credFix, a 429 the wait
+// its API asked for or the bounded retry, any other status the same answer.
+// A refused certificate says sending again will not help, and any other
+// failure names its cause and the bounded retry. manager.BusyError answers
+// its own sentence. An answer over a rest tool's limit, over the runtime's
+// cap or dropped for memory has its own sentence, answerOverBudgetMsg when
+// overBudget says it needs more than the whole budget.
+func callFailedMsg(callCtx context.Context, app, tool string, readOnly bool, timeout time.Duration, credFix string, err error, overBudget bool) (string, slog.Level) {
+	tooLarge := (*manager.AnswerTooLargeError)(nil)
 	switch {
-	case errors.As(err, new(*manager.AnswerTooLargeError)):
-		return fmt.Sprintf(answerTooLargeMsg, app)
+	case errors.As(err, &tooLarge) && tooLarge.Limit > 0:
+		return fmt.Sprintf(toolAnswerTooLargeMsg, app, manager.SizeWords(tooLarge.Limit), tool), slog.LevelWarn
+	case tooLarge != nil:
+		return fmt.Sprintf(answerTooLargeMsg, app), slog.LevelWarn
+	case errors.Is(err, manager.ErrAnswerNoMemory) && overBudget:
+		return fmt.Sprintf(answerOverBudgetMsg, app), slog.LevelWarn
+	case errors.Is(err, manager.ErrAnswerNoMemory):
+		return fmt.Sprintf(answerNoRoomMsg, app), slog.LevelWarn
 	case errors.Is(err, manager.ErrMayHaveRun), errors.As(err, new(*manager.BusyError)):
-		return "Straza: " + sentenceOf(err) + "."
+		return "Straza: " + sentenceOf(err) + ".", slog.LevelWarn
+	case errors.Is(err, manager.ErrUnsafeCredential):
+		return fmt.Sprintf(unsafeCredentialMsg, app, credFix), slog.LevelWarn
+	case errors.Is(callCtx.Err(), context.DeadlineExceeded) && readOnly:
+		return fmt.Sprintf(readTimeoutMsg, app, timeout, tool), slog.LevelWarn
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
-		return fmt.Sprintf(mayHaveRunMsg, app, "did not answer the call within "+timeout.String())
+		return fmt.Sprintf(mayHaveRunMsg, app, "did not answer the call within "+timeout.String()), slog.LevelWarn
 	case callCtx.Err() != nil:
-		return fmt.Sprintf(mayHaveRunMsg, app, "did not answer the call before the request ended")
+		return fmt.Sprintf(mayHaveRunMsg, app, "did not answer the call before the request ended"), slog.LevelWarn
 	}
 	if refused := (*manager.RefusedError)(nil); errors.As(err, &refused) {
 		switch refused.Status {
 		case http.StatusUnauthorized, http.StatusForbidden:
-			return fmt.Sprintf(credentialRejectedMsg, app, refused.Status, http.StatusText(refused.Status), credFix)
+			return fmt.Sprintf(credentialRejectedMsg, app, refused.Status, http.StatusText(refused.Status), credFix), slog.LevelWarn
 		case http.StatusTooManyRequests:
-			return fmt.Sprintf(upstreamFailedMsg, app, refused.Error())
+			if refused.RetryAfter > 0 {
+				return fmt.Sprintf(waitMsg, app, int64(refused.RetryAfter/time.Second)), slog.LevelWarn
+			}
+			return fmt.Sprintf(upstreamFailedMsg, app, refused.Error()), slog.LevelWarn
 		}
-		return fmt.Sprintf(refusedCallMsg, refused.Error())
+		return fmt.Sprintf(refusedCallMsg, refused.Error()), slog.LevelWarn
 	}
-	return fmt.Sprintf(upstreamFailedMsg, app, sentenceOf(err))
+	// An untrusted certificate stays an Error, since Straza's own trust
+	// settings or the address in the manifest may be what is wrong. The
+	// manager redacts the text of err, and the cause is read past that text,
+	// so it is redacted here the same way.
+	if cause := certRefusal(err); cause != nil {
+		text := redact.URLs(redact.Redact(cause.Error()))
+		return fmt.Sprintf(untrustedCertMsg, app, strings.TrimSuffix(text, ".")), slog.LevelError
+	}
+	failed := fmt.Sprintf(upstreamFailedMsg, app, sentenceOf(err))
+	if serverEnded(err) || errors.Is(err, manager.ErrNotReady) {
+		return failed, slog.LevelWarn
+	}
+	return failed, slog.LevelError
 }
 
 // callOutcome answers the outcome and the errorClass of the outcome record
@@ -313,6 +405,8 @@ func callOutcome(callCtx context.Context, res *mcp.CallToolResult, err error) (s
 		return "error", "reply_withheld"
 	case errors.As(err, new(*manager.AnswerTooLargeError)):
 		return "error", "answer_too_large"
+	case errors.Is(err, manager.ErrAnswerNoMemory):
+		return "error", "memory_full"
 	case errors.Is(err, manager.ErrMayHaveRun):
 		return "unknown", "no_answer"
 	case errors.As(err, new(*manager.BusyError)):

@@ -352,7 +352,7 @@ func TestMCPProxyViewsListing(t *testing.T) {
 			var mu sync.Mutex
 			var logged []string
 			ctx, p, harness := buildProxyFor(t, g.fakeGateway, store, "demo")
-			p.logf = func(_, msg string) { mu.Lock(); logged = append(logged, msg); mu.Unlock() }
+			p.logf = func(_, msg string, _ bool) { mu.Lock(); logged = append(logged, msg); mu.Unlock() }
 			p.resync(ctx)
 
 			res, err := harness.ListResources(ctx, nil)

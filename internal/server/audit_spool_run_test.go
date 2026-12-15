@@ -280,6 +280,42 @@ func TestDeploymentsGiveStrazadTimeToStop(t *testing.T) {
 	}
 }
 
+// TestComposeRestartsStrazad pins the restart policy of strazad in every
+// shipped compose file at unless-stopped, and that of postgres and nats in
+// deploy/compose/docker-compose.yaml. strazad stops on an error no wait
+// heals, such as a refused sign-in, and on a memory kill, and without the
+// policy it stays down until someone starts it. Without the policy on
+// postgres and nats, a restart of Docker or of the host brings strazad back
+// without them, and it keeps restarting.
+func TestComposeRestartsStrazad(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		rel      string
+		services []string
+	}{
+		{"deploy/compose/docker-compose.yaml", []string{"postgres", "nats", "strazad"}},
+		{"deploy/compose/eval-stack/compose.yaml", []string{"strazad"}},
+	} {
+		raw, err := os.ReadFile(filepath.Join("..", "..", tc.rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var doc struct {
+			Services map[string]struct {
+				Restart string `yaml:"restart"`
+			} `yaml:"services"`
+		}
+		if err := yaml.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("%s: %v", tc.rel, err)
+		}
+		for _, name := range tc.services {
+			if got := doc.Services[name].Restart; got != "unless-stopped" {
+				t.Errorf("%s: %s restart = %q, want unless-stopped", tc.rel, name, got)
+			}
+		}
+	}
+}
+
 // TestRunStopKeepsBlockedDecisionsBlocked pins the stop under block with a
 // full queue and a database that never answers. When the drain's bound
 // ends, run counts what the queue holds and stops receiving, so a decision

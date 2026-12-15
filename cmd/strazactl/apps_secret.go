@@ -1,6 +1,8 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/strazahq/straza/internal/ctl"
+	"github.com/strazahq/straza/internal/manager"
 )
 
 // secretStdinIsTerminal reports whether stdin is a terminal a person can type
@@ -40,6 +43,9 @@ func appsSecretCmd(client func() *ctl.Client) *cobra.Command {
 			"The answer prints the secret's fingerprint, never its value, and setting it again\n" +
 			"replaces the stored value. A server whose manifest leaves no use for a static secret,\n" +
 			"such as one that declares no credential, refuses it and names the manifest change.\n\n" +
+			"For a REST API server that gets its own token, the value is the client secret or the\n" +
+			"private key Straza gets the token with. A private key has many lines and the prompt\n" +
+			"reads one, so set it from its file with STRAZA_SECRET_VALUE=\"$(cat FILE)\".\n\n" +
 			"With --listing the value is the listing credential: Straza lists the server's objects\n" +
 			"with it every 10 minutes and never sends it on a tool call. Only a remote server whose\n" +
 			"manifest names a credential takes one.",
@@ -54,6 +60,11 @@ func appsSecretCmd(client func() *ctl.Client) *cobra.Command {
 			value := setValue
 			if value == "" {
 				value = os.Getenv("STRAZA_SECRET_VALUE")
+			}
+			if value == "" && !setListing {
+				if err := keyPromptRefusal(cmd.Context(), client(), args[0], setRole); err != nil {
+					return err
+				}
 			}
 			if value == "" {
 				typed, err := promptSecret(cmd, args[0], setRole, setListing)
@@ -132,6 +143,36 @@ func appsSecretCmd(client func() *ctl.Client) *cobra.Command {
 func listingWithRole(verb string) error {
 	return fmt.Errorf("--listing and --role cannot be used together, because the listing credential belongs to the server and not to a role. "+
 		"Drop --role to %[1]s the listing credential, or drop --listing to %[1]s the role's override", verb)
+}
+
+// keyPromptRefusal refuses the hidden prompt for the server ref when it
+// gets its own token with a private key: the key has many lines and the
+// prompt reads one, so the other lines would run in the shell. It reads the
+// apps list, and a list it cannot read stops the command before the prompt,
+// because the set would go to the same server. A server the list does not
+// hold, or whose manifest it cannot read, gets the prompt.
+func keyPromptRefusal(ctx context.Context, c *ctl.Client, ref, role string) error {
+	apps, err := c.Apps(ctx)
+	if err != nil {
+		return err
+	}
+	for _, app := range apps {
+		if app.Name != ref && app.ID != ref {
+			continue
+		}
+		mf, err := manager.FromJSON(string(app.Manifest))
+		if err != nil || mf.CredentialKind() != manager.CredentialServiceToken || mf.Straza.Credential.ServiceToken == nil ||
+			mf.Straza.Credential.ServiceToken.Grant != "assertion" {
+			return nil
+		}
+		msg := app.Name + ` takes a private key, which has many lines, and the hidden prompt reads only one. ` +
+			`Paste it on the server's page in the console, or set it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set ` + app.Name
+		if role != "" {
+			msg += " --role " + role
+		}
+		return errors.New(msg)
+	}
+	return nil
 }
 
 // promptSecret asks for the secret at a hidden prompt on stderr that names

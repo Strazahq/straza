@@ -75,13 +75,14 @@ func staleFindings(w World, d Draft, changed map[string]LastChange) []Finding {
 // docsA are the sets of w and after, each parsed once for the whole check,
 // apps holds the facts of every App d puts and tools the classified harness
 // tools. Its cost grows with the items and the sets, never with their product.
-func checkRefusals(w, after World, docsW, docsA map[string]policy.Document, d Draft, apps map[string]App, tools func() (map[string]string, error)) []Finding {
+// Each item's text is read from r.
+func checkRefusals(r *Read, w, after World, docsW, docsA map[string]policy.Document, d Draft, apps map[string]App, tools func() (map[string]string, error)) []Finding {
 	deciders, admins, removed, graph := decidersOf(docsA), adminRolesOf(after), removedApps(w, d), newRoleGraph(after)
 	var out []Finding
 	for i, it := range d.Items {
 		// ParseRole refuses a Role text that is not one document itself.
 		if it.Op != OpRemove && it.Kind != KindRole {
-			if fs := oneDocument(i+1, it); len(fs) > 0 {
+			if fs := oneDocument(r, i+1, it); len(fs) > 0 {
 				out = append(out, fs...)
 				continue
 			}
@@ -100,9 +101,9 @@ func checkRefusals(w, after World, docsW, docsA map[string]policy.Document, d Dr
 		case it.Kind == KindRole && it.Op == OpRemove:
 			out = append(out, roleRemoveRefusals(it, deciders, admins)...)
 		case it.Kind == KindPolicySet && it.Op == OpPut:
-			out = append(out, policyRefusals(after, docsA, docsW[it.Name], it, tools)...)
+			out = append(out, policyRefusals(r, after, docsA, docsW[it.Name], it, tools)...)
 		case it.Kind == KindPolicySet && it.Op == OpOff:
-			_, fs := readPolicy(it, it.Doc)
+			_, fs := readPolicy(r, it, it.Doc)
 			out = append(out, fs...)
 		}
 	}
@@ -110,9 +111,8 @@ func checkRefusals(w, after World, docsW, docsA map[string]policy.Document, d Dr
 }
 
 // appRefusals answers the refusals of an App put: facts the server did not
-// hand in, which fail closed, a command server on a server that refuses
-// them, as the manager's CheckRuntime does, and the provider rules of the
-// manifest parser's CheckProvider, over the providers of w.
+// hand in, which fail closed, a command server that w refuses, as
+// CheckRuntime does, and CheckProvider's provider rules over w's providers.
 func appRefusals(w World, it Item, apps map[string]App) []Finding {
 	app, ok := apps[it.Name]
 	if !ok {
@@ -346,10 +346,11 @@ func removedApps(w World, d Draft) map[string]bool {
 // policyRefusals answers the refusals of a PolicySet put: a text that does
 // not parse, and the four gates an activate runs, over the roles the draft
 // leaves. docsA holds the set as the check parsed it, and live as it is live.
-func policyRefusals(after World, docsA map[string]policy.Document, live policy.Document, it Item, tools func() (map[string]string, error)) []Finding {
+// A set docsA lacks is read from r.
+func policyRefusals(r *Read, after World, docsA map[string]policy.Document, live policy.Document, it Item, tools func() (map[string]string, error)) []Finding {
 	doc, ok := docsA[it.Name]
 	if !ok {
-		_, fs := readPolicy(it, it.Doc)
+		_, fs := readPolicy(r, it, it.Doc)
 		return fs
 	}
 	var out []Finding
@@ -373,15 +374,16 @@ func policyRefusals(after World, docsA map[string]policy.Document, live policy.D
 // that need no live state, an agent with no sponsor, a Straza role the draft
 // writes or removes, a role that would reach a Straza role, and a set whose
 // recording the draft changes. docsW and docsA are the sets of w and of
-// after, each parsed once for the whole check.
-func agentRefusals(w, after World, docsW, docsA map[string]policy.Document, d Draft, proposer Holder) []Finding {
+// after, each parsed once for the whole check, and each item's text is read
+// from r.
+func agentRefusals(r *Read, w, after World, docsW, docsA map[string]policy.Document, d Draft, proposer Holder) []Finding {
 	graph := newRoleGraph(after)
 	var out []Finding
 	if proposer.Agent && proposer.Sponsor == "" {
 		out = append(out, sponsorRefusal(proposer.Username))
 	}
 	for _, it := range d.Items {
-		out = append(out, agentItem(it, after.roleDocs)...)
+		out = append(out, agentItem(r, it, after.roleDocs)...)
 		switch it.Kind {
 		case KindRole:
 			if ro, ok := w.Roles[it.Name]; ok && ro.Plane == PlaneControl {

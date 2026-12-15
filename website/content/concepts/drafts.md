@@ -73,6 +73,23 @@ A role assignment is not a draft. When your IGA, or an admin on standalone, assi
 A draft holds at most 1 MiB of documents and note, and at most 1,000 items. A proposer keeps at most 10 open drafts, and a note holds at most 2,000 bytes. An agent submits at most one draft every 10 seconds, and its open draft expires 14 days after its latest revision. A draft from the console, an admin API token or the apps directory does not expire, as [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#changes-and-drafts" >}}) lists.
 
 
+Straza measures a draft before it reads any of it. A draft over 1 MiB is refused as `draft.size`, and nothing parses it. It then reads the YAML once and refuses, as `draft.yaml`, the first of these limits the draft passes:
+
+| The draft holds | The refusal and its fix |
+|---|---|
+| A key that one mapping repeats | `Line <n> repeats the key "<key>" that line <m> already set. Keep one of the two.` When both keys are on one line, the sentence reads `Line <n> repeats the key "<key>", which the same line already set.` |
+| More than 100,000 values, counting each alias as the values it repeats | `The draft holds more than 100,000 values, counting the ones its aliases repeat. Split it into smaller drafts.` |
+| More than 2 MiB of text in its keys, values and written tags, counting what aliases repeat | `The draft holds more than 2 MiB of text, counting what its aliases repeat. Split it into smaller drafts.` |
+| Nesting deeper than 128 levels | `The draft nests deeper than 128 levels at line <n>. Flatten that part of the document.` |
+| A mapping of more than 1,000 keys | `The mapping at line <n> holds more than 1,000 keys. Split it into smaller mappings.` |
+| A `%TAG` directive | `The draft holds a %TAG directive, which a draft may not use. Write each tag out in full, or leave the directive out.` |
+
+These limits hold without a draft too. `PUT /v1/admin/policies`, `POST /v1/admin/policies/validate` and the draft set of a simulation answer 400 with the sentence and its fix. `POST /v1/admin/apps` answers 422. The first two routes refuse a policy set over 1 MiB whole, with 413 and `The policy set is larger than 1 MiB, the most this route reads. Split it into smaller policy sets.` `strazactl apps objects draft` for a server that marks more than 1,000 tools is refused with the sentence on a mapping of more than 1,000 keys.
+
+
+A document that is valid YAML but does not read as a policy set, a role or a server manifest is refused with the parser's first problem, cut at 300 bytes, and a count of the rest, such as `line 8: field kkk not found in a rule (and 29,999 more).` A policy set or a server manifest refused this way carries the fix `Correct that in the document, then send the draft again.` A line that widens access gathers every sentence of one kind for one object, lists the first 20 and ends with `And <n> more like these.` The secret scan names at most 20 places in one item and counts the rest of that item in one `secret.more` line.
+
+
 Straza does not connect to an address that only a draft names, so the check of a new remote server cannot list its tools at first. A person may ask Straza to contact it once, with no credential and no redirect, and the audit chain records who asked.
 
 

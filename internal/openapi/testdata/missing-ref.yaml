@@ -1,0 +1,15 @@
+openapi: 3.0.3
+info: {title: Missing Ref, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /things:
+    get:
+      operationId: listThings
+      description: Lists things.
+    post:
+      operationId: addThing
+      description: Adds a thing.
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Nope'}

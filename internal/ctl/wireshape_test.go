@@ -266,6 +266,46 @@ func TestAdminWrapperWireShapes(t *testing.T) {
 			method:  http.MethodDelete, uri: "/v1/admin/policies/dev%20guardrails",
 		},
 		{
+			name:    "ApplyPolicy with blockers",
+			respond: `{"id":"ps-7","name":"set-a","priority":0,"status":"draft","blockers":["first","second"]}`,
+			call: func() (bool, error) {
+				p, err := c.ApplyPolicy(ctx, []byte("kind: PolicySet\n"))
+				return p.ID == "ps-7" && reflect.DeepEqual(p.Blockers, []string{"first", "second"}), err
+			},
+			method: http.MethodPut, uri: "/v1/admin/policies",
+			rawBody: "kind: PolicySet\n", rawCT: "application/yaml",
+		},
+		{
+			name:    "ApplyPolicy without blockers",
+			respond: `{"id":"ps-7","name":"set-a","priority":0,"status":"draft"}`,
+			call: func() (bool, error) {
+				p, err := c.ApplyPolicy(ctx, []byte("kind: PolicySet\n"))
+				return p.ID == "ps-7" && p.Blockers == nil, err
+			},
+			method: http.MethodPut, uri: "/v1/admin/policies",
+			rawBody: "kind: PolicySet\n", rawCT: "application/yaml",
+		},
+		{
+			name:    "ActivatePolicy turn-off that closed its saved edit unapplied",
+			respond: `{"status":"draft","snapshot":"snap-9","changed":true,"unappliedEdit":"41","blockers":["first"]}`,
+			call: func() (bool, error) {
+				act, err := c.ActivatePolicy(ctx, "set-a", "draft")
+				return act.Snapshot == "snap-9" && act.UnappliedEdit == "41" && reflect.DeepEqual(act.Blockers, []string{"first"}), err
+			},
+			method: http.MethodPost, uri: "/v1/admin/policies/set-a/activate",
+			body: map[string]any{"status": "draft"},
+		},
+		{
+			name:    "ActivatePolicy turn-off without the new fields",
+			respond: `{"status":"draft","snapshot":"snap-9","changed":true}`,
+			call: func() (bool, error) {
+				act, err := c.ActivatePolicy(ctx, "set-a", "draft")
+				return act.Snapshot == "snap-9" && act.UnappliedEdit == "" && act.Blockers == nil, err
+			},
+			method: http.MethodPost, uri: "/v1/admin/policies/set-a/activate",
+			body: map[string]any{"status": "draft"},
+		},
+		{
 			name:    "BindAppTools",
 			respond: `{"id":"b1","app":"gh","role":"dev","tools":["issues.create"]}`,
 			call: func() (bool, error) {

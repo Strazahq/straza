@@ -1,0 +1,14 @@
+openapi: 3.0.3
+info: {title: Path Items, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /elsewhere:
+    $ref: 'paths.yaml#/~1elsewhere'
+  /empty:
+    get:
+  /five: 5
+  /ok:
+    get:
+      operationId: getOk
+      description: Reads ok.
+    post: [not, an, operation]

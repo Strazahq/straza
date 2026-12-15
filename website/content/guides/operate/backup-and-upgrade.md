@@ -70,13 +70,14 @@ ls /var/backups/straza-2026-09-19 /var/backups/straza-2026-09-19/approver-tls
 {{< /command >}}
 
 ```text
-712.0K	/var/backups/straza-2026-09-19
+788.0K	/var/backups/straza-2026-09-19
 /var/backups/straza-2026-09-19:
 approver-tls
 apps
 nats
 secret.key
 straza.db
+straza.db.strazad.lock
 
 /var/backups/straza-2026-09-19/approver-tls:
 cert.pem
@@ -111,10 +112,70 @@ pg_dump --format=custom --file=straza-2026-09-19.dump straza
 
 The custom format is the one `pg_restore` reads in [Or restore an enterprise database](#or-restore-an-enterprise-database).
 
+## Check for secrets stored twice {#check-for-secrets-stored-twice}
+
+
+Before you upgrade from 2.4.0 or an earlier release, look for stored secrets that the database holds twice. Those releases could store a secret twice when two writes of it came at the same moment, as with a double submit or a retried request. A Replace or a Remove then changed one copy, and calls went on using the other. It can happen to any stored secret.
+
+On the standalone host, run the query with `sqlite3` against `straza.db` in the data directory:
+
+{{< command terminal="Terminal" purpose="on the strazad host" >}}
+```sh
+sqlite3 /var/lib/straza/straza.db 'SELECT a.name, c.scope, c.owner_id, count(*) FROM credentials c JOIN apps a ON a.id = c.app_id GROUP BY a.name, c.scope, c.owner_id HAVING count(*) > 1;'
+```
+{{< /command >}}
+
+The query only reads, so strazad can keep running. Run the query as the user that runs strazad, or as root, because only that user may open `straza.db`.
+
+In a container, the image holds no `sqlite3`, and `straza.db` sits in the volume. Stop the container, copy the file out and run the query on the copy. If the container was killed or crashed, start it once more first, because only a clean stop writes every change into `straza.db`:
+
+{{< command terminal="Terminal" purpose="on the Docker host" >}}
+```sh
+docker stop straza
+docker cp straza:/var/lib/straza/straza.db straza-check.db
+sqlite3 straza-check.db 'SELECT a.name, c.scope, c.owner_id, count(*) FROM credentials c JOIN apps a ON a.id = c.app_id GROUP BY a.name, c.scope, c.owner_id HAVING count(*) > 1;'
+rm -f straza-check.db straza-check.db-shm straza-check.db-wal
+```
+{{< /command >}}
+
+The last line deletes the copy and the two files that `sqlite3` can leave beside it. The copy holds every stored secret in encrypted form. Then start the container again, or go on with the upgrade.
+
+On Postgres, run the same query with `psql`, as the role that owns the database and with the libpq variables of [Or back up an enterprise deployment](#or-back-up-an-enterprise-deployment):
+
+{{< command terminal="Terminal" purpose="with the Postgres client tools" >}}
+```sh
+psql --dbname=straza --command='SELECT a.name, c.scope, c.owner_id, count(*) FROM credentials c JOIN apps a ON a.id = c.app_id GROUP BY a.name, c.scope, c.owner_id HAVING count(*) > 1;'
+```
+{{< /command >}}
+
+{{< see >}}No row when no secret is stored twice. `sqlite3` then prints nothing, and `psql` prints the column names and `(0 rows)`.{{< /see >}}
+
+Each row names the server, the scope, the owner's id and the number of copies. For each row, calls may have gone on using the old value after you replaced or removed it, so replace that secret. Do it after the upgrade, because on the old release a Replace can again change the copy that calls do not use. The scope says which secret it is and what you do:
+
+| Scope | Secret | Fix |
+|---|---|---|
+| `app` | The server's own secret. | Make a new secret at the provider, store it, and revoke the old one there. |
+| `role` | A role's own secret, with the role's id as the owner. | Make a new secret at the provider, store it for the role, and revoke the old one there. |
+| `user` | A person's pasted token or sign-in, with the person's id as the owner. | The person pastes a new token or signs in again, and revokes the old token at the provider. |
+| `listing` | The server's listing credential. | Change the value in the MCP server's own configuration, then store the new one. |
+
+[Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) shows how to store a server's secret, a role's secret and the [listing credential]({{< relref "guides/serve-mcp-apps/credentials.md#listing-credential" >}}), and [Each caller's own credential]({{< relref "guides/serve-mcp-apps/caller-credentials.md" >}}) shows how a person stores their own.
+
+At the first start of the new release, migration 55 keeps the copy that was written last for each owner and deletes the others. From then on the database refuses a second copy, so a secret cannot be stored twice again.
+
+When you removed a secret that was stored twice, one copy stayed, and the query cannot show a single copy. So after the upgrade, look again at each secret you removed earlier. A server's or a role's secret shows on the server's Server authentication card, and the listing credential reads `Stored` on its row there. A person's token or sign-in shows as `Set` or `Signed in` on the Credentials tab of that person's self-service page. Remove each one that is still there, and revoke its value at the provider.
+
 ## Upgrade
 
 
 An upgrade is a restart on the new binary. At boot, before the line `store ready`, the server applies every embedded migration the store has not seen, so an upgrade needs no separate migration step. Take a backup first.
+
+strazad applies each migration and records its version in one transaction, and it logs a line at `info` for each, such as `applying migration 53 of 55`. You can stop strazad at any point of the migrations. When you stop it, it finishes the migration that is running and exits. When you kill it, that migration is rolled back. Either way the next start goes on from where the database stands. A migration that fails is rolled back as well, and strazad stops with a sentence that names the migration the database is at.
+
+
+On SQLite one database takes one strazad. While it runs, strazad holds a lock on a file beside the database, `straza.db.strazad.lock` in the data directory by default. A second `strazad serve` on the same database does not start, also when it reaches the file through a symbolic link. The lock ends when the process ends, also after a crash, and the file stays. The folder must be on a file system that supports file locks. A strazad of a release before this one takes no lock, so stop it before the first start of this one, as the commands below do.
+
+For the upgrade from 2.4.0 to 2.5.0, follow [Upgrade from 2.4.0 to 2.5.0](#upgrade-from-240-to-250), because that release migrates the database, deletes the extra copies of a secret stored twice and refuses a Postgres address as a SQLite store.
 
 The upgrade from 2.3.0 to 2.4.0 has its own steps in [Upgrade from 2.3.0 to 2.4.0](#upgrade-from-230-to-240), because that release migrates the database, files every audit record at its first start and refuses older approver apps.
 
@@ -155,20 +216,54 @@ This release's migrations start at version 37. Only a build from before the firs
 {{< /fails >}}
 
 
-In a container, remove the container and start it again from the new image with the same volume and the same arguments, as [Docker]({{< relref "guides/operate/docker.md" >}}) shows. On Kubernetes, `helm upgrade` with the new `image.tag` rolls the pods, as [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md" >}}) shows. In the enterprise shape a replica that does not know a session reads it from the database once, so a rolling restart ends no session, as [The enterprise shape]({{< relref "guides/operate/enterprise-shape.md" >}}) explains. During an upgrade from 2.3.0, a pod that still runs 2.3.0 can still answer a session with a 401, and the client checks in again with the same token. The upgrade from 2.2.0 to 2.3.0 is the exception, because every replica stops before the first 2.3.0 replica starts.
+{{< fails >}}
+`migration 53 failed and was rolled back, so the database is at migration 52:`
+: The error follows the colon, and the sentence ends `Start strazad or run the command again when the cause is gone. If the error stays, restore the backup taken before the upgrade`. Nothing of migration 53 stayed in the database.
+
+`the database moved to another migration while this run worked, so migration 53 was rolled back, and nothing is half done. Another strazad or another strazad migrate works on this database. Stop it, then start strazad or run the command again`
+: Something else moved the database while this strazad migrated it, such as a strazad of an earlier release that still runs, or a change by hand. Nothing of migration 53 stayed. Stop the other process and start strazad again.
+
+`the connection to the database broke while migration 53 was committed`
+: This sentence comes on Postgres only. The reason follows in parentheses, and the sentence goes on to say that the database is at migration 52 or 53 and that nothing is half done. Start strazad again when Postgres is back. It goes on from where the database stands.
+
+`the database is marked dirty at migration 51, and its tables match none of the migrations 50 to 55, so strazad did not start. Restore the backup taken before the upgrade`
+: An earlier release left the mark when it was stopped or failed while it applied migration 51 or undid migration 52, or when two of its processes started together on one SQLite database. strazad compares the tables with what each migration from 50 to the newest builds. When they match exactly one, it records that migration, logs a `warn` line that starts `an earlier strazad left the database marked dirty at migration 51` and goes on. A table of your own in the database does not change the result. When they match none, as here, restore the backup you took before the upgrade.
+
+`the table schema_migrations does not hold one migration version: it holds 2 rows, with the versions 51 and 52, so strazad cannot tell where the database stands and did not start. Restore the backup taken before the upgrade`
+: Only a hand edit of `schema_migrations` leaves the table like this. Restore the backup you took before the upgrade.
+
+`the database is marked dirty at migration 47, and its tables fit migrations 46 and 47 alike, because the step between them changes only rows, so strazad cannot tell where the database stands and did not start. Restore the backup taken before the upgrade`
+: Migration 47 changes rows and no table, so the tables cannot show whether it ran. Restore the backup you took before the upgrade.
+
+`the database is marked dirty at migration 51, and strazad could not build the tables of the migrations 50 to 55 to compare with it`
+: The reason follows in parentheses. On Postgres strazad builds those tables in a schema named `straza_migration_probe`, inside a transaction that it rolls back, so its database user needs the right to create a schema in the database. Give the user that right and start strazad again, or restore the backup you took before the upgrade.
+
+`another strazad process is running on the data folder /var/lib/straza, so this one did not start. Stop the other process, or give this one a data folder of its own with --data-dir`
+: A strazad still runs on the same SQLite database. Stop it and wait until it has exited, then start the new one. When `store.dsn` names the database file, the sentence names the database instead of the data folder.
+
+`strazad cannot take the lock file straza.db.strazad.lock in the data folder /var/lib/straza`
+: The operating system's reason follows in parentheses. Make sure that the user strazad runs as can create and write that file, and that the folder is on a file system that supports file locks, then start strazad again.
+{{< /fails >}}
+
+
+In a container, remove the container and start it again from the new image with the same volume and the same arguments, as [Docker]({{< relref "guides/operate/docker.md" >}}) shows. On Kubernetes, `helm upgrade` with the new `image.tag` rolls the pods, as [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md" >}}) shows. In the enterprise shape a replica that does not know a session reads it from the database once, so a rolling restart ends no session, as [The enterprise shape]({{< relref "guides/operate/enterprise-shape.md" >}}) explains. During the upgrade from 2.3.0 to 2.4.0, a pod that still runs 2.3.0 can answer a session with a 401, because 2.3.0 does not read a session from the database. The client then checks in again with the same token. The upgrade from 2.2.0 to 2.3.0 is the exception, because every replica stops before the first 2.3.0 replica starts.
 
 ## Verify
 
 
 Four checks close an upgrade:
 
-1. `/version` or `strazactl status` reports the new build.
+1. `/version` or `strazactl status` reports the new build, or `dev` for a strazad built by the repository's compose file.
 2. `strazactl audit verify` re-hashes the chain and reports it intact.
 3. A governed session's next tool call decides normally.
 4. `straza doctor` on a client machine shows the server line green with the new version.
 
+strazactl reads the server's address from `STRAZA_SERVER` or `--server`. The example uses the address of the standalone host. `strazactl audit verify` also needs an admin API token that holds `audit:read`, which you mint in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows. `read -rs` reads the token you paste without showing it and keeps it out of the shell history.
+
 {{< command terminal="Terminal" purpose="administration" >}}
 ```sh
+export STRAZA_SERVER=http://127.0.0.1:8420
+read -rs STRAZA_API_TOKEN && export STRAZA_API_TOKEN
 strazactl status
 strazactl audit verify
 ```
@@ -178,6 +273,36 @@ strazactl audit verify
 
 
 In the console, the foot of the sidebar names the profile and the strazad build, and its tooltip adds the commit. The Overview card re-hashes the 25 newest records in your browser, and the Audit screen re-hashes every record it has loaded, starting with the newest 200. Only `strazactl audit verify` checks the whole chain.
+
+## Upgrade from 2.4.0 to 2.5.0 {#upgrade-from-240-to-250 .nostep}
+
+
+Straza 2.5.0 is a minor release that migrates the database. It keeps one stored secret for each owner, locks a file beside a SQLite database, and refuses a Postgres address as the path of a SQLite store. Do the steps in this order.
+
+1. Run the query of [Check for secrets stored twice](#check-for-secrets-stored-twice), and save the rows it returns. Migration 55 keeps the copy of each secret that was written last and deletes the others, so the query cannot show them after the upgrade.
+2. Take a backup, as [Back up a standalone server](#back-up-a-standalone-server) or [Or back up an enterprise deployment](#or-back-up-an-enterprise-deployment) shows. Migrations 53 to 55 run at the first start of strazad 2.5.0.
+3. Check the store settings of a standalone install. When `store.dsn`, `STRAZA_STORE_DSN` or `--store-dsn` holds a Postgres address and `store.driver` is not `postgres`, strazad 2.5.0 does not start. Release 2.4.0 ran such an install on SQLite. Its database is one file under the folder strazad started in, inside folders named after the address. For `postgres://u:p@db.invalid:5432/straza` the folders are `postgres:` and `u:p@db.invalid:5432`, and the file is `straza`. The backup of step 2 does not hold this file, so copy it as well.
+4. To keep the data of such an install, stop strazad 2.4.0 the normal way and check that no file ending in `-wal` sits beside the database file. If one does, it holds data that is not in the file yet, so start 2.4.0 once more and stop it the normal way before you move anything. Then move the file into the data directory as `straza.db`, remove the setting wherever it is set, and delete the emptied folders, because their names hold the address's user and password. Set `store.driver` to `postgres` only when the install should start on the Postgres database, which holds none of this data.
+5. On SQLite, check that the data directory is on a file system that supports file locks. strazad 2.5.0 locks the file `straza.db.strazad.lock` beside the database at start, and it does not start when it cannot. The file stays when strazad stops.
+6. On Postgres, run `SELECT version, dirty FROM schema_migrations;` as the role that owns the database. When `dirty` reads `t`, an earlier strazad left the database marked dirty, and strazad 2.5.0 compares the tables with its migrations at start. It builds the tables it compares with in a schema named `straza_migration_probe`, inside a transaction that it rolls back. So let strazad's database user create a schema.
+7. If your SIEM reads fields of the audit stream as fixed lists, add `none` to `probe` of `straza.identity.updated`, `memory_full` to `errorClass` of `straza.audit.mcp`, `decide-refused` to `phase` of `straza.audit.approval`, and `approver-token` to `actorVia` and `sign-in` to `origin` of `straza.audit.admin`. A token pasted for a REST API server records `probe: none`, and an answer dropped because the memory budget was full records `memory_full`.
+8. On SQLite, stop the strazad of 2.4.0 and wait until it has exited before you start 2.5.0, as the commands of [Upgrade](#upgrade) do. A 2.4.0 strazad takes no lock, so 2.5.0 cannot see that it still runs. On Kubernetes, run a plain `helm upgrade` without the scale to zero. It rolls the pods while they keep serving calls, as [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md#upgrade-and-roll-back" >}}) shows.
+9. Upgrade every strazad replica before you add the first REST API server. A 2.4.0 replica does not start such a server and logs `manager: a server changed on another replica did not start on this one`, with `err` set to `manager: unknown runtime kind "rest"`. A request to add a REST API server that reaches a 2.4.0 replica is refused with 422.
+10. After the upgrade, replace each secret that the query of step 1 listed, as its table in [Check for secrets stored twice](#check-for-secrets-stored-twice) shows. Then look at the stored secrets of each server where you removed one earlier, and remove and revoke each one that is still there.
+11. Expect a call to ask for approval again after you rename a policy set or move its rule to another set. From this release an approval, a pending request and a denial count only in the policy set of the rule that raised them, so a record under the old name no longer matches the next call.
+12. Check that `/version` names 2.5.0, or `dev` for a strazad built by the repository's compose file, and that the log of the first start holds `applying migration 53 of 55` to `applying migration 55 of 55`, then go through [Verify](#verify).
+
+{{< fails >}}
+`store.dsn is a Postgres address, but store.driver is not postgres, so strazad would create a SQLite file under that name. Set store.driver to postgres, or set store.dsn to a file path. An earlier strazad that ran with these settings kept its data in such a file, and "Upgrade from 2.4.0 to 2.5.0" in the upgrade guide says how to keep it.`
+: strazad did not start, and the sentence quotes no part of the address. Do what steps 3 and 4 say.
+{{< /fails >}}
+
+strazad 2.4.0 does not start on a database at migration 53, 54 or 55. To go back to 2.4.0, take these steps, because the steps down delete or expire data and no audit record shows it:
+
+1. Revoke at the provider each secret that the Server authentication card marks `other type`. The step from migration 55 to 54 deletes each server's or role's secret saved for a credential type its server no longer uses.
+2. Export each REST API server with `strazactl apps export`, write down its application roles and who holds them, and keep its secrets where you can set them again, because the export holds none of the three. The step from 54 to 53 deletes every such server with its secrets, roles, assignments and access.
+3. Let approvers decide the pending approval requests. The step from 53 to 52 marks a pending request expired when a newer one for the same call waits under another policy set, and its call asks again.
+4. Stop every 2.5.0 replica, and run `strazad migrate --to` with the 2.5.0 binary for 54, 53 and 52, as [Roll back](#roll-back) shows.
 
 ## Upgrade from 2.3.0 to 2.4.0 {#upgrade-from-230-to-240 .nostep}
 
@@ -190,14 +315,14 @@ Straza 2.4.0 is a minor release that migrates the database. Before strazad liste
 4. Expect a long first start, and leave room on disk. After the line `store ready`, strazad writes the type into every audit record, and it listens only when that is done. When this takes longer than 5 seconds, it logs `Filing the existing audit records under their type. This runs once after an upgrade, and strazad listens when it is done.` At the end it logs `Filed <count> audit records under their type in <duration>.` On Postgres, half a million records took 38 to 50 seconds and 5.1 million took 3 minutes 12 seconds. The audit table about doubled in size until vacuum reused the space.
 5. Do not stop strazad before it logs `store ready`, because migration 51 runs until then. A stop during migration 51 leaves the database marked dirty, and the next start refuses with the first message below. You can stop strazad safely while it writes the types, because the next start finishes the records that are left.
 6. On Kubernetes, upgrade the chart and the image together with a plain `helm upgrade`, as [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md#upgrade-and-roll-back" >}}) shows. The 2.4.0 chart needs Kubernetes 1.30 or later and gives a starting pod one hour. The liveness probe of the 2.3.0 chart stops a pod whose first start takes longer than about 45 seconds. With the chart's two replicas, the upgrade replaces one pod at a time, and the 2.3.0 pods keep serving while the first 2.4.0 pod migrates. Until the last 2.3.0 pod is gone, that pod can answer a session with a 401. An audit list filtered by type can also miss the newest records until later writes fill in their type. The 2.3.0 pods stop without the 5-second pause that 2.4.0 pods take before they stop, so a few requests get no answer as each of them stops. With four or more replicas, Kubernetes replaces more than one pod at a time. In a test with two replicas and about 3,000 records, the rollout took 22 seconds and the audit chain stayed intact. On a single host or with Docker Compose, strazad is down from the stop until the new strazad listens.
-7. Expect the bundled NATS pod to restart once on Kubernetes, because the chart now sets its `GOMEMLIMIT`. A strazad pod that starts during that restart exits once with `events: connect nats://<host>:4222: ... i/o timeout`, and Kubernetes starts it again about 2 seconds later. For those seconds, `/readyz` answers 503 with `"bus":"events: nats not connected"`. A `helm rollback` restarts NATS the same way.
+7. Expect the bundled NATS pod to restart once on Kubernetes, because the chart now sets its `GOMEMLIMIT`. A strazad pod that starts during that restart exits once with `events: connect nats://<host>:4222: ... i/o timeout`, and Kubernetes starts it again about 2 seconds later. For those seconds, `/readyz` answers 503 with `"bus":"unavailable"`. A `helm rollback` restarts NATS the same way.
 8. Set `GOMEMLIMIT` for strazad on a large host without a container memory limit. Without a limit, the memory budget for requests in flight is a fixed 204 MiB. strazad then logs `strazad found no memory limit, so its memory budget for requests in flight is 204 MiB, the budget of a 512 MiB pod. Set GOMEMLIMIT to raise it.` at start.
 9. Upgrade the `straza` client on each machine after strazad. A 2.3.0 client does not retry a 429, and it reports a 413 as a lost session. A client older than 2.2.0 is denied every held file, web fetch and subagent call. The reason starts `Straza: this call needs an approval, but the Straza client on this machine is older than 2.2.0`.
 10. Check that `/version` names 2.4.0 and that the log of the first start holds the `Filed` line. On Kubernetes, when the pod restarted once as step 7 describes, read that line with `kubectl logs --previous`. Until strazad has counted the last 62 days, the console's Overview says "Counting older records". strazad does not wait for that count before it listens.
 
 {{< fails >}}
 `the database is marked dirty at migration 51, because a migration was stopped or failed part way`
-: strazad does not start. Restore the backup you took in step 2. Or look up in the migration files of this release which migration the schema really reached, and set it by hand with the `UPDATE schema_migrations` statement in the message. Then start strazad again.
+: strazad does not start. Restore the backup you took in step 2. Or look up in the migration files of this release which migration the schema really reached, and set it by hand with the `UPDATE schema_migrations` statement in the message. Then start strazad again. A strazad release after 2.4.0 checks the tables at its start and clears such a mark when they show where the database stands, as [Upgrade](#upgrade) shows.
 
 `filing the audit records under their type failed`
 : strazad did not start, because its database user may not update `audit_log` or the database is not reachable. Give the user UPDATE on `audit_log`, then start strazad again.
@@ -360,12 +485,15 @@ You can roll back in two ways:
 | `strazad migrate --to`, with the newer binary | Moves the schema down one migration per run and keeps what was written since the upgrade, except what each undone migration added. |
 | A restore of the backup | Puts the backup back and loses what was written since. |
 
-An older strazad refuses to start on a database a newer one migrated, and only the newer binary carries the step that undoes its own migration. The command therefore runs before the older binary starts. It cannot see other replicas, so stop every replica before you run it. Give it the same `--config`, `--profile`, `--data-dir` and `--store-dsn` that `strazad serve` runs with, from the same directory.
+An older strazad refuses to start on a database a newer one migrated, and only the newer binary carries the step that undoes its own migration. The command therefore runs before the older binary starts. Stop strazad before you run it. On SQLite the command refuses while strazad runs on the same database, with `strazad is running on the data folder /var/lib/straza, and this command moves the database only while strazad is stopped. Stop strazad, then run the command again`. On Postgres it cannot see other replicas, so stop every replica first. A replica left running can keep serving from memory what a step down deleted, such as a REST API server and its secret, until a change made on another replica makes it reload. A replica that restarts migrates the database up again. When an earlier release left the database marked dirty, the command first reads its tables to find where it stands, as [Upgrade](#upgrade) describes, and moves nothing before that. Give the command the same `--config`, `--profile`, `--data-dir` and `--store-dsn` that `strazad serve` runs with, from the same directory.
 
-The target is the newest migration of the release you return to. This release carries migrations 37 to 52, and each run moves the database down one of them. Each step gives up what its migration added:
+This release carries migrations 37 to 55. Each step down gives up what its migration added:
 
 | Step | What the older server no longer has |
 |---|---|
+| 55 to 54 | The kind `service_token` of stored secrets, and the limit of one stored secret for each owner. A server's or a role's secret stored for a kind that its server's manifest no longer names is deleted: a `service_token` secret on a server of another kind, and a `static` secret on a `service_token` server. This build sends neither, so no secret in use is lost. Every other `service_token` secret becomes `static` again. A role's secret stays the role's, and each person's `token` and `oauth` secrets stay as they are. The older server can store a secret twice for one owner again. |
+| 54 to 53 | Every REST API server, a removed one included. The step deletes each one with its stored secrets, its access rows, its object list, its admin role and the roles it owns, with their memberships and access rows. No audit record shows the deletion. |
+| 53 to 52 | Pending approval requests for the same call under different policy sets. A pending request with a newer twin under another policy set is marked expired, and its call asks again. No audit record shows the expiry. |
 | 52 to 51 | The hourly counts behind the Overview. The next upgrade counts them again. |
 | 51 to 50 | The type of each audit record, with the column and the two indexes that hold it. The next upgrade writes the type into every record again. The hashes of the records stay the same. |
 | 50 to 49 | Which approver token each device's current one replaced. A replaced token that was still accepted is refused, so a device that never got its new token renews with its key. |
@@ -383,55 +511,59 @@ The target is the newest migration of the release you return to. This release ca
 | 38 to 37 | The object list of every server and the credential each listing used. Every other credential stays. |
 
 {{< fails >}}
-`this strazad has no migration 36. Its migrations run from 37 to 52, so name one of those`
+`this strazad has no migration 36. Its migrations run from 37 to 55, so name one of those`
 : This build cannot move the database below migration 37. For a release older than that, restore the backup you took before the upgrade.
 
 `but its signing keys are still sealed, and a strazad for migration 46 or below cannot read them`
-: The schema moved to migration 46, and the command found no `secret.key` or one that does not open the keys. Put the `secret.key` of this database back where `secrets.kekFile` or the data directory points and run the same command again. Start no older strazad before that.
+: The schema moved to migration 46, and the command found no `secret.key` or one that does not open the keys. Put the `secret.key` of this database back where `secrets.kekFile` or the data directory points, and run the loop below again with its list starting at the target that failed. Start no older strazad before that.
 {{< /fails >}}
 
-The command refuses a target more than one step down before anything runs and names the step to run first. Run it once for each step, with `TARGET` set to 51, then 50, and so on down to the newest migration of the release you return to, which is 47 for 2.3.0 and 42 for 2.2.0. On the standalone host, with the target in the shell variable `TARGET`:
+
+For a target more than one step down, the command undoes nothing. It refuses and names the step to run first. So run it once for each step, down to the newest migration of the release you return to, which is 52 for 2.4.0, 47 for 2.3.0 and 42 for 2.2.0. A target above the database's migration moves the database up, through several migrations in one run, as a start does.
+
+On the standalone host, stop strazad once, wait until it has exited, and let a loop run one step for each target. The loop goes back to 2.4.0. To go on back to 2.3.0, add 51, 50, 49, 48 and 47 at the end of its list before you run it.
 
 {{< command terminal="Terminal" purpose="on the strazad host" >}}
 ```sh
 kill "$(pidof strazad)"
 while pidof strazad >/dev/null; do sleep 1; done
-cd /srv/straza && strazad migrate --to "$TARGET"
+cd /srv/straza
+for TARGET in 54 53 52; do
+  strazad migrate --to "$TARGET" || break
+done
 ```
 {{< /command >}}
 
-The command prints the migration the database is at now and the release to start. Put the older binary back in place and start it the way you started it before the upgrade.
+Each run logs the migration it undoes on standard error, in the log format of `strazad serve`, such as `undoing migration 55` for the run to 54. On Postgres, when another strazad is migrating the same database, the command first logs that it waits. On standard output each run prints the migration the database is at now, the next step back and the release to start, such as `The database is at migration 54 now. To go further back, run strazad migrate --to 53. To stay here, start the strazad release whose newest migration is 54.` After the last run, install the older release's strazad again, as you installed this one, and start it the way you started it before the upgrade.
 
 
-An older strazad claims the outbox rows this release set aside, those with `attempts` -1, again and stalls behind them, so before the older binary starts, read them with `SELECT id, subject, length(ce) FROM events_outbox WHERE attempts = -1` and delete them.
-
-
-A restore is the way back from anything the command cannot undo, a step that failed part way included. Stop the new binary, restore the backup you took before the upgrade as [Restore a backup](#restore-a-backup) shows, and put the older binary back before you start the server. Anything written between the upgrade and the rollback is lost with the restore, which is the reason the backup and the upgrade belong in the same change window.
+A step that fails is rolled back, and the command names the migration the database is at, in a sentence that starts `the undo of migration 55 failed and was rolled back, so the database is at migration 55:` followed by the database's error. Once the cause is gone, run the loop again with its list starting at the target that failed. A restore is the way back from anything the command cannot undo. Stop the new binary, restore the backup you took before the upgrade as [Restore a backup](#restore-a-backup) shows, and put the older binary back before you start the server. Anything written between the upgrade and the rollback is lost with the restore, which is the reason the backup and the upgrade belong in the same change window.
 
 ### Or roll back with Docker Compose
 
 
-With Docker Compose, you run each step in a one-off container of the strazad service, built from your 2.4.0 checkout. Give `strazad migrate` the same flags that your compose file passes to `strazad serve`. The compose file in the repository uses the image's default command, so the example passes `--profile enterprise`.
+With Docker Compose, you run each step in a one-off container of the strazad service, built from your 2.5.0 checkout. Give `strazad migrate` the same flags that your compose file passes to `strazad serve`. The compose file in the repository uses the image's default command, so the example passes `--profile enterprise`. The loop goes back to 2.4.0. To go on back to 2.3.0, add 51, 50, 49, 48 and 47 at the end of its list before you run it.
 
 {{< command terminal="Terminal" purpose="in the directory of the compose file" >}}
 ```sh
 docker compose stop strazad
-for TARGET in 51 50 49 48 47; do
+for TARGET in 54 53 52; do
   docker compose run --rm strazad migrate --to "$TARGET" --profile enterprise || break
 done
 ```
 {{< /command >}}
 
-{{< see >}}One line per run, such as `The database is at migration 47 now. Start the strazad release whose newest migration is 47.`{{< /see >}}
+{{< see >}}Each run logs the migration it undoes and then prints one line, such as `The database is at migration 52 now. To go further back, run strazad migrate --to 51. To stay here, start the strazad release whose newest migration is 52.`{{< /see >}}
 
-Before 2.3.0 starts, delete the outbox rows with `attempts` -1, as the outbox paragraph above shows. Then check out the 2.3.0 release in the repository, and build and start strazad from it.
+Then build and start strazad from a checkout of the release you returned to. Commit or set aside your edits to the compose file first, because git refuses the checkout while the file holds an edit. The `&&` keeps the build from running after a refused checkout, which would start 2.5.0 again and migrate the database up to 55. The example returns to 2.4.0, and after the longer list you check out `v2.3.0` instead.
 
 {{< command terminal="Terminal" purpose="in the directory of the compose file" >}}
 ```sh
-git checkout v2.3.0
-docker compose up -d --build
+git checkout v2.4.0 && docker compose up -d --build
 ```
 {{< /command >}}
+
+A strazad built by the repository's compose file answers `"version":"dev"` at `/version` for every release, because the compose file passes no version to the build. Run `git describe --tags` in the checkout to see the release it builds.
 
 ## Restore a backup {.nostep}
 
@@ -471,6 +603,7 @@ apps
 nats
 secret.key
 straza.db
+straza.db.strazad.lock
 
 /var/lib/straza/approver-tls:
 cert.pem

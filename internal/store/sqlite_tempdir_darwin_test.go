@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -70,10 +71,25 @@ func TestSQLiteDrainWithoutHostTemp(t *testing.T) {
 			seedSQLite(t, path)
 			// The last rule that matches wins, so the data folder stays
 			// writable even when t.TempDir lies under /private/tmp.
+			writable := fmt.Sprintf("(subpath %q)", data)
+			args := []string{os.Args[0], "-test.run=^TestSQLiteDrainWithoutHostTemp$", "-test.count=1"}
+			// A binary built for coverage writes its data as it exits, into
+			// the folder -test.gocoverdir names or else into a new folder
+			// under TMPDIR, which is missing in the child. So the child gets
+			// the coverage folder go test gave this run, which sqlite never
+			// looks in, and its coverage counts too.
+			if cover := flag.Lookup("test.gocoverdir").Value.String(); cover != "" {
+				resolved, err := filepath.EvalSymlinks(cover)
+				if err != nil {
+					t.Fatal(err)
+				}
+				writable += fmt.Sprintf(" (subpath %q)", resolved)
+				args = append(args, "-test.gocoverdir="+cover)
+			}
 			profile := fmt.Sprintf(`(version 1)(allow default)`+
 				`(deny file-write* (subpath "/private/tmp") (subpath "/private/var/tmp") (subpath %q))`+
-				`(allow file-write* (subpath %q))`, cwd, data)
-			cmd := exec.Command(sbx, "-p", profile, os.Args[0], "-test.run=^TestSQLiteDrainWithoutHostTemp$", "-test.count=1")
+				`(allow file-write* %s)`, cwd, writable)
+			cmd := exec.Command(sbx, append([]string{"-p", profile}, args...)...)
 			missing := filepath.Join(base, "missing")
 			cmd.Env = append(os.Environ(),
 				tempChildEnv+"=1",

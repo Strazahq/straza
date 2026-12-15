@@ -10,6 +10,11 @@ func slackNoContent(rec Record) bool {
 	return LocalCallKind(parseSummary(rec.Summary).Tool)
 }
 
+// slackNoContentLine is the line the card of such a call shows in the place
+// of the content, so the approver knows that there is content to read and
+// where to read it.
+const slackNoContentLine = "The content is not shown here. Read it in the console before you decide."
+
 // slackSizeNote is what the honesty line of such a call adds when its key
 // binds an input: the size of the preview the server built from that input,
 // before the preview's cut.

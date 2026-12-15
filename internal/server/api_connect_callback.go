@@ -55,10 +55,16 @@ type connectFinishRequest struct {
 	State string `json:"state"`
 }
 
+// connectStateOtherUser is the reason of the refusal of a state another
+// user started, a fixed value because the answer's sentence names both
+// users.
+const connectStateOtherUser = "the state names another user"
+
 // handleConnectFinish redeems a provider code for the signed-in user and
 // seals the grant. The state must name that user: a state another user
 // started is refused before the provider is asked, with one identity record
-// naming both. POST /v1/connect/callback.
+// naming both and one chained admin.refused under the signed-in user.
+// POST /v1/connect/callback.
 func (a *App) handleConnectFinish(w http.ResponseWriter, r *http.Request, userID string) {
 	var req connectFinishRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Code == "" || req.State == "" {
@@ -86,7 +92,7 @@ func (a *App) handleConnectFinish(w http.ResponseWriter, r *http.Request, userID
 		server := "an MCP server that no longer exists"
 		data := map[string]any{
 			"action": "oauth.connect.refused", "user": claims.Subject, "setBy": userID,
-			"reason": "the state names another user",
+			"reason": connectStateOtherUser,
 		}
 		if rowErr == nil {
 			server = row.Name
@@ -96,6 +102,17 @@ func (a *App) handleConnectFinish(w http.ResponseWriter, r *http.Request, userID
 			data["provider"] = providerName
 		}
 		a.emitEvent(r, "straza.identity.updated", data)
+		// requireUser admits a session token alone and sets no actor, so
+		// the signed-in user is named here, and a name that cannot be read
+		// is left out.
+		act := auditActor{ID: userID, Via: laneSession}
+		if u, err := a.store.Users().GetByID(r.Context(), userID); err == nil {
+			act.Name = u.Username
+		}
+		a.emitIdentityAudit(withActor(r.Context(), act), map[string]any{
+			"action": actionAdminRefused, "route": routeLabel(r), "httpStatus": http.StatusForbidden,
+			"target": claims.App, "reason": connectStateOtherUser,
+		})
 		apiError(w, http.StatusForbidden, fmt.Sprintf(
 			"%s started this sign-in to %s, and you are signed in as %s, so nothing was stored. If someone sent you the link, tell an administrator. To connect your own account, start the sign-in yourself",
 			a.setterName(r.Context(), claims.Subject), server, a.setterName(r.Context(), userID)))

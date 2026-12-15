@@ -1,0 +1,44 @@
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: hostile-fire
+server:
+  name: example.com/hostile-fire
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.example.com
+      tools:
+        - name: makeItem
+          access: write
+          description: Make an item.
+          request:
+            method: POST
+            path: /items
+          params:
+            merge:
+              in: query
+              name: "<<"
+              type: string
+            api_key:
+              in: query
+              type: string
+              fixed: hunter22
+          body:
+            type: object
+            required:
+              - "<<"
+            properties:
+              "<<":
+                type: string
+                description: body merge key
+              "=":
+                type: string
+                description: body equals key
+              kind:
+                type: string
+                enum:
+                  - "<<"
+                  - "="

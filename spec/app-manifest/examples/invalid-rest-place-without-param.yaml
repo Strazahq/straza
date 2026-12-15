@@ -1,0 +1,41 @@
+# INVALID (semantic): request.path of the tool repos_get holds the place
+# {repo}, and no path parameter of that key fills it (revision 12). JSON
+# Schema cannot tie a place in a path to a key of params, so the schema alone
+# admits this manifest, and the platform parser MUST refuse it. The tool is
+# GitHub's repos_get without its repo parameter, from
+# https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json
+# at commit eda9ff5eb228a9b9ff65ea6f0de0bc210dd48bd9, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: github
+server:
+  name: example/github
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.github.com
+      tools:
+        - name: repos_get
+          access: read
+          description: |-
+            The `parent` and `source` objects are present when the repository is a fork. `parent` is the repository this repository was forked from, `source` is the ultimate source for the network.
+
+            When present and non-empty, `temp_clone_token` is a temporary credential for read-only Git access to this repository. It expires five minutes after generation and cannot be used to push changes. Treat this value as sensitive and avoid recording it in logs.
+
+            > [!NOTE]
+            > - In order to see the `security_and_analysis` block for a repository you must have admin permissions for the repository or be an owner or security manager for the organization that owns the repository. For more information, see "[Managing security managers in your organization](https://docs.github.com/organizations/managing-peoples-access-to-your-organization-with-roles/managing-security-managers-in-your-organization)."
+            > - To view merge-related settings, you must have the `contents:read` and `contents:write` permissions.
+          request: {method: GET, path: '/repos/{owner}/{repo}'}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

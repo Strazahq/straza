@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { readImport } from "@/components/wizard/import-reader";
-import type { ManifestDoc } from "./api";
+import type { Credential, ManifestDoc } from "./api";
 import { toYAML } from "./manifest";
 import {
-  type Connection, type CredentialEdit, type Settings, changeRows, coveredBy, editConnection, editCredential, editSettings, injectMoves, joinArgs,
-  readConnection, readCredential, readSettings, splitArgs,
+  type ChangeRow, type Connection, type CredentialEdit, type Settings, changeRows, coveredBy, editBaseUrl, editConnection, editCredential, editSettings, injectMoves, joinArgs,
+  readConnection, readCredential, readSettings, restNamesNew, restRemoves, splitArgs,
 } from "./manifest-edit";
+import { type RestToolDoc, editRestTools } from "./rest-model";
 
 // The fixtures are stored manifests as GET /v1/admin/apps answers them:
 // the JSON of the parsed app.yaml with the server's defaults applied.
@@ -60,7 +62,21 @@ const PATTERNS: ManifestDoc = {
     limits: { cpu: "500m", mem: "256Mi", rps: 5 },
   },
 };
-const FIXTURES: [string, ManifestDoc][] = [["midpoint", MIDPOINT], ["scout-tools", SCOUT], ["u3-echo", ECHO], ["legacy-api", CUSTOM], ["notes", PATTERNS]];
+// PLAY is a REST API server that gets its own token with a private key,
+// and PLAY_HIDDEN the same server as the list answers it when the secret
+// scan masked its client id.
+const PLAY: ManifestDoc = {
+  apiVersion: "straza.dev/v1beta1", kind: "App",
+  metadata: { name: "play" },
+  server: { name: "play", version: "0" },
+  straza: {
+    runtime: { kind: "rest", rest: { baseUrl: "https://androidpublisher.googleapis.com", tools: [{ name: "reviews_list", access: "read", description: "Lists the reviews.", request: { method: "GET", path: "/reviews" } }] } },
+    credential: { kind: "service_token", serviceToken: { grant: "assertion", tokenUrl: "https://oauth2.googleapis.com/token", clientId: "sa@p.iam.gserviceaccount.com", scopes: ["https://www.googleapis.com/auth/androidpublisher", "openid"] } },
+    exposure: { tools: ["*"] },
+  },
+};
+const PLAY_HIDDEN: ManifestDoc = { ...PLAY, straza: { ...PLAY.straza, credential: { kind: "service_token", serviceToken: { grant: "assertion", tokenUrl: "https://oauth2.googleapis.com/token", clientId: "[REDACTED]" } } } };
+const FIXTURES: [string, ManifestDoc][] = [["midpoint", MIDPOINT], ["scout-tools", SCOUT], ["u3-echo", ECHO], ["legacy-api", CUSTOM], ["notes", PATTERNS], ["play", PLAY], ["play with a masked client id", PLAY_HIDDEN]];
 const TOOLS = ["read_note", "search_notes", "list_tags", "create_note", "delete_note"];
 
 const copy = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
@@ -280,10 +296,214 @@ describe("the Change sheets' edit model", () => {
     expect(changeRows(MIDPOINT, MIDPOINT)).toEqual([]);
   });
 
+  it("names a REST API server's transport in its long words and its rate as the remote default", () => {
+    const rest: ManifestDoc = { straza: { runtime: { kind: "rest", rest: { baseUrl: "https://api.invoicely.example/v2", tools: [] } }, limits: { rps: 10 } } };
+    expect(changeRows(SCOUT, rest, 30, 20)[0]).toEqual(["Transport", "Streamable HTTP", "A REST API Straza calls itself, with one request for each tool"]);
+    expect(changeRows(rest, sets(rest, { rps: "" }), 30, 20)).toEqual([["Rate limit", "10 calls per second, per session.", "20 calls per second, per session, the default."]]);
+  });
+
   it("writes arguments as words and reads the same arguments back", () => {
     const args = ["--title", "My Server", "", 'say "hi"', "C:\\tools"];
     expect(joinArgs(args)).toBe('--title "My Server" "" "say \\"hi\\"" C:\\tools');
     expect(splitArgs(joinArgs(args))).toEqual(args);
     expect(splitArgs("  --stdio   --port 8080 ")).toEqual(["--stdio", "--port", "8080"]);
+  });
+});
+
+// INVOICES is a REST API server's whole stored document as the servers list
+// answers it: fixed headers, one of them masked, a credential block,
+// limits, and a member this console does not know in the rest block and in
+// a tool. A change of its tools or its base address changes only those.
+const LIST: RestToolDoc = { name: "list", access: "read", description: "Lists the invoices.", request: { method: "GET", path: "/invoices" },
+  params: { status: { in: "query", type: "string", enum: ["open", "paid"], description: "Only invoices in this state." } }, responseHeaders: ["X-Total-Count"] };
+const SEND: RestToolDoc = { name: "send", access: "write", description: "Sends one invoice.", request: { method: "POST", path: "/invoices/{id}/send", encoding: "json" },
+  params: { id: { in: "path", type: "string", required: true } }, body: { type: "object", properties: { note: { type: "string" } } }, maxResponseBytes: 4096, futureMember: { kept: true } };
+const REMOVE: RestToolDoc = { name: "remove", access: "destructive", description: "Removes one customer.", request: { method: "DELETE", path: "/customers/{id}" } };
+const INVOICES = {
+  apiVersion: "straza.dev/v1beta1", kind: "App",
+  metadata: { name: "invoices", description: "The company's invoices." },
+  server: { name: "invoices", version: "0" },
+  straza: {
+    runtime: { kind: "rest", rest: {
+      baseUrl: "https://api.invoicely.example/v2",
+      headers: [{ name: "Accept-Version", value: "2024-10" }, { name: "X-Tenant", value: "[REDACTED]" }],
+      tools: [LIST, SEND, REMOVE],
+      futureBlock: { kept: [1, "two"] },
+    } },
+    credential: { kind: "static", inject: { as: "header", name: "Authorization", template: "Bearer {{secret}}" } },
+    limits: { rps: 10, timeoutSeconds: 45 },
+  },
+} as ManifestDoc;
+const toolsOf = (doc: ManifestDoc) => (doc.straza?.runtime?.rest?.tools || []) as RestToolDoc[];
+const withTools = (tools: RestToolDoc[]): ManifestDoc => {
+  const out = JSON.parse(JSON.stringify(INVOICES)) as ManifestDoc;
+  (out.straza?.runtime?.rest as { tools: RestToolDoc[] }).tools = tools;
+  return out;
+};
+
+describe("the edits of a REST API server's Change sheets", () => {
+  it("changes one tool and leaves the whole rest of the document as it was, in its data and in the YAML", () => {
+    const before = JSON.stringify(INVOICES);
+    const out = editRestTools(INVOICES, [LIST, { ...SEND, description: "Sends one invoice by mail." }, REMOVE]);
+    const want = JSON.parse(before);
+    want.straza.runtime.rest.tools[1].description = "Sends one invoice by mail.";
+    expect(out).toEqual(want);
+    expect(parse(toYAML(out))).toEqual(want);
+    expect(JSON.stringify(INVOICES)).toBe(before);
+  });
+
+  it("gives back the stored document for the stored tools", () => {
+    expect(editRestTools(INVOICES, toolsOf(INVOICES))).toEqual(INVOICES);
+  });
+
+  it.each<[string, string, string]>([
+    ["a new address", "https://api.invoicely.example/v3", "https://api.invoicely.example/v3"],
+    ["a new address with spaces around it", "  https://eu.invoicely.example/v2 ", "https://eu.invoicely.example/v2"],
+    ["the stored address", "https://api.invoicely.example/v2", "https://api.invoicely.example/v2"],
+  ])("sets %s by path and leaves the whole rest of the document as it was", (_case, typed, stored) => {
+    const before = JSON.stringify(INVOICES);
+    const out = editBaseUrl(INVOICES, typed);
+    const want = JSON.parse(before);
+    want.straza.runtime.rest.baseUrl = stored;
+    expect(out).toEqual(want);
+    expect(parse(toYAML(out))).toEqual(want);
+    expect(JSON.stringify(INVOICES)).toBe(before);
+  });
+
+  // A tool is the same tool before and after when its request and its
+  // name match, else when its request matches, so a rename keeps its row.
+  // A tool that keeps its name and changes otherwise is marked changed.
+  const ROWS: [string, RestToolDoc[], ChangeRow[]][] = [
+    ["no change", [LIST, SEND, REMOVE], []],
+    ["the tools in another order", [REMOVE, LIST, SEND], []],
+    ["a tool removed", [LIST, SEND], [["DELETE /customers/{id}", "remove", "none"]]],
+    ["a tool added", [LIST, SEND, REMOVE, { ...REMOVE, name: "payments_list", request: { method: "GET", path: "/payments" } }], [["GET /payments", "none", "payments_list"]]],
+    ["a tool renamed", [LIST, { ...SEND, name: "deliver" }, REMOVE], [["POST /invoices/{id}/send", "send", "deliver"]]],
+    ["a tool that keeps its name and changes its description", [{ ...LIST, description: "Lists them." }, SEND, REMOVE], [["GET /invoices", "list", "list", true]]],
+    ["a tool that keeps its name and changes its access", [LIST, { ...SEND, access: "destructive" }, REMOVE], [["POST /invoices/{id}/send", "send", "send", true]]],
+    ["a tool that keeps its name and changes a member this console does not know", [LIST, { ...SEND, futureMember: { kept: false } }, REMOVE], [["POST /invoices/{id}/send", "send", "send", true]]],
+    ["a tool renamed that also changes otherwise", [LIST, { ...SEND, name: "deliver", access: "destructive" }, REMOVE], [["POST /invoices/{id}/send", "send", "deliver"]]],
+    ["a tool written with its members in another order", [LIST, { futureMember: { kept: true }, ...SEND }, REMOVE], []],
+    ["one added, one removed and one renamed", [{ ...LIST, name: "invoices_list" }, SEND, { ...REMOVE, name: "payments_list", request: { method: "GET", path: "/payments" } }],
+      [["GET /invoices", "list", "invoices_list"], ["GET /payments", "none", "payments_list"], ["DELETE /customers/{id}", "remove", "none"]]],
+  ];
+  it.each(ROWS)("names each tool of %s by its request, with its name now and after publishing", (_case, tools, rows) => {
+    expect(changeRows(INVOICES, withTools(tools), 30, 20)).toEqual(rows);
+  });
+
+  it("pairs a tool with the stored tool of its request and name before another of the same request", () => {
+    const twins = [{ ...LIST, name: "list_open" }, { ...LIST, name: "list_paid" }];
+    expect(changeRows(withTools(twins), withTools([twins[1]]), 30, 20)).toEqual([["GET /invoices", "list_open", "none"]]);
+  });
+
+  it("names a new base address", () => {
+    expect(changeRows(INVOICES, editBaseUrl(INVOICES, "https://api.invoicely.example/v3"), 30, 20)).toEqual([
+      ["Base address", "https://api.invoicely.example/v2", "https://api.invoicely.example/v3"],
+    ]);
+  });
+
+  // The fixed headers are named in the document's order, never with a
+  // value. A header whose value changes under its name reads its name,
+  // changed, and a masked value sent back as the mask is no change.
+  const VERSION = { name: "Accept-Version", value: "2024-10" };
+  const TENANT = { name: "X-Tenant", value: "[REDACTED]" };
+  const withHeaders = (headers?: { name: string; value: string }[]): ManifestDoc => {
+    const out = JSON.parse(JSON.stringify(INVOICES));
+    if (headers) out.straza.runtime.rest.headers = headers;
+    else delete out.straza.runtime.rest.headers;
+    return out as ManifestDoc;
+  };
+  const HEADERS: [string, ManifestDoc, ManifestDoc, string[][]][] = [
+    ["no change", INVOICES, withHeaders([VERSION, TENANT]), []],
+    ["a header added", INVOICES, withHeaders([VERSION, TENANT, { name: "X-Region", value: "eu-west" }]), [["Fixed headers", "Accept-Version, X-Tenant", "Accept-Version, X-Tenant, X-Region"]]],
+    ["a header removed", INVOICES, withHeaders([TENANT]), [["Fixed headers", "Accept-Version, X-Tenant", "X-Tenant"]]],
+    ["a value changed", INVOICES, withHeaders([{ ...VERSION, value: "2025-01" }, TENANT]), [["Fixed headers", "Accept-Version, X-Tenant", "Accept-Version (changed), X-Tenant"]]],
+    ["a masked value set anew", INVOICES, withHeaders([VERSION, { ...TENANT, value: "acme-eu" }]), [["Fixed headers", "Accept-Version, X-Tenant", "Accept-Version, X-Tenant (changed)"]]],
+    ["the headers in another order", INVOICES, withHeaders([TENANT, VERSION]), [["Fixed headers", "Accept-Version, X-Tenant", "X-Tenant, Accept-Version"]]],
+    ["every header removed", INVOICES, withHeaders([]), [["Fixed headers", "Accept-Version, X-Tenant", "none"]]],
+    ["the headers block removed", INVOICES, withHeaders(), [["Fixed headers", "Accept-Version, X-Tenant", "none"]]],
+    ["a first header", withHeaders(), withHeaders([VERSION]), [["Fixed headers", "none", "Accept-Version"]]],
+    ["an empty list for no block", withHeaders(), withHeaders([]), []],
+  ];
+  it.each(HEADERS)("names the fixed headers of %s, never a value", (_case, before, after, rows) => {
+    const got = changeRows(before, after, 30, 20);
+    expect(got).toEqual(rows);
+    for (const value of ["2024-10", "2025-01", "[REDACTED]", "acme-eu", "eu-west"]) expect(JSON.stringify(got)).not.toContain(value);
+  });
+
+  const ADDED = { ...REMOVE, name: "payments_list", request: { method: "GET", path: "/payments" } };
+  it.each<[string, RestToolDoc[], boolean, boolean]>([
+    ["a tool removed", [LIST, SEND], true, false],
+    ["a tool renamed", [LIST, { ...SEND, name: "deliver" }, REMOVE], false, true],
+    ["a tool added", [LIST, SEND, REMOVE, ADDED], false, true],
+    ["a tool changed under its name", [LIST, { ...SEND, access: "destructive" }, REMOVE], false, false],
+    ["no change", [LIST, SEND, REMOVE], false, false],
+  ])("says whether %s removes a tool and whether it adds or renames one", (_case, tools, removes, names) => {
+    expect(restRemoves(INVOICES, withTools(tools))).toBe(removes);
+    expect(restNamesNew(INVOICES, withTools(tools))).toBe(names);
+  });
+});
+
+describe("the Credential sheet's edit of a server's own token", () => {
+  const URL_ = "https://oauth2.googleapis.com/token";
+  const SA = "sa@p.iam.gserviceaccount.com";
+  const SCOPES = ["https://www.googleapis.com/auth/androidpublisher", "openid"];
+
+  it("reads the stored block into the fields, and a masked value as an empty field it marks hidden", () => {
+    expect(readCredential(PLAY)).toMatchObject({ kind: "service_token", grant: "assertion", tokenUrl: URL_, clientId: SA, tokenScopes: SCOPES.join(" "), hidden: [] });
+    expect(readCredential(PLAY_HIDDEN)).toMatchObject({ kind: "service_token", grant: "assertion", tokenUrl: URL_, clientId: "", tokenScopes: "", hidden: ["clientId"] });
+    expect(readCredential(INVOICES)).toMatchObject({ kind: "static", grant: "secret", tokenUrl: "", clientId: "", tokenScopes: "", hidden: [] });
+  });
+
+  // Each case is a stored document, what the person changes, and the
+  // credential block the sheet writes. A field left as it was read keeps
+  // its stored value, a mask included, so strazad sees no change there.
+  const EDITS: [string, ManifestDoc, Partial<CredentialEdit>, Credential][] = [
+    ["new scopes beside a masked client id", PLAY_HIDDEN, { tokenScopes: "openid" },
+      { kind: "service_token", serviceToken: { grant: "assertion", tokenUrl: URL_, clientId: "[REDACTED]", scopes: ["openid"] } }],
+    ["a client id typed in place of the mask, trimmed", PLAY_HIDDEN, { clientId: " other@p.iam.gserviceaccount.com " },
+      { kind: "service_token", serviceToken: { grant: "assertion", tokenUrl: URL_, clientId: "other@p.iam.gserviceaccount.com" } }],
+    ["a client id typed and cleared again, which keeps the mask", PLAY_HIDDEN, { clientId: "" }, PLAY_HIDDEN.straza?.credential as Credential],
+    ["every scope removed", PLAY, { tokenScopes: "  " }, { kind: "service_token", serviceToken: { grant: "assertion", tokenUrl: URL_, clientId: SA } }],
+    ["the proof changed to a client secret", PLAY, { grant: "secret" }, { kind: "service_token", serviceToken: { grant: "secret", tokenUrl: URL_, clientId: SA, scopes: SCOPES } }],
+    ["a new token address, trimmed", PLAY, { tokenUrl: " https://oauth2.example.com/token " }, { kind: "service_token", serviceToken: { grant: "assertion", tokenUrl: "https://oauth2.example.com/token", clientId: SA, scopes: SCOPES } }],
+    ["a server's own token in place of one shared secret, with no inject and no agents", INVOICES, { kind: "service_token", tokenUrl: "https://login.example.com/oauth2/token", clientId: "invoices-client", tokenScopes: "invoices.read" },
+      { kind: "service_token", serviceToken: { grant: "secret", tokenUrl: "https://login.example.com/oauth2/token", clientId: "invoices-client", scopes: ["invoices.read"] } }],
+    ["one shared secret in place of a server's own token", PLAY, { kind: "static", sent: "bearer" }, { kind: "static", inject: { as: "header", name: "Authorization", template: "Bearer {{secret}}" } }],
+  ];
+  it.each(EDITS)("writes %s and leaves every other key as stored", (_case, doc, p, want) => {
+    const before = JSON.stringify(doc);
+    const after = cred(doc, p);
+    expect(after.straza?.credential).toEqual(want);
+    expect(without(after, ["straza.credential"])).toEqual(without(doc, ["straza.credential"]));
+    expect(JSON.stringify(doc)).toBe(before);
+  });
+
+  it("writes a new block in the order strazad keeps it", () => {
+    const block = cred(INVOICES, { kind: "service_token", tokenUrl: "https://login.example.com/oauth2/token", clientId: "invoices-client", tokenScopes: "a" }).straza?.credential;
+    expect(Object.keys(block || {})).toEqual(["kind", "serviceToken"]);
+    expect(Object.keys(block?.serviceToken || {})).toEqual(["grant", "tokenUrl", "clientId", "scopes"]);
+  });
+
+  // Each case is a change and its rows in What changes.
+  const ROWS: [string, ManifestDoc, ManifestDoc, string[][]][] = [
+    ["no change, a mask included", PLAY_HIDDEN, cred(PLAY_HIDDEN, {}), []],
+    ["a server's own token in place of one shared secret", INVOICES, cred(INVOICES, { kind: "service_token", tokenUrl: "https://login.example.com/oauth2/token", clientId: "invoices-client" }), [
+      ["Type", "One shared secret", "Server's own token"],
+      ["Sent as", "Authorization: Bearer <secret>", "Authorization: Bearer <token>"],
+      ["Token address", "none", "https://login.example.com/oauth2/token"],
+      ["Proves itself with", "none", "a client secret"],
+      ["Client id", "none", "invoices-client"],
+    ]],
+    ["the proof", PLAY, cred(PLAY, { grant: "secret" }), [["Proves itself with", "a private key", "a client secret"]]],
+    ["new scopes", PLAY, cred(PLAY, { tokenScopes: "openid" }), [["Scopes", SCOPES.join(" "), "openid"]]],
+    ["every scope removed", PLAY, cred(PLAY, { tokenScopes: "" }), [["Scopes", SCOPES.join(" "), "none"]]],
+    ["a first scope", PLAY_HIDDEN, cred(PLAY_HIDDEN, { tokenScopes: "openid" }), [["Scopes", "none", "openid"]]],
+    ["a new token address and client id", PLAY, cred(PLAY, { tokenUrl: "https://oauth2.example.com/token", clientId: "other" }), [["Token address", URL_, "https://oauth2.example.com/token"], ["Client id", SA, "other"]]],
+    ["a client id typed in place of the mask", PLAY_HIDDEN, cred(PLAY_HIDDEN, { clientId: "other" }), [["Client id", "[REDACTED]", "other"]]],
+    ["one shared secret in place of a server's own token", PLAY, cred(PLAY, { kind: "static", sent: "bearer" }), [["Type", "Server's own token", "One shared secret"], ["Sent as", "Authorization: Bearer <token>", "Authorization: Bearer <secret>"]]],
+  ];
+  it.each(ROWS)("names the fields of a server's own token for %s", (_case, before, after, rows) => {
+    expect(changeRows(before, after, 30, 20)).toEqual(rows);
   });
 });

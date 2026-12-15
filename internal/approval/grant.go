@@ -20,17 +20,17 @@ import (
 // them fail closed.
 
 // ConsumeGrant is the ticket-class analog of ConsumeHold, but session-agnostic:
-// it resolves the live approved grant bound to (userID, ruleID, argvHash),
-// the rule being the one whose approvers decided it, and atomically consumes
-// it once. A hit returns (grant, true, nil)
+// it resolves the live approved grant bound to (userID, setName, ruleID,
+// argvHash), the rule in its policy set being the one whose approvers decided
+// it, and atomically consumes it once. A hit returns (grant, true, nil)
 // with the "consumed" audit emitted (carrying the consuming session); no
 // grant, an already-consumed grant, an expired consume window, or losing the
 // single-use race all return (_, false, nil). A store error returns
 // (_, false, err) so the PEP fails closed. Grants follow the human, so a fresh
 // session consumes one an earlier session raised (plan-gate).
-func (s *Service) ConsumeGrant(ctx context.Context, userID, ruleID, argvHash, consumingSession string) (Record, bool, error) {
+func (s *Service) ConsumeGrant(ctx context.Context, userID, setName, ruleID, argvHash, consumingSession string) (Record, bool, error) {
 	now := s.now()
-	g, err := s.st.Approvals().FindConsumableGrant(ctx, userID, ruleID, argvHash, now)
+	g, err := s.st.Approvals().FindConsumableGrant(ctx, userID, setName, ruleID, argvHash, now)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return Record{}, false, nil // no live grant → PEP denies (with/without a ticket)
@@ -45,7 +45,7 @@ func (s *Service) ConsumeGrant(ctx context.Context, userID, ruleID, argvHash, co
 }
 
 // DeniedTicketWithinWindow reports whether the LATEST ticket for (userID,
-// ruleID, argvHash) is a denial still inside its original decision window
+// setName, ruleID, argvHash) is a denial still inside its original decision window
 // (ExpiresAt > now), a terminal deny-final. On a hit it returns (record,
 // true, nil) and the PEP denies the call outright WITHOUT opening a fresh
 // ticket: a human already said no, and re-asking within the same window would
@@ -55,8 +55,8 @@ func (s *Service) ConsumeGrant(ctx context.Context, userID, ruleID, argvHash, co
 // open-a-fresh-ticket path). A store error returns (_, false, err) so the PEP
 // fails closed. Checked AFTER ConsumeGrant, so a still-live grant from an
 // earlier approval always wins over a later denial.
-func (s *Service) DeniedTicketWithinWindow(ctx context.Context, userID, ruleID, argvHash string) (Record, bool, error) {
-	latest, err := s.st.Approvals().FindLatestTicketByKey(ctx, userID, ruleID, argvHash)
+func (s *Service) DeniedTicketWithinWindow(ctx context.Context, userID, setName, ruleID, argvHash string) (Record, bool, error) {
+	latest, err := s.st.Approvals().FindLatestTicketByKey(ctx, userID, setName, ruleID, argvHash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return Record{}, false, nil // no prior ticket → open a fresh one
@@ -71,14 +71,14 @@ func (s *Service) DeniedTicketWithinWindow(ctx context.Context, userID, ruleID, 
 
 // DeniedHoldWithinWindow is DeniedTicketWithinWindow for a hold, scoped the
 // way a hold is used: it reports whether the latest hold of (userID,
-// sessionID, ruleID, argvHash) is a denial still inside its decision window
+// sessionID, setName, ruleID, argvHash) is a denial still inside its decision window
 // (ExpiresAt > now). On a hit it returns (record, true, nil) and the hook
 // lane refuses the retry without asking the person again. Any other latest
 // hold, or none, returns (_, false, nil). A store error returns
 // (_, false, err) so the PEP fails closed. The hook lane checks it after
 // ConsumeHold, so an unused approval inside its use window wins.
-func (s *Service) DeniedHoldWithinWindow(ctx context.Context, userID, sessionID, ruleID, argvHash string) (Record, bool, error) {
-	latest, err := s.st.Approvals().FindLatestHoldByKey(ctx, userID, sessionID, ruleID, argvHash)
+func (s *Service) DeniedHoldWithinWindow(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (Record, bool, error) {
+	latest, err := s.st.Approvals().FindLatestHoldByKey(ctx, userID, sessionID, setName, ruleID, argvHash)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return Record{}, false, nil
@@ -92,15 +92,15 @@ func (s *Service) DeniedHoldWithinWindow(ctx context.Context, userID, sessionID,
 }
 
 // ConsumeHold uses the approval of a hold for a retry of the same call: the
-// approved, unused hold of (userID, sessionID, ruleID, argvHash) whose use
-// deadline, decidedAt plus retryTTLSeconds, is still ahead. A win returns
+// approved, unused hold of (userID, sessionID, setName, ruleID, argvHash)
+// whose use deadline, decidedAt plus retryTTLSeconds, is still ahead. A win returns
 // (record, true, nil) with the consumed audit record written. No such
 // approval, or losing the one atomic use to a caller on any replica, returns
 // (_, false, nil), and the PEP raises a new request. A store error returns
 // (_, false, err) so the PEP denies fail-closed and logs it once.
-func (s *Service) ConsumeHold(ctx context.Context, userID, sessionID, ruleID, argvHash string) (Record, bool, error) {
+func (s *Service) ConsumeHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (Record, bool, error) {
 	now := s.now()
-	a, err := s.st.Approvals().FindConsumableHold(ctx, userID, sessionID, ruleID, argvHash, now)
+	a, err := s.st.Approvals().FindConsumableHold(ctx, userID, sessionID, setName, ruleID, argvHash, now)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return Record{}, false, nil

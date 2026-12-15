@@ -33,9 +33,12 @@ type fakeApprovalGate struct {
 	grantHit bool
 	grantErr error
 	grantKey string
-	// grantRule (when set) narrows the hit to one rule, and grantAskedRule
-	// and grantAskedKey keep what the last lookup asked for.
+	// grantRule and grantSet (when set) narrow the hit to one rule of one
+	// policy set, and grantAskedSet, grantAskedRule and grantAskedKey keep
+	// what the last lookup asked for.
 	grantRule      string
+	grantSet       string
+	grantAskedSet  string
 	grantAskedRule string
 	grantAskedKey  string
 
@@ -71,7 +74,7 @@ type fakeApprovalGate struct {
 	lastInput  approval.RequestInput
 }
 
-func (f *fakeApprovalGate) ConsumeHold(_ context.Context, _, _, _, argvHash string) (approval.Record, bool, error) {
+func (f *fakeApprovalGate) ConsumeHold(_ context.Context, _, _, _, _, argvHash string) (approval.Record, bool, error) {
 	f.holdUses++
 	if f.holdErr != nil {
 		return approval.Record{}, false, f.holdErr
@@ -87,21 +90,22 @@ func (f *fakeApprovalGate) ConsumeHeld(_ context.Context, _ approval.Record) (bo
 	return !f.heldLost && f.heldErr == nil, f.heldErr
 }
 
-func (f *fakeApprovalGate) ConsumeGrant(_ context.Context, _, ruleID, argvHash, _ string) (approval.Record, bool, error) {
+func (f *fakeApprovalGate) ConsumeGrant(_ context.Context, _, setName, ruleID, argvHash, _ string) (approval.Record, bool, error) {
 	f.consumes++
-	f.grantAskedRule, f.grantAskedKey = ruleID, argvHash
-	if (f.grantKey != "" && f.grantKey != argvHash) || (f.grantRule != "" && f.grantRule != ruleID) {
+	f.grantAskedSet, f.grantAskedRule, f.grantAskedKey = setName, ruleID, argvHash
+	if (f.grantKey != "" && f.grantKey != argvHash) || (f.grantRule != "" && f.grantRule != ruleID) ||
+		(f.grantSet != "" && f.grantSet != setName) {
 		return approval.Record{}, false, f.grantErr
 	}
 	return f.grant, f.grantHit, f.grantErr
 }
 
-func (f *fakeApprovalGate) DeniedTicketWithinWindow(_ context.Context, _, _, _ string) (approval.Record, bool, error) {
+func (f *fakeApprovalGate) DeniedTicketWithinWindow(_ context.Context, _, _, _, _ string) (approval.Record, bool, error) {
 	f.denyChecks++
 	return f.deniedFinal, f.deniedFinalHit, f.deniedFinalErr
 }
 
-func (f *fakeApprovalGate) DeniedHoldWithinWindow(_ context.Context, _, _, _, _ string) (approval.Record, bool, error) {
+func (f *fakeApprovalGate) DeniedHoldWithinWindow(_ context.Context, _, _, _, _, _ string) (approval.Record, bool, error) {
 	f.deniedHoldChecks++
 	return f.deniedHold, f.deniedHoldHit, f.deniedHoldErr
 }
@@ -714,9 +718,10 @@ func TestGatewayApproveV2KeyOnly(t *testing.T) {
 }
 
 // TestGatewayTicketBindsRule pins that the gateway asks for a ticket grant
-// under the deciding rule and the call's key, each in its own argument: a
-// grant of that rule runs the call, and the same call under another rule
-// leaves the grant and opens a ticket of its own.
+// under the deciding rule, its policy set and the call's key, each in its
+// own argument: a grant of that rule runs the call, and the same call under
+// another rule, or under a rule of the same id in another set, leaves the
+// grant and opens a ticket of its own.
 func TestGatewayTicketBindsRule(t *testing.T) {
 	t.Parallel()
 	claims := authn.Claims{Session: "sess-1", Subject: "user-1"}
@@ -726,30 +731,32 @@ func TestGatewayTicketBindsRule(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ticket := func(rule string) policy.Decision {
+	ticket := func(set, rule string) policy.Decision {
 		return policy.Decision{
-			Effect: policy.EffectAllow, RuleID: rule, SetName: "iga",
+			Effect: policy.EffectAllow, RuleID: rule, SetName: set,
 			Approve: &policy.ApproveSpec{Roles: []string{"sec-approvers"}, Class: policy.ClassTicket, TicketTTLSeconds: 86400, GrantTTLSeconds: 3600},
 		}
 	}
 	app := &App{}
 	for _, row := range []struct {
-		name, rule string
-		wantRun    bool
-		wantReqs   int
+		name, set, rule string
+		wantRun         bool
+		wantReqs        int
 	}{
-		{"the deciding rule's grant runs the call", "needs-human", true, 0},
-		{"the same call under another rule opens its own ticket", "other-rule", false, 1},
+		{"the deciding rule's grant runs the call", "iga", "needs-human", true, 0},
+		{"the same call under another rule opens its own ticket", "iga", "other-rule", false, 1},
+		{"the same call under another set's rule of the same id opens its own ticket", "other-set", "needs-human", false, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			gate := &fakeApprovalGate{grantHit: true, grantKey: key, grantRule: "needs-human",
+			gate := &fakeApprovalGate{grantHit: true, grantKey: key, grantRule: "needs-human", grantSet: "iga",
 				grant: approval.Record{ID: "t-1", State: approval.StateApproved}}
-			reason, run := app.resolveApprove(context.Background(), gate, claims, sub, ev, ticket(row.rule), "", ev.Args)
+			reason, run := app.resolveApprove(context.Background(), gate, claims, sub, ev, ticket(row.set, row.rule), "", ev.Args)
 			if run != row.wantRun || gate.reqs != row.wantReqs {
 				t.Errorf("run = %v with %d requests (%q), want %v with %d", run, gate.reqs, reason, row.wantRun, row.wantReqs)
 			}
-			if gate.grantAskedRule != row.rule || gate.grantAskedKey != key {
-				t.Errorf("grant lookup asked rule %q key %q, want rule %q key %q", gate.grantAskedRule, gate.grantAskedKey, row.rule, key)
+			if gate.grantAskedSet != row.set || gate.grantAskedRule != row.rule || gate.grantAskedKey != key {
+				t.Errorf("grant lookup asked set %q rule %q key %q, want set %q rule %q key %q",
+					gate.grantAskedSet, gate.grantAskedRule, gate.grantAskedKey, row.set, row.rule, key)
 			}
 		})
 	}
@@ -759,7 +766,9 @@ func TestGatewayTicketBindsRule(t *testing.T) {
 // shorten the socket hold; the rule's decision window is always the ceiling.
 func TestGatewayHoldConfigurable(t *testing.T) {
 	t.Parallel()
-	app, _ := testApp(t)
+	// A server that never runs: gatewayHold reads its config only, and a
+	// write to a running server's config races its background work.
+	app := &App{}
 	for _, tc := range []struct {
 		name   string
 		cfg    int

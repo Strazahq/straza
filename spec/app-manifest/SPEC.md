@@ -16,6 +16,52 @@ one JSON Schema cannot express. Registry-import fixtures live in
 `spec/conformance/registry/` (real registry `server.json` captures + golden
 imported manifests).
 
+Revision 15 (2026-12-13): section 9.6 says that the 401 the platform
+answers with an error of its own is a 401 to a request that carried a
+credential, the server's or a caller's, and that a redirect would carry
+either of them. Only the text changes.
+
+Revision 14 (2026-12-12): section 3 says two things a platform that runs
+the kind `service_token` does at the token address. With `grant: secret`
+it encodes `clientId` and the stored secret as RFC 6749 section 2.3.1 says
+before it builds the HTTP Basic value. With either grant it sends no scope
+when `scopes` is empty. Only the text changes. The grammar and the schema
+stay as they are, so every earlier valid example parses unchanged.
+
+Revision 13 (2026-12-07): section 9 says what a platform that runs the
+`rest` kind does on a call beyond the checks of revision 12. It refuses a
+call whose body holds a top-level property named `_method` (§9.4), it sends
+the request of a tool that is not `read` at most once and follows no
+redirect, it MAY bound the request it builds, it SHOULD refuse a path
+argument that holds a backslash, and it hands on an answer only up to the
+tool's `maxResponseBytes` (§9.6). Only the text changes. The grammar and the schema stay as they
+are, so every earlier valid example parses unchanged.
+
+Revision 12 (2026-12-06): `straza.runtime.kind` gains `rest`, an HTTP API
+that the platform calls itself, with one request for each tool the manifest
+declares (§9). `straza.credential.kind` gains `service_token`, with which
+the platform gets the server's own token at a token address (§3), and the
+caller kinds `oauth` and `token` become valid on `rest` too. JSON Schema
+cannot state every rule of §9. It cannot tie a place in a path to a key of
+`params`, require a tool name to be unique, add the length of
+`metadata.name` to the length of a tool name, compare names without regard
+to case, compare a header with `credential.inject.name`, or count a
+document's bytes. So the examples `invalid-rest-place-without-param.yaml`,
+`invalid-rest-name-too-long.yaml` and `invalid-rest-duplicate-tool.yaml`
+carry the `INVALID (semantic)` marker: the schema admits them and the
+parser refuses them. Additive: every earlier valid example parses
+unchanged, and a platform of an earlier revision refuses a manifest that
+carries the new kinds, which is the fail-closed answer. A platform of an
+earlier revision that reopens a stored manifest drops the `rest` and
+`serviceToken` blocks, so every replica of a deployment runs this revision
+before the first such server is published. A platform MAY validate the
+`rest` kind and refuse to run it. Examples `valid-rest-*.yaml`,
+`invalid-rest-*.yaml`, `invalid-service-token-on-remote.yaml` and
+`invalid-service-token-with-inject.yaml`. They quote the published
+descriptions of the APIs that `THIRD-PARTY.md` names (derived from those
+descriptions and the reference parser in internal/manager, not fired
+against an API or a live platform: [doc]).
+
 Revision 11 (2026-11-22): section 4 says what `limits.rps` bounds. One
 session may make `rps` calls a second to the app, and all sessions of one
 user together may make five times that. It also names the rate of an app on
@@ -158,6 +204,10 @@ invalid when the selected block is absent or another runtime block is present.
 | `command` | `command: {exec, args, env, workdir}` | stdio child process | managed: restart with backoff, log ring |
 | `remote` | `remote: {url, auth}` | streamable HTTP | none: health via MCP ping |
 | `oci` | `oci: {image, sandbox, env}` | stdio in container | managed (platforms without a container backend MUST validate, MAY refuse to start) |
+| `rest` | `rest: {baseUrl, headers, tools}` | HTTP requests the platform makes | none (a platform that does not run the kind MUST validate it, MAY refuse to run it) |
+
+A `rest` server runs no MCP server: the platform serves the tools the block
+declares and makes one HTTP request for each call (§9, revision 12).
 
 `remote.auth` defaults to `inject`: the gateway adds the credential per
 `straza.credential`. `passthrough` is reserved for EMA/ID-JAG token exchange
@@ -172,15 +222,51 @@ gateway.
 secret, one row for the server and an override per role, resolved by the
 credential broker), `oauth` (each caller's own grant through a configured
 provider; a platform without a connect flow MUST validate and MUST fail
-calls closed while no grant exists), or `token`
-(each caller's own pasted token, sealed under the caller's id, revision 4).
+calls closed while no grant exists), `token`
+(each caller's own pasted token, sealed under the caller's id, revision 4),
+or `service_token` (the server's own token, which the platform gets at a
+token address with the server's secret, revision 12).
 `oauth` and `token` are the caller kinds.
 
-- A caller kind is valid on the `remote` runtime only. A `command` or `oci`
-  server is one process with one environment and therefore one identity, so
-  a manifest that pairs a caller kind with either MUST be refused, and a
-  platform MUST refuse to resolve a caller's row for such a runtime even
-  when a stored manifest says otherwise.
+- A caller kind is valid on the `remote` and `rest` runtimes only. A
+  `command` or `oci` server is one process with one environment and
+  therefore one identity, so a manifest that pairs a caller kind with either
+  MUST be refused, and a platform MUST refuse to resolve a caller's row for
+  such a runtime even when a stored manifest says otherwise.
+- `service_token` (revision 12) is valid on the `rest` runtime only,
+  because the platform itself makes the call that carries the token. It
+  requires the block `serviceToken: {grant, tokenUrl, clientId, scopes}`,
+  which no other kind may carry, and it MUST NOT carry `inject`, `oauth` or
+  `agents`. The token always travels as `Authorization: Bearer`. `grant` is
+  `secret` or `assertion`. `tokenUrl` follows the rules of `baseUrl` (§9.1).
+  Only its scheme, host and port are stored in the same canonical form,
+  and its path is kept as written, a trailing slash included. That path
+  holds only what `request.path` allows outside its places (§9.2):
+  letters, digits, `-._~`, `!$&'()*+,;=`, `:`, `@`, `/`, and `%` followed
+  by two hex digits. `clientId` holds 1 to 256 characters under the text
+  rule of §9.5, without a line break or a tab.
+  `scopes` holds at most 32 distinct entries, each 1 to 256 printable ASCII
+  characters without a space, `"` or `\`. The token address comes from the
+  manifest and never from the stored secret.
+  - With `grant: secret` the platform runs the OAuth client credentials
+    grant of RFC 6749 section 4.4 at `tokenUrl`. It authenticates the
+    client with HTTP Basic from `clientId` and the stored secret, each
+    encoded first with the `application/x-www-form-urlencoded` algorithm
+    as RFC 6749 section 2.3.1 says (revision 14), and sends `scope` as the
+    scopes joined by spaces. When `scopes` is empty it sends no `scope`
+    parameter (revision 14).
+  - With `grant: assertion` the platform runs the JWT bearer grant of RFC
+    7523 section 2.1 at `tokenUrl`. The assertion is a JWT the platform
+    signs with the stored private key using RS256. Its `iss` is `clientId`,
+    its `aud` is `tokenUrl`, its `scope` claim holds the scopes joined by
+    spaces and is left out when `scopes` is empty (revision 14), and it
+    carries `iat` and `exp`.
+
+  `grant: secret` was fired against Keycloak 26.8.2 on 2026-12-12, which
+  took the pair encoded as above and refused the raw pair: [live].
+  `grant: assertion` was fired that day against a scratch token address
+  that checks the claims and the signature. Against Google it is derived
+  from RFC 7523 and from Google's published description, not fired: [doc].
 - `agents` (`own` default, `sponsor`, `shared`; caller kinds only, revision
   4) says what an agent with no row of its own runs on: nothing (`own`), its
   sponsor's own row when the sponsor allowed agents on it (`sponsor`), or
@@ -208,16 +294,25 @@ calls closed while no grant exists), or `token`
   the request, a header or a tool argument either. An agent whose record
   holds none MUST be refused before the identity provider is asked, and the
   exchange token MUST NOT be kept, logged or returned.
-- `inject` is required exactly when `kind != none`, and forbidden for `none`.
-- `inject.as: header` is only valid for `remote` runtimes; `inject.as: env`
-  only for `command` and `oci` runtimes (stdio has no headers; remotes get no
-  process environment).
+- `inject` is required for `static`, `oauth` and `token`, and forbidden for
+  `none` and `service_token`.
+- `inject.as: header` is only valid for `remote` and `rest` runtimes;
+  `inject.as: env` only for `command` and `oci` runtimes (stdio has no
+  headers; remotes get no process environment, and on `rest` the platform
+  makes the request itself and starts no process).
+- On the `rest` runtime, the name under `inject.name` is an HTTP token of 1
+  to 64 characters, because the platform sends the secret in the header of
+  that name. It is none of the names that frame the request, without
+  regard to case: `host`, `content-length`, `content-type`,
+  `transfer-encoding`, `connection`, `upgrade`, `te`, `trailer` and the
+  three method override names of §9.1, because only the platform sets
+  them.
 - `inject.template` MUST contain `{{secret}}` (default `"{{secret}}"`). The
   rendered value exists only gateway-/runtime-side. No API surface may return
   it to a client; conformance includes a never-leaks test.
-- A `static`, `oauth` or `token` app with no resolvable secret for the
-  calling session MUST deny the call (fail closed) rather than call
-  upstream uncredentialed.
+- A `static`, `oauth`, `token` or `service_token` app with no resolvable
+  secret for the calling session MUST deny the call (fail closed) rather
+  than call upstream uncredentialed.
 
 ## 4. Exposure and limits
 
@@ -245,6 +340,8 @@ by the older flat key `_meta["ui/resourceUri"]`. When the key is true:
 
 When the key is false or absent, the platform's `initialize` is unchanged,
 no view is served, and no listed tool carries `_meta.ui` or the flat key.
+A manifest on the `rest` runtime MUST NOT set the key to true (revision
+12), because a REST API serves no MCP Apps views.
 Changing the key is a decision about what a server may put in front of
 people, so a platform SHOULD reserve it to the same standing as a change of
 the runtime.
@@ -258,9 +355,9 @@ together may make five times as many calls to this app as one session may,
 in rate and in burst, so opening more sessions gives a user no more calls.
 The burst of one session is `rps` calls and at least one. A call past
 either count is refused before the policy decision and before the upstream
-call, and the refusal leaves one deny record. An app on the `remote` runtime
-whose `rps` is absent or `0` gets 20. On every other runtime an absent or
-`0` `rps` means no limit.
+call, and the refusal leaves one deny record. An app on the `remote` or
+`rest` runtime whose `rps` is absent or `0` gets 20. On every other runtime
+an absent or `0` `rps` means no limit.
 `timeoutSeconds` caps a single gateway→upstream `tools/call` for this app;
 `0`/absent means the server-wide `apps.upstreamTimeout` (default 30 s)
 applies. Both MUST be >= 0.
@@ -516,3 +613,291 @@ straza:
   decision in the argument the pin names. So the object gate checks that
   repo, and an approval's fingerprint and card show it. A tool with another
   reach names no argument to pass the repo in.
+
+## 9. REST
+
+`straza.runtime.rest` (revision 12) describes an HTTP API that the platform
+calls itself. Each tool of the block is one MCP tool of the server, and each
+call of it is one HTTP request below the base URL, made with the server's
+credential, so an agent never holds that credential.
+
+```yaml
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.github.com
+      tools:
+        - name: repos_get-content
+          access: read
+          description: Gets the contents of a file or directory in a repository.
+          request: {method: GET, path: '/repos/{owner}/{repo}/contents/{path}'}
+          params:
+            owner: {in: path, type: string, required: true}
+            repo: {in: path, type: string, required: true}
+            path: {in: path, type: string, slashes: true, required: true}
+            ref: {in: query, type: string, description: The name of the commit/branch/tag.}
+          responseHeaders: [Link]
+  credential:
+    kind: static
+    inject: {as: header, name: Authorization, template: "Bearer {{secret}}"}
+```
+
+A platform MUST refuse a manifest that breaks a rule of this section. It
+MAY report only the first ten problems of the `rest` block, followed by the
+number of the others. A `rest` document holds at most 524,288 bytes as it
+was handed in. On the `rest` runtime, `credential.inject.as` MUST be
+`header`, `exposure.views` MUST NOT be true, and the `objects` and `git`
+blocks MUST NOT appear.
+
+### 9.1 The block
+
+- `baseUrl` (required) is an absolute URL of at most 2,048 characters with
+  the scheme `https`, or `http` on a loopback host only: `localhost`, `::1`
+  or an IPv4 address in 127.0.0.0/8. It carries no user name, query or
+  fragment. A host that holds a `%` is refused, because no host name holds
+  one. A platform MUST store it in the canonical form of §8: the scheme
+  and host in lower case, no default port and no trailing slash, with the
+  path's case kept.
+- `headers` holds at most 16 headers that every request carries, each a
+  `name` and a `value`. A name is an HTTP token of 1 to 64 characters,
+  unique without regard to case. A value holds 1 to 1,024 characters of
+  printable ASCII, space and tab included. These names are refused without
+  regard to case, because they carry a credential or frame the request:
+  `authorization`, `proxy-authorization`, `cookie`, `host`,
+  `content-length`, `content-type`, `transfer-encoding`, `connection`,
+  `upgrade`, `te` and `trailer`. The method override headers
+  `x-http-method-override`, `x-http-method` and `x-method-override` are
+  refused too, because an API that honors one runs the request under
+  another method: a fixed one turns every read into a delete, and one an
+  agent may set does the same for a single call. When the credential is
+  injected as a header, its `inject.name` is refused as well.
+- `tools` (required) holds 1 to 200 tools with distinct names.
+
+### 9.2 A tool
+
+- `name` (required) matches `^[A-Za-z0-9_.-]{1,61}$`. The length of
+  `metadata.name`, plus two for the `__` separator, plus the length of the
+  tool name is at most 64, because clients cut longer names.
+- `description` (required) holds 1 to 1,024 characters, counted as Unicode
+  code points, under the text rule of §9.5.
+- `access` (required) says what the request does: `read` changes nothing,
+  `write` changes data, and `destructive` deletes or cannot be undone.
+  `read` is allowed with GET and POST only, because POST is also used for
+  searches and the other methods change data. The platform announces
+  `read` as the tool's read-only hint and `destructive` as its destructive
+  hint. Policy does not read `access`.
+- `request` (required) holds the `method`, the `path` and the `encoding`.
+  - `method` is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`, in upper case.
+  - `path` holds 1 to 1,024 characters and starts with `/`. Outside its
+    places it holds only the characters RFC 3986 allows in a path: letters,
+    digits, `-._~`, `!$&'()*+,;=`, `:`, `@`, `/`, and `%` followed by two
+    hex digits. A place is `{argument}`, where the argument is a key of
+    `params` with `in: path`, and every path parameter has a place in the
+    path at least once. A place may share a segment with literal text and
+    with other places. A literal segment that is `.` or `..` after
+    percent-decoding, such as `..` or `%2e%2e`, is refused, and so is an
+    empty segment, except that one trailing slash is kept. A segment that
+    holds a place holds no `%2e` or `%2E`, because an argument could turn
+    it into `.` or `..`.
+  - `encoding` is `json`, `form` or `form_brackets`, and appears only with
+    a body. A tool with a body and no encoding uses `json`, and the
+    platform stores it so. `json` sends the body as JSON. `form` sends
+    each top-level property as one form field, and a list as one field
+    for each entry under the same name. `form_brackets` sends a member of
+    an object as `a[b]=v` and an entry of a list as `a[0]=v`, to any
+    depth.
+- `params` holds the tool's arguments (§9.3).
+- `body` is the JSON Schema of the request body (§9.4).
+- `responseHeaders` holds at most 8 HTTP tokens of 1 to 64 characters,
+  unique without regard to case, that the platform passes back with the
+  answer. `set-cookie` and `set-cookie2` are refused without regard to
+  case.
+- `maxResponseBytes` is the answer limit of the tool, from 1,024 to
+  16,777,216 bytes. An absent limit reads as 1 MiB.
+
+A platform MUST encode a path argument so that only letters, digits and
+`-._~` stay as they are. Microsoft Graph puts places inside quotes, as in
+`getByName(name='{name}')`, so a quote in an argument must not end the
+literal. Before it sends a request, the platform MUST refuse a call in
+which a path segment that holds a place is empty, `.` or `..` after
+percent-decoding, once the arguments are filled in.
+
+### 9.3 Parameters
+
+`params` maps an argument name to a parameter. It holds at most 64
+parameters. A key matches `^[A-Za-z_][A-Za-z0-9_-]{0,63}$`, and the key
+`body` is refused, because the body is the argument of that name. A key is
+read as its text, so a parameter named `on`, `yes` or `null` keeps that
+name.
+
+- `in` (required) is `path`, `query` or `header`.
+- `name` is the name on the wire when it differs from the key. It is
+  allowed in the query and in a header. In the query it holds 1 to 128
+  characters of printable ASCII without space, `&`, `=` and `#`. In a header
+  it is an HTTP token of 1 to 64 characters and none of the names §9.1
+  refuses. A header parameter's effective name, the key when `name` is
+  absent, follows the same header rule. Two parameters of one tool with
+  the same `in` and the same effective name are refused, without regard to
+  case in a header. A query parameter whose effective name is `_method` is
+  refused, because some web frameworks read it as the request's real
+  method, so the tool would run under another method than the one a person
+  reviewed.
+- `type` (required) is `string`, `integer`, `number` or `boolean`.
+- `list` is `repeat` or `comma`, in the query only. It makes the parameter
+  a list of its type. `repeat` writes the name once for each entry, and
+  `comma` writes the entries joined by commas.
+- `slashes: true` is allowed on a path parameter of type string without
+  `list`, whose place is a whole path segment. The value may then hold
+  slashes. The platform encodes each part between slashes on its own and
+  refuses a part that is empty, `.` or `..`.
+- A path parameter without `fixed` MUST say `required: true`.
+- `description` is optional and holds at most 512 characters under the
+  text rule.
+- `enum` holds one or more values of the parameter's type. A string value
+  holds at most 256 characters under the text rule, without a line break or
+  a tab.
+- `fixed` is one value of the parameter's type, or with `list` a list of
+  one or more such values. The platform sends it on every call, and the
+  parameter leaves the tool's input, so `required` and `enum` are refused
+  beside it. A fixed string holds at most 1,024 characters under the text
+  rule, without a line break or a tab. `fixed` written with no value or
+  with null is refused, because the parameter would then not be fixed and
+  an agent could set it.
+
+These rules hold for every value of `fixed` and `enum`:
+
+- A whole number lies between -9,007,199,254,740,991 and
+  9,007,199,254,740,991, because JSON does not carry a larger one exactly
+  and the stored document would hold another number. This holds in either
+  spelling, so `9007199254740993.0`, which YAML rounds before the parser
+  sees it, is refused too.
+- A value that YAML reads as a date, such as an unquoted `2022-11-28`, is
+  refused, because it would be stored in another form. Quoted, it is a
+  string.
+- A path parameter's value is not empty, `.` or `..`, and with `slashes`
+  no part between its slashes is. A segment of the path whose places are
+  all filled by fixed values does not become `.` or `..`, with each
+  `%2e` of its literal text read as a dot.
+- A header parameter's value holds only printable ASCII, a space and a
+  tab.
+
+Before it sends a request, the platform MUST refuse a call whose argument
+is not of the parameter's type, is not one of its `enum` values, or names a
+parameter that carries `fixed`.
+
+### 9.4 The body
+
+`body` is allowed with `POST`, `PUT`, `PATCH` and `DELETE`. It is a JSON
+Schema whose top `type` is `object` or `array`. With `form` and
+`form_brackets` the top type is `object`. With `form`, every top-level
+property is a scalar, whose `type` names only `string`, `integer`,
+`number`, `boolean` or `null`, or a list of scalars, whose `type` is
+`array`, alone or with `null`, and whose `items` is a scalar. Its
+`additionalProperties` is then a boolean or a scalar.
+
+A body schema holds only these keywords: `type`, `title`, `description`,
+`properties`, `required`, `additionalProperties`, `items`, `enum`, `const`,
+`default`, `format`, `minimum`, `maximum`, `exclusiveMinimum`,
+`exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `minItems`,
+`maxItems`, `minProperties`, `maxProperties` and `uniqueItems`. Any other
+keyword is refused, with the tool and the place in the body named.
+Composition, references and `pattern` are the common ones.
+
+- `type` is one name or a list of distinct names out of `object`, `array`,
+  `string`, `integer`, `number`, `boolean` and `null`.
+- `properties` maps a property name of 1 to 128 characters to a schema.
+  `additionalProperties` is a boolean or a schema. `items` is one schema.
+- `required` is a list of strings. `enum` is a list with at least one
+  value.
+- `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` are
+  numbers, and `multipleOf` is a number above 0. `minLength`, `maxLength`,
+  `minItems`, `maxItems`, `minProperties` and `maxProperties` are whole
+  numbers of 0 or more. `uniqueItems` is a boolean, and `format` is a
+  string.
+- `description` holds at most 1,024 characters and `title` at most 256,
+  both under the text rule.
+- Every property name, every entry of `required`, `format`, and every
+  string under `enum`, `const` and `default`, the keys of an object there
+  included, follow the text rule without a line break or a tab. A string
+  under `enum`, `const` or `default` holds at most 1,024 characters,
+  `format` at most 64 and an entry of `required` at most 128.
+- Every number the body holds, under a keyword or inside a value of
+  `enum`, `const` or `default`, is refused when it is a whole number below
+  -9,007,199,254,740,991 or above 9,007,199,254,740,991, in either
+  spelling, because JSON does not carry a larger one exactly.
+- A top-level property named `_method` is refused with any encoding,
+  because some web frameworks read it as the request's real method, so the
+  tool would run under another method than the one a person reviewed. A
+  schema that does not set `additionalProperties` to false lets a caller
+  add properties, so before it sends a request the platform MUST also
+  refuse a call whose body holds a top-level property of that name
+  (revision 13). With the encodings `form` and `form_brackets` it MUST
+  refuse as well a top-level property whose name reads as `_method` the way
+  PHP reads a form name: the name ends at its first NUL character, its
+  leading spaces are dropped, and then each space, each `.` and each `[`
+  is read as `_`.
+- A value under `enum`, `const` or `default` that YAML reads as a date is
+  refused, because it would be stored in another form.
+- The depth is at most 10. The body counts as 1, and each step into a value
+  of `properties`, into `items` or into a schema under
+  `additionalProperties` adds one.
+- A mapping key in the body that is not a string is refused, because JSON
+  cannot carry it.
+
+### 9.5 The text rule
+
+A description, a title, a client id, a string of `enum` and `fixed`, and
+the strings of a body that §9.4 names are valid UTF-8. They hold no
+control character other than a line break and a tab, no format character
+such as a zero-width space or a bidirectional mark, no line or paragraph
+separator, no private use character, no variation selector and no other
+default ignorable code point: no character of the Unicode categories Cc,
+Cf, Zl, Zp and Co or of the properties Variation_Selector and
+Other_Default_Ignorable_Code_Point. A reviewer cannot see such characters,
+and they are how hidden instructions travel. The schema states the
+categories with Unicode property escapes in its patterns. Its patterns
+cannot name the two properties, so it states them as explicit ranges, as
+of Unicode 15.0: U+034F, U+115F to U+1160, U+17B4 to U+17B5, U+180B to
+U+180F, U+2065, U+3164, U+FE00 to U+FE0F, U+FFA0, U+FFF0 to U+FFF8 and
+U+E0000 to U+E0FFF. These ranges also hold a few characters of Cf.
+
+### 9.6 The call
+
+Revision 13. A platform that runs the `rest` kind makes one HTTP request
+for each call, after the checks of §9.2 to §9.4.
+
+- It builds the request from the arguments it checked and from nothing
+  else, so a key the arguments hold twice cannot differ between the check
+  and the request.
+- It SHOULD refuse a path argument that holds a backslash, as the
+  reference platform does, because some servers read a backslash in a path
+  as a slash, so an argument of `..\..` would reach another path.
+- It MUST NOT follow a redirect, because the hop would carry the credential
+  of the call, the server's or a caller's, to an address no person reviewed.
+- It MUST NOT send the request of a tool whose `access` is not `read` a
+  second time, whatever its HTTP client would do on its own. A client
+  library may send a request again when a reused connection fails, for a
+  GET and for a request that carries an idempotency key, and over HTTP/2
+  when the peer resets the stream. The reference platform therefore speaks
+  HTTP/1.1 to the API and sends such a request on a connection of its own.
+  The request of a `read` tool MAY be sent again when a reused connection
+  failed before an answer came, as HTTP clients do for a request that
+  changes nothing.
+- It sets the header of `credential.inject` last, so no fixed header and no
+  argument overrides the credential.
+- It MAY bound the request it builds. The reference platform refuses a
+  call whose URL and body together would pass 8 MiB, because a form body
+  repeats a field's name for each entry of a list.
+- It hands on an answer whose body is text, up to the tool's
+  `maxResponseBytes`, counted after the body is unpacked, together with the
+  headers `responseHeaders` names. It MUST NOT cut a longer answer and
+  hand on the part, because cut JSON misleads. It refuses the answer and
+  says to ask for less.
+- An answer with a status that is not 2xx is the API's answer to the call,
+  and the platform does not send the call again. The reference platform
+  hands the status and, on a 4xx or 5xx answer, the body's text to the
+  caller as a failed tool result. Two answers are exceptions, which it answers with an error of
+  its own and without the body: a 401 to a request that carried a
+  credential, the server's or a caller's, and a 429. The events specification, revision 87,
+  says how each answer ends in the audit record.

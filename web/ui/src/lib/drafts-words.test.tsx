@@ -212,10 +212,13 @@ describe("the rows and the card heads", () => {
   });
 
   const lines: [string, string, string][] = [
-    ["a new server whose tools were read", startsLine(true, 17, false), "Starts it and offers its 17 tools to the roles that reach them."],
-    ["a new server whose tools were not read", startsLine(true, null, false), "Starts it. Its tools are not read yet."],
-    ["a new command server", startsLine(false, null, false), "Starts it."],
-    ["a published new server", startsLine(true, 2, true), "Started it and offered its 2 tools to the roles that reach them."],
+    ["a new server whose tools were read", startsLine("remote", 17, false), "Starts it and offers its 17 tools to the roles that reach them."],
+    ["a new server whose tools were not read", startsLine("remote", null, false), "Starts it. Its tools are not read yet."],
+    ["a new command server", startsLine("command", null, false), "Starts it."],
+    ["a published new server", startsLine("remote", 2, true), "Started it and offered its 2 tools to the roles that reach them."],
+    ["a new REST API server", startsLine("rest", 12, false), "Loads it and offers its 12 tools to the roles that reach them."],
+    ["a published new REST API server", startsLine("rest", 1, true), "Loaded it and offered its 1 tool to the roles that reach them."],
+    ["a new REST API server with no count", startsLine("rest", null, false), "Loads it."],
     ["a first pin", changesLine("tickets", [], false, "none"), "Pins tickets."],
     ["a first pin and a field", changesLine("tickets", ["Rate limit"], false, "none"), "Pins tickets and changes rate limit."],
     ["two fields, published", changesLine("", ["Rate limit", "Per-call timeout"], true, "none"), "Changed rate limit and per-call timeout."],

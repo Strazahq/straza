@@ -246,12 +246,12 @@ func (a *App) readWorld(ctx context.Context) (drafts.World, error) {
 		return drafts.World{}, err
 	}
 	for name, row := range w.Apps {
+		if v, ok := a.manager.View(name); ok { // Before the facts, which give a rest server the tool lists of its document.
+			row.Status, row.Offered, row.Detail, row.ReadOnly, row.Destructive = v.Status, v.Offered, v.Detail, readOnlyTools(v.Tools), destructiveTools(v.Tools)
+		}
 		app, err := withManifest(row)
 		if err != nil {
 			return drafts.World{}, fmt.Errorf("the stored manifest of %s cannot be read: %w", name, err)
-		}
-		if v, ok := a.manager.View(name); ok {
-			app.Status, app.Offered, app.Detail, app.ReadOnly, app.Destructive = v.Status, v.Offered, v.Detail, readOnlyTools(v.Tools), destructiveTools(v.Tools)
 		}
 		app.Paused = a.manager.IsPaused(name)
 		app.File = a.filePath(name)

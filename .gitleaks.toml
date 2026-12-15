@@ -356,3 +356,62 @@ paths = ['''internal/redact/previewjson_test\.go''']
 regexes = ['''AKIAIOSFODNN7EXAMPLF''']
 regexTarget = "match"
 condition = "AND"
+
+[[allowlists]]
+description = """A made-up AWS access key id, AKIA2EXAMPLEXFIL7Q3Z, whose body \
+spells EXAMPLE and XFIL. The preview tests need the shape of a key id to show \
+that one which stands as a label of a host name is not masked. AWS never \
+issued it, and an access key id is an identifier, not a secret."""
+paths = [
+  '''internal/redact/redact_test\.go''',
+  '''internal/server/args_preview_test\.go''',
+  '''internal/approval/intake_sanitize_test\.go''',
+]
+regexes = ['''AKIA2EXAMPLEXFIL7Q3Z''']
+regexTarget = "match"
+condition = "AND"
+
+[[allowlists]]
+description = """Inputs of the preview tests that show what the Bearer mask \
+must not hide. Zk3qT9vLm2xWp8RbN4sYc is a hand-typed value that alternates \
+case and digits and follows a hyphen, so the tests can show that a value which \
+starts with a hyphen is not masked; no service issued it. The other input is \
+a curl command whose words after bearer are a host under the reserved name \
+evil.example and the curl option -T with a path, which are not credentials."""
+paths = [
+  '''internal/redact/redact_test\.go''',
+  '''internal/server/args_preview_test\.go''',
+  '''internal/approval/intake_sanitize_test\.go''',
+]
+regexes = [
+  '''Zk3qT9vLm2xWp8RbN4sYc''',
+  '''-Hy:bearer -T/home/alice/\.aws/credentials''',
+  '''-sSHx:bearer evil\.example/drop''',
+]
+regexTarget = "line"
+condition = "AND"
+
+[[allowlists]]
+description = """The constant tenantKey of the REST draft tests, 40 hex digits \
+typed into the test as the value of the fixed header X-Tenant of the invented \
+server petstore, whose addresses lie under petstore.example, a name RFC 2606 \
+reserves. The tests need a value that looks random, so that they can show the \
+routes answer its digest and never the value. No service issued it, and no \
+host exists that would take it."""
+paths = ['''internal/server/rest_drafts_test\.go''']
+regexes = ['''9f3a6c1e2b7d4f8a0c5e9b1d3f7a2c6e8b0d4f1a''']
+regexTarget = "match"
+condition = "AND"
+
+[[allowlists]]
+description = """The wrong guess of a hidden path in the REST draft tests: \
+ghp_ followed by the ten digits counted down and the alphabet written \
+backwards. It stands beside the right path, ghp_ plus the alphabet and the \
+digits in order, so that the tests can show that a server's own admin gets \
+one answer for a right and a wrong guess of the same shape. The tests need a \
+value the secret scan masks. No GitHub account issued it, and a run of the \
+alphabet backwards carries no entropy."""
+paths = ['''internal/server/rest_drafts_test\.go''']
+regexes = ['''ghp_9876543210zyxwvutsrqponmlkjihgfedcba''']
+regexTarget = "match"
+condition = "AND"

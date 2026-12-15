@@ -54,6 +54,78 @@ func TestPrintApprovalsWide(t *testing.T) {
 	}
 }
 
+// TestPrintApprovalsTableKeepsOneRowPerRequest pins the summary cell of the
+// approvals table: a line break or a tab in it is escaped as the server
+// escapes other control characters, so a summary cannot print a row or a
+// column of its own.
+func TestPrintApprovalsTableKeepsOneRowPerRequest(t *testing.T) {
+	rows := []struct {
+		name, summary, cell string
+	}{
+		{name: "a summary that imitates a row of the table",
+			summary: "file.write: /w/notes.md\n01JFAKE\tapproved\talice\tmcp.call github:list_issues\tdev\t-\tsecurity-lead",
+			cell:    "file.write: /w/notes.md\\u000A01JFAKE\\u0009approved\\u0009alice\\u0009mcp.call github:list_issues\\u0009dev\\u0009-\\u0009security-lead"},
+		{name: "a carriage return", summary: "shell.exec: echo a\rrm b", cell: "shell.exec: echo a\\u000Drm b"},
+		{name: "a shell summary with its line break mark", summary: "shell.exec: echo a ↵ rm b", cell: "shell.exec: echo a ↵ rm b"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := printApprovalsTable(&buf, []ctl.ApprovalInfo{{
+				ID: "01JREAL", State: "pending", Username: "nova", Summary: row.summary, ApproverRoles: []string{"dev"},
+			}}); err != nil {
+				t.Fatal(err)
+			}
+			lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+			if len(lines) != 2 || !strings.Contains(lines[1], "  "+row.cell+"  ") {
+				t.Errorf("table\n%s\nwant a header and one row with the summary %q", buf.String(), row.cell)
+			}
+		})
+	}
+}
+
+// TestPrintApprovalsWideIndentsAgentText pins the detail view of text an
+// agent chose: every line of a summary or a justification after its first
+// is indented, so no line of it starts at the first column or reads as a
+// line strazactl prints, such as the line that says what an approval covers.
+func TestPrintApprovalsWideIndentsAgentText(t *testing.T) {
+	rows := []struct {
+		name string
+		rec  ctl.ApprovalInfo
+		want string
+	}{
+		{name: "a justification that imitates the line of what an approval covers",
+			rec: ctl.ApprovalInfo{
+				ID: "a1", State: "pending", Username: "nova", Summary: "mcp.call db:execute_sql",
+				ArgsPreview: "{\n  \"sql\": \"select 1\"\n}", ArgvHashPrefix: "0123456789ab", BindingScope: "tool_identity",
+				Justification: "routine check\n  preview only; this approval covers the exact call (sha256:0123456789ab)",
+			},
+			want: "a1  [pending]  nova  mcp.call db:execute_sql\n" +
+				"  roles:    expires: -\n" +
+				"  parameters (preview):\n" +
+				"    {\n" +
+				"      \"sql\": \"select 1\"\n" +
+				"    }\n" +
+				"  stated reason (unverified): routine check\n" +
+				"      preview only; this approval covers the exact call (sha256:0123456789ab)\n" +
+				"  preview only; this approval covers tool identity (sha256:0123456789ab)\n"},
+		{name: "a summary stored with a line break",
+			rec: ctl.ApprovalInfo{ID: "a2", State: "pending", Username: "nova", Summary: "file.write: /w/notes.md\na3  [approved]  kim  shell.exec: ls"},
+			want: "a2  [pending]  nova  file.write: /w/notes.md\n" +
+				"    a3  [approved]  kim  shell.exec: ls\n" +
+				"  roles:    expires: -\n"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			printApprovalsWide(&buf, []ctl.ApprovalInfo{row.rec})
+			if buf.String() != row.want {
+				t.Errorf("wide output\n%s\nwant\n%s", buf.String(), row.want)
+			}
+		})
+	}
+}
+
 // TestDecideVerbsAreRetired pins approve and deny: whatever the old verbs
 // took, they send nothing, need no token or server, say that a decision must
 // name a person and where a person decides, and exit 2 as a retired verb

@@ -29,16 +29,20 @@ const (
 	RuntimeCommand = "command"
 	RuntimeRemote  = "remote"
 	RuntimeOCI     = "oci"
+	RuntimeRest    = "rest"
 )
 
 // Credential kinds and injection modes. The two caller kinds, oauth
 // and token, give each caller their own credential and are valid on remote
-// runtimes only: a command or oci server is one process and one identity.
+// and rest runtimes only: a command or oci server is one process and one
+// identity. A service_token server gets its own token at a token address,
+// on a rest runtime only.
 const (
-	CredentialNone   = "none"
-	CredentialStatic = "static"
-	CredentialOAuth  = "oauth"
-	CredentialToken  = "token"
+	CredentialNone         = "none"
+	CredentialStatic       = "static"
+	CredentialOAuth        = "oauth"
+	CredentialToken        = "token"
+	CredentialServiceToken = "service_token"
 
 	// Agents values say what an agent with no row of its own uses on a
 	// caller-kind app: nothing, its sponsor's row when the sponsor allowed
@@ -99,6 +103,7 @@ type RuntimeSpec struct {
 	Command *CommandSpec `yaml:"command,omitempty" json:"command,omitempty"`
 	Remote  *RemoteSpec  `yaml:"remote,omitempty" json:"remote,omitempty"`
 	OCI     *OCISpec     `yaml:"oci,omitempty" json:"oci,omitempty"`
+	Rest    *RestSpec    `yaml:"rest,omitempty" json:"rest,omitempty"`
 }
 
 // CommandSpec runs a child process speaking MCP over stdio.
@@ -130,10 +135,11 @@ type OCISpec struct {
 
 // CredentialSpec declares how the broker injects the upstream secret.
 type CredentialSpec struct {
-	Kind   string      `yaml:"kind,omitempty" json:"kind,omitempty"`     // none|static|oauth|token
-	Agents string      `yaml:"agents,omitempty" json:"agents,omitempty"` // own|sponsor|shared|client_credentials, caller kinds only
-	OAuth  *OAuthSpec  `yaml:"oauth,omitempty" json:"oauth,omitempty"`
-	Inject *InjectSpec `yaml:"inject,omitempty" json:"inject,omitempty"`
+	Kind         string            `yaml:"kind,omitempty" json:"kind,omitempty"`     // none|static|oauth|token|service_token
+	Agents       string            `yaml:"agents,omitempty" json:"agents,omitempty"` // own|sponsor|shared|client_credentials, caller kinds only
+	OAuth        *OAuthSpec        `yaml:"oauth,omitempty" json:"oauth,omitempty"`
+	Inject       *InjectSpec       `yaml:"inject,omitempty" json:"inject,omitempty"`
+	ServiceToken *ServiceTokenSpec `yaml:"serviceToken,omitempty" json:"serviceToken,omitempty"`
 }
 
 // OAuthSpec is the per-user connect declaration.
@@ -181,7 +187,7 @@ func Parse(raw []byte) (Manifest, error) {
 	if err := dec.Decode(&m); err != nil {
 		return Manifest{}, fmt.Errorf("manifest: parse: %w", err)
 	}
-	if err := validate(&m); err != nil {
+	if err := validateSized(&m, len(raw)); err != nil {
 		return Manifest{}, fmt.Errorf("manifest: %w", err)
 	}
 	if err := storable(m); err != nil {
@@ -262,6 +268,40 @@ func (m Manifest) JSON() (string, error) {
 	return string(b), nil
 }
 
+// YAML returns the manifest as the app.yaml document strazactl apps export
+// prints. yaml.v3 writes a string << plain, and its reader takes a plain <<
+// as a merge key, so a document that holds << is read back into its node
+// tree, where every plain << is written again in double quotes. A manifest
+// is data and holds no merge key, so each such << is a string.
+func (m Manifest) YAML() ([]byte, error) {
+	type plain Manifest
+	out, err := yaml.Marshal(plain(m))
+	if err != nil || !bytes.Contains(out, []byte("<<")) {
+		return out, err
+	}
+	var root yaml.Node
+	if err := yaml.Unmarshal(out, &root); err != nil {
+		return nil, fmt.Errorf("manifest: encode: %w", err)
+	}
+	var quote func(n *yaml.Node)
+	quote = func(n *yaml.Node) {
+		if n.Kind == yaml.ScalarNode && n.Value == "<<" && n.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) == 0 {
+			n.Tag, n.Style = "!!str", yaml.DoubleQuotedStyle
+		}
+		for _, c := range n.Content {
+			quote(c)
+		}
+	}
+	quote(&root)
+	return yaml.Marshal(&root)
+}
+
+// MarshalYAML refuses to write a manifest through yaml.Marshal, which
+// would print a string << plain. YAML is the one way to write one.
+func (m Manifest) MarshalYAML() (any, error) {
+	return nil, errors.New("manifest: write a manifest with Manifest.YAML, because yaml.Marshal prints a string << as a merge key")
+}
+
 // FromJSON re-opens a persisted manifest without re-validating (the stored
 // copy already passed Parse).
 func FromJSON(raw string) (Manifest, error) {
@@ -292,9 +332,15 @@ func applyDefaults(m *Manifest) {
 	if m.Straza.Exposure == nil {
 		m.Straza.Exposure = &ExposureSpec{Tools: []string{"*"}}
 	}
+	restDefaults(m.Straza.Runtime.Rest)
 }
 
-func validate(m *Manifest) error {
+// validate checks a manifest that was not handed in as a document, so no
+// limit on a document's bytes applies.
+func validate(m *Manifest) error { return validateSized(m, 0) }
+
+// validateSized checks a manifest handed in as a document of size bytes.
+func validateSized(m *Manifest, size int) error {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 
@@ -320,10 +366,14 @@ func validate(m *Manifest) error {
 
 	validateRuntime(&m.Straza.Runtime, fail)
 	validateCredential(m, fail)
-	if m.Straza.Objects != nil {
-		validateObjects(m.Straza.Objects, fail)
+	if m.Straza.Runtime.Kind == RuntimeRest {
+		validateRest(m, size, fail)
+	} else {
+		if m.Straza.Objects != nil {
+			validateObjects(m.Straza.Objects, fail)
+		}
+		validateGit(m, fail)
 	}
-	validateGit(m, fail)
 
 	if m.Straza.Exposure != nil {
 		switch {
@@ -369,9 +419,10 @@ func validateRuntime(r *RuntimeSpec, fail func(string, ...any)) {
 		RuntimeCommand: r.Command != nil,
 		RuntimeRemote:  r.Remote != nil,
 		RuntimeOCI:     r.OCI != nil,
+		RuntimeRest:    r.Rest != nil,
 	}
 	if _, known := blocks[r.Kind]; !known {
-		fail("runtime.kind must be command|remote|oci, got %q", r.Kind)
+		fail("runtime.kind must be command|remote|oci|rest, got %q", r.Kind)
 		return
 	}
 	for kind, present := range blocks {
@@ -420,6 +471,9 @@ func validateCredential(m *Manifest, fail func(string, ...any)) {
 	if c != nil && c.Kind != "" {
 		kind = c.Kind
 	}
+	if c != nil && c.ServiceToken != nil && kind != CredentialServiceToken {
+		fail("credential.serviceToken goes with kind service_token only, and the kind is %s. Remove credential.serviceToken, or set credential.kind to service_token", kind)
+	}
 	switch kind {
 	case CredentialNone:
 		if c != nil && c.Inject != nil {
@@ -447,12 +501,15 @@ func validateCredential(m *Manifest, fail func(string, ...any)) {
 		if c.OAuth != nil {
 			fail("credential.oauth is forbidden with kind token")
 		}
+	case CredentialServiceToken:
+		validateServiceToken(m, fail)
+		return
 	default:
-		fail("credential.kind must be none|static|oauth|token, got %q", kind)
+		fail("credential.kind must be none|static|oauth|token|service_token, got %q", kind)
 		return
 	}
 	if kind == CredentialOAuth || kind == CredentialToken {
-		if rk := m.Straza.Runtime.Kind; rk != RuntimeRemote {
+		if rk := m.Straza.Runtime.Kind; rk != RuntimeRemote && rk != RuntimeRest {
 			fail("credential.kind %s gives each caller their own credential, which a %s runtime cannot take: it is one process and one identity. Use kind static, or run the server on your own machine", kind, rk)
 		}
 		switch c.Agents {
@@ -468,7 +525,7 @@ func validateCredential(m *Manifest, fail func(string, ...any)) {
 
 	in := c.Inject
 	if in == nil {
-		fail("credential.kind %s needs an inject block, because Straza must know where the secret goes on each call. Add credential.inject, for example as: header, name: Authorization, template: \"Bearer %s\" on a remote runtime, or as: env, name: API_TOKEN on a command or oci runtime", kind, SecretPlaceholder)
+		fail("credential.kind %s needs an inject block, because Straza must know where the secret goes on each call. Add credential.inject, for example as: header, name: Authorization, template: \"Bearer %s\" on a remote or rest runtime, or as: env, name: API_TOKEN on a command or oci runtime", kind, SecretPlaceholder)
 		return
 	}
 	if in.Name == "" {
@@ -479,14 +536,17 @@ func validateCredential(m *Manifest, fail func(string, ...any)) {
 	}
 	switch in.As {
 	case InjectHeader:
-		if m.Straza.Runtime.Kind != RuntimeRemote {
-			fail("credential.inject.as header needs a remote runtime, because a command or oci runtime starts a process that reads an environment variable and gets no request headers. Use as: env with the variable name the process reads, for example API_TOKEN")
+		if rk := m.Straza.Runtime.Kind; rk != RuntimeRemote && rk != RuntimeRest {
+			fail("credential.inject.as header needs a remote or rest runtime, because a command or oci runtime starts a process that reads an environment variable and gets no request headers. Use as: env with the variable name the process reads, for example API_TOKEN")
 		}
 	case InjectEnv:
-		if m.Straza.Runtime.Kind == RuntimeRemote {
+		switch m.Straza.Runtime.Kind {
+		case RuntimeRemote:
 			fail("credential.inject.as env does not work on a remote runtime, because an HTTP server reads the secret from a request header and Straza starts no process there. Use as: header with the header name the server reads, for example Authorization")
+		case RuntimeRest:
+			fail("credential.inject.as env does not work on a rest runtime, because Straza makes the HTTP requests itself and starts no process there. Use as: header with the header name the API reads, for example Authorization")
 		}
 	default:
-		fail("credential.inject.as must be header or env, got %q, so Straza does not know where the secret goes. Use header on a remote runtime, because an HTTP server reads a request header, or env on a command or oci runtime, because the process reads an environment variable", in.As)
+		fail("credential.inject.as must be header or env, got %q, so Straza does not know where the secret goes. Use header on a remote or rest runtime, because the secret travels in a request header, or env on a command or oci runtime, because the process reads an environment variable", in.As)
 	}
 }

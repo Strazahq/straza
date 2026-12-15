@@ -301,13 +301,15 @@ type ApprovalRepo interface {
 	WaitingBySession(ctx context.Context, sessionIDs []string, now time.Time) (map[string]int, error)
 	// FindPendingByKey resolves the live pending record for a dedupe tuple
 	// (ErrNotFound when none), the in-pod side of the partial unique index.
-	FindPendingByKey(ctx context.Context, sessionID, ruleID, argvHash string) (Approval, error)
+	// Every lookup by key matches the rule id within its policy set, because
+	// a rule id is unique only inside one set.
+	FindPendingByKey(ctx context.Context, sessionID, setName, ruleID, argvHash string) (Approval, error)
 	// FindOpenTicketByUser resolves the newest pending TICKET for (userID,
-	// ruleID, argvHash) (ErrNotFound when none), the user-scoped dedupe that
+	// setName, ruleID, argvHash) (ErrNotFound when none), the user-scoped dedupe that
 	// keeps a fresh session from re-raising a ticket an earlier session already
 	// put in front of a human. Tickets are user-scoped like the grants they
 	// produce; holds stay session-scoped and are never returned here.
-	FindOpenTicketByUser(ctx context.Context, userID, ruleID, argvHash string) (Approval, error)
+	FindOpenTicketByUser(ctx context.Context, userID, setName, ruleID, argvHash string) (Approval, error)
 	// MarkDecided is the one-time cross-pod gate: it transitions exactly one
 	// pending row to a terminal verdict and reports whether THIS caller won the
 	// race (false = already resolved/expired by someone else). grantExpiresAt,
@@ -328,26 +330,26 @@ type ApprovalRepo interface {
 	// with no grant_expires_at is never matched.
 	MarkConsumed(ctx context.Context, id, consumedBy string, now, asOf time.Time) (bool, error)
 	// FindConsumableHold resolves the approved, unused hold of (userID,
-	// sessionID, ruleID, argvHash) whose use deadline is still ahead, the
+	// sessionID, setName, ruleID, argvHash) whose use deadline is still ahead, the
 	// candidate for a retry of the held call. A hold stays session-bound.
 	// ErrNotFound when none; the use itself is MarkConsumed by id.
-	FindConsumableHold(ctx context.Context, userID, sessionID, ruleID, argvHash string, now time.Time) (Approval, error)
+	FindConsumableHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time) (Approval, error)
 	// FindConsumableGrant resolves the live ticket grant bound to (userID,
-	// ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
+	// setName, ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
 	// ticket still inside its consume window. Grants follow the requester, the
-	// rule and the fingerprint (session-agnostic), so a fresh session can find
+	// rule in its policy set and the fingerprint (session-agnostic), so a fresh session can find
 	// one an earlier session raised. ErrNotFound when none.
-	FindConsumableGrant(ctx context.Context, userID, ruleID, argvHash string, now time.Time) (Approval, error)
+	FindConsumableGrant(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time) (Approval, error)
 	// FindLatestTicketByKey returns the most recent ticket-class row for
-	// (userID, ruleID, argvHash) regardless of state (ErrNotFound when none);
+	// (userID, setName, ruleID, argvHash) regardless of state (ErrNotFound when none);
 	// the terminal deny-final lookup: a still-in-window denial blocks a fresh
 	// call rather than opening a new ticket.
-	FindLatestTicketByKey(ctx context.Context, userID, ruleID, argvHash string) (Approval, error)
+	FindLatestTicketByKey(ctx context.Context, userID, setName, ruleID, argvHash string) (Approval, error)
 	// FindLatestHoldByKey returns the newest hold-class row of (userID,
-	// sessionID, ruleID, argvHash) in any state, ErrNotFound when none. It is
+	// sessionID, setName, ruleID, argvHash) in any state, ErrNotFound when none. It is
 	// the hold's deny-final lookup: a person's denial still inside its decision
 	// window refuses a retry of the same call rather than ask again.
-	FindLatestHoldByKey(ctx context.Context, userID, sessionID, ruleID, argvHash string) (Approval, error)
+	FindLatestHoldByKey(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (Approval, error)
 	// ListExpirable returns pending records already past ExpiresAt (sweep input).
 	ListExpirable(ctx context.Context, now time.Time, limit int) ([]Approval, error)
 	// ClaimExpired atomically flips one still-pending, past-expiry row to

@@ -7,7 +7,7 @@ import (
 
 // AuditRepo is the append-only hash-chained audit mirror. ceID is the
 // CloudEvent id, uniquely indexed so the consumer can dedupe at-least-once
-// redeliveries.
+// redeliveries. The store keys an id over 256 bytes by its hash.
 type AuditRepo interface {
 	Append(ctx context.Context, ceID, ce, prevHash, hash string) (AuditRecord, error)
 	ExistsCE(ctx context.Context, ceID string) (bool, error)
@@ -154,4 +154,7 @@ type AuditFilter struct {
 	// Type narrows to the records filed under exactly this type. A record
 	// that is not filed yet never matches.
 	Type string
+	// Types narrows to the records filed under any of these types. A record
+	// that is not filed yet never matches. Empty means no filter.
+	Types []string
 }

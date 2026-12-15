@@ -2,15 +2,18 @@ package server
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/manager"
+	"github.com/strazahq/straza/internal/store"
 )
 
 // objectsDraftServer serves the objects draft route of app behind the
@@ -131,6 +134,93 @@ func TestAppObjectsDraft(t *testing.T) {
 		live.Straza.Objects, mf.Straza.Objects = nil, nil
 		if a, b := objectsTestJSON(t, live), objectsTestJSON(t, mf); a != b {
 			t.Errorf("%s: the drafted manifest differs from live beyond objects:\n%s\n%s", name, b, a)
+		}
+	}
+}
+
+// markedUpstream is an MCP server with a listing tool and n more tools that
+// each carry an ai.straza/object mark, and answers its address.
+func markedUpstream(t *testing.T, n int) string {
+	t.Helper()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "marked", Version: "1.0.0"}, nil)
+	type noArgs struct{}
+	answer := func(context.Context, *mcp.CallToolRequest, noArgs) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "[]"}}}, nil, nil
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "repo_list", Description: "list repos", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+		Meta: mcp.Meta{"ai.straza/lists-objects": map[string]any{"type": "repo"}}}, answer)
+	for i := range n {
+		mcp.AddTool(srv, &mcp.Tool{Name: fmt.Sprintf("repo_tool_%04d", i), Description: "a repo tool",
+			Meta: mcp.Meta{"ai.straza/object": map[string]any{"type": "repo", "reach": "none"}}}, answer)
+	}
+	up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	t.Cleanup(up.Close)
+	return up.URL
+}
+
+// TestAppObjectsDraftReadsTheYAML pins that the pre-fill route reads the
+// manifest it drafts against the limits of a draft's YAML before intake, as
+// the drafts routes read a body: 1,000 marked tools open a draft, and 1,001
+// are refused with the draft.yaml sentence of a mapping of more than 1,000
+// keys, since each marked tool is a key of straza.objects.tools, and open
+// none.
+func TestAppObjectsDraftReadsTheYAML(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	user := seedIdentity(t, app)
+	grantAdmin(t, app, user.ID)
+	bearer := loginDeviceFlow(t, base, "kim", "hunter2!")
+	route := objectsDraftServer(t, app)
+	tooMany := regexp.MustCompile(`^The mapping at line \d+ holds more than 1,000 keys\. Split it into smaller mappings\.$`)
+	countDrafts := func() int {
+		t.Helper()
+		rows, err := app.store.Drafts().List(context.Background(), store.DraftFilter{}, 0, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	cases := []struct {
+		name         string
+		tools        int
+		code, opened int
+	}{
+		{"thousand", 1000, http.StatusCreated, 1},
+		{"overflow", 1001, http.StatusUnprocessableEntity, 0},
+	}
+	for _, tc := range cases {
+		body := strings.Replace(objectsManifest(markedUpstream(t, tc.tools), ""), "name: repos}", "name: "+tc.name+"}", 1)
+		var installed map[string]any
+		if code := rawReq(t, "POST", base+"/v1/admin/apps", bearer, "application/yaml", []byte(body), &installed); code != http.StatusCreated {
+			t.Fatalf("install %s = %d %v", tc.name, code, installed)
+		}
+		waitAppStatus(t, base, bearer, tc.name, "running")
+		before := countDrafts()
+		var out struct {
+			Error    string `json:"error"`
+			Findings []struct {
+				Code string `json:"code"`
+			} `json:"findings"`
+			Verdict struct {
+				Refused []struct {
+					Code string `json:"code"`
+				} `json:"refused"`
+			} `json:"verdict"`
+		}
+		code := adminReq(t, "POST", route+"/v1/admin/apps/"+tc.name+"/objects/draft", bearer, nil, &out)
+		if code != tc.code {
+			t.Errorf("%s: draft = %d %+v, want %d", tc.name, code, out, tc.code)
+		}
+		for _, f := range out.Verdict.Refused {
+			if f.Code == "draft.yaml" {
+				t.Errorf("%s: the verdict refuses draft.yaml, want intake to refuse it before a draft opens", tc.name)
+			}
+		}
+		if tc.code == http.StatusUnprocessableEntity && (!tooMany.MatchString(out.Error) || len(out.Findings) != 1 || out.Findings[0].Code != "draft.yaml") {
+			t.Errorf("%s: refusal = %q %+v, want the draft.yaml sentence of a mapping of more than 1,000 keys alone", tc.name, out.Error, out.Findings)
+		}
+		if opened := countDrafts() - before; opened != tc.opened {
+			t.Errorf("%s: %d drafts opened, want %d", tc.name, opened, tc.opened)
 		}
 	}
 }

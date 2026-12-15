@@ -13,8 +13,8 @@ import (
 // decision block: rows written at or after since come back ascending by
 // seq, rows written before it never do, the afterSeq cursor walks forward
 // and the limit bounds one pass. The row written a fraction of a second
-// into the window is the sqlite case: created_at is RFC3339Nano text there,
-// and an unpadded hour-aligned bound compares greater than it.
+// into the window is the sqlite case: created_at is text there, and an
+// unpadded hour-aligned bound compares greater than it.
 func TestAuditListSinceWindow(t *testing.T) {
 	forEachStore(t, testAuditListSinceWindow)
 }

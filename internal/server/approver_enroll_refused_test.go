@@ -67,9 +67,9 @@ func TestAdminEnrollTokenRefusesEveryCaller(t *testing.T) {
 		{"a body naming no user", session, `{}`, refusal, byKim()},
 		{"a body naming an unknown username", session, `{"username":"ghost"}`, refusal, byKim()},
 		{"a malformed body", session, `{"username":"lin"`, refusal, byKim()},
-		{"a token without the approvals area", auditor, `{"username":"lin"}`, "token lacks scope approvals:write",
+		{"a token without the approvals area", auditor, `{"username":"lin"}`, "this admin API token lacks the scope approvals:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope approvals:write.",
 			map[string]any{"action": "admin.refused", "route": "POST /v1/admin/approvers/enroll-token", "httpStatus": 403,
-				"reason": "token lacks scope approvals:write", "actor": "auditor", "actorId": auditorID, "actorVia": "api-token"}},
+				"reason": "this admin API token lacks the scope approvals:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope approvals:write.", "actor": "auditor", "actorId": auditorID, "actorVia": "api-token"}},
 	}
 	everyRecord := func(map[string]any) bool { return true }
 	for _, row := range rows {

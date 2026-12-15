@@ -199,7 +199,9 @@ func (p *directRun) failed(err error) {
 // the World completed for the draft, the stamps of a new item, Check as a
 // direct check with the refusals only while admin.secondPerson is off, the
 // second-person rule, and the plan. It answers the request itself and
-// reports false when a step refuses or a read fails.
+// reports false when a step refuses or a read fails. A direct change is not
+// charged against the memory budget: it is an admin's one change, and the
+// admin must be able to change policy while agents fill the budget.
 func (p *directRun) check(live drafts.World, ch directChange) (directCheck, bool) {
 	var d drafts.Draft
 	var rows []store.DraftItemRow

@@ -355,7 +355,7 @@ func (r auditRepo) Append(ctx context.Context, ceID, ce, prevHash, hash string) 
 	rec := AuditRecord{CE: ce, PrevHash: prevHash, Hash: hash, CreatedAt: now(), CEType: &ceType}
 	err := r.s.queryRow(ctx, `INSERT INTO audit_log (ce_id, ce, prev_hash, hash, created_at, ce_type)
 		VALUES ($1, $2, $3, $4, $5, $6) RETURNING seq`,
-		ceID, ce, prevHash, hash, r.s.tArg(rec.CreatedAt), ceType).Scan(&rec.Seq)
+		ceIDKey(ceID), ce, prevHash, hash, r.s.tArg(rec.CreatedAt), ceType).Scan(&rec.Seq)
 	if err != nil {
 		return AuditRecord{}, r.s.mapErr(err)
 	}
@@ -367,7 +367,7 @@ func (r auditRepo) ExistsCE(ctx context.Context, ceID string) (bool, error) {
 		return false, nil
 	}
 	var one int
-	err := r.s.queryRow(ctx, `SELECT 1 FROM audit_log WHERE ce_id = $1 LIMIT 1`, ceID).Scan(&one)
+	err := r.s.queryRow(ctx, `SELECT 1 FROM audit_log WHERE ce_id = $1 LIMIT 1`, ceIDKey(ceID)).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -440,11 +440,12 @@ func (r auditRepo) ListSince(ctx context.Context, since time.Time, afterSeq int6
 }
 
 // sinceArg is the bound of a created_at >= comparison. sqlite keeps
-// created_at as RFC3339Nano TEXT, a layout that drops trailing zeros, so a
-// whole second renders shorter than the same second with a fraction and
-// compares GREATER than it. Padding the bound's fraction makes the text
-// comparison agree with the instant comparison; an hour-aligned bound would
-// otherwise skip every row written in the window's first second.
+// created_at as TEXT in tArg's nine-digit layout, and a row an older
+// strazad wrote as RFC3339Nano, a layout that drops trailing zeros. In
+// that layout a whole second renders shorter than the same second with a
+// fraction and compares GREATER than it. Padding the bound's fraction makes
+// the text comparison agree with the instant comparison; an hour-aligned
+// bound would otherwise skip every row written in the window's first second.
 func (s *sqlStore) sinceArg(since time.Time) any {
 	if s.d == dialectSQLite {
 		return since.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
@@ -453,8 +454,8 @@ func (s *sqlStore) sinceArg(since time.Time) any {
 }
 
 // filterSQL renders an AuditFilter as ` AND ...` clauses over the ce TEXT
-// column, and Type over ce_type, appending its arguments to args. Every ce
-// in audit_log passed the bound of an outbox write, which spells each
+// column, and Type and Types over ce_type, appending its arguments to args.
+// Every ce in audit_log passed the bound of an outbox write, which spells each
 // \u0000 escape as text, or is a sentinel verdict built from records that
 // did. So the Postgres jsonb cast, which refuses a NUL in a string, does not
 // throw mid-scan on a row this server wrote. A row an older server wrote
@@ -470,6 +471,13 @@ func (r auditRepo) filterSQL(f AuditFilter, args *[]any) string {
 	w := ""
 	if f.Type != "" {
 		w += ` AND ce_type = ` + ph(f.Type)
+	}
+	if len(f.Types) > 0 {
+		in := make([]string, len(f.Types))
+		for i, t := range f.Types {
+			in[i] = ph(t)
+		}
+		w += ` AND ce_type IN (` + strings.Join(in, ", ") + `)`
 	}
 	if f.Q != "" {
 		w += ` AND lower(ce) LIKE ` + ph("%"+likeEscape(strings.ToLower(f.Q))+"%") + ` ESCAPE '\'`

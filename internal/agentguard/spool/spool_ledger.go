@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,18 +122,46 @@ func lossReason(st DroppedStats) string {
 		fmt.Fprintf(&b, " It discarded %s holding %s because uploads failed while the unsent backlog passed the spool cap.",
 			count(st.Files, "unsent spool file"), count(st.FileRecords, "record"))
 	}
-	if st.Refused > 0 {
+	if bound := st.Refused - st.RevokedCaptures; bound > 0 {
 		fmt.Fprintf(&b, " It refused %s because this user already had as many decide and capture calls running as it takes at once, or because the call was malformed or too large to read. "+
 			"A refused tool call was denied with no record, and a refused captured turn was never recorded.",
-			count(st.Refused, "decide or capture call"))
+			count(bound, "decide or capture call"))
 	}
-	if st.Unwritten > 0 {
+	if st.RevokedCaptures > 0 {
+		fmt.Fprintf(&b, " It did not record %s, because the session was revoked before the text reached it. That text is not in the recording.",
+			promptsOrReplies(st.RevokedCaptures))
+	}
+	failed := st.Unwritten - st.Full
+	if failed > 0 {
 		fmt.Fprintf(&b, " It could not write %s to its spool on this machine. A tool call whose record it could not write was decided with no record, and a captured turn it could not write was never recorded.",
-			count(st.Unwritten, "record"))
+			count(failed, "record"))
 	}
-	b.WriteString(" That audit is lost. Look for the gap in this user's other records, " +
-		"and check the Straza service log on that machine for failed uploads.")
+	if st.Full > 0 {
+		fmt.Fprintf(&b, " Its spool on this machine was full, so it kept no record of %s that it denied while the session was revoked. None of those calls ran.",
+			count(st.Full, "tool call"))
+	}
+	// With no failed upload and no failed write, the log holds no failed
+	// upload to look for: a fill has its own line, and a capture refused
+	// in a revoked window has none.
+	uploadsOrWrites := failed > 0 || st.Files > 0 || st.FileRecords > 0
+	switch {
+	case !uploadsOrWrites && st.Full > 0:
+		b.WriteString(` That audit is lost. Look for the gap in this user's other records. The Straza service log on that machine has a line with "spool: full" for the time the spool filled.`)
+	case !uploadsOrWrites && st.RevokedCaptures > 0:
+		b.WriteString(" That audit is lost. Look for the gap in this user's other records.")
+	default:
+		b.WriteString(" That audit is lost. Look for the gap in this user's other records, " +
+			"and check the Straza service log on that machine for failed uploads.")
+	}
 	return b.String()
+}
+
+// promptsOrReplies words n captured texts.
+func promptsOrReplies(n int) string {
+	if n == 1 {
+		return "1 prompt or reply"
+	}
+	return strconv.Itoa(n) + " prompts or replies"
 }
 
 // count words n of noun, with the plural s when n is not 1.
@@ -159,6 +188,28 @@ func (s *Spool) NoteRefused(call string) {
 func (s *Spool) NoteUnwritten(n int, first, last time.Time) error {
 	return appendDropped(filepath.Dir(s.path), last, fmt.Sprintf("%d record(s) unwritten to the spool spanning %d drop event(s) since %s",
 		n, n, first.UTC().Format(time.RFC3339)), true)
+}
+
+// The words after the count of the two ledger kinds an earlier client
+// counts under another kind. A record the spool refused at its cap reads
+// as unwritten to a client before that kind, and as a record of an evicted
+// file to one before the unwritten kind. A capture refused in a revoked
+// window reads as a refused call to both.
+const (
+	fullWords    = "record(s) unwritten at the spool cap"
+	revokedWords = "refused capture call(s) of a revoked session"
+)
+
+// NoteFull is NoteUnwritten for n records the spool refused at its cap.
+func (s *Spool) NoteFull(n int, first, last time.Time) error {
+	return appendDropped(filepath.Dir(s.path), last, fmt.Sprintf("%d %s spanning %d drop event(s) since %s",
+		n, fullWords, n, first.UTC().Format(time.RFC3339)), true)
+}
+
+// NoteRevokedCapture counts in the loss ledger one prompt or reply the
+// service refused because the session of its window was revoked.
+func (s *Spool) NoteRevokedCapture() {
+	noteDropped(filepath.Dir(s.path), "1 "+revokedWords)
 }
 
 // ledgerLocks holds one mutex per spool directory. Every write of a loss
@@ -266,8 +317,9 @@ func foldOneClaim(path, claim string) {
 	if last.IsZero() {
 		first, last = time.Now().UTC(), time.Now().UTC()
 	}
-	line := fmt.Sprintf("%s dropped %d oversize record(s) and %d parked file(s) holding %d record(s) and %d refused call(s) and %d record(s) unwritten spanning %d drop event(s) since %s [compacted]\n",
-		last.UTC().Format(time.RFC3339), st.Records, st.Files, st.FileRecords, st.Refused, st.Unwritten, st.Events, first.UTC().Format(time.RFC3339))
+	line := fmt.Sprintf("%s dropped %d oversize record(s) and %d parked file(s) holding %d record(s) and %d refused call(s) and %d %s and %d record(s) unwritten and %d %s spanning %d drop event(s) since %s [compacted]\n",
+		last.UTC().Format(time.RFC3339), st.Records, st.Files, st.FileRecords, st.Refused-st.RevokedCaptures, st.RevokedCaptures, revokedWords,
+		st.Unwritten-st.Full, st.Full, fullWords, st.Events, first.UTC().Format(time.RFC3339))
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- our own marker
 	if err != nil {
 		return
@@ -287,11 +339,17 @@ type DroppedStats struct {
 	Records     int       // oversize records dropped by uploadFile
 	Files       int       // parked files dropped by enforceSpoolCap
 	FileRecords int       // records in those files, a file whose line does not count them as one
-	Refused     int       // calls the service refused before it could record them (NoteRefused)
-	Unwritten   int       // records the service could not write to the spool (NoteUnwritten)
+	Refused     int       // calls the service refused before it could record them (NoteRefused, NoteRevokedCapture)
+	Unwritten   int       // records the service could not write to the spool (NoteUnwritten, NoteFull)
 	First       time.Time // oldest drop time seen on any line, zero when none carried one
 	Last        time.Time // newest drop time seen on any line, zero when none carried one
 	LastLine    string    // final line, verbatim
+	// RevokedCaptures counts the captures of Refused that the service
+	// refused in a revoked window, and Full the records of Unwritten that
+	// the spool refused at its cap. The wire counts them under Refused and
+	// Unwritten, and the reason words them apart.
+	RevokedCaptures int
+	Full            int
 }
 
 // Lost is how many records the ledger says never reached the server:
@@ -301,8 +359,9 @@ func (st DroppedStats) Lost() int { return st.Records + st.FileRecords + st.Refu
 // ParseDroppedMarker sums the marker's lines. Grammar per line:
 // `<RFC3339> dropped N oversize record(s)` / `... N parked file(s) holding
 // R record(s) over the C-byte spool cap`, where older lines lack the
-// holding part / `... N refused <call> call(s)` / `... N record(s)
-// unwritten to the spool spanning N drop event(s) since <RFC3339>` / the
+// holding part / `... N refused <call> call(s)`, or N revokedWords /
+// `... N record(s) unwritten to the spool spanning N drop event(s) since
+// <RFC3339>`, or N fullWords with the same tail / the
 // compacted summary carrying `spanning N drop event(s)` and `since
 // <RFC3339>`, its first drop.
 // A line it cannot read still counts as one drop event, and a negative
@@ -351,10 +410,16 @@ func ParseDroppedMarker(raw []byte) DroppedStats {
 				files += n
 			case strings.HasPrefix(next, "record") && i+2 < len(fields) && fields[i+2] == "unwritten":
 				st.Unwritten += n
+				if startsWith(fields[i+1:], fullWords) {
+					st.Full += n
+				}
 			case strings.HasPrefix(next, "record"):
 				fileRecords, counted = fileRecords+n, true
 			case strings.HasPrefix(next, "refused"):
 				st.Refused += n
+				if startsWith(fields[i+1:], revokedWords) {
+					st.RevokedCaptures += n
+				}
 			case strings.HasPrefix(next, "drop"):
 				lineEvents = max(n, 1)
 			}
@@ -367,6 +432,12 @@ func ParseDroppedMarker(raw []byte) DroppedStats {
 		st.FileRecords += fileRecords
 	}
 	return st
+}
+
+// startsWith reports whether fields begin with the words of phrase.
+func startsWith(fields []string, phrase string) bool {
+	words := strings.Fields(phrase)
+	return len(fields) >= len(words) && slices.Equal(fields[:len(words)], words)
 }
 
 // Dropped sums the loss ledger in dir: the live marker, its compaction

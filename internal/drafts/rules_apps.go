@@ -7,8 +7,10 @@ import (
 
 // SecretRefusal refuses a static secret on app, the server's own when role
 // is empty and that role's override otherwise, or answers nil. It reads the
-// credential facts of app, and w.Roles only when role is set. The manifest
-// must leave the secret a use, and only an application role holds one.
+// credential facts of app, and w.Roles and the role's row in w.Access only
+// when role is set. The manifest must leave the secret a use, only an
+// application role holds one, and only when its access row names app, so a
+// call there reads it.
 func SecretRefusal(w World, app App, role string) *Refusal {
 	if app.Credential == "" {
 		return refused(RefusalUnread, fmt.Sprintf(
@@ -26,6 +28,10 @@ func SecretRefusal(w World, app App, role string) *Refusal {
 	}
 	if msg := roleRefusal(ro, "cannot hold a secret", "Set the secret for an application role instead, or for the server itself."); msg != "" {
 		return refused(RefusalInvalid, msg)
+	}
+	if acc, ok := w.Access[role]; !ok || acc.Server != app.Name {
+		return refused(RefusalInvalid, fmt.Sprintf(
+			"The secret was not stored. %s gives no access to %s and no call there would read it. Store it for a role of %s.", role, app.Name, app.Name))
 	}
 	return nil
 }

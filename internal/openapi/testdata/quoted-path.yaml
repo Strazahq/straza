@@ -1,0 +1,10 @@
+openapi: 3.0.1
+info: {title: Quoted Path, version: 1.0.0}
+servers: [{url: 'https://graph.example.com/v1.0'}]
+paths:
+  /workbook/worksheets/getByName(name='{name}'):
+    get:
+      operationId: worksheets.getByName
+      summary: Invoke function getByName
+      parameters:
+        - {name: name, in: path, required: true, description: 'Usage: name=''{name}''', schema: {type: string}}

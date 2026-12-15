@@ -1,0 +1,11 @@
+openapi: 3.0.3
+info: {title: Server Variables, version: 1.0.0}
+servers:
+  - url: 'https://{region}.api.example.com'
+    variables:
+      region: {default: eu}
+paths:
+  /status:
+    get:
+      operationId: status
+      description: Reads the status.

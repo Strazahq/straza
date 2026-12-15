@@ -2,6 +2,8 @@ package manager
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptrace"
 	"strings"
@@ -15,12 +17,13 @@ type traceKey struct{}
 // callTrace records what became of the POST that carries one tool call:
 // sent once net/http wrote it whole, and status, the HTTP status of the
 // answer, 0 while none came. tooLarge is set once an answer under the
-// trace passed maxAnswerBytes, and cancel, when set, then ends the call's
-// context.
+// trace passed maxAnswerBytes, noMemory once the call's charge refused an
+// answer under it, and cancel, when set, then ends the call's context.
 type callTrace struct {
 	sent     atomic.Bool
 	status   atomic.Int32
 	tooLarge atomic.Bool
+	noMemory atomic.Bool
 	cancel   context.CancelCauseFunc
 }
 
@@ -31,6 +34,15 @@ func (t *callTrace) answerTooLarge() {
 	t.tooLarge.Store(true)
 	if t.cancel != nil {
 		t.cancel(&AnswerTooLargeError{})
+	}
+}
+
+// answerNoMemory marks the trace and cancels the call's context as
+// answerTooLarge does, and Call answers ErrAnswerNoMemory for the mark.
+func (t *callTrace) answerNoMemory() {
+	t.noMemory.Store(true)
+	if t.cancel != nil {
+		t.cancel(ErrAnswerNoMemory)
 	}
 }
 
@@ -53,9 +65,10 @@ func (t *callTrace) ran() bool { return t.sent.Load() && t.refusedWith() == 0 }
 // markTrace writes the callTrace a POST's context carries under traceKey.
 // While the call's context lasts, the POST that carries the call is the
 // only POST under it, so the trace speaks of that very call. A POST counts
-// as sent only once net/http wrote it whole, so a failed dial or TLS
-// handshake, a dial Straza's address check refused and a connection the
-// server closed as idle before it read the POST leave it unsent.
+// as sent once net/http wrote it whole or the server answered it, so a
+// failed dial or TLS handshake, a dial Straza's address check refused and a
+// connection the server closed as idle before it read the POST leave it
+// unsent.
 type markTrace struct{ base http.RoundTripper }
 
 func (m markTrace) RoundTrip(req *http.Request) (*http.Response, error) {
@@ -70,9 +83,14 @@ func (m markTrace) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		},
 	}))
+	guardReplay(req)
 	resp, err := m.base.RoundTrip(req)
 	switch {
 	case err == nil:
+		// An answer shows that the server got the POST. net/http can hand
+		// it over before it reports the write, since it sends the headers
+		// of a call ahead of its body.
+		tr.sent.Store(true)
 		if c := resp.StatusCode; c >= 100 && c <= 999 {
 			tr.status.Store(int32(c))
 		}
@@ -87,3 +105,47 @@ func (m markTrace) RoundTrip(req *http.Request) (*http.Response, error) {
 // serverClosedIdle is the text of net/http's unexported error for a request
 // written to a keep-alive connection the server had already closed as idle.
 const serverClosedIdle = "http: server closed idle connection"
+
+// errBodySent is what the GetBody of a call's POST answers once net/http
+// read a byte of its body.
+var errBodySent = errors.New("the request body was already sent")
+
+// guardReplay lets net/http send req again only while no byte of its body
+// was read. net/http's HTTP/2 transport sends a request again after the
+// server resets its stream, also once the server read it whole, and it
+// takes the body for that from GetBody. The body and every body GetBody
+// gives mark one flag when a byte is read, and GetBody answers errBodySent
+// from then on. A request with no body, or whose body net/http cannot give
+// again, is left as it is.
+func guardReplay(req *http.Request) {
+	again := req.GetBody
+	if req.Body == nil || req.Body == http.NoBody || again == nil {
+		return
+	}
+	read := new(atomic.Bool)
+	req.Body = readMark{req.Body, read}
+	req.GetBody = func() (io.ReadCloser, error) {
+		if read.Load() {
+			return nil, errBodySent
+		}
+		b, err := again()
+		if err != nil {
+			return nil, err
+		}
+		return readMark{b, read}, nil
+	}
+}
+
+// readMark is a request body that sets read once a byte of it is read.
+type readMark struct {
+	io.ReadCloser
+	read *atomic.Bool
+}
+
+func (b readMark) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if n > 0 {
+		b.read.Store(true)
+	}
+	return n, err
+}

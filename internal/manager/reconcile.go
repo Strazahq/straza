@@ -287,8 +287,8 @@ func (m *Manager) credentialArrived(inst *instance) bool {
 	if !parked || (kind != RuntimeCommand && kind != RuntimeOCI) {
 		return false
 	}
-	_, _, ok := m.commandEnvSecret(inst)
-	return ok
+	_, _, row := m.commandEnvSecret(inst)
+	return row != nil
 }
 
 // manifestKey decodes a stored manifest and encodes it again, so two copies

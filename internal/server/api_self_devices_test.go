@@ -137,9 +137,11 @@ func TestSelfDevicesList(t *testing.T) {
 // refused on the approver routes and its push route is no target. Another
 // person's id, a missing id and a second removal answer the same status
 // and the same bytes, and leave the other person's device in place. The
-// removal writes exactly one straza.identity.updated record, the record a
-// device writes when it retires itself: the action, the device, the person
-// and via self, and nothing else. The refused removals write none.
+// removal writes exactly two records: the straza.identity.updated record a
+// device writes when it retires itself, with the action, the device, the
+// person and via self, and the chained approver.revoke with the person as
+// actor and owner and the reason removed by the person. The refused
+// removals write none.
 func TestSelfDeviceDelete(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t)
@@ -184,9 +186,16 @@ func TestSelfDeviceDelete(t *testing.T) {
 	if code != http.StatusNoContent || len(raw) != 0 {
 		t.Fatalf("own removal = %d %q, want 204 and no body", code, raw)
 	}
-	want := []string{"straza.identity.updated " + string(mustJSON(map[string]any{
-		"action": "approver-device-revoked", "device": linDevice, "user": lin.ID, "via": "self",
-	}))}
+	want := []string{
+		"straza.identity.updated " + string(mustJSON(map[string]any{
+			"action": "approver-device-revoked", "device": linDevice, "user": lin.ID, "via": "self",
+		})),
+		"straza.audit.admin " + string(mustJSON(map[string]any{
+			"action": "approver.revoke", "actor": "lin", "actorId": lin.ID, "actorVia": "session",
+			"target": linDevice, "device": linDevice, "user": lin.ID, "username": "lin",
+			"reason": "removed by the person",
+		})),
+	}
 	if string(mustJSON(removed)) != string(mustJSON(want)) {
 		t.Errorf("own removal wrote\n got %v\nwant %v", removed, want)
 	}

@@ -24,15 +24,16 @@ export function settingsMisses(s: Settings, tools: string[], upstreamTimeout: nu
 
 // short says the tool list is only what Straza already knows, because the
 // server has no live instance to list what it offers. remote says the
-// server runs on the remote runtime, where an empty rate limit means
-// remoteRps, the default the config names.
-type Props = { name: string; s: Settings; set: (patch: Partial<Settings>) => void; misses: Miss[]; tools: string[]; short: boolean; upstreamTimeout: number | null; remote: boolean; remoteRps: number | null };
+// server runs on the remote or rest runtime, where an empty rate limit
+// means remoteRps, the default the config names. exposure is false on a
+// REST API server whose document does not narrow its exposure.
+type Props = { name: string; s: Settings; set: (patch: Partial<Settings>) => void; misses: Miss[]; tools: string[]; short: boolean; upstreamTimeout: number | null; remote: boolean; remoteRps: number | null; exposure: boolean };
 
 // SettingsFields is the Settings card's sheet: the description, the tools
 // exposed as all or a picked list of what the server offers, and the two
 // limits as numbers with their units. A tool a kept pattern already admits
 // is ticked and left alone, since only the pattern could drop it.
-export function SettingsFields({ name, s, set, misses, tools, short, upstreamTimeout, remote, remoteRps }: Props) {
+export function SettingsFields({ name, s, set, misses, tools, short, upstreamTimeout, remote, remoteRps, exposure }: Props) {
   const pickNone = sayOf(misses, "cs-tool-0") || sayOf(misses, "cs-tools");
   const rps = sayOf(misses, "cs-rps");
   const timeout = sayOf(misses, "cs-timeout");
@@ -59,7 +60,7 @@ export function SettingsFields({ name, s, set, misses, tools, short, upstreamTim
       <Field id="cs-desc" label="Description" hint={DESC_HINT}>
         <Textarea id="cs-desc" rows={2} aria-describedby="cs-desc-say" value={s.desc} onChange={(e) => set({ desc: e.target.value })} />
       </Field>
-      <div className="flex flex-col gap-2">
+      {exposure && <div className="flex flex-col gap-2">
         <span className={CAPS}>Tools exposed</span>
         <CardGroup label="tools exposed" value={s.expose} onPick={expose}>
           <OptionCard value="all" label="expose all tools" name="All tools" tag="" line="Including ones the server adds later." on={s.expose === "all"} />
@@ -90,7 +91,7 @@ export function SettingsFields({ name, s, set, misses, tools, short, upstreamTim
         {s.expose === "only" && short && <p className={HINT}>{OFFERED_SHORT}</p>}
         {s.expose === "only" && s.kept.length > 0 && <p className={HINT}>{keptWords(s.kept)}</p>}
         {pickNone && <p className={ERROR}>{pickNone}</p>}
-      </div>
+      </div>}
       {remote
         ? limit("cs-rps", "Rate limit", s.rps, "rps", rpsHint(remoteDefault(remoteRps)), remoteRps ? String(remoteRps) : "", rps)
         : limit("cs-rps", "Rate limit", s.rps, "rps", "calls per second, per session", "no limit", rps)}

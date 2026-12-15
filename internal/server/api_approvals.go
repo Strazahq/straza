@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/policy"
@@ -82,12 +85,18 @@ func (a *App) requireIdentified(next func(w http.ResponseWriter, r *http.Request
 const personClientHarnessRefusal = "this session belongs to the coding harness %q, and a coding harness cannot decide a request, " +
 	"enroll a device that decides, or read or remove a person's approver devices and waiting requests. Use %s"
 
+// personClientHarnessReason is the reason of the straza.audit.authn login
+// failure that requirePersonClient writes for each request of a coding
+// harness's session.
+const personClientHarnessReason = "a coding harness cannot decide a request"
+
 // requirePersonClient is requireIdentified for the routes that decide a
 // request, enroll a device that decides, or reach a person's own approver
 // devices and waiting requests. It refuses a user who is not a
 // person, as the admin plane does, before the route reads anything. It
 // refuses a session that a coding harness checked in, because the agent in
-// that harness runs as the user and holds that session token. A login token
+// that harness runs as the user and holds that session token, and writes one
+// login failure record for each such request. A login token
 // carries no session and passes. The harness name is the one the client
 // declared at check-in.
 func (a *App) requirePersonClient(next func(w http.ResponseWriter, r *http.Request, userID string)) http.HandlerFunc {
@@ -104,6 +113,15 @@ func (a *App) requirePersonClient(next func(w http.ResponseWriter, r *http.Reque
 		if codingHarnessSession(ses.ID, ses.HarnessName) {
 			a.log.Warn("coding-harness session refused on a decide route",
 				"user", userID, "session", ses.ID, "harness", ses.HarnessName, "path", r.URL.Path)
+			f := authnFields{Via: "session-token", User: u.Username, UserID: userID, Session: ses.ID,
+				Harness: joinHarness(ses.HarnessName, ses.HarnessVersion), Reason: personClientHarnessReason}
+			if id := r.PathValue("id"); strings.HasPrefix(r.URL.Path, "/v1/admin/approvals/") && approvalIDForm(id) {
+				// Approve and deny name the request they would decide,
+				// which the refusal does not look up. The caller chooses
+				// the id, so only one of an approval id's form is recorded.
+				f.ApprovalID = id
+			}
+			a.emitAuthnLogin(r, "failure", f)
 			apiError(w, http.StatusForbidden, fmt.Sprintf(personClientHarnessRefusal, ses.HarnessName, a.approvalSurfacesHint()))
 			return
 		}
@@ -115,6 +133,14 @@ func (a *App) requirePersonClient(next func(w http.ResponseWriter, r *http.Reque
 		}
 		next(w, r.WithContext(withActor(r.Context(), act)), userID)
 	}
+}
+
+// approvalIDForm reports whether id has the form the store gives a new
+// approval's id: the canonical text of a UUID, lower-case hex in five
+// groups.
+func approvalIDForm(id string) bool {
+	u, err := uuid.Parse(id)
+	return err == nil && u.String() == id
 }
 
 // identify authenticates the bearer for requireIdentified and

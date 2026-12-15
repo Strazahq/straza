@@ -60,10 +60,52 @@ func (a *api) decide(w http.ResponseWriter, r *http.Request) {
 	s, err := a.creds.Session(sctx, c, req.Harness, false)
 	scancel()
 	if err != nil {
+		// Only the refusal of a revoked window comes with a session.
+		if s.ID != "" {
+			a.recordRevoked(c, s, req, err.Error())
+		}
 		a.fail(w, r, http.StatusInternalServerError, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, a.decideFor(ctx, c, s, req))
+}
+
+// revokedIdentityReason is strazad's revokedIdentityMsg, its reason for a
+// decision of a revoked user or device. revokedUnknownReason names no
+// remedy, because a revoked session and a revoked user or device have
+// different ones.
+const (
+	revokedIdentityReason = "Straza: this device or user has been revoked. Contact your administrator"
+	revokedUnknownReason  = "Straza: this session's access has been revoked"
+)
+
+// revokedDecisionReason is the reason of the record of a call refused in a
+// revoked window, by what shown, the refusal the agent reads, says of the
+// revocation. strazad picks its reason by the kind of revocation, so a
+// refusal that names a revoked or disabled user or device gets strazad's
+// words for that kind. Any other refusal, a push's included, does not say
+// what was revoked and gets revokedUnknownReason.
+func revokedDecisionReason(shown string) string {
+	if strings.Contains(shown, "device or user has been revoked") || strings.Contains(shown, "user is disabled") {
+		return revokedIdentityReason
+	}
+	return revokedUnknownReason
+}
+
+// recordRevoked spools the record of req, which the service refused with
+// shown because the server revoked s, the session of req's window. It is
+// the record decideFor spools for a deny, under the rule revoked, and like
+// decideFor it records only a tool call or a permission request. The
+// record uploads under another live session of the account. With none, no
+// drain empties the spool, so a loop of calls stops at its cap: a record
+// past it is counted in the loss ledger and drops no older one.
+func (a *api) recordRevoked(c Caller, s Session, req localapi.DecideRequest, shown string) {
+	if k := req.Event.Kind; k != policy.EventToolPre && k != policy.EventPermissionRequest {
+		return
+	}
+	req.Event.NativeTool = req.NativeTool
+	d := policy.Decision{Effect: policy.EffectDeny, RuleID: "revoked", Reason: revokedDecisionReason(shown)}
+	_ = a.creds.RecordWithinCap(c, "straza.audit.tool", toolRecord(s, s.SnapshotID, req, d))
 }
 
 // decideFor decides req on s. Tool calls and permission requests go
@@ -534,6 +576,11 @@ func (a *api) capture(w http.ResponseWriter, r *http.Request) {
 	s, err := a.creds.Session(sctx, c, req.Harness, false)
 	cancel()
 	if err != nil {
+		// Only the refusal of a revoked window comes with a session, and its
+		// text is not recorded, so the loss ledger counts it.
+		if l, ok := a.creds.(revokedCaptureLedger); ok && s.ID != "" {
+			l.NoteRevokedCapture(c)
+		}
 		a.fail(w, r, http.StatusInternalServerError, err)
 		return
 	}

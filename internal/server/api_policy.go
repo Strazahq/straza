@@ -31,6 +31,8 @@ type policyPayload struct {
 	// priority, summary and time the payload then carries in place of the
 	// row's. The saved edit is not live until activate publishes it.
 	Drift bool `json:"drift,omitempty"`
+	// Blockers answer a PUT with policyBlockers of the text it saved.
+	Blockers []string `json:"blockers,omitempty"`
 }
 
 // policySummary is the server-computed decomposition of a stored set, from
@@ -136,7 +138,8 @@ func (a *App) policyRow(w http.ResponseWriter, r *http.Request, name string, mis
 	return ps, true
 }
 
-// handlePolicyApply stores a PolicySet from YAML (validated server-side).
+// handlePolicyApply stores a PolicySet from YAML that parses, and answers
+// with policyBlockers of it, which do not stop the save.
 // A new name is published off, so it governs nothing until it is
 // activated, and a new text of a set that is off is published off too. The
 // new text of a set that is on becomes that set's saved edit, its slot
@@ -144,9 +147,11 @@ func (a *App) policyRow(w http.ResponseWriter, r *http.Request, name string, mis
 // until activate publishes the edit. Every change after the parse is
 // a one-item publish, which the stored text sent again skips.
 func (a *App) handlePolicyApply(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPolicyBody))
-	if err != nil {
-		apiError(w, http.StatusBadRequest, "could not read body")
+	raw, ok := readPolicyBody(w, r)
+	if !ok {
+		return
+	}
+	if yamlRefused(w, http.StatusBadRequest, string(raw)) {
 		return
 	}
 	// Parse ALL documents and refuse more than one: Parse alone takes the
@@ -166,13 +171,19 @@ func (a *App) handlePolicyApply(w http.ResponseWriter, r *http.Request) {
 	doc := docs[0]
 	name, text := doc.Metadata.Name, string(raw)
 	var row store.PolicySet
+	var blockers []string
 	res, ok := a.publishOne(w, r, policyRoute(func(live drafts.World, author drafts.Principal) (directChange, bool) {
 		var read bool
 		if row, read = a.policyRow(w, r, name, true); !read {
 			return directChange{}, false
 		}
+		var err error
+		if blockers, err = a.policyBlockers(r, doc); err != nil {
+			a.fail(w, r, http.StatusInternalServerError, policyLookupFailed, err)
+			return directChange{}, false
+		}
 		if _, on := live.Policies[name]; on {
-			a.saveEdit(w, r, live, author, row, doc, text)
+			a.saveEdit(w, r, live, author, row, doc, text, blockers)
 			return directChange{}, false
 		}
 		return directChange{Item: drafts.Item{Kind: drafts.KindPolicySet, Name: name, Op: drafts.OpOff, Doc: text}}, true
@@ -180,7 +191,7 @@ func (a *App) handlePolicyApply(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	out := policyPayload{ID: row.ID, Name: name, Priority: doc.Spec.Priority, Status: "draft"}
+	out := policyPayload{ID: row.ID, Name: name, Priority: doc.Spec.Priority, Status: "draft", Blockers: blockers}
 	status := http.StatusOK
 	if res.Item.Created {
 		out.ID, status = res.Item.ID, http.StatusCreated
@@ -226,7 +237,8 @@ const (
 )
 
 // saveEdit stores text as the saved edit of the live set of row, the slot
-// draft policy:<name> of the api door by author, and answers today's 200.
+// draft policy:<name> of the api door by author, and answers 200 with
+// blockers.
 // Nothing is published. Intake runs first, so a secret is refused
 // with 400. A text equal to the published one discards the open saved edit
 // and stores nothing. A saved edit whose base another publish replaced is
@@ -236,7 +248,7 @@ const (
 // in all, so the rerun judges the saved edit by what is live now. A failed
 // read answers "lookup failed" and a failed write "update failed". The
 // caller holds a.configMu.
-func (a *App) saveEdit(w http.ResponseWriter, r *http.Request, live drafts.World, author drafts.Principal, row store.PolicySet, doc policy.Document, text string) {
+func (a *App) saveEdit(w http.ResponseWriter, r *http.Request, live drafts.World, author drafts.Principal, row store.PolicySet, doc policy.Document, text string, blockers []string) {
 	name := doc.Metadata.Name
 	item := drafts.Item{Kind: drafts.KindPolicySet, Name: name, Op: drafts.OpPut, Doc: text}
 	if !a.directIntake(w, drafts.Draft{Revision: 1, State: drafts.StateOpen, Door: drafts.DoorAPI, Authors: []drafts.Principal{author},
@@ -273,7 +285,7 @@ func (a *App) saveEdit(w http.ResponseWriter, r *http.Request, live drafts.World
 		if saved != nil {
 			a.recordRevision(r.Context(), saved.action, strconv.FormatInt(saved.id, 10), saved.revision, drafts.DoorAPI, []drafts.Item{item}, "")
 		}
-		writeJSON(w, http.StatusOK, policyPayload{ID: row.ID, Name: name, Priority: doc.Spec.Priority, Status: "active"})
+		writeJSON(w, http.StatusOK, policyPayload{ID: row.ID, Name: name, Priority: doc.Spec.Priority, Status: "active", Blockers: blockers})
 		return
 	}
 	apiError(w, http.StatusConflict, directMovedRefusal)
@@ -350,22 +362,11 @@ const revisedSavedEditRefusal = "The saved edit of %s was saved again while it w
 const staleSavedEditRefusal = "The saved edit of %s was made on a text that another publish has replaced since, " +
 	"so activating it would undo that change. Open the set, save your text again, then activate it."
 
-// policyActivation is the 200 answer of the activate route: the status
-// asked for, the snapshot running after the call, and whether the call
-// changed the live state. Changed is false when the set was already in
-// the asked state and nothing was written.
-type policyActivation struct {
-	Status   string `json:"status"`
-	Snapshot string `json:"snapshot"`
-	Changed  bool   `json:"changed"`
-}
-
 // handlePolicyActivate turns one set on or off through a publish of that
 // set alone. On publishes the set's saved edit as it is when one is open,
 // else the stored text of a set that is off, after the activation gates
-// pass on that text. Off publishes the set off with the saved edit's text
-// when one is open, else with its published text, and closes the saved
-// edit. A set already in the asked state with no saved edit answers
+// pass on that text. Off publishes the set off as turnOff says, and closes
+// the saved edit. A set already in the asked state with no saved edit answers
 // 200 with the snapshot running and changed false, and writes nothing.
 // The status commits with the snapshot, and the answer names the
 // snapshot active after the publish.
@@ -395,6 +396,7 @@ func (a *App) handlePolicyActivate(w http.ResponseWriter, r *http.Request) {
 	var tried int64
 	var triedRev int
 	var text string
+	var off policyActivation
 	route := policyRoute(func(live drafts.World, _ drafts.Principal) (directChange, bool) {
 		row, ok := a.policyRow(w, r, name, false)
 		if !ok {
@@ -415,12 +417,12 @@ func (a *App) handlePolicyActivate(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, policyActivation{Status: req.Status, Snapshot: live.SnapshotID})
 			return directChange{}, false
 		case req.Status == "draft":
-			text = live.Policies[name].Text
-			if found {
-				text = held[0].Doc
+			var ch directChange
+			if ch, off, err = a.turnOff(r, live, row, saved, held, found); err != nil {
+				a.fail(w, r, http.StatusInternalServerError, policyLookupFailed, err)
+				return directChange{}, false
 			}
-			return directChange{Item: drafts.Item{Kind: drafts.KindPolicySet, Name: name, Op: drafts.OpOff, Doc: text},
-				Close: []store.SlotClose{{Slot: "policy:" + name, Reason: name + " was turned off, and it keeps this edit's text while it is off"}}}, true
+			return ch, true
 		}
 		text = row.YAMLSource
 		if found {
@@ -471,7 +473,8 @@ func (a *App) handlePolicyActivate(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, policyActivation{Status: req.Status, Snapshot: res.Snapshot, Changed: !res.Noop})
+	writeJSON(w, http.StatusOK, policyActivation{Status: req.Status, Snapshot: res.Snapshot, Changed: !res.Noop,
+		UnappliedEdit: off.UnappliedEdit, Blockers: off.Blockers})
 }
 
 // activatedMeanwhile answers an activate whose saved edit tried, which an

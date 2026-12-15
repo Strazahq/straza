@@ -34,7 +34,7 @@ Doctor says whether that machine can reach the server, hold a session and delive
 | You need the durable record of a decision, login, or administrative change | Read the audit chain, not the operational log. |
 
 
-These ten symptoms are common ones. Each links the step whose failure help quotes the product's sentence and gives the fix.
+These thirteen symptoms are common ones. Each links the step whose failure help quotes the product's sentence and gives the fix.
 
 | What you see | Where the fix is |
 |---|---|
@@ -45,8 +45,11 @@ These ten symptoms are common ones. Each links the step whose failure help quote
 | An MCP server reads `degraded`, and its reason says `requires a credential and none is stored` or `Straza does not dial 127.0.0.1` | [Check the connection]({{< relref "guides/serve-mcp-apps/add-a-server.md#verify" >}}) on Add a server |
 | An agent's MCP call is denied with `needs your own token and none is stored for you` | [Paste your own token]({{< relref "guides/serve-mcp-apps/caller-credentials.md#paste-your-own-token" >}}) on Each caller's own credential |
 | strazad does not start, and its message starts `strazad: approver listen` | [The approver listener]({{< relref "reference/ports-and-network.md#the-approver-listener" >}}) on Ports and network |
-| The container stops at once with `mkdir /var/lib/straza/approver-tls: permission denied` | [Run the standalone profile]({{< relref "guides/operate/docker.md#run-the-standalone-profile" >}}) on Docker |
+| The container stops at once with `strazad cannot take the lock file straza.db.strazad.lock in the data folder /var/lib/straza (permission denied)` | [Run the standalone profile]({{< relref "guides/operate/docker.md#run-the-standalone-profile" >}}) on Docker |
 | strazad refuses the database with `this strazad's migrations start at 37` | [Upgrade]({{< relref "guides/operate/backup-and-upgrade.md#upgrade" >}}) on Backup and upgrade |
+| strazad refuses the database with `the database is marked dirty at migration` | [Upgrade]({{< relref "guides/operate/backup-and-upgrade.md#upgrade" >}}) on Backup and upgrade |
+| strazad does not start, and its message starts `strazad: another strazad process is running on` | [Upgrade]({{< relref "guides/operate/backup-and-upgrade.md#upgrade" >}}) on Backup and upgrade |
+| strazad logs `another strazad is migrating this database, so this one waits for it` and has not logged `store ready` yet | [Read the server log](#read-the-server-log) on this page |
 | Your identity manager's SCIM calls get a `403` that says `token lacks scope scim:read` | [Mint a token]({{< relref "guides/connect-identity/generic-scim.md#mint-a-token" >}}) on Generic SCIM |
 
 ## Run doctor on the machine
@@ -134,7 +137,7 @@ no client errors recorded (log: /home/omar/.straza/state/errors.jsonl)
 
 {{< see >}}`no client errors recorded`, which is the healthy answer.{{< /see >}}
 
-The log sits in `state` under your Straza home, here omar's `/home/omar/.straza`. It holds hook, capture and MCP bridge failures as the event name, the error and a timestamp, never the payload of the call. The audit spool and its uploads live in `straza service`, which logs their failures to its own standard error. Its cap is about one megabyte across one live file and one rotation, so the whole thing is always printable and filtering is your shell's job. Doctor reads the same file and turns a failure inside the last 24 hours into a client-errors warning.
+The log sits in `state` under your Straza home, here omar's `/home/omar/.straza`. It holds hook, capture and MCP bridge failures as the event name, the error and a timestamp, never the payload of the call. The audit spool and its uploads live in `straza service`, which logs their failures to its own standard error. Its cap is about one megabyte across one live file and one rotation, so the whole thing is always printable and filtering is your shell's job. Doctor reads the same file and turns a failure inside the last 24 hours into a client-errors warning, and leaves out the MCP bridge's lines that are no failure, such as the line that it connected.
 
 ## Read the server log
 
@@ -171,6 +174,40 @@ In the enterprise profile, store, OIDC, event bus and snapshot are the four thin
 - Last comes the serving line with the version. Comparing it with `straza doctor` on a client is the quickest check that both sides run the build you think they run.
 
 
+When the Postgres database or the external NATS does not answer yet, for example because it is still starting, strazad waits for it before `store ready` or `event bus ready`. It tries again every 2 seconds for up to 60 seconds, first for the database and then for NATS, and writes one `warn` line at the first miss. A SQLite store and the embedded NATS are not waited for.
+
+| Log line | What it means |
+|---|---|
+| `strazad cannot reach its database at <host>:<port> yet` | The connection was refused, the name did not resolve, the dial timed out, or Postgres answered that it is still starting. The line names the host and port of `store.dsn` and never its password. |
+| `strazad cannot reach NATS at <url> yet` | No NATS server took the connection, the name did not resolve or the dial timed out. The line prints each server of `events.url` without its user and password. |
+| `strazad reached NATS at <url>, but its JetStream does not answer yet` | NATS took the connection and JetStream did not answer. A NATS started without JetStream looks the same. |
+
+Each of these lines ends `It tries again every 2 seconds for up to 60 seconds and then stops.` When the database or NATS answers within that time, the boot goes on with no further line. Otherwise strazad stops, and its last line on standard error is `strazad:` followed by one of these sentences, which name the fix:
+
+| Sentence | When |
+|---|---|
+| `the database at <host>:<port> did not answer for 60 seconds (<error>), so strazad stopped. Check that Postgres runs and that store.dsn names it, then start strazad again` | After the wait |
+| `NATS at <url> did not answer for 60 seconds (<error>), so strazad stopped. Check that NATS runs and that events.url names it, then start strazad again` | After the wait |
+| `NATS at <url> answered, but its JetStream did not for 60 seconds (<error>), so strazad stopped. Check that NATS runs with JetStream enabled and that strazad's user may use it, then start strazad again` | After the wait |
+| `the database at <host>:<port> refused strazad's sign-in (<error>), so strazad stopped. Check the user and password in store.dsn, then start strazad again` | At once, with no wait |
+| `NATS at <url> refused strazad's credentials (<error>), so strazad stopped. Check the user, password or token in events.url, then start strazad again` | At once, with no wait |
+| `NATS at <url> answered, but JetStream is not enabled for the account strazad signs in with (<error>), so strazad stopped. Enable JetStream for that account, then start strazad again` | At once, with no wait |
+| `strazad was asked to stop while it waited for its database at <host>:<port>` | A stop signal during the wait |
+| `strazad was asked to stop while it waited for NATS at <url>` | A stop signal during the wait |
+
+Any other error, such as a TLS alert for a refused client certificate, also stops strazad at once. When the NATS connection fails that way, the sentence starts `events: connect <url>:`. For the database it is the error Postgres or the network gave.
+
+
+Once the database answers, strazad applies the migrations the database has not seen. It logs one `info` line for each before `store ready`, such as `applying migration 53 of 55`. A boot with nothing to migrate logs none. On Postgres, when another strazad is migrating the same database, this one logs `another strazad is migrating this database, so this one waits for it` and waits until that one is done. strazad sets no time limit on this wait. A stop signal ends the wait or the migrations:
+
+| Sentence | When |
+|---|---|
+| `strazad was asked to stop before it migrated the database, so nothing changed` | A stop signal before strazad starts to migrate, also during the wait for another strazad |
+| `strazad was asked to stop while it migrated the database, so the database is at migration 53 now. The next start goes on from there` | A stop signal during the migrations, after the migration that was running is done |
+
+A migration that fails is rolled back, and [Upgrade]({{< relref "guides/operate/backup-and-upgrade.md#upgrade" >}}) on Backup and upgrade quotes its sentence.
+
+
 Every request gets a correlation id. strazad takes it from the `X-Request-Id` header when the caller sent a sane one, and mints one otherwise. The server echoes it in the response header, binds it to every log line that request writes as `correlation_id`, and puts it in the body of a 5xx answer. When you report a server error, quote that id, and the operator finds the lines.
 
 The per-request access record exists only at `debug` level, and the probes `/healthz`, `/readyz` and `/metrics` never appear in it. The `info` default therefore stays quiet on a healthy server.
@@ -202,15 +239,19 @@ Two more lines belong to the enterprise profile, and a third follows once its au
 | `fail-closed: internal failure answered as a deny`, with a cause that begins `the audit queue stayed full` | The queue is full, and this decision was refused. A refused tools/list logs the refusal sentence itself. |
 
 
-At start strazad writes one line with its memory budget, and before it one with the memory limit when it finds a limit on its container or service and `GOMEMLIMIT` is not set. One line says that the budget was full, and two say that audit records are late and none is lost:
+At start strazad writes one line with its memory budget, and before it one with the memory limit when it finds a limit on its container or service and `GOMEMLIMIT` is not set. One line says that the budget was full, and the rest say that audit records are late:
 
 | Log line | What it means |
 |---|---|
 | `strazad found a memory limit on its container or service` | Written once at start, at `info` level. strazad set Go's memory limit to four fifths of the limit it found, and the line gives both in bytes. When the line is missing, strazad found no limit or `GOMEMLIMIT` is set. |
-| `strazad admits requests up to a memory budget of` | Written once at start, at `info` level. Under a 512 MiB limit it reads `strazad admits requests up to a memory budget of 204 MiB in flight, half of its Go memory limit of 409 MiB.` The budget is the memory that requests in flight on the MCP gateway and on `POST /v1/decide` may hold together. With no memory limit the line reads `strazad found no memory limit, so its memory budget for requests in flight is 204 MiB, the budget of a 512 MiB pod. Set GOMEMLIMIT to raise it.` |
-| `strazad refused requests, because its memory budget for requests in flight was full` | Written at `warn` level at most once a minute, for example `strazad refused requests, because its memory budget for requests in flight was full: 204 MiB, half of its memory limit of 409 MiB. Refusals since this line was last written: 12. The callers were told to retry. Raise strazad's memory limit if this line repeats.` The refused requests were never decided, so they have no audit record. Refusals that come within the minute after a line are written in one more line at the end of that minute, so the counts of these lines add up to `straza_memory_refused_total`. [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#requests-in-flight" >}}) shows how the memory limit sets the budget. |
+| `strazad admits requests up to a memory budget of` | Written once at start, at `info` level. Under a 512 MiB limit it reads `strazad admits requests up to a memory budget of 204 MiB in flight, half of its Go memory limit of 409 MiB.` The budget is the memory that requests in flight may hold together: on the MCP gateway with the answers of their servers, on `POST /v1/decide`, on the drafts routes and on the import of an OpenAPI file. With no memory limit the line reads `strazad found no memory limit, so its memory budget for requests in flight is 204 MiB, the budget of a 512 MiB pod. Set GOMEMLIMIT to raise it.` |
+| `strazad refused requests, because its memory budget for requests in flight was full` | Written at `warn` level at most once a minute, for example `strazad refused requests, because its memory budget for requests in flight was full: 204 MiB, half of its memory limit of 409 MiB. Refusals since this line was last written: 9 at the gateway, 3 at the decision route, 0 for drafts, 0 for imports and 2 for answers of servers. The callers were told to retry. Raise strazad's memory limit if this line repeats for the gateway or the decision route. A draft that is refused again is better split into smaller drafts. An answer that is dropped again needs a smaller page or a filter in the call, or a higher memory limit.` The refused requests were never decided, so they have no audit record. A dropped answer belongs to a call that was sent, and the call's outcome record has `errorClass` `memory_full`. Refusals that come within the minute after a line are written in one more line at the end of that minute, so the counts of these lines add up to `straza_memory_refused_total`. [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#requests-in-flight" >}}) shows how the memory limit sets the budget. |
 | `The relay is holding audit records back` | More bytes of audit records arrived than the relay's budget for one second, which the line gives as `budgetBytesPerSecond`. The records wait in the database and are chained in order. Audit uploads get `429` while the relay holds records back, and the clients send them again from their spools. Revocations and policy changes are not held. The line comes at most once a minute. If your fleet did not grow, look in Audit for a session that uploads large records. A higher memory limit on strazad raises the budget. |
-| `The audit consumer stopped at an error and is started again` | The worker that writes the chain stopped, in most cases because NATS was away. strazad starts it again after a pause that doubles from 1 to 32 seconds, and the records wait in the stream. If the line repeats, check that NATS is reachable, and restart strazad where NATS runs inside it. The same line for captured prompts and replies starts `The conversation consumer stopped`. |
+| `relay: drain` | The relay could not move records from the database to NATS, and it tries again each second. When NATS did not take a record, the line names that record by id and subject, and it and records queued behind it wait in the database. A line that names no record is a failed read or write of the database. When `/readyz` shows `bus` as `unavailable` too, NATS or its stream `STRAZA_EVENTS` is away. The relay catches up once NATS is back, and a deleted stream comes back when strazad starts. |
+| `relay: drain`, on every line the same record with `nats: no response from stream`, while `/readyz` shows `bus` as `ok` | NATS works and no stream takes that record's subject. Restart strazad first, because it sets up its streams and their subjects again when it starts. If the same record is still named afterwards, look at its subject. The streams take subjects that start with `straza.audit.`, `straza.policy.`, `straza.revocation.`, `straza.apps.` or `straza.identity.`. Do not set a record on one of these aside: a running replica learns of a revocation or a policy change only from NATS, and an audit record that is set aside never reaches the chain. Check the stream on the NATS server and report the line. A record on any other subject is one strazad does not write. Read its row in `events_outbox`, run `UPDATE events_outbox SET attempts = -1 WHERE id = '<id>'` so that the relay skips it and publishes the records behind it, and report the line. |
+| `The audit consumer stopped at an error and is started again` | The worker that writes the chain stopped, in most cases because NATS was away, and the records wait in the stream. strazad starts it again after a pause that doubles from 1 to 32 seconds and goes back to 1 second once the worker has run for a minute. The line also comes when the stream `STRAZA_AUDIT` or the worker's consumer in it was deleted. strazad makes the consumer again each time it starts the worker, and it makes the stream only when strazad itself starts, so restart strazad when the stream is gone or where NATS runs inside it. Records that were in a deleted stream and not yet chained do not reach the chain. The same line for captured prompts and replies starts `The conversation consumer stopped`. |
+| `readiness: the audit relay has failed for 30 seconds and got no record through` | New audit records wait in the database and none reaches the chain, and `/readyz` answers 503, so a readiness check in front of strazad sends it no calls. The warn lines that start with `relay: drain` name the cause, and `readiness: the audit relay works again` follows once records flow. strazad writes both lines when `/readyz` is asked, so a host with no readiness check has only the `relay: drain` lines. |
+| `readiness: the audit consumer has failed for 30 seconds and wrote no record to the chain` | The worker that writes the chain has failed for 30 seconds, so new audit records wait and none reaches the chain, and `/readyz` answers 503 with `chain` as `unavailable`, so a readiness check in front of strazad sends it no calls. The warn lines that start with `audit: append batch` name a write that the database refused, and the error lines that start with `The audit consumer stopped` name a failure to reach the stream. `readiness: the audit consumer works again` follows once the worker writes a record, or once no record waits for the chain on any replica. strazad writes both lines when `/readyz` is asked. |
 
 ## Know what the log is not {.nostep}
 

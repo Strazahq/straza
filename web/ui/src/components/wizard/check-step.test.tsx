@@ -21,8 +21,8 @@ const DONE: Row[] = [
 ];
 const running = (tools: string[]) => healthRead({ status: "running", tools }, URL_);
 const onOpen = vi.fn();
-const mount = (rows: Row[], read: ReturnType<typeof healthRead> | null, tools: string[] = ["echo", "get-sum"]) =>
-  render(<CheckStep rows={rows} read={read} name="scout-tools" tools={tools} problem={null} onOpen={onOpen} />);
+const mount = (rows: Row[], read: ReturnType<typeof healthRead> | null, tools: string[] = ["echo", "get-sum"], rest?: { readTool: string }) =>
+  render(<CheckStep rows={rows} read={read} name="scout-tools" tools={tools} problem={null} onOpen={onOpen} rest={rest} />);
 const tiles = () => [...document.querySelectorAll("[data-next-tile]")].map((t) => t.getAttribute("data-next-tile"));
 
 describe("the Check step of Add MCP server", () => {
@@ -32,7 +32,7 @@ describe("the Check step of Add MCP server", () => {
     onOpen.mockReset();
   });
 
-  it("ends on What next for a server that runs and lists a tool, with the three doors", async () => {
+  it("ends on What next for a server that runs and lists a tool, with the two doors in two columns", async () => {
     mount(DONE, running(["echo", "get-sum"]));
     const live = document.querySelector("[data-live]") as HTMLElement;
     expect(live.textContent).toBe("scout-tools is live. Straza reached it and read 2 tools.");
@@ -41,20 +41,21 @@ describe("the Check step of Add MCP server", () => {
     expect(document.querySelector("[data-landed]")).toBeNull();
     expect(document.querySelector("[data-health]")).toBeNull();
     expect(document.querySelector("[data-nobody-reaches]")).toBeNull();
-    expect(tiles()).toEqual(["roles", "policies", "servers"]);
+    // A role's On a call writes the rules of its tools, so What next offers
+    // no policy of its own.
+    expect(tiles()).toEqual(["roles", "servers"]);
+    expect((document.querySelector("[data-next-tile]") as HTMLElement).parentElement?.className).toContain("sm:grid-cols-2");
+    expect(within(document.querySelector("[data-what-next]") as HTMLElement).queryByRole("button", { name: /policy/i })).toBeNull();
     const role = document.querySelector('[data-next-tile="roles"]') as HTMLElement;
     expect(role.querySelector('[data-kind-icon="role-application"]')).toBeTruthy();
     expect(role.textContent).toBe("Give access to itMake an application role that reaches some or all of its 2 tools.");
-    expect(document.querySelector('[data-next-tile="policies"] [data-kind-icon="policy-set"]')).toBeTruthy();
     expect(document.querySelector('[data-next-tile="servers"] [data-kind-icon="server"]')).toBeTruthy();
     expect(screen.getByRole("button", { name: "As a strazactl command" })).toBeTruthy();
 
     await userEvent.click(role);
     expect(navigate).toHaveBeenCalledWith("roles", ["new"]);
     expect(take("roles-new")).toEqual({ server: "scout-tools" });
-    await userEvent.click(within(document.querySelector("[data-what-next]") as HTMLElement).getByRole("button", { name: /^Write a policy for it/ }));
-    expect(navigate).toHaveBeenCalledWith("policies", ["new"]);
-    expect(take("policies-new")).toEqual({ lane: "mcp", app: "scout-tools" });
+    expect(take("policies-new")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /^Open scout-tools/ }));
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
@@ -86,7 +87,7 @@ describe("the Check step of Add MCP server", () => {
   // page the areas do not open is not drawn.
   const areas: [string, Record<string, true>, string[]][] = [
     ["the servers area alone", { apps: true }, ["servers"]],
-    ["servers and policies", { apps: true, policy: true }, ["policies", "servers"]],
+    ["servers and policies", { apps: true, policy: true }, ["servers"]],
     ["servers and identity", { apps: true, identity: true }, ["roles", "servers"]],
   ];
   it.each(areas)("draws only the tiles a session with %s may open", (_case, held, want) => {
@@ -109,6 +110,34 @@ describe("the Check step of Add MCP server", () => {
     expect(document.querySelector("[data-landed]")).toBeTruthy();
     expect(document.querySelector("[data-health]")?.getAttribute("data-health")).toBe(kind);
     expect(tiles()).toEqual([]);
+  });
+
+  // Each case is a REST API server's first tool that only reads, and the
+  // line under What next that names it, or null for none.
+  const firsts: [string, string, string | null][] = [
+    ["a tool that only reads", "invoices_list", "Call a tool that only reads first, such as invoices_list."],
+    ["no tool that only reads", "", null],
+  ];
+  it.each(firsts)("ends a REST API server on the live line that no test request went, and %s", async (_case, readTool, line) => {
+    mount(DONE, running(["invoice_send", "invoices_list"]), ["invoice_send", "invoices_list"], { readTool });
+    expect(document.querySelector("[data-live]")?.textContent).toBe("scout-tools is live with 2 tools. Straza sent no test request, because a request to an API could change data.");
+    expect(document.querySelector("[data-first-call]")?.textContent ?? null).toBe(line);
+    expect(tiles()).toEqual(["roles", "servers"]);
+    await userEvent.click(screen.getByRole("button", { name: "Call it from an agent's machine, once a role reaches it" }));
+    const snippet = [...document.querySelectorAll("pre")].map((p) => p.textContent || "").find((t) => t.includes("tools/call"));
+    expect(snippet).toBe(agentSnippet("scout-tools", readTool || "invoice_send"));
+  });
+
+  it("counts one tool of a REST API server in the singular", () => {
+    mount(DONE, running(["invoices_list"]), ["invoices_list"], { readTool: "invoices_list" });
+    expect(document.querySelector("[data-live]")?.textContent).toBe("scout-tools is live with 1 tool. Straza sent no test request, because a request to an API could change data.");
+  });
+
+  it.each(others.filter(([, read]) => read.kind !== "empty"))("says Straza could not load a REST API server that %s", (_case, read, kind) => {
+    mount(DONE.map((r) => (r.key === "check" ? { ...r, state: "failed" } : r)), read, [], { readTool: "" });
+    expect(document.querySelector("[data-health]")?.getAttribute("data-health")).toBe(kind);
+    expect(document.querySelector("[data-health]")?.textContent).toBe("Straza could not load scout-tools. Its state says why. Change the server, then Recheck.");
+    expect(document.querySelector("[data-what-next]")).toBeNull();
   });
 
   it("stays on the Check step, with its door to a role, when the secret was not stored on a server that runs", () => {

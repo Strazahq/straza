@@ -199,14 +199,17 @@ export function DraftChecks({ detail, onContact, omit, more }: Props) {
         if (!lines.length) return null;
         const { icon: Icon, hue } = CLASS_LOOK[cls];
         const widens = cls === "risk" ? widensOf(detail, lines) : null;
-        const body = (widens ? widens.lines : lines).map((f) => {
+        const body = (widens ? widens.lines : lines).map((f, i, all) => {
           const agent = agentAck.get(f.key);
           const fix = fixOf(f);
           // A fingerprint shows under Details alone, so its Now and After
           // stay off the line.
           const words = printed(f) ? "" : nowAfter(f.before || "", f.after || "");
+          // Two lines of one code and object share a key, so the row key
+          // adds the count of earlier ones.
+          const key = f.key + "#" + all.slice(0, i).filter((g) => g.key === f.key).length;
           return (
-            <div key={f.key} className="flex gap-2.5 border-b border-border px-3.5 py-2 last:border-b-0" data-finding={f.code}>
+            <div key={key} className="flex gap-2.5 border-b border-border px-3.5 py-2 last:border-b-0" data-finding={f.code}>
               <Icon className={cn("mt-0.5 size-4 shrink-0", hue)} aria-hidden="true" />
               <div className="flex min-w-0 max-w-[75ch] flex-col gap-1 text-body leading-relaxed text-text-2">
                 <span className="text-foreground">{f.sentence}</span>

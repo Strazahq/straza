@@ -1,0 +1,21 @@
+openapi: 3.0.3
+info: {title: Pattern, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /codes:
+    get:
+      operationId: listCodes
+      description: Lists codes.
+      deprecated: true
+      parameters:
+        - {name: prefix, in: query, schema: {type: string, pattern: '^[A-Z]+$'}}
+    post:
+      operationId: addCode
+      description: Adds a code.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: {type: string, pattern: '^[A-Z]{3}$', example: ABC, x-internal: true}

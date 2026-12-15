@@ -9,7 +9,7 @@ import { coversKey } from "./access-covers";
 import { PINNED_TYPE, coversOn } from "./access-object-words";
 import type { DraftDetail, DraftItem } from "./api";
 import { coverageFor, coverageNouns, objectsMove, roleHolders } from "./drafts-access";
-import { type ChangeWhat, type RoleView, type Sides, type ToolsMove, appRows, manifestOf, objectOf, remoteApp, roleOf, ruleMarks, setOutcomes, sidesOf, toolsMoves, whatOf } from "./drafts-model";
+import { type ChangeWhat, type RoleView, type Sides, type ToolsMove, appRows, manifestOf, objectOf, roleOf, ruleMarks, setOutcomes, sidesOf, toolsMoves, whatOf } from "./drafts-model";
 import {
   DESCRIPTION,
   IMPLIES,
@@ -32,6 +32,7 @@ import {
   startsLine,
   toolsChip,
 } from "./drafts-words";
+import { narrowed } from "./manifest-edit";
 import { nounsOf } from "./object-words";
 import { openDoc } from "./policy-model";
 import { list } from "./policy-words";
@@ -105,14 +106,19 @@ function roleFields(d: DraftDetail, name: string, before: RoleView, after: RoleV
   return out;
 }
 
-// appLine says what publishing does to a server: it starts a new one, and
-// on a live one it pins the type a first pin names and changes the fields
-// the Now and After rows name.
+// appLine says what publishing does to a server: it starts or loads a new
+// one, and on a live one it pins the type a first pin names and changes the
+// fields the Now and After rows name.
 function appLine(d: DraftDetail, it: DraftItem, sides: Sides, past: boolean): string {
   const m = manifestOf(sides.after.doc);
   if (!sides.before) {
+    // A REST API server offers the tools of its document, and any other
+    // server the ones a contact read. A document that narrows its exposure
+    // offers fewer than it holds, so it is counted as not known.
+    const kind = m ? m.straza?.runtime?.kind || "remote" : "";
     const seen = (d.contacted || {})[objectOf(it)];
-    return startsLine(remoteApp(sides.after.doc), seen ? seen.tools.length : null, past);
+    const tools = kind === "rest" ? (m && narrowed(m) ? null : (m?.straza?.runtime?.rest?.tools || []).length) : seen ? seen.tools.length : null;
+    return startsLine(kind, tools, past);
   }
   const rows = m ? appRows(manifestOf(sides.before.doc) || {}, m) : [];
   const first = rows.find((r) => r[0] === PINNED_TYPE && r[1] === NONE);

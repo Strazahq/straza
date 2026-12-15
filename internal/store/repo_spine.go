@@ -56,12 +56,11 @@ func (r outboxRepo) InsertBatch(ctx context.Context, events []OutboxEvent) (int,
 		if events[i].ID == "" {
 			events[i].ID = newID()
 		}
-		// One µs step per row keeps drain order == submission order. The
-		// extra nanosecond forces RFC3339Nano to render all 9 fractional
-		// digits: sqlite compares created_at TEXT lexically, and Nano
-		// FORMATTING drops trailing zeros, so mixed-width fractions sort
-		// wrong. Fixed width makes lexical == numeric inside the batch. PG
-		// rounds the ns away and orders by the µs step.
+		// One µs step per row keeps drain order == submission order. tArg
+		// writes all 9 fractional digits whatever the extra nanosecond, and
+		// sqlite compares created_at TEXT lexically. Fixed width makes
+		// lexical == numeric inside the batch. PG rounds the ns away and
+		// orders by the µs step.
 		events[i].CreatedAt = base.Add(time.Duration(i)*time.Microsecond + time.Nanosecond)
 	}
 	const chunk = 200 // 4 params/row: far inside the PG 65535-param cap
@@ -230,7 +229,10 @@ func (r outboxRepo) PruneBulkPublished(ctx context.Context, cutoff time.Time) (i
 
 // ChainEvent is one event bound for the audit hash chain.
 type ChainEvent struct {
-	CEID string // "" = untracked (defensive path): always appended, never deduped
+	// CEID is the dedupe key, and "" is untracked (defensive path): always
+	// appended, never deduped. The store keys an id over 256 bytes by its
+	// hash, and CE keeps the id as it was sent.
+	CEID string
 	CE   string
 }
 
@@ -283,17 +285,18 @@ func (r auditRepo) AppendChained(ctx context.Context, events []ChainEvent, genes
 		n := 0
 		created := r.s.tArg(now())
 		for _, e := range events {
-			if e.CEID != "" && (existing[e.CEID] || seen[e.CEID]) {
+			key := ceIDKey(e.CEID)
+			if key != "" && (existing[key] || seen[key]) {
 				continue // already chained, or a duplicate within this batch
 			}
-			if e.CEID != "" {
-				seen[e.CEID] = true
+			if key != "" {
+				seen[key] = true
 			}
 			hash := link(prev, e.CE)
 			base := n * 6
 			values = append(values, fmt.Sprintf("($%d, $%d, $%d, $%d, $%d, $%d)",
 				base+1, base+2, base+3, base+4, base+5, base+6))
-			args = append(args, e.CEID, e.CE, prev, hash, created, audit.TypeOf(e.CE))
+			args = append(args, key, e.CE, prev, hash, created, audit.TypeOf(e.CE))
 			prev = hash
 			n++
 		}
@@ -312,8 +315,8 @@ func (r auditRepo) AppendChained(ctx context.Context, events []ChainEvent, genes
 	return appended, err
 }
 
-// existingCEIDs returns which of the batch's non-empty CE ids are already
-// chained, in one query.
+// existingCEIDs returns which of the keys of the batch's non-empty CE ids
+// are already chained, in one query, keyed as ceIDKey keys them.
 func existingCEIDs(ctx context.Context, tx *sql.Tx, s *sqlStore, events []ChainEvent) (map[string]bool, error) {
 	var ph []string
 	var args []any
@@ -322,7 +325,7 @@ func existingCEIDs(ctx context.Context, tx *sql.Tx, s *sqlStore, events []ChainE
 			continue
 		}
 		ph = append(ph, fmt.Sprintf("$%d", len(args)+1))
-		args = append(args, e.CEID)
+		args = append(args, ceIDKey(e.CEID))
 	}
 	existing := map[string]bool{}
 	if len(args) == 0 {

@@ -69,6 +69,14 @@ func (c *ConversationConsumer) Run(ctx context.Context) error {
 			msgs = append(msgs, m)
 		}
 		if err := batch.Error(); err != nil {
+			if len(msgs) == 0 {
+				// A deleted stream or consumer answers every fetch at once
+				// with an error and no message, so the loop would spin.
+				if ctx.Err() != nil {
+					return nil
+				}
+				return fmt.Errorf("spine: conversation fetch: %w", err)
+			}
 			c.log.Warn("conversation: fetch", "err", err)
 		}
 		if len(msgs) == 0 {
@@ -88,7 +96,7 @@ func (c *ConversationConsumer) Run(ctx context.Context) error {
 			continue
 		}
 		if _, err := c.store.Conversations().InsertBatch(ctx, turns); err != nil {
-			if errors.Is(err, store.ErrInvalidData) {
+			if errors.Is(err, store.ErrInvalidData) || errors.Is(err, store.ErrConflict) {
 				c.landEach(ctx, msgs)
 				continue
 			}
@@ -105,10 +113,15 @@ func (c *ConversationConsumer) Run(ctx context.Context) error {
 }
 
 // landEach lands a batch one turn at a time after the database refused the
-// batch on a row's values: the refused turn is dropped from the read model
-// and terminated so it cannot block every turn behind it. The audit chain
-// keeps its bytes (the chain writer consumed the same CE), so the evidence
-// surface loses nothing. Any other failure NAKs the turn as the batch path
+// batch on a row's values or on a duplicate key. A turn refused on its
+// values, and a turn with an empty CE id that answers a duplicate key, is
+// dropped from the read model and terminated so it cannot block every turn
+// behind it: the read model holds one turn without an id, and the store
+// does not dedupe the empty id, so every later one answers the same. The
+// audit chain keeps its bytes (the chain writer consumed the same CE), so
+// the evidence surface loses nothing. A turn with an id that answers a
+// duplicate key lost a race to another pod and is NAKed, because its
+// redelivery dedupes. Any other failure NAKs the turn as the batch path
 // does.
 func (c *ConversationConsumer) landEach(ctx context.Context, msgs []jetstream.Msg) {
 	for _, m := range msgs {
@@ -125,7 +138,7 @@ func (c *ConversationConsumer) landEach(ctx context.Context, msgs []jetstream.Ms
 		switch {
 		case err == nil:
 			_ = m.Ack()
-		case errors.Is(err, store.ErrInvalidData):
+		case errors.Is(err, store.ErrInvalidData), errors.Is(err, store.ErrConflict) && turn.CEID == "":
 			c.log.Warn("conversation: turn refused by the store and dropped from transcripts; the audit chain keeps it",
 				"ce", turn.CEID, "session", turn.SessionID, "err", err)
 			_ = m.Term()

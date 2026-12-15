@@ -70,6 +70,16 @@ type sessionCatalog struct {
 type gwTarget struct {
 	app, tool       string
 	bindingID, role string
+	// readOnly marks a tool of a rest server whose document, which a person
+	// reviewed, says access: read, since any other server sets readOnlyHint
+	// itself and could set it on a tool that writes.
+	readOnly bool
+}
+
+// readOnlyMark is the readOnly mark of gwTarget for t, a tool of a server
+// of the runtime kind.
+func readOnlyMark(kind string, t *mcp.Tool) bool {
+	return kind == manager.RuntimeRest && t.Annotations != nil && t.Annotations.ReadOnlyHint
 }
 
 // grantingBinding returns the first binding in the given order whose
@@ -204,7 +214,8 @@ func (a *App) buildCatalog(roles []string) *sessionCatalog {
 				continue
 			}
 			namespaced := view.Name + "__" + t.Name
-			c.targets[namespaced] = gwTarget{app: view.Name, tool: t.Name, bindingID: grant.ID, role: grant.Role}
+			c.targets[namespaced] = gwTarget{app: view.Name, tool: t.Name, bindingID: grant.ID, role: grant.Role,
+				readOnly: readOnlyMark(view.Runtime, t)}
 			entry := gwTool{
 				Name:         namespaced,
 				Title:        t.Title,

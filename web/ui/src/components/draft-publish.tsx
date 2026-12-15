@@ -412,7 +412,8 @@ function Body({ draft, verdict, live, onOpenChange, onPublished, onVerdict, onRe
       {warnings && (verdict.warnings || []).length > 0 && (
         <div className="flex flex-col gap-1.5" data-warnings>
           <p className="m-0 text-caption font-semibold text-muted-foreground">{GROUP.warning}</p>
-          {verdict.warnings.map((f) => <p key={f.key} className="m-0 border-l-[3px] border-warn bg-card px-3 py-2 text-dense leading-relaxed text-text-2">{f.sentence}</p>)}
+          {/* Two warnings of one code and object share a key, so the row key adds the count of earlier ones. */}
+          {verdict.warnings.map((f, i, all) => <p key={f.key + "#" + all.slice(0, i).filter((g) => g.key === f.key).length} className="m-0 border-l-[3px] border-warn bg-card px-3 py-2 text-dense leading-relaxed text-text-2">{f.sentence}</p>)}
         </div>
       )}
 

@@ -155,7 +155,7 @@ func (s holdLookupFaultStore) Approvals() store.ApprovalRepo {
 
 type holdLookupFaultApprovals struct{ store.ApprovalRepo }
 
-func (holdLookupFaultApprovals) FindLatestHoldByKey(context.Context, string, string, string, string) (store.Approval, error) {
+func (holdLookupFaultApprovals) FindLatestHoldByKey(context.Context, string, string, string, string, string) (store.Approval, error) {
 	return store.Approval{}, errors.New("db down")
 }
 

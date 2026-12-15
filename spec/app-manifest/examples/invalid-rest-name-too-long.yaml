@@ -1,0 +1,45 @@
+# INVALID (semantic): the tool
+# admin.edge.internetExplorerMode.siteLists.ListSharedCookies is served as
+# msgraph__ and its name, 68 characters, and clients cut a name over 64
+# characters (revision 12). JSON Schema cannot add the length of metadata.name
+# to the length of a tool name, so the schema alone admits this manifest, and
+# the platform parser MUST refuse it. The tool is Microsoft Graph's, from
+# https://raw.githubusercontent.com/microsoftgraph/msgraph-metadata/master/openapi/v1.0/openapi.yaml
+# at commit a55727ff617f5e834137b249c424af3af5d5595b, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired. The credential block is an illustration with a placeholder tenant
+# and client.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: msgraph
+server:
+  name: example/msgraph
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://graph.microsoft.com/v1.0
+      tools:
+        - name: admin.edge.internetExplorerMode.siteLists.ListSharedCookies
+          access: read
+          description: Get a list of the browserSharedCookie objects and their properties.
+          request: {method: GET, path: '/admin/edge/internetExplorerMode/siteLists/{browserSiteList-id}/sharedCookies'}
+          params:
+            browserSiteList-id: {in: path, type: string, required: true, description: The unique identifier of browserSiteList}
+            top: {in: query, name: $top, type: integer, description: Show only the first n items}
+            skip: {in: query, name: $skip, type: integer, description: Skip the first n items}
+            search: {in: query, name: $search, type: string, description: Search items by search phrases}
+            filter: {in: query, name: $filter, type: string, description: Filter items by property values}
+            count: {in: query, name: $count, type: boolean, description: Include count of items}
+            orderby: {in: query, name: $orderby, type: string, list: comma, description: Order items by property values}
+            select: {in: query, name: $select, type: string, list: comma, description: Select properties to be returned}
+            expand: {in: query, name: $expand, type: string, list: comma, description: Expand related entities}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: secret
+      tokenUrl: https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token
+      clientId: 11111111-2222-3333-4444-555555555555
+      scopes: [https://graph.microsoft.com/.default]

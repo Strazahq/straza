@@ -1,0 +1,12 @@
+openapi: 3.0.0
+info: {title: Cred Two, version: 1.0.0}
+servers: [{url: 'https://api.example.com/'}]
+components:
+  securitySchemes:
+    basicAuth: {type: http, scheme: basic}
+    bearerAuth: {type: http, scheme: bearer}
+paths:
+  /v1/account:
+    get:
+      operationId: GetAccount
+      description: Retrieves the account.

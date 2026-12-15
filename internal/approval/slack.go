@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -146,12 +147,17 @@ func (sc *slackChannel) requestBlocks(rec Record) []map[string]any {
 	// Params preview: the concrete, redacted, display-safe call
 	// arguments in a code block ABOVE the justification (no chip; the server's own
 	// record). Hard-clamped to stay under Block Kit's 3000-char section limit.
+	// A call whose content Slack does not show gets a line in its place.
 	noContent := slackNoContent(rec)
+	preview, clamped := "", false
 	if rec.ArgsPreview != "" && !noContent {
+		preview, clamped = slackClampPreview(rec.ArgsPreview)
 		blocks = append(blocks, map[string]any{
 			"type": "section",
-			"text": map[string]any{"type": "mrkdwn", "text": "*Call parameters (preview):*\n```" + slackClampPreview(rec.ArgsPreview) + "```"},
+			"text": map[string]any{"type": "mrkdwn", "text": "*Call parameters (preview):*\n```" + preview + "```"},
 		})
+	} else if rec.ArgsPreview != "" {
+		blocks = append(blocks, map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": slackNoContentLine}})
 	}
 	if sc.includeJustification && rec.Justification != "" {
 		blocks = append(blocks, map[string]any{
@@ -165,7 +171,7 @@ func (sc *slackChannel) requestBlocks(rec Record) []map[string]any {
 		switch {
 		case noContent:
 			note += slackSizeNote(rec)
-		case rec.ArgsTruncated:
+		case rec.ArgsTruncated || clamped:
 			note += " · preview truncated (" + strconv.Itoa(rec.ArgsBytes) + " bytes)"
 		}
 		blocks = append(blocks, map[string]any{
@@ -207,7 +213,7 @@ func (sc *slackChannel) reconcile(rec Record) {
 	verb := capitalize(string(rec.State)) // "Approved"/"Denied"/"Expired"
 	note := verb
 	if rec.DecidedByName != "" {
-		note = verb + " by " + rec.DecidedByName
+		note = verb + " by " + slackEscape(rec.DecidedByName)
 	}
 	body := map[string]any{
 		"channel": ch, "ts": ts, "text": note + when,
@@ -531,17 +537,27 @@ func slackEscape(s string) string {
 // cap plus fencing and escaping.
 const slackPreviewMax = 2800
 
+// slackFenceRun matches a run of three or more backticks, which closes a fence.
+var slackFenceRun = regexp.MustCompile("`{3,}")
+
 // slackClampPreview prepares a stored args preview for a Slack code block: escape
-// the mrkdwn specials, defuse any embedded triple-backtick that would close the
-// fence early, then clamp to slackPreviewMax runes. The preview is already
-// redacted and display-safe (neutralized) at storage time.
-func slackClampPreview(s string) string {
-	s = slackEscape(s)
-	s = strings.ReplaceAll(s, "```", "` ` `")
-	if r := []rune(s); len(r) > slackPreviewMax {
-		s = string(r[:slackPreviewMax-1]) + "…"
+// the mrkdwn specials, put a space between the backticks of every run of three
+// or more and between the fence and a backtick at either end, so no backtick
+// closes the fence or meets it, then clamp to slackPreviewMax runes. It
+// reports whether the clamp cut. The preview is already redacted and
+// display-safe (neutralized) at storage time.
+func slackClampPreview(s string) (string, bool) {
+	s = slackFenceRun.ReplaceAllStringFunc(slackEscape(s), func(run string) string { return strings.Join(strings.Split(run, ""), " ") })
+	if strings.HasPrefix(s, "`") {
+		s = " " + s
 	}
-	return s
+	if strings.HasSuffix(s, "`") {
+		s += " "
+	}
+	if r := []rune(s); len(r) > slackPreviewMax {
+		return string(r[:slackPreviewMax-1]) + "…", true
+	}
+	return s, false
 }
 
 // decideErrorText renders a Decide error as short approver-facing text.

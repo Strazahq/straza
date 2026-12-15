@@ -646,3 +646,100 @@ func TestScanSecretsReadsTheMarkAsNoValue(t *testing.T) {
 		})
 	}
 }
+
+// testOktaID reads as a capability to the secret.path rule, as the id of an
+// Okta custom authorization server does.
+const testOktaID = "aus8x2KfL7qW3mZ9tR4v"
+
+// TestScanSecretsTokenAddress pins that a service_token server's token
+// address is no secret: it authenticates nothing by itself, so a path part
+// that reads as a capability passes in tokenUrl, through the walk of the
+// document and through the raw reading of its text that follows, and the
+// draft view shows it as written. The same part anywhere else, a credential
+// shape or a password in the token address, and every other rule on the
+// tokenUrl line still refuse and mask, and a document that does not decode
+// has no token address to spare. A value that is more than one address, or
+// an address with a query or a fragment, is read with every rule, because
+// it can carry a secret.
+func TestScanSecretsTokenAddress(t *testing.T) {
+	okta := "https://acme.okta.com/oauth2/" + testOktaID + "/v1/token"
+	const base = "https://api.example.com/v1"
+	// rest is a rest server whose metadata gets meta and whose credential
+	// block ends with tail. Without meta, tokenUrl stands on line 17.
+	rest := func(meta, baseURL, tokenURL, tail string) Item {
+		return testApp(testHead + meta + testServer + "straza:\n  runtime:\n    kind: rest\n    rest:\n      baseUrl: " + baseURL + "\n" +
+			"  credential:\n    kind: service_token\n    serviceToken:\n      grant: secret\n      tokenUrl: " + tokenURL + "\n" + tail + "      clientId: straza-svc\n")
+	}
+	refused := func(code, where string) wantSecret { return wantSecret{code, ClassRefused, where} }
+	const tokenPath = "straza.credential.serviceToken.tokenUrl"
+	tests := []struct {
+		name  string
+		it    Item
+		want  []wantSecret
+		asIs  bool     // WithoutSecrets answers the document as it is
+		shown []string // what WithoutSecrets keeps as written
+		gone  []string // what WithoutSecrets masks
+	}{
+		{name: "an Okta token address", it: rest("", base, okta, ""), asIs: true, shown: []string{"tokenUrl: " + okta + "\n"}},
+		{name: "an Okta token address in double quotes", it: rest("", base, `"`+okta+`"`, ""), asIs: true},
+		{name: "an Okta token address in a JSON manifest", it: testApp(`{"apiVersion": "straza.dev/v1beta1", "kind": "App", "metadata": {"name": "github"},` +
+			`"straza": {"runtime": {"kind": "rest", "rest": {"baseUrl": "` + base + `"}},` +
+			`"credential": {"kind": "service_token", "serviceToken": {"grant": "secret", "tokenUrl": "` + okta + `", "clientId": "straza-svc"}}}}`), asIs: true},
+		{name: "the same id in baseUrl", it: rest("", "https://acme.okta.com/api/"+testOktaID+"/v1", okta, ""),
+			want: []wantSecret{refused(codeSecretPath, "straza.runtime.rest.baseUrl")}, shown: []string{"tokenUrl: " + okta + "\n"}, gone: []string{"/api/" + testOktaID}},
+		{name: "a GitHub token in the token address's path", it: rest("", base, "https://auth.example.com/"+fakeGitHub+"/token", ""),
+			want: []wantSecret{refused(codeSecretShape, tokenPath)}, gone: []string{fakeGitHub}},
+		{name: "a password in the token address", it: rest("", base, "https://svc:"+fakePass+"@acme.okta.com/oauth2/"+testOktaID+"/v1/token", ""),
+			want: []wantSecret{refused(codeSecretUserinfo, tokenPath)}, gone: []string{fakePass}},
+		{name: "a password in the token address and the address again in a comment",
+			it:   rest("", base, "https://svc:"+fakePass+"@acme.okta.com/oauth2/"+testOktaID+"/v1/token", "      # also at https://svc:"+fakePass+"@acme.okta.com/oauth2/"+testOktaID+"/v1/token\n"),
+			want: []wantSecret{refused(codeSecretUserinfo, tokenPath), refused(codeSecretUserinfo, "a comment on line 18"), refused(codeSecretPath, "a comment on line 18")},
+			gone: []string{fakePass}},
+		{name: "a comment on the tokenUrl line with a secret after a word", it: rest("", base, okta+" # password "+fakeHex, ""),
+			want: []wantSecret{refused(codeSecretValue, "a comment on line 17")}, shown: []string{"tokenUrl: " + okta + " # password "}, gone: []string{fakeHex}},
+		{name: "the token address again in the description", it: rest("  description: 'token at "+okta+"'\n", base, okta, ""),
+			want: []wantSecret{refused(codeSecretPath, "metadata.description")}, shown: []string{"tokenUrl: " + okta + "\n"}, gone: []string{"token at " + okta}},
+		{name: "the token address again in a comment", it: rest("", base, okta, "      # also at "+okta+"\n"),
+			want: []wantSecret{refused(codeSecretPath, "a comment on line 18")}, shown: []string{"tokenUrl: " + okta + "\n"}},
+		{name: "the token address under another tokenUrl key", it: rest("  tokenUrl: "+okta+"\n", base, okta, ""),
+			want: []wantSecret{refused(codeSecretPath, "metadata.tokenUrl")}, gone: []string{"name: github\n  tokenUrl: " + okta}},
+		{name: "a client secret in the token address's query", it: rest("", base, "https://idp.example.com/oauth2/token?client_secret="+fakeHex, ""),
+			want: []wantSecret{refused(codeSecretQuery, tokenPath)}, gone: []string{fakeHex}},
+		{name: "an Okta token address with a query", it: rest("", base, okta+"?client_secret="+fakeHex, ""),
+			want: []wantSecret{refused(codeSecretPath, tokenPath), refused(codeSecretQuery, tokenPath)}, gone: []string{fakeHex, testOktaID}},
+		{name: "a token address folded over two lines with a secret after a word", it: rest("", base, ">\n        "+okta+" password\n        "+fakeHex, ""),
+			want: []wantSecret{refused(codeSecretValue, tokenPath), refused(codeSecretPath, tokenPath)}, gone: []string{fakeHex}},
+		{name: "an Okta token address with a fragment", it: rest("", base, okta+"#"+fakeHex, ""),
+			want: []wantSecret{refused(codeSecretPath, tokenPath)}, gone: []string{testOktaID}},
+		{name: "a document that does not decode", it: testApp("apiVersion: [unclosed\ntokenUrl: " + okta + "\n"),
+			want: []wantSecret{refused(codeSecretPath, "line 2")}, gone: []string{testOktaID}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ScanSecrets(tc.it)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d findings, want %d:\n%s", len(got), len(tc.want), testDescribe(got))
+			}
+			for i, w := range tc.want {
+				if f := got[i]; f.Code != w.code || f.Class != w.class || !strings.Contains(f.Sentence, ", "+w.where+" ") {
+					t.Errorf("finding %d is %s %s %q, want %s %s at %q", i, f.Code, f.Class, f.Sentence, w.code, w.class, w.where)
+				}
+			}
+			testFindingRules(t, tc.it.Object(), got)
+			out, changed := WithoutSecrets(tc.it.Doc)
+			if tc.asIs && (changed || out != tc.it.Doc) {
+				t.Errorf("WithoutSecrets changed the document:\n%s", out)
+			}
+			for _, s := range tc.shown {
+				if !strings.Contains(out, s) {
+					t.Errorf("WithoutSecrets does not show %q as written:\n%s", s, out)
+				}
+			}
+			for _, g := range tc.gone {
+				if strings.Contains(out, g) {
+					t.Errorf("WithoutSecrets shows %q:\n%s", g, out)
+				}
+			}
+		})
+	}
+}

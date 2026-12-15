@@ -240,8 +240,13 @@ func (s *credStore) fetchAndAdopt(ctx context.Context, a *account, token, curren
 	if held != nil && snap.created < held.created {
 		return held.id, nil
 	}
-	if err := writeFileAtomic(filepath.Join(a.dir, snapshotFile), body); err != nil {
-		return currentID, fmt.Errorf("%w: %s: %w", errSnapshotNotKept, a.dir, writeCause(err))
+	// A service that has begun to stop does not keep the snapshot, because
+	// the next service may already own the state directory. It still adopts
+	// it in memory, as saveSessions keeps a change it does not write.
+	if s.ctx.Err() == nil {
+		if err := writeFileAtomic(filepath.Join(a.dir, snapshotFile), body); err != nil {
+			return currentID, fmt.Errorf("%w: %s: %w", errSnapshotNotKept, a.dir, writeCause(err))
+		}
 	}
 	a.adoptSnap(s, snap)
 	return snap.id, nil

@@ -439,25 +439,32 @@ func TestAChangeEqualToLiveWritesNothing(t *testing.T) {
 }
 
 // TestInstallRefusesTwoDocuments pins that an install whose body holds two
-// documents answers 422 with bundle.split's words for a change and stores
-// nothing, while its dry run keeps answering what the first document
-// declares.
+// or three documents answers 422 with bundle.split's words for a change and
+// stores nothing, that its dry run answers the same, and that a body of one
+// document and a --- that nothing follows passes the dry run.
 func TestInstallRefusesTwoDocuments(t *testing.T) {
 	t.Parallel()
 	f := newDraftsFixture(t, nil)
 	one := draftApp("docs", "https://docs.example/mcp", "Docs.")
-	body := one + "---\n" + draftApp("more", "https://more.example/mcp", "More.")
-	item := drafts.Item{Kind: drafts.KindApp, Name: "docs", Op: drafts.OpPut, Doc: body}
-	fs := intakeOf(drafts.Draft{Door: drafts.DoorAPI, Items: []drafts.Item{item}}, drafts.Principal{})
-	if len(fs) == 0 || fs[0].Code != "bundle.split" {
-		t.Fatalf("intake of two documents = %+v, want bundle.split first", fs)
-	}
-	var out struct {
-		Error string `json:"error"`
-	}
-	want := findingWords(fs[0].ForChange(item))
-	if code := rawReq(t, http.MethodPost, f.base+"/v1/admin/apps", f.root, "application/yaml", []byte(body), &out); code != http.StatusUnprocessableEntity || out.Error != want {
-		t.Errorf("two documents = %d %q, want 422 %q", code, out.Error, want)
+	more := draftApp("more", "https://more.example/mcp", "More.")
+	for _, tc := range []struct{ name, body string }{
+		{"two documents", one + "---\n" + more},
+		{"three documents", one + "---\n" + more + "---\n" + strings.ReplaceAll(more, "more", "most")},
+	} {
+		item := drafts.Item{Kind: drafts.KindApp, Name: "docs", Op: drafts.OpPut, Doc: tc.body}
+		fs := intakeOf(drafts.Draft{Door: drafts.DoorAPI, Items: []drafts.Item{item}}, drafts.Principal{})
+		if len(fs) == 0 || fs[0].Code != "bundle.split" {
+			t.Fatalf("intake of %s = %+v, want bundle.split first", tc.name, fs)
+		}
+		want := findingWords(fs[0].ForChange(item))
+		for _, path := range []string{"/v1/admin/apps", "/v1/admin/apps?dryRun=1"} {
+			var out struct {
+				Error string `json:"error"`
+			}
+			if code := rawReq(t, http.MethodPost, f.base+path, f.root, "application/yaml", []byte(tc.body), &out); code != http.StatusUnprocessableEntity || out.Error != want {
+				t.Errorf("%s to %s = %d %q, want 422 %q", tc.name, path, code, out.Error, want)
+			}
+		}
 	}
 	if n := f.drafts(t); n != 0 {
 		t.Errorf("the refused install stored %d drafts", n)
@@ -466,8 +473,44 @@ func TestInstallRefusesTwoDocuments(t *testing.T) {
 		t.Errorf("the refused install stored docs: %v", err)
 	}
 	var dry map[string]any
-	if code := rawReq(t, http.MethodPost, f.base+"/v1/admin/apps?dryRun=1", f.root, "application/yaml", []byte(body), &dry); code != http.StatusOK || dry["name"] != "docs" {
-		t.Errorf("the dry run of two documents = %d %v, want 200 naming docs", code, dry)
+	if code := rawReq(t, http.MethodPost, f.base+"/v1/admin/apps?dryRun=1", f.root, "application/yaml", []byte(one+"---\n"), &dry); code != http.StatusOK || dry["name"] != "docs" {
+		t.Errorf("the dry run of one document and a --- = %d %v, want 200 naming docs", code, dry)
+	}
+}
+
+// TestInstallCutsAParseError pins that a manifest whose 2,000 unknown keys
+// make the parser write one line each is refused, on the install and on its
+// dry run, with the first problem and a count of the rest, in a few hundred
+// bytes, and stores nothing.
+func TestInstallCutsAParseError(t *testing.T) {
+	t.Parallel()
+	f := newDraftsFixture(t, nil)
+	// A mapping holds at most 1,000 keys, so the keys are spread over four.
+	var b strings.Builder
+	keys := func(indent string, from int) {
+		for i := from; i < from+500; i++ {
+			fmt.Fprintf(&b, "%sk%d: 1\n", indent, i)
+		}
+	}
+	b.WriteString("apiVersion: straza.dev/v1beta1\nkind: App\nmetadata:\n  name: docs\n")
+	keys("  ", 0)
+	b.WriteString("server: {name: example.com/docs, version: \"1.0.0\"}\nstraza:\n")
+	keys("  ", 500)
+	b.WriteString("  runtime:\n")
+	keys("    ", 1000)
+	b.WriteString("    kind: remote\n    remote:\n      url: https://docs.example/mcp\n")
+	keys("      ", 1500)
+	const want = "manifest: parse: yaml: unmarshal errors: line 5: field k0 not found in type manager.Metadata (and 1,999 more)."
+	for _, path := range []string{"/v1/admin/apps", "/v1/admin/apps?dryRun=1"} {
+		var out struct {
+			Error string `json:"error"`
+		}
+		if code := rawReq(t, http.MethodPost, f.base+path, f.root, "application/yaml", []byte(b.String()), &out); code != http.StatusUnprocessableEntity || out.Error != want {
+			t.Errorf("2,000 unknown keys to %s = %d, %d bytes beginning %.200q, want 422 %q", path, code, len(out.Error), out.Error, want)
+		}
+	}
+	if n := f.drafts(t); n != 0 {
+		t.Errorf("the refused install stored %d drafts", n)
 	}
 }
 

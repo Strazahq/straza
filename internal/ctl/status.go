@@ -65,6 +65,12 @@ func Status(ctx context.Context, baseURL string, w io.Writer) error {
 	case 0:
 		return fmt.Errorf("strazad is %s", ready.Status)
 	case 1:
+		if failing[0] == "relay" {
+			return errors.New(`strazad is degraded, because its audit relay has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "relay: drain". Fix that and run strazactl status again`)
+		}
+		if failing[0] == "chain" {
+			return errors.New(`strazad is degraded, because its audit consumer has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "audit: append batch" or "The audit consumer stopped". Fix that and run strazactl status again`)
+		}
 		return fmt.Errorf(`strazad is degraded, because its %s does not answer. strazad's log names the cause on a line that starts with "readiness:". Fix that and run strazactl status again`, failing[0])
 	}
 	list := strings.Join(failing[:len(failing)-1], ", ") + " and " + failing[len(failing)-1]

@@ -10,7 +10,7 @@ import { RefusedError } from "@/components/error-state";
 import { useDecide } from "@/components/approval-decide";
 import { KIND_ICON } from "@/components/kind-icon";
 import { type ApprovalRow, getPolicy } from "@/lib/api";
-import { type Seat, callOf, decidersOf, durationWords, holdShare, kindOf, paramsOf, phaseOf, secondsLeft, shortID, timeLeft } from "@/lib/approval-model";
+import { type Seat, callOf, decidersOf, durationWords, holdShare, kindOf, paramsOf, phaseOf, secondsLeft, shortID, timeLeft, visible } from "@/lib/approval-model";
 import {
   ABOUT_APPROVE,
   ABOUT_DENY,
@@ -113,6 +113,9 @@ const FOLD = "cursor-pointer text-dense text-link";
 // and the time left, since beside them it would wrap word by word.
 const STRIP_SAYS = "order-last min-w-0 basis-full text-body leading-snug text-foreground sm:order-none sm:flex-1 sm:basis-0";
 const LINK_BUTTON = "h-auto p-0 align-baseline text-link";
+// A command in the card takes the text of the JSON block, keeps its line
+// breaks and wraps a long line.
+const COMMAND = "whitespace-pre-wrap break-all font-mono text-caption leading-relaxed text-foreground";
 const DANGER_BUTTON = "border-danger text-danger hover:bg-danger-bg hover:text-danger";
 
 // DoorArea is a console area a fact of this dialog can open.
@@ -203,6 +206,10 @@ export function ApprovalDialog({ row, open, onOpenChange, seat, holders, isMine,
   }, [open, doors, row.id, row.state, row.set, row.rule]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const call = callOf(row.summary);
+  // command is the whole command from the preview, escaped as the
+  // parameters are, since the summary joins its lines and is cut at 160
+  // characters. The card shows any other call as the summary names it.
+  const command = call.whereKind === "shell" && row.argsPreview ? visible(row.argsPreview) : "";
   const phase = phaseOf(row, now);
   const waiting = row.state === "pending";
   // closed says the window ran out while the dialog was open. The record
@@ -265,7 +272,7 @@ export function ApprovalDialog({ row, open, onOpenChange, seat, holders, isMine,
 
         <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto px-5 py-4">
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-border bg-card px-4 py-3" data-call-card>
-            <span className="break-all font-mono text-title leading-7 font-semibold text-foreground" data-card-tool>{call.call}</span>
+            <span className={command ? COMMAND : "break-all font-mono text-title leading-7 font-semibold text-foreground"} data-card-tool>{command || call.call}</span>
             {call.whereKind === "server" && (
               <>
                 <span className="text-body text-muted-foreground">{ON_SERVER}</span>

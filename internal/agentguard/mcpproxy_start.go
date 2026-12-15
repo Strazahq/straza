@@ -35,6 +35,9 @@ const (
 	notConnectedYet = "Straza has not connected this session yet, so this call was not sent. Try it again in a minute."
 	// mcpConnected ends the log of a start that printed a waiting line.
 	mcpConnected = "`straza mcp` connected, and its tools are listed."
+	// mcpHarnessLeft ends the log of a start whose harness closed the
+	// bridge while it waited.
+	mcpHarnessLeft = "straza mcp ended while it waited for the Straza server, because the harness closed it."
 )
 
 // connectResult is how the connect step ended: a gateway session, or the
@@ -50,7 +53,7 @@ type connectResult struct {
 // state that holds. Stderr gets nothing for it.
 func (p *mcpProxy) listed(r connectResult) {
 	if r.printed {
-		p.log("start", mcpConnected)
+		p.note("start", mcpConnected)
 	}
 }
 
@@ -130,6 +133,9 @@ func (p *mcpProxy) serveWaiting(ctx context.Context, transport mcp.Transport, re
 		if r := <-result; r.cs != nil {
 			_ = r.cs.Close()
 		}
+		if ctx.Err() == nil {
+			p.note("start", mcpHarnessLeft) // else the bridge's own context ended it
+		}
 		return err
 	}
 }
@@ -158,7 +164,7 @@ func (p *mcpProxy) adopt(cs *mcp.ClientSession) {
 	p.cs, p.waited = cs, true
 	p.csMu.Unlock()
 	if cs.InitializeResult().Instructions != "" {
-		p.log("start", "This chat app started before Straza answered, so it did not get the gateway's instructions. "+
+		p.note("start", "This chat app started before Straza answered, so it did not get the gateway's instructions. "+
 			"Restart the chat app to give it them.")
 	}
 }
@@ -167,16 +173,17 @@ func (p *mcpProxy) adopt(cs *mcp.ClientSession) {
 // does not heal. It starts the session until a start first succeeds and
 // never again after that, because a start after a revoke starts a new
 // session. Then it dials the gateway. A failure that heals becomes the
-// waiting reason, and the next try follows after the revival's backoff.
+// waiting reason, in the service's own sentence when the dial's answer
+// carries one, and the next try follows after the revival's backoff.
 func (p *mcpProxy) connect(ctx context.Context, start func(context.Context) (localapi.SessionAnswer, error)) connectResult {
-	started, printed := false, ""
+	started, printed, serverURL := false, "", ""
 	for fails := 1; ; fails++ {
 		var reason string
 		if !started {
 			ses, err := start(ctx)
 			switch {
 			case err == nil:
-				started = true
+				started, serverURL = true, ses.ServerURL
 				p.debugSession(ses)
 				// The start's failure is over, so a call during the dial
 				// reads that the session has not connected yet. Stderr and
@@ -187,22 +194,27 @@ func (p *mcpProxy) connect(ctx context.Context, start func(context.Context) (loc
 			case ctx.Err() != nil:
 				return connectResult{err: ctx.Err()}
 			case !startHeals(err):
-				return connectResult{err: errors.New(denyLine(serviceSentence(err, outcomeNoMCP)))}
+				return p.ended(errors.New(denyLine(serviceSentence(err, outcomeNoMCP))))
 			default:
 				reason = denyLine(serviceSentence(err, outcomeMCPWaits))
 			}
 		}
 		if started {
-			cs, err := p.dialBounded(ctx)
+			dialCtx, kept := keepingRefusals(ctx)
+			cs, err := p.dialBounded(dialCtx)
 			switch {
 			case err == nil:
 				return connectResult{cs: cs, printed: printed != ""}
 			case ctx.Err() != nil:
 				return connectResult{err: ctx.Err()}
 			case !dialHeals(p.server, err):
-				return connectResult{err: dialExit(p.server, err)}
+				return p.ended(dialExit(p.server, err))
+			case kept.Load() != nil:
+				// The service's sentence names the server and the next step,
+				// where go-sdk's text names only the answer's status.
+				reason = denyLine(kept.Load().Msg)
 			default:
-				reason = gatewayUnreachable(err, outcomeMCPWaits).Error()
+				reason = gatewayUnreachable(err, outcomeMCPWaits, serverURL).Error()
 			}
 		}
 		printed = p.waitOn(reason, printed)
@@ -216,8 +228,8 @@ func (p *mcpProxy) connect(ctx context.Context, start func(context.Context) (loc
 
 // waitOn makes reason, the sentence of a failure that heals, the waiting
 // reason. When it differs from printed, the line printed last, it goes as
-// one line to stderr and to the client error log, where `straza doctor` and
-// `straza logs` show it. It returns the line printed last. Stdout carries
+// one line to stderr and to the client error log, where `straza logs` shows
+// it, marked as no error. It returns the line printed last. Stdout carries
 // protocol messages only.
 func (p *mcpProxy) waitOn(reason, printed string) string {
 	line := endSentence(reason) + " " + mcpWaitsTail
@@ -226,9 +238,17 @@ func (p *mcpProxy) waitOn(reason, printed string) string {
 	p.csMu.Unlock()
 	if line != printed {
 		fmt.Fprintln(os.Stderr, line)
-		p.log("start", line)
+		p.note("start", line)
 	}
 	return line
+}
+
+// ended ends the connect step with err, a failure that does not heal. It
+// logs err to the client error log as an error, so `straza logs` and
+// `straza doctor` show why the bridge exited, as the command's stderr does.
+func (p *mcpProxy) ended(err error) connectResult {
+	p.log("start", err.Error())
+	return connectResult{err: err}
 }
 
 // notConnected answers a request that needs the gateway session before the
@@ -286,5 +306,21 @@ func dialExit(server string, err error) error {
 			return refused
 		}
 	}
-	return gatewayUnreachable(err, outcomeNoMCP)
+	return gatewayUnreachable(err, outcomeNoMCP, "")
+}
+
+// gatewayUnreachable words a failed boot dial, with outcome saying what the
+// failure means for the bridge: the service's sentence when the service
+// itself is gone, else the dial error. A handshake that ran out also names
+// serverURL, the Straza server's address from the session start when it is
+// known, and the next step, as the service does for a server it cannot reach.
+func gatewayUnreachable(err error, outcome, serverURL string) error {
+	if errors.Is(err, localapi.ErrUnreachable) {
+		return errors.New(denyLine(serviceSentence(err, outcome)))
+	}
+	if errors.As(err, new(*handshakeTimeout)) && serverURL != "" {
+		return fmt.Errorf("Straza: the gateway did not answer through the Straza background service: %w with the Straza server at %s. "+ //nolint:staticcheck // ST1005: deliberate brand prefix, as below
+			"Check that this machine reaches the server, then run `straza doctor`", err, serverURL)
+	}
+	return fmt.Errorf("Straza: the gateway did not answer through the Straza background service: %w", err) //nolint:staticcheck // ST1005: deliberate brand prefix; this text reaches the agent as the tool-failure reason
 }

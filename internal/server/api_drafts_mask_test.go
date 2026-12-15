@@ -99,7 +99,7 @@ func TestKeptMasks(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			restored, at := keptMasks(tc.doc, tc.live)
+			restored, at, _ := keptMasks(tc.doc, tc.live)
 			if at != tc.at {
 				t.Errorf("at = %q, want %q", at, tc.at)
 			}
@@ -158,7 +158,7 @@ func TestKeptMasksReadsAMaskAsIntakeDoes(t *testing.T) {
 			for _, f := range drafts.Intake(drafts.Draft{Items: []drafts.Item{it}}, drafts.Principal{}) {
 				refused = refused || f.Code == "bundle.masked"
 			}
-			if _, at := keptMasks(tc.doc, ""); (at != "") != refused {
+			if _, at, _ := keptMasks(tc.doc, ""); (at != "") != refused {
 				t.Errorf("keptMasks reads a mask at %q, and intake refuses bundle.masked: %v", at, refused)
 			}
 		})

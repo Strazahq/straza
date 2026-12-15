@@ -218,6 +218,18 @@ func TestClientErrorsCheck(t *testing.T) {
 			{TS: time.Now().UTC().Add(-time.Minute), Kind: "spool", Err: "disk full"},
 			{TS: time.Now().UTC().Add(-time.Second), Kind: "hook", Harness: "codex", Event: "Stop", Err: "newest"}},
 			true, checkWarn, "2 client error(s) in the last 24h"},
+		{"recent notes only: no line", []ClientError{
+			{TS: time.Now().UTC().Add(-time.Minute), Kind: "mcp", Event: "start", Err: "waiting", Note: true},
+			{TS: time.Now().UTC().Add(-time.Second), Kind: "mcp", Event: "start", Err: "connected", Note: true}},
+			false, "", ""},
+		{"a note after an error: the error is the last line", []ClientError{
+			{TS: time.Now().UTC().Add(-time.Minute), Kind: "mcp", Event: "start", Err: "boom"},
+			{TS: time.Now().UTC().Add(-time.Second), Kind: "mcp", Event: "start", Err: "connected", Note: true}},
+			true, checkWarn, "1 client error(s) in the last 24h, last: "},
+		{"an older error and recent notes: ok", []ClientError{
+			{TS: time.Now().UTC().Add(-48 * time.Hour), Kind: "hook", Err: "old"},
+			{TS: time.Now().UTC().Add(-time.Second), Kind: "mcp", Event: "redial", Err: "revived", Note: true}},
+			true, checkOK, "none in the last 24h (1 older on record"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -247,6 +259,9 @@ func TestClientErrorsCheck(t *testing.T) {
 			if got.Status == checkWarn {
 				if !strings.Contains(got.Detail, "newest") && !strings.Contains(got.Detail, "boom") {
 					t.Errorf("warn detail does not show the last error: %q", got.Detail)
+				}
+				if strings.Contains(got.Detail, "connected") {
+					t.Errorf("warn detail shows a note as the last error: %q", got.Detail)
 				}
 				if !strings.Contains(got.Hint, "straza logs") {
 					t.Errorf("hint does not point at `straza logs`: %q", got.Hint)

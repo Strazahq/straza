@@ -42,12 +42,13 @@ const SITE = { value: "Strazahq/site", id: "R3" };
 
 let latest: Plan = emptyPlan();
 
-function Harness({ app = ghapp, seed, stored = null }: { app?: AppRow; seed?: Plan; stored?: BindingRow | null }) {
+function Harness({ app = ghapp, seed, stored = null, marked = false }: { app?: AppRow; seed?: Plan; stored?: BindingRow | null; marked?: boolean }) {
   const [plan, setPlan] = React.useState<Plan>(() => seed || planFor(stored, NAMES));
   latest = plan;
+  const tools = toolsOf(app).map((t) => (marked ? { ...t, access: "read" as const } : t));
   return (
     <TooltipProvider>
-      <AccessEditor role="ghapp-write" app={app} tools={toolsOf(app)} plan={plan} onPlan={(u) => setPlan(u)} fixed={{}} approvers={[]} ownSet="ghapp-write-access" stored={stored} />
+      <AccessEditor role="ghapp-write" app={app} tools={tools} plan={plan} onPlan={(u) => setPlan(u)} fixed={{}} approvers={[]} ownSet="ghapp-write-access" stored={stored} />
     </TooltipProvider>
   );
 }
@@ -103,6 +104,14 @@ describe("the On which question", () => {
     const today = card("Every tool it has today");
     expect(today.getAttribute("aria-disabled")).toBe("true");
     expect(today.textContent).toContain("repo_create cannot be in a role on some repos");
+  });
+
+  it.each([["no tool carries an access mark", false, 2], ["the tools carry access marks", true, 3]])("spans a dead tool's reason to the last column when %s", async (_case, marked, span) => {
+    render(<Harness seed={{ ...emptyPlan(), reach: "later" }} marked={marked} />);
+    await userEvent.click(card("These repos"));
+    const why = document.querySelector('[data-tool="repo_create"] [data-dead-why]') as HTMLElement;
+    expect(why.getAttribute("colspan")).toBe(String(span));
+    expect(why.closest("tr")?.querySelectorAll("td").length).toBe(3);
   });
 
   it("names only the dead tools in the untick note, never a tool a deny kept out", async () => {

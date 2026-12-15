@@ -41,7 +41,8 @@ func TestNotRunningSentences(t *testing.T) {
 			return err
 		}},
 		{name: "a token probe on a server with no instance", want: notRunning("ghost"), call: func() error {
-			return mgr.ProbeWith(ctx, "ghost", nil)
+			_, err := mgr.ProbeWith(ctx, "ghost", nil)
+			return err
 		}},
 		{name: "a command server with no session", want: notRunning("cmd"), call: func() error {
 			_, err := NewCommandRuntime("cmd", CommandSpec{Exec: "true"}, nil, nil).Tools(ctx, nil)

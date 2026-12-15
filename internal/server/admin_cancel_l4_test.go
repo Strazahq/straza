@@ -179,6 +179,7 @@ func testAppLeaving(t *testing.T, log *slog.Logger) (*App, string, *leavingStore
 	tokens, err := authn.NewTokenService(ctx, app.store.SigningKeys(), app.kek, base, 0)
 	if err != nil {
 		cancel()
+		app.close()
 		t.Fatal(err)
 	}
 	app.tokens = tokens

@@ -5,6 +5,8 @@ import type { Row } from "./parts";
 import type { Dry } from "./use-dry-run";
 import { ApiError, getConfig } from "@/lib/api";
 import { EMPTY_FORM, type Form, buildManifest, manifestYAML } from "@/lib/manifest";
+import { type RestRuntime, restRuntime } from "@/lib/rest-model";
+import { INVOICES } from "@/test/rest-fixture";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), getConfig: vi.fn() }));
 
@@ -16,7 +18,11 @@ const ROWS: Row[] = [
 ];
 
 const form = (over: Partial<Form>): Form => ({ ...EMPTY_FORM, name: "scout-tools", url: URL_, ...over });
-const mount = (f: Form, dry: Dry = OK) => render(<ReviewStep f={f} yaml={manifestYAML(buildManifest(f))} dry={dry} rows={ROWS} ran={false} problem={null} />);
+const mount = (f: Form, dry: Dry = OK, rest?: RestRuntime) => render(<ReviewStep f={f} yaml={manifestYAML(buildManifest(f, rest))} dry={dry} rows={ROWS} ran={false} problem={null} rest={rest} />);
+// A REST API server with the tools of the invoices file ticked.
+const BASE = INVOICES.base_url;
+const REST: Partial<Form> = { mode: "rest", runtime: "rest", url: "", base: BASE };
+const restOf = (n: number) => restRuntime(BASE, INVOICES.tools.slice(0, n).map((t) => t.tool));
 const fact = (label: string) => document.querySelector('[data-fact="' + label + '"]') as HTMLElement | null;
 const labels = () => [...document.querySelectorAll("[data-review-facts] dt")].map((d) => d.textContent);
 const lead = (label: string) => {
@@ -40,6 +46,65 @@ describe("the Review of Add MCP server", () => {
   it.each(runs)("says where a %s server runs", (_kind, over, want) => {
     mount(form(over));
     expect(fact("Runs")?.textContent).toBe(want);
+  });
+
+  it("says a REST API server is called at its base address, as the manifest writes it", () => {
+    mount(form(REST), OK, restOf(1));
+    expect(fact("Runs")?.textContent).toBe("Straza calls the REST API at " + BASE);
+    expect(fact("Runs")?.querySelector(".font-mono")?.textContent).toBe(BASE);
+    expect(labels()).toEqual(["Name", "Runs", "Fixed headers", "Credential", "Tools", "Limits"]);
+  });
+
+  // Each case is the fixed headers of a REST API server and the fact the
+  // server card says, as the server's Overview says it.
+  const fixed: [string, { name: string; value: string }[], string[] | null][] = [
+    ["None. for no header", [], null],
+    ["each header as name: value, in order", [{ name: "Notion-Version", value: "2022-06-28" }, { name: "Accept-Version", value: "2" }], ["Notion-Version: 2022-06-28", "Accept-Version: 2"]],
+  ];
+  it.each(fixed)("says %s", (_case, headers, want) => {
+    mount(form(REST), OK, restRuntime(BASE, INVOICES.tools.slice(0, 1).map((t) => t.tool), headers));
+    const shown = [...(fact("Fixed headers") as HTMLElement).querySelectorAll("[data-fixed-header]")].map((h) => h.textContent);
+    if (want === null) expect(fact("Fixed headers")?.textContent).toBe("None.");
+    expect(shown).toEqual(want ?? []);
+  });
+
+  it("says no fixed headers fact for a server of another way", () => {
+    mount(form({}));
+    expect(fact("Fixed headers")).toBeNull();
+  });
+
+  // Each case is the answers of a server's own token, and the facts Review
+  // says of them: the token address, the proof as a pill, the client id
+  // and the scopes, or the pill none.
+  const own: [string, Partial<Form>, string, string, string, string | null][] = [
+    ["a private key and no scopes", { grant: "assertion", tokenUrl: "https://oauth2.googleapis.com/token", clientId: "sa@p.iam.gserviceaccount.com", tokenScopes: " " },
+      "https://oauth2.googleapis.com/token", "a private key", "sa@p.iam.gserviceaccount.com", null],
+    ["a client secret and two scopes", { grant: "secret", tokenUrl: " https://login.example.com/oauth2/token ", clientId: "invoices-client", tokenScopes: "invoices.read  invoices.write" },
+      "https://login.example.com/oauth2/token", "a client secret", "invoices-client", "invoices.read invoices.write"],
+  ];
+  it.each(own)("reviews a server's own token with %s as facts", (_case, over, url, proof, client, scopes) => {
+    mount(form({ ...REST, cred: "service_token", ...over }), OK, restOf(1));
+    expect(labels()).toEqual(["Name", "Runs", "Fixed headers", "Credential", "Token address", "Proves itself with", "Client id", "Scopes", "Tools", "Limits"]);
+    expect(lead("Credential")).toBe("Server's own token");
+    expect(fact("Credential")?.querySelector("[data-secret-fate]")?.textContent).toBe("Stored encrypted after publishing. Never shown again.");
+    expect(fact("Token address")?.querySelector(".font-mono")?.textContent).toBe(url);
+    expect(fact("Proves itself with")?.querySelector(".rounded-pill")?.textContent).toBe(proof);
+    expect(fact("Client id")?.querySelector(".font-mono")?.textContent).toBe(client);
+    if (scopes) expect(fact("Scopes")?.querySelector(".font-mono")?.textContent).toBe(scopes);
+    else expect(fact("Scopes")?.querySelector(".rounded-pill")?.textContent).toBe("none");
+  });
+
+  // Each case is how many of the invoices file's tools are ticked, and the
+  // pills of the Tools fact: the count, then each access that has a tool.
+  const pills: [number, string[]][] = [
+    [1, ["1 tool", "1 read"]],
+    [2, ["2 tools", "1 read", "1 write"]],
+    [5, ["5 tools", "1 read", "3 write", "1 destructive"]],
+  ];
+  it.each(pills)("counts %i ticked tools of a REST API server by access", (n, want) => {
+    mount(form(REST), OK, restOf(n));
+    expect([...(fact("Tools") as HTMLElement).querySelectorAll("[data-tools-fact]")].map((p) => p.textContent)).toEqual(want);
+    expect(document.querySelector("[data-manifest]")?.textContent).toContain("baseUrl: " + BASE);
   });
 
   // Each case is a credential, the answers that go with it, the lead of the
@@ -99,6 +164,11 @@ describe("the Review of Add MCP server", () => {
     expect(fact("Tools")?.textContent).toBe("Every tool the server lists");
     await waitFor(() => expect(fact("Limits")?.textContent).toBe("30 s per call. 20 calls per second, per session, the default."));
     expect(getConfig).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the remote default rate for a REST API server with no rate of its own", async () => {
+    mount(form({ runtime: "rest", url: "" }));
+    await waitFor(() => expect(fact("Limits")?.textContent).toBe("30 s per call. 20 calls per second, per session, the default."));
   });
 
   it("says a command server with no rate is not limited", async () => {

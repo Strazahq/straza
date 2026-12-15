@@ -22,9 +22,10 @@ const (
 	contactAgentRefusal    = "This identity is an agent, and an agent cannot contact a proposed server, even with an administrator role. A person contacts it on the console under Drafts."
 	contactStandingRefusal = "Contacting a proposed server needs the scope apps:write or the role " + MCPAdminRole + ", because Straza dials the address the draft names."
 	contactBodyRefusal     = "The request body is not a contact: %s. Send object as JSON, such as App/github."
-	contactObjectRefusal   = "object must name a server of the draft as App/<name>, such as App/github."
+	contactObjectRefusal   = "object must name a server of the draft as App/NAME, such as App/github."
 	contactMovedRefusal    = "Draft %s changed while Straza contacted %s, so the tool names were not kept. Contact it again."
 	contactStoreRefusal    = "Straza could not keep the tool names %s answered with, so nothing was stored. Contact it again, and read the strazad log if it keeps failing."
+	contactRestRefusal     = "%s is a REST API server, and Straza sends no test request to an API, because a request could change data. Publish it, then call a tool that only reads."
 )
 
 // requireContact guards the contact route: it authenticates the
@@ -101,7 +102,9 @@ type contactedTool struct {
 // opens one MCP connection through d to the address of an App put of a
 // remote server, with no credential, lists its tools, closes, stores the
 // tool names on the item with SetOffered and writes one draft.contact
-// record. Nothing starts and no row is written but the item's.
+// record. Nothing starts and no row is written but the item's. A rest
+// server is answered 409, because a test request to an API could change
+// data.
 func (a *App) contactHandler(d contactDialer) func(http.ResponseWriter, *http.Request, draftCaller) {
 	return func(w http.ResponseWriter, r *http.Request, c draftCaller) {
 		var body struct {
@@ -137,6 +140,10 @@ func (a *App) contactHandler(d contactDialer) func(http.ResponseWriter, *http.Re
 		}
 		if err := a.manager.CheckRuntime(mf); err != nil {
 			apiError(w, http.StatusConflict, err.Error())
+			return
+		}
+		if mf.Straza.Runtime.Kind == manager.RuntimeRest {
+			apiError(w, http.StatusConflict, fmt.Sprintf(contactRestRefusal, name))
 			return
 		}
 		if rt := mf.Straza.Runtime; rt.Remote == nil {

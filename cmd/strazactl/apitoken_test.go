@@ -77,12 +77,12 @@ func TestAPITokenRevokeByNameOrID(t *testing.T) {
 	}{
 		{"an id", ciID, "", []string{"DELETE " + ciID},
 			"revoked the admin API token " + ciID + ", matched by its id.\n", ""},
-		{"an id, when the token may not read the list", ciID, "token lacks scope tokens:read", []string{"DELETE " + ciID},
+		{"an id, when the token may not read the list", ciID, "this admin API token lacks the scope tokens:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope tokens:read.", []string{"DELETE " + ciID},
 			"revoked the admin API token " + ciID + ", matched by its id.\n", ""},
 		{"a name", "ci-pull", "", []string{"GET list", "DELETE " + ciID},
 			"revoked the admin API token named ci-pull, matched by its name. Its id was " + ciID + ".\n", ""},
-		{"a name, when the token may not read the list", "ci-pull", "token lacks scope tokens:read", []string{"GET list"}, "",
-			`strazactl reads the token list to find the token named "ci-pull", and reading it failed: token lacks scope tokens:read. ` +
+		{"a name, when the token may not read the list", "ci-pull", "this admin API token lacks the scope tokens:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope tokens:read.", []string{"GET list"}, "",
+			`strazactl reads the token list to find the token named "ci-pull", and reading it failed: this admin API token lacks the scope tokens:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope tokens:read. ` +
 				`If the token in STRAZA_API_TOKEN lacks tokens:read, revoke by the id instead, which needs tokens:write alone, ` +
 				`or revoke the token in the console under Settings, API tokens`},
 		{"a name, when the list refuses with a closed sentence", "ci-pull", "this admin API token lacks the scope tokens:read.", []string{"GET list"}, "",

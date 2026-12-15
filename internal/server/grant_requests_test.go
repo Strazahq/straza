@@ -137,7 +137,7 @@ func (r *grantRig) installGitServer(t *testing.T, name, upstream, ops string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.app.broker.Set(ctx, row.ID, "", "app-tok"); err != nil {
+	if _, err := r.app.broker.Set(ctx, row.ID, "", store.CredStatic, "app-tok"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.app.broker.SetListing(ctx, row.ID, "listing-tok"); err != nil {

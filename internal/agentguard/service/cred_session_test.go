@@ -746,40 +746,77 @@ func TestCredTransportBounce(t *testing.T) {
 // TestCredReacquiresLongExpiredWindow pins that a window whose token
 // expired over refreshRefusedAfter ago re-acquires on its next call without
 // sending that token, which strazad would refuse for sure, so the call
-// spends its renewal budget on the check-in alone. A token that expired a
-// moment ago is still sent in a refresh first.
+// spends its renewal budget on the check-in alone and strazad writes no
+// failed sign-in for it. strazad accepts a token for 30 seconds past its
+// expiry, so a token 25 seconds past it or less is still sent in a refresh
+// first. Both the renewal before a call and a decide's 401 bounce follow
+// the same limit.
 func TestCredReacquiresLongExpiredWindow(t *testing.T) {
+	lanes := []struct {
+		name string
+		call func(r *credRig, ses Session) error
+	}{
+		{"a call's renewal", func(r *credRig, ses Session) error {
+			got, err := r.s.Session(context.Background(), alice, ses.Harness, false)
+			if err == nil && !got.ExpiresAt.After(r.clock.Now()) {
+				err = fmt.Errorf("the window expires at %v, want it live again", got.ExpiresAt)
+			}
+			return err
+		}},
+		{"a decide's bounce", func(r *credRig, ses Session) error {
+			_, err := r.s.Decide(context.Background(), ses, policy.Event{Kind: policy.EventToolPre, Tool: "shell.exec"}, "", "", nil)
+			return err
+		}},
+	}
 	cases := []struct {
 		name string
-		past time.Duration // past the session's issue time; it expires at 300 s
+		past time.Duration // past the token's expiry, 300 s after its issue
 		sent bool
 	}{
-		{"expired a moment ago", 300*time.Second + 10*time.Second, true},
-		{"expired a day ago", 300*time.Second + 24*time.Hour, false},
+		{"at its expiry", 0, true},
+		{"24 seconds past", 24 * time.Second, true},
+		{"25 seconds past", 25 * time.Second, true},
+		{"26 seconds past", 26 * time.Second, false},
+		{"31 seconds past", 31 * time.Second, false},
+		{"61 seconds past", 61 * time.Second, false},
+		{"a day past", 24 * time.Hour, false},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			r := newCredRig(t)
-			r.enroll(alice)
-			ses, err := r.start(alice, "w1")
-			if err != nil {
-				t.Fatal(err)
-			}
-			a, hs, err := r.s.held(ses)
-			if err != nil {
-				t.Fatal(err)
-			}
-			refresh := `"session_token":"` + a.tokenOf(hs) + `"`
-			r.clock.Advance(tc.past)
-			before := len(r.sent.carrying(refresh))
-			got, err := r.s.Session(context.Background(), alice, ses.Harness, false)
-			if err != nil || !got.ExpiresAt.After(r.clock.Now()) {
-				t.Fatalf("the next call: %+v, %v, want the window live again", got, err)
-			}
-			if sent := len(r.sent.carrying(refresh)) > before; sent != tc.sent {
-				t.Fatalf("a refresh with the expired token was sent %v, want %v", sent, tc.sent)
-			}
-		})
+	for _, lane := range lanes {
+		for _, tc := range cases {
+			t.Run(lane.name+"/"+tc.name, func(t *testing.T) {
+				r := newCredRig(t)
+				r.enroll(alice)
+				ses, err := r.start(alice, "w1")
+				if err != nil {
+					t.Fatal(err)
+				}
+				a, hs, err := r.s.held(ses)
+				if err != nil {
+					t.Fatal(err)
+				}
+				refresh := `"session_token":"` + a.tokenOf(hs) + `"`
+				r.clock.Advance(tokenLife + tc.past)
+				before := len(r.sent.carrying(refresh))
+				r.srv.mu.Lock()
+				refreshes, checkins := r.srv.refreshes, len(r.srv.received)
+				r.srv.mu.Unlock()
+				if err := lane.call(r, ses); err != nil {
+					t.Fatalf("the next call: %v, want the window live again", err)
+				}
+				if sent := len(r.sent.carrying(refresh)) > before; sent != tc.sent {
+					t.Fatalf("a refresh with the expired token was sent %v, want %v", sent, tc.sent)
+				}
+				r.srv.mu.Lock()
+				refreshes, checkins = r.srv.refreshes-refreshes, len(r.srv.received)-checkins
+				r.srv.mu.Unlock()
+				switch {
+				case tc.sent && refreshes == 0:
+					t.Fatal("strazad saw no refresh, want one")
+				case !tc.sent && (refreshes != 0 || checkins == 0):
+					t.Fatalf("strazad saw %d refreshes and %d check-ins, want a check-in and no refresh", refreshes, checkins)
+				}
+			})
+		}
 	}
 }
 

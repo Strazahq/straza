@@ -1,0 +1,10 @@
+openapi: 3.0.3
+info: {title: Deprecated, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /old:
+    get:
+      operationId: getOld
+      description: Reads the old way.
+      deprecated: true
+      tags: [legacy]

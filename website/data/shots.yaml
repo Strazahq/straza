@@ -622,46 +622,46 @@ server-add-server:
   light: shots/server-add-server-light.png
   full_dark: shots/full/server-add-server-dark.png
   full_light: shots/full/server-add-server-light.png
-  ring: {left: 1.45, top: 55.71, width: 77.24, height: 18.81}
+  ring: {left: 1.45, top: 14.29, width: 74.47, height: 10.71}
   width: 760
   height: 420
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2360-g54462a8c-dirty, standalone
 
-# Next: Credential > Each caller's own token
+# Next: Credential > Each person's own token
 server-add-token:
-  alt: "Add MCP server, step Credential, with Each caller's own token and what an agent with no token of its own runs on"
+  alt: "Add MCP server, step Credential, with Each person's own token and what an agent with no token of its own runs on"
   dark: shots/server-add-token-dark.png
   light: shots/server-add-token-light.png
   full_dark: shots/full/server-add-token-dark.png
   full_light: shots/full/server-add-token-light.png
-  ring: {left: 6.25, top: 71.79, width: 9.38, height: 5.18}
+  ring: {left: 5.21, top: 66.43, width: 94.79, height: 7.86}
   width: 960
   height: 560
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2360-g54462a8c-dirty, standalone
 
-# One shared secret for this server > #mw-secret: scout-docs-demo-secret
+# One shared secret > #mw-secret: scout-docs-demo-secret
 server-add-credential:
-  alt: "Add MCP server, step Credential, with One shared secret for this server and the secret box"
+  alt: "Add MCP server, step Credential, with One shared secret and the secret box"
   dark: shots/server-add-credential-dark.png
   light: shots/server-add-credential-light.png
   full_dark: shots/full/server-add-credential-dark.png
   full_light: shots/full/server-add-credential-light.png
-  ring: {left: 66.46, top: 10.0, width: 24.06, height: 5.18}
+  ring: {left: 1.98, top: 13.27, width: 16.25, height: 5.38}
   width: 960
-  height: 560
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  height: 520
+  build: strazad v1.0.0-2387-ge5fdf726c, standalone
 
 # Next: Review
 server-add-review:
-  alt: "Add MCP server, step Review, with what will happen and Save and publish"
+  alt: "Add MCP server, step Review, with the server's facts, the verdict and what will happen"
   dark: shots/server-add-review-dark.png
   light: shots/server-add-review-light.png
   full_dark: shots/full/server-add-review-dark.png
   full_light: shots/full/server-add-review-light.png
-  ring: {left: 77.24, top: 88.7, width: 20.13, height: 9.57}
-  width: 760
-  height: 460
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 51.6, top: 13.24, width: 7.32, height: 7.84}
+  width: 1188
+  height: 408
+  build: strazad v1.0.0-2387-ge5fdf726c, standalone
 
 # Save and publish > confirm each block
 draft-publish-typed:
@@ -682,10 +682,10 @@ server-add-check:
   light: shots/server-add-check-light.png
   full_dark: shots/full/server-add-check-dark.png
   full_light: shots/full/server-add-check-light.png
-  ring: {left: 3.55, top: 56.43, width: 29.74, height: 7.86}
-  width: 760
-  height: 560
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 0.83, top: 43.61, width: 49.0, height: 21.94}
+  width: 1200
+  height: 360
+  build: strazad v1.0.0-2360-g54462a8c-dirty, standalone
 
 # MCP servers
 servers-list:
@@ -694,10 +694,10 @@ servers-list:
   light: shots/servers-list-light.png
   full_dark: shots/full/servers-list-dark.png
   full_light: shots/full/servers-list-light.png
-  ring: {left: 1.15, top: 69.35, width: 98.85, height: 13.7}
+  ring: {left: 1.15, top: 65.43, width: 98.85, height: 13.7}
   width: 960
   height: 460
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2360-g54462a8c-dirty, standalone
 
 # scout-tools
 server-overview:
@@ -706,10 +706,10 @@ server-overview:
   light: shots/server-overview-light.png
   full_dark: shots/full/server-overview-dark.png
   full_light: shots/full/server-overview-light.png
-  ring: {left: 1.04, top: 42.14, width: 61.04, height: 57.86}
+  ring: {left: 1.04, top: 33.75, width: 61.04, height: 66.25}
   width: 960
   height: 560
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2387-ge5fdf726c, standalone
 
 # Set it again
 server-secret-set:
@@ -718,10 +718,10 @@ server-secret-set:
   light: shots/server-secret-set-light.png
   full_dark: shots/full/server-overview-dark.png
   full_light: shots/full/server-overview-light.png
-  ring: {left: 74.75, top: 84.75, width: 13.29, height: 8.47}
+  ring: {left: 63.29, top: 77.71, width: 13.29, height: 8.49}
   width: 602
-  height: 472
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  height: 471
+  build: strazad v1.0.0-2387-ge5fdf726c, standalone
 
 # Tools
 server-tools:
@@ -918,10 +918,10 @@ carol-servers:
   light: shots/carol-servers-light.png
   full_dark: shots/full/carol-servers-dark.png
   full_light: shots/full/carol-servers-light.png
-  ring: {left: 25.1, top: 53.39, width: 74.9, height: 11.25}
+  ring: {left: 25.1, top: 50.18, width: 74.9, height: 11.25}
   width: 960
   height: 560
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2360-g54462a8c-dirty, standalone
 
 # Policies > New policy > Write YAML instead > [role=dialog] textarea: undefined
 policy-yaml:

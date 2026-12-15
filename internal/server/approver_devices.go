@@ -73,11 +73,19 @@ func (a *App) handleApproverPushDelete(w http.ResponseWriter, r *http.Request, d
 // a stolen bearer gains exactly one net-new capability, a visible fail-closed
 // self-DoS, accepted by design (recovery is one re-enrollment). The audit
 // event is the admin lane's action attributed via=self, so the record says
-// who initiated. A lost delete
-// race still answers 204: the row being gone IS the requested end state, and
-// the next bearer use 401s regardless.
+// who initiated. A delete that lands also chains approver.revoke with the
+// device's owner as actor on the approver-token lane. A lost delete
+// race still answers 204 with no chained record: the row being gone IS the
+// requested end state, and the next bearer use 401s regardless.
 func (a *App) handleApproverSelfUnenroll(w http.ResponseWriter, r *http.Request, deviceID, userID string) {
-	if err := a.store.Approvers().DeleteDevice(r.Context(), deviceID); err != nil && !errors.Is(err, store.ErrNotFound) {
+	// The gate read the owner a moment ago, so a read that fails now leaves
+	// the name out of the record and does not hold the removal back.
+	username := ""
+	if u, err := a.store.Users().GetByID(r.Context(), userID); err == nil {
+		username = u.Username
+	}
+	err := a.store.Approvers().DeleteDevice(r.Context(), deviceID)
+	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		a.fail(w, r, http.StatusInternalServerError, "could not retire enrollment", err)
 		return
 	}
@@ -85,6 +93,10 @@ func (a *App) handleApproverSelfUnenroll(w http.ResponseWriter, r *http.Request,
 		"action": "approver-device-revoked", "device": deviceID, "user": userID,
 		"via": "self",
 	})
+	if err == nil {
+		ctx := withActor(r.Context(), auditActor{Name: username, ID: userID, Via: actorViaApproverToken})
+		a.auditApproverRevoke(ctx, deviceID, userID, username, approverRemovedByPerson)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -159,14 +171,20 @@ func (a *App) handleApproversList(w http.ResponseWriter, r *http.Request) {
 
 // handleApproverDeviceDelete serves DELETE /v1/admin/approvers/{id}: it removes
 // the device row, which immediately fails all future use=approver verification
-// (row-backed revocation, no denylist plumbing).
+// (row-backed revocation, no denylist plumbing). A delete that lands chains
+// one approver.revoke under the admin's actor.
 func (a *App) handleApproverDeviceDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Read-before-delete only to attribute the audit event: the enroll event
-	// names {user, device}, so the revocation names the same pair.
+	// names {user, device}, so the revocation names the same pair. The
+	// chained record names the owner only when both reads succeeded.
 	owner := ""
+	var named store.User
 	if dev, err := a.store.Approvers().GetDevice(r.Context(), id); err == nil {
 		owner = dev.UserID
+		if u, err := a.store.Users().GetByID(r.Context(), owner); err == nil {
+			named = u
+		}
 	}
 	if err := a.store.Approvers().DeleteDevice(r.Context(), id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -182,5 +200,6 @@ func (a *App) handleApproverDeviceDelete(w http.ResponseWriter, r *http.Request)
 		// kill-switch lane vs the device retiring itself (self-unenroll).
 		"via": "admin",
 	})
+	a.auditApproverRevoke(r.Context(), id, named.ID, named.Username, approverRemovedByAdmin)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }

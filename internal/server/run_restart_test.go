@@ -18,24 +18,43 @@ import (
 // until shutdown is started n+1 times, and each stop is one Error line with
 // the error and the pause before the next start. The pause doubles while it
 // is under thirty times the first pause, as one second grows to 32 seconds
-// in production, and the loop ends cleanly when ctx ends.
+// in production, and goes back to the first pause after a run that lasted
+// one minute or longer by the clock. The loop ends cleanly when ctx ends.
 func TestRestartConsumer(t *testing.T) {
-	const audit = "The audit consumer stopped at an error and is started again. Its records wait in the stream and none is lost. " +
-		"If this line repeats, check that NATS is reachable. Where NATS runs inside strazad, restart strazad."
+	const audit = "The audit consumer stopped at an error and is started again. Records in the stream STRAZA_AUDIT wait there. " +
+		"If this line repeats, check that NATS is reachable and that the stream exists. " +
+		"strazad makes the stream only when it starts, so restart strazad when the stream is gone. " +
+		"Records that were in a deleted stream and not yet chained are lost to the chain. " +
+		"Where NATS runs inside strazad, restart strazad too."
 	tests := []struct {
-		name         string
-		msg          string
-		want         string
-		fails        int32
+		name  string
+		msg   string
+		want  string
+		fails int32
+		// lasts is how long each start runs by the clock, and a start past
+		// its end takes no time.
+		lasts        []time.Duration
 		wantBackoffs []string
 	}{
-		{"audit consumer", auditConsumerStopped, audit, 2, []string{"1ms", "2ms"}},
+		{"audit consumer", auditConsumerStopped, audit, 2, nil, []string{"1ms", "2ms"}},
 		{"conversation consumer", conversationConsumerStopped,
-			"The conversation consumer stopped at an error and is started again. Its prompts and replies wait in the stream and none is lost. " +
-				"If this line repeats, check that NATS is reachable. Where NATS runs inside strazad, restart strazad.",
-			2, []string{"1ms", "2ms"}},
-		{"the pause grows and stops growing at the cap", auditConsumerStopped, audit, 8,
+			"The conversation consumer stopped at an error and is started again. Prompts and replies in the stream STRAZA_AUDIT wait there. " +
+				"If this line repeats, check that NATS is reachable and that the stream exists. " +
+				"strazad makes the stream only when it starts, so restart strazad when the stream is gone. " +
+				"Prompts and replies that were in a deleted stream and not yet stored are lost to the transcripts. " +
+				"Where NATS runs inside strazad, restart strazad too.",
+			2, nil, []string{"1ms", "2ms"}},
+		{"the pause grows and stops growing at the cap", auditConsumerStopped, audit, 8, nil,
 			[]string{"1ms", "2ms", "4ms", "8ms", "16ms", "32ms", "32ms", "32ms"}},
+		{"a run of one minute sets the pause back to the first", auditConsumerStopped, audit, 4,
+			[]time.Duration{0, 0, time.Minute, 0}, []string{"1ms", "2ms", "1ms", "2ms"}},
+		{"a run just under one minute leaves the pause growing", auditConsumerStopped, audit, 3,
+			[]time.Duration{0, 0, time.Minute - time.Millisecond}, []string{"1ms", "2ms", "4ms"}},
+		{"a run of days after the cap sets the pause back to the first", auditConsumerStopped, audit, 9,
+			[]time.Duration{0, 0, 0, 0, 0, 0, 0, 0, 72 * time.Hour},
+			[]string{"1ms", "2ms", "4ms", "8ms", "16ms", "32ms", "32ms", "32ms", "1ms"}},
+		{"a first run of one minute keeps the first pause", auditConsumerStopped, audit, 2,
+			[]time.Duration{time.Minute, 0}, []string{"1ms", "2ms"}},
 	}
 	backoff := regexp.MustCompile(` backoff=(\S+)`)
 	for _, tt := range tests {
@@ -48,8 +67,13 @@ func TestRestartConsumer(t *testing.T) {
 			var log bytes.Buffer
 			var starts atomic.Int32
 			last := make(chan struct{})
+			// clock is read and moved on the loop's goroutine only.
+			clock := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
 			run := func(ctx context.Context) error {
 				n := starts.Add(1)
+				if int(n) <= len(tt.lasts) {
+					clock = clock.Add(tt.lasts[n-1])
+				}
 				if n <= tt.fails {
 					return errors.New("nats: connection closed")
 				}
@@ -61,7 +85,7 @@ func TestRestartConsumer(t *testing.T) {
 			}
 			done := make(chan struct{})
 			go func() {
-				restartConsumer(ctx, slog.New(slog.NewTextHandler(&log, nil)), tt.msg, time.Millisecond, run)
+				restartConsumer(ctx, slog.New(slog.NewTextHandler(&log, nil)), tt.msg, time.Millisecond, func() time.Time { return clock }, run)
 				close(done)
 			}()
 			select {
@@ -112,7 +136,7 @@ func TestRestartConsumerPauses(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		restartConsumer(ctx, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), auditConsumerStopped, time.Hour, run)
+		restartConsumer(ctx, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), auditConsumerStopped, time.Hour, time.Now, run)
 		close(done)
 	}()
 	<-started

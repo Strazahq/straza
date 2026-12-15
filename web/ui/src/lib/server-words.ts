@@ -9,6 +9,7 @@ const TRANSPORT: Record<string, string> = {
   remote: "Streamable HTTP",
   command: "stdio, a process Straza starts on the strazad host",
   oci: "A container Straza runs with docker on the strazad host",
+  rest: "A REST API Straza calls itself, with one request for each tool",
 };
 
 // transportWords names how Straza reaches a server of a runtime kind.
@@ -29,6 +30,7 @@ export const KIND_NAME: Record<string, string> = {
   static: "One shared secret",
   token: "Each person's own token",
   oauth: "Each person's own sign-in",
+  service_token: "Server's own token",
 };
 
 // credentialWords is a credential kind's short name inside a sentence.
@@ -38,10 +40,12 @@ const SECRET = "{{secret}}";
 
 // sentWords says how the credential travels, in words: a header shape, a
 // named header, an environment variable, or a template the cards cannot
-// write, which is quoted as it stands.
+// write, which is quoted as it stands. The server's own token always goes
+// as a bearer token in Authorization.
 export function sentWords(cred: Credential | null | undefined): string {
   const kind = (cred && cred.kind) || "none";
   if (kind === "none") return "Nothing.";
+  if (kind === "service_token") return "Authorization: Bearer <token>";
   const who = kind === "token" || kind === "oauth" ? "the person's token" : "the secret";
   const inj = (cred && cred.inject) || {};
   const name = inj.name || "";
@@ -62,13 +66,19 @@ export function exposeWords(tools: string[] | undefined): string {
   return "Only " + t.join(", ") + ".";
 }
 
-// rpsWords says the rate limit, counted per session: the manifest's own,
-// else for a remote server the default, named when the config answered.
-// A server on any other runtime with none is not limited.
-export function rpsWords(rps: number | undefined, remote: boolean, remoteDefault: number | null): string {
+// defaultRate says whether a server of the runtime kind gets the remote
+// default rate when its manifest sets none: a remote or a REST API server.
+export const defaultRate = (kind: string) => kind === "remote" || kind === "rest";
+
+// rpsWords says the rate limit of a server of the runtime kind, counted per
+// session: the manifest's own, else for a kind with a default rate the
+// default, named when the config answered. A server on any other runtime
+// with none is not limited.
+export function rpsWords(rps: number | undefined, kind: string, remoteDefault: number | null): string {
   if (rps && rps > 0) return rps + " calls per second, per session.";
-  if (!remote) return "Not limited.";
-  return remoteDefault ? remoteDefault + " calls per second, per session, the default." : "The default for a remote server.";
+  if (!defaultRate(kind)) return "Not limited.";
+  if (remoteDefault) return remoteDefault + " calls per second, per session, the default.";
+  return kind === "rest" ? "The default for a REST API server." : "The default for a remote server.";
 }
 
 // timeoutWords says the per-call ceiling: the manifest's own, else the
@@ -181,7 +191,7 @@ export const SAME_AS_COMMANDS = "As a strazactl command";
 export const PAUSED = "paused";
 // NO_MANIFEST_LINE stands on the Manifest tab of a server whose row carries
 // no stored manifest.
-export const NO_MANIFEST_LINE = "No stored manifest. It is in the file you installed or in the apps directory.";
+export const NO_MANIFEST_LINE = "No stored manifest. It is in the file you published it from or in the apps directory.";
 // The Remove server dialog: what a publish of the removal deletes, with
 // the roles whose access rows go when a role reaches the server, and what
 // becomes of the policy rules that name it.

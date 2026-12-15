@@ -4,7 +4,7 @@ description: Say what the latest Straza release added, what is confirmed for the
 pagetype: reference
 weight: 10
 draft: false
-keywords: roadmap planned next estimate month entra agent id cursor teams passkeys mcp prompts resources linux repositories authenticode cells kubernetes operator strazalytics analytics statistics approver app readable requests f-droid android windows wsl2 openapi rest api redesign iphone
+keywords: roadmap planned next estimate month cursor teams passkeys mcp prompts resources linux repositories authenticode cells kubernetes operator strazalytics analytics statistics approver app f-droid android windows wsl2 openapi rest api safer upgrades database migration transaction transcripts conversation february
 # The board's stage bar is this page's outline, so the page has no rail and
 # no "On this page" fold.
 outline: false
@@ -13,16 +13,16 @@ outline: false
 # tables. A feature no lane lists shows in a lane named Other.
 board:
   stages:
-    - heading: New in 2.4.0
-      label: "2.4.0"
+    - heading: New in 2.5.0
+      label: "2.5.0"
       note: this release
-    - heading: December 2026
-      label: December 2026
-      short: December
-      note: confirmed
     - heading: January 2027
       label: January 2027
       short: January
+      note: confirmed
+    - heading: February 2027
+      label: February 2027
+      short: February
       note: confirmed
     - heading: Planned
       label: Planned
@@ -35,15 +35,12 @@ board:
     - id: approvals
       label: Approvals and devices
       items:
-        - Approval of the exact call
         - Confirm a new device
         - Approver certificate rotation
-        - Readable requests on the phone
         - Pinned connections
         - Microsoft Teams approvals
         - AI agents as approvers
         - Approver app on F-Droid
-        - Approver app redesign
     - id: gateway
       label: Gateway and MCP
       items:
@@ -57,8 +54,7 @@ board:
     - id: analytics
       label: Analytics
       items:
-        - Call outcomes
-        - Overview over 7 and 30 days
+        - Transcripts by conversation
         - Token usage
         - Strazalytics
     - id: clients
@@ -77,6 +73,7 @@ board:
     - id: fleet
       label: Fleet
       items:
+        - Safer upgrades
         - Cells
         - Kubernetes operator
         - Full lifecycle of autonomous agents
@@ -90,37 +87,34 @@ Only confirmed work carries a month, and only for the next two months. A month i
 
 {{< roadmap-board >}}
 
-## New in 2.4.0
+## New in 2.5.0
 
 
 | Feature | What you get |
 |---|---|
-| Call outcomes | Each tool call that the gateway sends to an MCP server gets a second audit record when it ends. That record holds the outcome and the duration. |
-| Overview over 7 and 30 days | The console's Overview covers the last 7 and 30 days. It shows approval requests by how they ended and calls by MCP server. |
-| Approval of the exact call | When an approver allows a file, web fetch or subagent call, the approval covers only the call they saw. |
-| Readable requests on the phone | The approver app names the kind of request, the MCP server and the tool. It shows simple arguments of an MCP tool call as a table, with the raw text one switch away. |
-| Approver app redesign | The approver app on iPhone and Android has a new look: two lists with tabs at the bottom, and a clearer decision screen. |
-
-## December 2026
-
-
-| Feature | What you get | Status |
-|---|---|---|
-| Confirm a new device | Once you have paired a phone, a new phone or browser can approve only after you allow it in the Straza app on the paired phone. This narrows a [known limit]({{< relref "security/security-model.md#known-limits" >}}). | <span class="chip next">designing</span> |
+| MCP server from an OpenAPI file | You turn a REST API into an MCP server from its OpenAPI file and review its tools in one document. Straza makes each request itself, so no agent holds the API's key. [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md" >}}) shows how. |
+| Safer upgrades | strazad applies each database migration in one transaction and logs which one it is applying. After an interrupted upgrade, it tells you what to do. |
 
 ## January 2027
 
 
 | Feature | What you get | Status |
 |---|---|---|
+| Confirm a new device | Once you have paired a phone, a new phone or browser can approve only after you allow it in the Straza app on the paired phone. This narrows a [known limit]({{< relref "security/security-model.md#known-limits" >}}). | <span class="chip next">designing</span> |
+| Transcripts by conversation | The Transcripts screen is rebuilt, with clearer grouping of turns into conversations and filters by person, agent, machine and time. | <span class="chip idea">planned</span> |
 | Token usage | Each recorded turn gains the model and its token usage. | <span class="chip idea">planned</span> |
-| Strazalytics | Statistics per agent, machine and MCP server: calls, denials, approval times and failures. It runs as a separate, optional service that reads Straza's event stream. | <span class="chip idea">planned</span> |
-| MCP server from an OpenAPI file | A helper drafts a tool file from your OpenAPI file. You review it, and Straza serves its operations as MCP tools, listed by role, decided by policy and recorded like any other tool. | <span class="chip idea">planned</span> |
-| Linux package repositories | apt and dnf repositories with a signing key, so a machine updates the Straza client like any other package. | <span class="chip idea">planned</span> |
-| Signed Windows installer | The MSI and the Windows binaries carry an Authenticode signature. | <span class="chip idea">planned</span> |
-| Pinned connections | A client pins the server's TLS key at enrollment and refuses any other, and a device-bound certificate adds to attestation. | <span class="chip next">designed</span> |
 | MCP revision 2026-07-28 | The gateway speaks the current MCP revision to clients and servers. | <span class="chip next">designed</span> |
+| Pinned connections | A client pins the server's TLS key at enrollment and refuses any other, and a device-bound certificate adds to attestation. | <span class="chip next">designed</span> |
+| Linux package repositories | apt and dnf repositories with a signing key, so a machine updates the Straza client like any other package. | <span class="chip idea">planned</span> |
+
+## February 2027
+
+
+| Feature | What you get | Status |
+|---|---|---|
 | MCP prompts and resources | The gateway governs prompts and data resources as it governs tools: listed by role, decided by policy and recorded. | <span class="chip next">designed</span> |
+| Strazalytics | Statistics per agent, machine and MCP server: calls, denials, approval times and failures. It runs as a separate, optional service that reads Straza's event stream. | <span class="chip idea">planned</span> |
+| Signed Windows installer | The MSI and the Windows binaries carry an Authenticode signature. | <span class="chip idea">planned</span> |
 
 ## Planned
 

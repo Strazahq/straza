@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/strazahq/straza/internal/audit"
@@ -17,14 +18,28 @@ var recordTypes = []string{
 	"straza.audit.identity", "straza.audit.prompt", "straza.audit.reply", "straza.audit.sentinel",
 }
 
-// storeType answers the audit list's type parameter v when it is one of
-// recordTypes, which the store then applies before the limit, and "" for
-// any other value, which the list matches as a prefix within the page read.
-func storeType(v string) string {
+// storeType answers the audit list's type parameter v as the store's filter
+// on type, which the store applies before the limit. v is the exact type
+// when it is one of recordTypes. Any other v is a prefix: no type filter when
+// it starts every record type, types are the record types it starts when it
+// starts some, and none is true when it starts no record type, so no record
+// can match. Only names from recordTypes reach the store.
+func storeType(v string) (exact string, types []string, none bool) {
 	if slices.Contains(recordTypes, v) {
-		return v
+		return v, nil, false
 	}
-	return ""
+	for _, t := range recordTypes {
+		if strings.HasPrefix(t, v) {
+			types = append(types, t)
+		}
+	}
+	switch len(types) {
+	case 0:
+		return "", nil, true
+	case len(recordTypes):
+		return "", nil, false
+	}
+	return "", types, false
 }
 
 // retypedMsg answers the failure sentence of a record filed under a type

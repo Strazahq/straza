@@ -542,7 +542,10 @@ func TestClientAssertionKeyTwoReplicas(t *testing.T) {
 	if err := os.WriteFile(cfg.Secrets.KEKFile, bytes.Repeat([]byte{7}, 32), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	_, err = New(ctx, cfg, podA.log)
+	other, err := New(ctx, cfg, podA.log)
+	if err == nil {
+		other.close()
+	}
 	if err == nil || !strings.Contains(err.Error(), "secrets.kekFile") {
 		t.Errorf("a replica with another KEK booted: err = %v, want a refusal that names secrets.kekFile", err)
 	}

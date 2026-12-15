@@ -27,7 +27,7 @@ mode_default: console
 Two credential kinds let the upstream see each person instead of one shared account. `kind: token` is each caller's own pasted token. `kind: oauth` is each caller's own sign-in: each person signs in once through a provider you registered a client at, and every call then carries that person's token. Either way, two people using one server act as two upstream identities.
 
 
-Both kinds are valid on the `remote` runtime only. A `command` or `oci` server is one process with one identity, so it keeps a shared secret, as [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) shows, or runs on the person's own machine under their own login. Until a shared secret is stored for such a server, the gateway reads its tool list and checks its health without a credential, and an upstream that refuses that anonymous connection reads as degraded. An agent with no credential of its own runs on what the manifest's `credential.agents` names, and every other call without a credential is denied.
+Both kinds are valid on the `remote` and `rest` runtimes. A REST API server lists the tools of its document whether or not anyone has connected. A `command` or `oci` server is one process with one identity, so it keeps a shared secret, as [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) shows, or runs on the person's own machine under their own login. Until a shared secret is stored for such a server, the gateway reads its tool list and checks its health without a credential, and an upstream that refuses that anonymous connection reads as degraded. An agent with no credential of its own runs on what the manifest's `credential.agents` names, and every other call without a credential is denied.
 
 ## Before you start {.nostep}
 
@@ -38,7 +38,7 @@ Both kinds are valid on the `remote` runtime only. A `command` or `oci` server i
 ## Declare a server that takes each caller's token
 
 
-A server whose vendor hands out a token per person, such as GitHub, GitLab, Linear, Supabase or Stripe on their hosted endpoints, takes `kind: token`. Each person pastes their own token once. The server tests it against the upstream, seals it under that person's id and keeps only the ciphertext, and every call that person makes then carries it.
+A server whose vendor hands out a token per person, such as GitHub, GitLab, Linear, Supabase or Stripe on their hosted endpoints, takes `kind: token`. Each person pastes their own token once. The server tests it against an MCP server before it stores it, and stores it without a test for a REST API server, which has no request that is safe to send as one. It seals it under that person's id and keeps only the ciphertext, and every call that person makes then carries it.
 
 {{< console >}}
 In the Add MCP server wizard, pick **Each person's own token** on the Credential step, then pick what agents with no token of their own run on: `Refused`, `Run on their sponsor's token` or `Use this server's shared secret`.
@@ -81,7 +81,7 @@ On the self-service page at `/self-service/`, open **Credentials**. It lists eve
 
 {{< shot name="selfservice-paste-token" caption="The sheet for the github server, with **Token**, **Stops working on, optional** and **Save token**." >}}
 
-Paste the token in **Token**, and type the date the vendor shows in **Stops working on, optional**. Straza tests the token once, then keeps only a sealed copy. **Remove** takes the token away.
+Paste the token in **Token**, and type the date the vendor shows in **Stops working on, optional**. Straza tests the token once, except for a REST API server, then keeps only an encrypted copy. **Remove** takes the token away.
 {{< /console >}}
 
 

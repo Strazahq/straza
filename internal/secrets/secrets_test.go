@@ -102,9 +102,9 @@ func testStore(t *testing.T) store.Store {
 	return st
 }
 
-// TestBrokerResolution covers the static resolution rules: role-bound lookup,
-// deterministic tie-break by role name, app-level secret, and fail-closed
-// behavior for unknown apps/roles.
+// TestBrokerResolution covers the static resolution rules: the granting
+// role's row, never another role's, the app-level secret's tie-break by role
+// name, and fail-closed behavior for unknown apps/roles.
 func TestBrokerResolution(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)
@@ -123,38 +123,40 @@ func TestBrokerResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := broker.Set(ctx, app.ID, dev.ID, "dev-token"); err != nil {
+	if _, err := broker.Set(ctx, app.ID, dev.ID, store.CredStatic, "dev-token"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Set(ctx, app.ID, ops.ID, "ops-token"); err != nil {
+	if _, err := broker.Set(ctx, app.ID, ops.ID, store.CredStatic, "ops-token"); err != nil {
 		t.Fatal(err)
 	}
 
-	if s := broker.ForRoles(app.ID, []string{"dev"}, ""); s == nil || s.Value != "dev-token" {
+	if s, _ := broker.ForRole(app.ID, "dev", store.CredStatic); s == nil || s.Value != "dev-token" {
 		t.Errorf("dev secret = %+v", s)
 	}
-	if s := broker.ForRoles(app.ID, []string{"ops"}, ""); s == nil || s.Value != "ops-token" {
+	if s, _ := broker.ForRole(app.ID, "ops", store.CredStatic); s == nil || s.Value != "ops-token" {
 		t.Errorf("ops secret = %+v", s)
 	}
-	// Tie-break: lexicographically smallest role name (dev < ops).
-	if s := broker.ForRoles(app.ID, []string{"ops", "dev"}, ""); s == nil || s.Value != "dev-token" {
-		t.Errorf("tie-break secret = %+v", s)
+	// No granting role and no server row: nothing, never the first role row.
+	if s, _ := broker.ForRole(app.ID, "", store.CredStatic); s != nil {
+		t.Errorf("an empty role resolved a role's secret: %+v", s)
 	}
-	if s := broker.ForRoles(app.ID, []string{"finance"}, ""); s != nil {
+	if s, _ := broker.ForRole(app.ID, "finance", store.CredStatic); s != nil {
 		t.Errorf("unbound role resolved a secret: %+v", s)
 	}
-	if s := broker.ForRoles("nonexistent-app", []string{"dev"}, ""); s != nil {
+	if s, _ := broker.ForRole("nonexistent-app", "dev", store.CredStatic); s != nil {
 		t.Errorf("unknown app resolved a secret: %+v", s)
 	}
+	// Tie-break of the app-level secret: lexicographically smallest role
+	// name (dev < ops).
 	if s := broker.AppSecret(app.ID); s == nil || s.Value != "dev-token" {
 		t.Errorf("app secret = %+v", s)
 	}
 
 	// Rotation: Set on the same app+role updates in place.
-	if _, err := broker.Set(ctx, app.ID, dev.ID, "dev-token-2"); err != nil {
+	if _, err := broker.Set(ctx, app.ID, dev.ID, store.CredStatic, "dev-token-2"); err != nil {
 		t.Fatal(err)
 	}
-	if s := broker.ForRoles(app.ID, []string{"dev"}, ""); s == nil || s.Value != "dev-token-2" {
+	if s, _ := broker.ForRole(app.ID, "dev", store.CredStatic); s == nil || s.Value != "dev-token-2" {
 		t.Errorf("rotated secret = %+v", s)
 	}
 	creds, err := st.Credentials().ListByApp(ctx, app.ID)
@@ -256,10 +258,10 @@ func TestBrokerUserGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Set(ctx, app.ID, dev.ID, "static-token"); err != nil {
+	if _, err := broker.Set(ctx, app.ID, dev.ID, store.CredStatic, "static-token"); err != nil {
 		t.Fatal(err)
 	}
-	if s := broker.ForRoles(app.ID, []string{"dev"}, ""); s == nil || s.Value != "static-token" {
+	if s, _ := broker.ForRole(app.ID, "dev", store.CredStatic); s == nil || s.Value != "static-token" {
 		t.Errorf("role static = %+v", s)
 	}
 	if s := broker.ForUser(app.ID, alice.ID).Secret; s == nil || s.Value != "gho_alice_2" {

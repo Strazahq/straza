@@ -321,7 +321,7 @@ func (a *App) describeApprovalRequest(ctx context.Context, args json.RawMessage,
 	// Terminal deny-final, as resolveTicketGateway and resolveTicketHook
 	// check it: a ticket that opened here and was approved would let the
 	// real call run, because a grant is used before the denial is read.
-	if rec, denied, err := a.approval.DeniedTicketWithinWindow(ctx, claims.Subject, d.RuleID, key); err != nil {
+	if rec, denied, err := a.approval.DeniedTicketWithinWindow(ctx, claims.Subject, d.SetName, d.RuleID, key); err != nil {
 		a.failClosed(ctx, "native", d.RuleID, err)
 		return ticket, approvalStoreDownReason
 	} else if denied {

@@ -1,0 +1,18 @@
+openapi: 3.0.3
+info: {title: Select, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /invoices:
+    get: {operationId: listInvoices, description: Lists invoices., tags: [billing]}
+    post: {operationId: addInvoice, description: Adds an invoice., tags: [billing, write]}
+  /invoices/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get: {operationId: getInvoice, description: Reads an invoice., tags: [billing]}
+    delete: {operationId: deleteInvoice, description: Deletes an invoice., tags: [billing]}
+    head: {operationId: headInvoice, description: Answers the headers of an invoice., tags: [billing]}
+  /invoicesx:
+    get: {operationId: listInvoicesX, description: Lists other invoices., tags: [other]}
+  /users:
+    get: {operationId: listUsers, description: Lists users., tags: [users]}
+    put: {operationId: putUsers, description: Replaces users from a file., tags: [users], requestBody: {content: {multipart/form-data: {schema: {type: object}}}}}

@@ -2,8 +2,34 @@ package approval
 
 import (
 	"fmt"
+	"regexp"
+	"strings"
 	"unicode/utf8"
+
+	"github.com/strazahq/straza/internal/redact"
 )
+
+// SummaryLineMark stands for a run of white space that holds a line break in
+// the summary of a shell call: U+21B5 with one space on each side.
+const SummaryLineMark = " ↵ "
+
+// auditSummary answers summary as an audit record holds it: masked by
+// redact.Redact, which the audit chain keeps, as wide as on the command
+// itself. Each SummaryLineMark is read as the line break it stands for while
+// the mask runs, so a value on the line after the word bearer stays masked.
+// A bearer value of any length that the note of a cut shell summary directly
+// follows is masked too, because the cut can leave fewer characters of it
+// than redact.BearerToken needs.
+func auditSummary(summary string) string {
+	masked := redact.Redact(strings.ReplaceAll(summary, SummaryLineMark, "\n"))
+	masked = cutBearer.ReplaceAllString(masked, redact.Mark+"${1}")
+	return strings.ReplaceAll(masked, "\n", SummaryLineMark)
+}
+
+// cutBearer is redact.BearerToken with a value of any length, followed by
+// the note that ends a cut shell summary, such as "… (+104 characters)" or
+// "… (+40 characters, 2 more lines)", which it captures.
+var cutBearer = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]+(… \(\+\d+ characters(?:, \d+ more lines?)?\))$`)
 
 // displayMax is the most bytes of a summary or a justification that an
 // approval stores, shows and records. The console and the phone show the

@@ -6,9 +6,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
 
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/redact"
 )
 
 // The codes of the warnings: what will not work yet, what a change takes
@@ -21,6 +21,7 @@ const (
 	codeNoPush          = "ready.no-push"
 	codeHoldShort       = "ready.hold-short"
 	codeSecretMissing   = "ready.secret-missing"
+	codeSecretOtherKind = "ready.secret-other-kind"
 	codeNobodyConnected = "ready.nobody-connected"
 	codeToolUnknown     = "ready.tool-unknown"
 	codeApproveDeny     = "ready.approve-deny"
@@ -28,6 +29,7 @@ const (
 	codeWindowLow       = "ready.window-low"
 	codeNoDocker        = "ready.no-docker"
 	codeSetName         = "ready.set-name"
+	codeUndescribed     = "ready.params-undescribed"
 	codeRoleLoses       = "narrow.role-loses"
 	codeSetOrphaned     = "narrow.set-orphaned"
 	codeDestructive     = "heuristic.destructive"
@@ -264,7 +266,8 @@ func (c *check) itemWarnings(it Item) []Finding {
 // lossy answers revert.lossy for each object an undo re-creates: a put
 // with no base in a draft that reverts another re-creates what
 // that draft removed, and a server comes back without its secrets, the
-// connections and a pause, and a role without its memberships.
+// connections and a pause, and a role without its memberships and, when it
+// has an access row, without the secret stored for it.
 func (c *check) lossy() []Finding {
 	if c.d.Reverts == "" {
 		return nil
@@ -280,7 +283,12 @@ func (c *check) lossy() []Finding {
 				"Undoing draft %s re-creates %s, and does not bring back its stored secrets, each person's connection or a pause.", c.d.Reverts, it.Name),
 				fmt.Sprintf("After publishing, store its secrets again with strazactl apps secret set %s, and each person runs straza connect %s.", it.Name, it.Name)))
 		case KindRole:
-			out = append(out, warning(codeRevertLossy, it.Object(), fmt.Sprintf("Undoing draft %s re-creates %s, and does not bring back its memberships.", c.d.Reverts, it.Name),
+			sentence := "Undoing draft %s re-creates %s, and does not bring back its memberships."
+			if c.after.Access[it.Name].Server != "" {
+				// The publish that removed the role deleted any secret stored for it.
+				sentence = "Undoing draft %s re-creates %s, and does not bring back its memberships or a secret stored for it."
+			}
+			out = append(out, warning(codeRevertLossy, it.Object(), fmt.Sprintf(sentence, c.d.Reverts, it.Name),
 				fmt.Sprintf("Assign %s again in your identity manager, or with strazactl assign %s --user <name>.", it.Name, it.Name)))
 		}
 	}
@@ -292,9 +300,18 @@ func (c *check) lossy() []Finding {
 func (c *check) appWarnings(name string) []Finding {
 	next, object := c.after.Apps[name], "App/"+name
 	var out []Finding
-	if next.Credential == credentialStatic && !next.SharedSecret {
+	if (next.Credential == credentialStatic || next.Credential == credentialServiceToken) && !next.SharedSecret {
 		out = append(out, warning(codeSecretMissing, object, fmt.Sprintf("%s has no secret yet. Every call fails until one is stored.", name),
 			fmt.Sprintf("After publishing, run strazactl apps secret set %s.", name)))
+	}
+	out = append(out, otherKindWarnings(name, next, c.after.Access)...)
+	switch n := next.UndescribedParams; {
+	case n == 1:
+		out = append(out, warning(codeUndescribed, object, fmt.Sprintf("1 parameter of %s has no description, so an agent has to guess what it takes.", name),
+			"Write one line for each, or publish as it is."))
+	case n > 1:
+		out = append(out, warning(codeUndescribed, object, fmt.Sprintf("%d parameters of %s have no description, so an agent has to guess what they take.", n, name),
+			"Write one line for each, or publish as it is."))
 	}
 	out = append(out, c.unconnected(name)...)
 	if next.Runtime == runtimeOCI && !c.w.DockerOnPath {
@@ -306,6 +323,50 @@ func (c *check) appWarnings(name string) []Finding {
 			"Check which address the server's publisher gives."))
 	}
 	return append(out, unoffered(object, "The exposure of "+name, name, next.Exposure, next.Offered)...)
+}
+
+// otherKindWarnings answers ready.secret-other-kind for each stored row of
+// the server name, its own and then each role's by name, that was stored
+// for the other credential kind than next reads, since no call reads it.
+// A role's row counts only while the role's row in access names the
+// server, because no call there reads the row of a role that reaches no
+// tool of it, and the secret route refuses to store that row again. On a
+// caller kind only an agent that falls back to the row is refused,
+// because a person runs on their own credential.
+func otherKindWarnings(name string, next App, access map[string]Access) []Finding {
+	reads, object := readsKind(next), "App/"+name
+	other := func(kind string) bool { return reads != "" && kind != "" && kind != reads }
+	shared := "%[1]s's stored secret was saved for the other credential type. Every call fails until it is stored again."
+	role := "The secret stored for the role %[2]s of %[1]s was saved for the other credential type. Calls that %[2]s lets through fail until it is stored again."
+	if next.Credential == CredentialOAuth || next.Credential == CredentialToken {
+		shared = "%[1]s's shared secret was saved for the other credential type. An agent that falls back to it is refused until it is stored again."
+		role = "The secret stored for the role %[2]s of %[1]s was saved for the other credential type. An agent that falls back to it on a call that %[2]s lets through is refused until it is stored again."
+	}
+	var out []Finding
+	if other(next.SharedSecretKind) {
+		out = append(out, warning(codeSecretOtherKind, object, fmt.Sprintf(shared, name),
+			fmt.Sprintf("After publishing, run strazactl apps secret set %s.", name)))
+	}
+	for _, r := range sortedKeys(next.RoleSecretKinds) {
+		if other(next.RoleSecretKinds[r]) && access[r].Server == name {
+			out = append(out, warning(codeSecretOtherKind, object, fmt.Sprintf(role, name, r),
+				fmt.Sprintf("After publishing, run strazactl apps secret set %s --role %s.", name, r)))
+		}
+	}
+	return out
+}
+
+// readsKind answers the kind of stored row the calls of app read:
+// service_token for its own token, static where the secret itself is sent,
+// and "" where no stored row is read.
+func readsKind(app App) string {
+	switch {
+	case app.Credential == credentialServiceToken:
+		return credentialServiceToken
+	case sendsSecret(app):
+		return credentialStatic
+	}
+	return ""
 }
 
 // roleWarnings answers the readiness of the role name after the draft puts
@@ -420,6 +481,5 @@ func destructiveVerb(tool string) string {
 // character that is not a letter or a digit and where camelCase starts a
 // new word.
 func nameWords(name string) []string {
-	split := secretCamelRe.ReplaceAllString(name, "${1}_${2}")
-	return strings.FieldsFunc(strings.ToLower(split), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) })
+	return redact.NameWords(name)
 }

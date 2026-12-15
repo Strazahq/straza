@@ -44,7 +44,7 @@ func (s *signingKeysServer) start(t *testing.T) *httptest.Server {
 			w.Header().Set("Content-Type", "application/json")
 			if refuse {
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = w.Write([]byte(`{"error":"token lacks scope sessions:write"}`))
+				_, _ = w.Write([]byte(`{"error":"this admin API token lacks the scope sessions:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope sessions:write."}`))
 				return
 			}
 			_, _ = w.Write([]byte(body()))
@@ -118,7 +118,7 @@ func TestSigningKeysRotate(t *testing.T) {
 			}
 			// A refused rotation surfaces the server's reason and exits non-zero.
 			if _, _, err := runCLI(t, credsPath, "signing-keys", "rotate", tc.purpose); err == nil ||
-				!strings.Contains(err.Error(), "token lacks scope sessions:write") {
+				!strings.Contains(err.Error(), "this admin API token lacks the scope sessions:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope sessions:write.") {
 				t.Errorf("refused rotate = %v, want the server's 403 reason", err)
 			}
 		})
@@ -263,7 +263,7 @@ func TestSigningKeysPromote(t *testing.T) {
 			s.refuse = true
 			s.mu.Unlock()
 			if _, _, err := runCLI(t, credsPath, "signing-keys", "promote", "client_assertion", "k-ca"); err == nil ||
-				!strings.Contains(err.Error(), "token lacks scope sessions:write") {
+				!strings.Contains(err.Error(), "this admin API token lacks the scope sessions:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope sessions:write.") {
 				t.Errorf("refused promote = %v, want the server's 403 reason", err)
 			}
 		})

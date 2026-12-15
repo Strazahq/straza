@@ -1,12 +1,18 @@
 package server
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/drafts"
@@ -16,14 +22,15 @@ import (
 
 // manifestFacts fills the facts of app that mf says: the credential kind
 // and agents value, the OAuth provider with the scopes a person's sign-in
-// asks for and where a secret is injected, the runtime with the names of its
-// environment entries and never their values, the exposure globs, the
-// address the verbatim server block's registry record gives, and the
-// pinned object type. It is the one reading of a manifest for live servers
-// and draft items alike.
+// asks for and where a secret is injected, a service token's token address
+// and grant, the runtime with the names of its environment entries and
+// never their values, a rest server's facts (restFacts), the exposure
+// globs, the address the verbatim server block's registry record gives,
+// and the pinned object type. It is the one reading of a manifest for live
+// servers and draft items alike.
 func manifestFacts(app drafts.App, mf manager.Manifest) drafts.App {
 	app.Credential, app.Agents = mf.CredentialKind(), mf.AgentsSource()
-	app.Provider, app.InjectAs, app.Scopes = "", "", nil
+	app.Provider, app.InjectAs, app.Scopes, app.TokenURL, app.TokenGrant, app.TokenScopes = "", "", nil, "", "", nil
 	if c := mf.Straza.Credential; c != nil {
 		if c.OAuth != nil {
 			app.Provider, app.Scopes = c.OAuth.Provider, slices.Clone(c.OAuth.Scopes)
@@ -31,14 +38,19 @@ func manifestFacts(app drafts.App, mf manager.Manifest) drafts.App {
 		if c.Inject != nil {
 			app.InjectAs = c.Inject.As
 		}
+		if c.ServiceToken != nil {
+			app.TokenURL, app.TokenGrant, app.TokenScopes = c.ServiceToken.TokenURL, c.ServiceToken.Grant, slices.Clone(c.ServiceToken.Scopes)
+		}
 	}
 	rt := mf.Straza.Runtime
 	app.Runtime = rt.Kind
 	app.URL, app.Auth, app.Exec, app.Workdir, app.Image, app.Sandbox = "", "", "", "", "", ""
-	app.Args, app.EnvNames = nil, nil
+	app.Args, app.EnvNames, app.Tools, app.UndescribedParams, app.Headers, app.MaskedHeaders, app.MaskedParams = nil, nil, nil, 0, nil, nil, nil
 	switch {
 	case rt.Remote != nil:
 		app.URL, app.Auth = rt.Remote.URL, rt.Remote.Auth
+	case rt.Rest != nil:
+		app = restFacts(app, rt.Rest)
 	case rt.Command != nil:
 		app.Exec, app.Workdir = rt.Command.Exec, rt.Command.Workdir
 		app.Args, app.EnvNames = slices.Clone(rt.Command.Args), envNames(rt.Command.Env)
@@ -49,6 +61,165 @@ func manifestFacts(app drafts.App, mf manager.Manifest) drafts.App {
 	app.RegistryURL = registryURL(mf.Server)
 	app.Pinned = pinnedFacts(mf)
 	return app
+}
+
+// restFacts fills the facts of a rest server that its runtime block r
+// says: its base address, each fixed header's name with the hex sha256 of
+// its value, each tool with its request words and its request key, the
+// parameters with neither a fixed value nor a description, and the tools it
+// offers, sorted as the manager's inventory is, with the access each
+// declares as its hints. A read tool is read-only, and a write or a
+// destructive tool is marked as not destructive or as destructive, so the
+// warning that goes by a tool's name does not second-guess a mark a person
+// reviewed.
+func restFacts(app drafts.App, r *manager.RestSpec) drafts.App {
+	app.URL = r.BaseURL
+	for _, h := range r.Headers {
+		if app.Headers == nil {
+			app.Headers = make(map[string]string, len(r.Headers))
+		}
+		sum := sha256.Sum256([]byte(h.Value))
+		app.Headers[h.Name] = hex.EncodeToString(sum[:])
+	}
+	app.MaskedHeaders, app.MaskedParams = maskedHeaders(r.Headers), maskedParams(r.Tools)
+	app.Offered, app.ReadOnly, app.Destructive = make([]string, 0, len(r.Tools)), nil, nil
+	for _, t := range r.Tools {
+		app.Offered = append(app.Offered, t.Name)
+		switch t.Access {
+		case "read":
+			app.ReadOnly = append(app.ReadOnly, t.Name)
+		case "write", "destructive":
+			if app.Destructive == nil {
+				app.Destructive = map[string]bool{}
+			}
+			app.Destructive[t.Name] = t.Access == "destructive"
+		}
+		app.Tools = append(app.Tools, drafts.RestTool{Name: t.Name, Access: t.Access, Request: t.Request.Method + " " + t.Request.Path, Key: requestKey(t)})
+		for _, p := range t.Params {
+			if p.Fixed == nil && p.Description == "" {
+				app.UndescribedParams++
+			}
+		}
+	}
+	sort.Strings(app.Offered)
+	sort.Strings(app.ReadOnly)
+	return app
+}
+
+// maskedHeaders names, sorted without regard to case, the fixed headers hs
+// whose value every route masks. The headers alone are rendered as
+// maskedManifest renders a stored manifest, so the rule is the routes' own,
+// and a header whose value the rendering does not show as stored is named.
+// A rendering that fails names every header, so it fails closed.
+func maskedHeaders(hs []manager.RestHeader) []string {
+	if len(hs) == 0 {
+		return nil
+	}
+	var mf, shown manager.Manifest
+	mf.Straza.Runtime = manager.RuntimeSpec{Kind: manager.RuntimeRest, Rest: &manager.RestSpec{Headers: hs}}
+	raw, err := json.Marshal(mf)
+	if err == nil {
+		err = yaml.Unmarshal([]byte(maskedManifest(string(raw))), &shown)
+	}
+	var out []string
+	for i, h := range hs {
+		if r := shown.Straza.Runtime.Rest; err != nil || r == nil || i >= len(r.Headers) || r.Headers[i].Value != h.Value {
+			out = append(out, h.Name)
+		}
+	}
+	slices.SortFunc(out, func(a, b string) int {
+		return cmp.Or(strings.Compare(strings.ToLower(a), strings.ToLower(b)), strings.Compare(a, b))
+	})
+	return out
+}
+
+// maskedParams names, sorted by tool and parameter, the parameters of the
+// rest tools ts whose fixed value every route masks, by the rule of
+// maskedHeaders: the tools alone are rendered as maskedManifest renders a
+// stored manifest, and a fixed value the rendering does not show as stored
+// is named. A rendering that fails names every fixed value.
+func maskedParams(ts []manager.RestTool) []drafts.MaskedParam {
+	var mf, shown manager.Manifest
+	mf.Straza.Runtime = manager.RuntimeSpec{Kind: manager.RuntimeRest, Rest: &manager.RestSpec{Tools: ts}}
+	raw, err := json.Marshal(mf)
+	if err == nil {
+		err = yaml.Unmarshal([]byte(maskedManifest(string(raw))), &shown)
+	}
+	var out []drafts.MaskedParam
+	for i, t := range ts {
+		for key, p := range t.Params {
+			if p.Fixed == nil {
+				continue
+			}
+			var answer any
+			if r := shown.Straza.Runtime.Rest; err == nil && r != nil && i < len(r.Tools) {
+				answer = r.Tools[i].Params[key].Fixed
+			}
+			stored, _ := json.Marshal(p.Fixed)
+			if answered, _ := json.Marshal(answer); err != nil || string(answered) != string(stored) {
+				out = append(out, drafts.MaskedParam{Tool: t.Name, Param: key})
+			}
+		}
+	}
+	slices.SortFunc(out, func(a, b drafts.MaskedParam) int {
+		return cmp.Or(strings.Compare(a.Tool, b.Tool), strings.Compare(a.Param, b.Param))
+	})
+	return out
+}
+
+// requestKey is the request key of the rest tool t: the hex sha256 of the
+// JSON of its method and path, its encoding, each parameter's argument key,
+// place, wire name, type, list, slashes, fixed value and allowed values,
+// sorted by place and wire name, which no two parameters of a tool share,
+// and its body schema as schemaShape keeps it. A parameter's required mark
+// and description, the tool's description, its response headers and its
+// answer limit stay out. Every value came from a manifest that JSON
+// carries, so the encoding cannot fail.
+func requestKey(t manager.RestTool) string {
+	type param struct {
+		Key, In, Name, Type, List string
+		Slashes                   bool
+		Fixed                     any
+		Enum                      []any
+	}
+	params := make([]param, 0, len(t.Params))
+	for key, p := range t.Params {
+		params = append(params, param{Key: key, In: p.In, Name: cmp.Or(p.Name, key), Type: p.Type, List: p.List, Slashes: p.Slashes, Fixed: p.Fixed, Enum: p.Enum})
+	}
+	slices.SortFunc(params, func(a, b param) int { return cmp.Or(strings.Compare(a.In, b.In), strings.Compare(a.Name, b.Name)) })
+	sum := sha256.New()
+	enc := json.NewEncoder(sum)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode([]any{t.Request.Method + " " + t.Request.Path, t.Request.Encoding, params, schemaShape(t.Body)})
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// schemaShape answers the body schema v without the description and the
+// title of each schema in it, at any depth, because they change what a
+// reader is told and not what a tool may send. The names under properties
+// are kept, so a property named description or title still counts.
+func schemaShape(v any) any {
+	s, ok := v.(map[string]any)
+	if !ok || s == nil {
+		return v
+	}
+	out := make(map[string]any, len(s))
+	for k, x := range s {
+		switch props, isMap := x.(map[string]any); {
+		case k == "description" || k == "title":
+		case k == "properties" && isMap:
+			shaped := make(map[string]any, len(props))
+			for name, p := range props {
+				shaped[name] = schemaShape(p)
+			}
+			out[k] = shaped
+		case k == "items" || k == "additionalProperties":
+			out[k] = schemaShape(x)
+		default:
+			out[k] = x
+		}
+	}
+	return out
 }
 
 // envNames answers the sorted names of env, nil when there are none.
@@ -157,7 +328,7 @@ func (a *App) keptFacts(w drafts.World, d drafts.Draft, apps map[string]drafts.A
 		if it.Kind != drafts.KindApp || it.Op != drafts.OpPut || !ok {
 			continue
 		}
-		restored, at := keptMasks(it.Doc, live.Manifest)
+		restored, at, _ := keptMasks(it.Doc, live.Manifest)
 		if restored == "" || at == "" {
 			continue
 		}
@@ -173,9 +344,9 @@ func (a *App) keptFacts(w drafts.World, d drafts.Draft, apps map[string]drafts.A
 // readCredentialFacts fills, in w, the credential facts of every live
 // server d names as an App item or as the server of a Role put's access
 // row, the servers whose readiness a check reports: whether the server's
-// own secret is stored, which roles hold a secret of their own, and how
-// many users hold a credential of their own. It reads the rows and never a
-// value.
+// own secret is stored, which roles hold a secret of their own, the kind
+// each of those rows was stored for, and how many users hold a credential
+// of their own. It reads the rows and never a value.
 func (a *App) readCredentialFacts(ctx context.Context, w *drafts.World, d drafts.Draft) error {
 	names := map[string]bool{}
 	for _, it := range d.Items {
@@ -202,13 +373,18 @@ func (a *App) readCredentialFacts(ctx context.Context, w *drafts.World, d drafts
 		}
 		users := map[string]bool{}
 		app.SharedSecret, app.RoleSecrets = false, nil
+		app.SharedSecretKind, app.RoleSecretKinds = "", nil
 		for _, c := range rows {
 			switch c.Scope {
 			case store.CredScopeApp:
-				app.SharedSecret = true
+				app.SharedSecret, app.SharedSecretKind = true, c.Kind
 			case store.CredScopeRole:
 				if role, ok := roles[c.OwnerID]; ok {
 					app.RoleSecrets = append(app.RoleSecrets, role)
+					if app.RoleSecretKinds == nil {
+						app.RoleSecretKinds = map[string]string{}
+					}
+					app.RoleSecretKinds[role] = c.Kind
 				}
 			case store.CredScopeUser:
 				users[c.OwnerID] = true

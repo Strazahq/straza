@@ -398,6 +398,11 @@ describe("a gateway record of how a call ended", () => {
     { name: "a failed call with its error class", data: { ...ENDED, outcome: "error", durationMs: 48, errorClass: "credential_rejected" }, tone: "danger", facts: [["Outcome", "error"], ["Duration", "48 ms"], ["Error", "credential rejected"], ["Call", ALLOW_ID]] },
     { name: "an unknown end with its error class", data: { ...ENDED, outcome: "unknown", durationMs: 0, errorClass: "upstream_failed" }, tone: "warn", facts: [["Outcome", "unknown"], ["Duration", "0 ms"], ["Error", "upstream failed"], ["Call", ALLOW_ID]] },
     { name: "an ok call through a role", data: { ...ENDED, bindingId: "0197fa3d-6666-7abc-9def-000000000006", role: "finance-analyst", outcome: "ok", durationMs: 212 }, tone: "ok", facts: [["Outcome", "ok"], ["Duration", "212 ms"], ["Call", ALLOW_ID], ["Role", "finance-analyst"]] },
+    // A REST API server's call that got an answer names the API's status.
+    { name: "an ok call of a REST API", data: { ...ENDED, outcome: "ok", durationMs: 96, httpStatus: 200 }, tone: "ok", facts: [["Outcome", "ok"], ["HTTP status", "200"], ["Duration", "96 ms"], ["Call", ALLOW_ID]] },
+    { name: "a REST API call the API answered 404", data: { ...ENDED, outcome: "tool_error", durationMs: 51, httpStatus: 404 }, tone: "warn", facts: [["Outcome", "tool error"], ["HTTP status", "404"], ["Duration", "51 ms"], ["Call", ALLOW_ID]] },
+    { name: "a REST API call the API rate limited", data: { ...ENDED, outcome: "error", durationMs: 184, errorClass: "rate_limited", httpStatus: 429 }, tone: "danger", facts: [["Outcome", "error"], ["HTTP status", "429"], ["Duration", "184 ms"], ["Error", "rate limited"], ["Call", ALLOW_ID]] },
+    { name: "a status that is not a number", data: { ...ENDED, outcome: "ok", durationMs: 96, httpStatus: "200" }, tone: "ok", facts: [["Outcome", "ok"], ["Duration", "96 ms"], ["Call", ALLOW_ID]] },
   ])("leads $name with the call, its outcome, duration, error class and the call it follows", ({ data, tone, facts: want }) => {
     show(row(data, "straza.audit.mcp"));
     expect(blocks()).toEqual(["record", "Chain", "The record as stored"]);
@@ -410,6 +415,10 @@ describe("a gateway record of how a call ended", () => {
     const cls = card().querySelector("[data-error-class]") as HTMLElement | null;
     expect(cls === null).toBe(!("errorClass" in data));
     if (cls) expect(cls.className).toContain("border-border");
+    // The HTTP status is a fact, so it is a round pill.
+    const http = card().querySelector("[data-http-status]") as HTMLElement | null;
+    expect(http === null).toBe(!want.some(([label]) => label === "HTTP status"));
+    if (http) expect(http.className).toContain("rounded-pill");
     expect(card().querySelector("[data-record-reason]")).toBeNull();
   });
 
@@ -464,6 +473,12 @@ describe("a gateway record of how a call ended", () => {
     expect((document.querySelector("[data-why] [data-duration]") as HTMLElement).className).toContain("rounded-pill");
     await userEvent.click(screen.getByRole("button", { name: "5002" }));
     expect(onOpen).toHaveBeenCalledWith(endRow);
+  });
+
+  it("shows the HTTP status of the end an allow row took over", () => {
+    const end = record(5002, { ...ENDED, outcome: "ok", durationMs: 96, httpStatus: 201 }, "019a54d2-7e31-7e00-8d11-2a3b4c5d6f02");
+    show(joinCallEnds([end, allowRow()])[0], { onOpen: vi.fn() });
+    expect(whyFacts()).toEqual([["Harness", "claude-code/2.1.0"], ["Outcome", "ok"], ["HTTP status", "201"], ["Duration", "96 ms"], ["Call end", "5002"]]);
   });
 
   it("shows no end on an allow record that took over none", () => {

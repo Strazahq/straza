@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"math"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -51,15 +52,68 @@ type Relay struct {
 	// writes it, and the upload route reads it through Held.
 	held atomic.Bool
 
+	// failedSince holds, for each lane by its controlOnly flag, the start
+	// of the lane's current run of failed passes by the clock now. A
+	// healthy lane has no entry. Run's goroutine writes it and Ping reads
+	// it, both under failMu.
+	failMu      sync.Mutex
+	failedSince map[bool]time.Time
+
 	wake chan struct{}
 }
+
+// relayFailAfter is how long a lane may fail on every pass without getting
+// a record through before Ping fails.
+const relayFailAfter = 30 * time.Second
+
+// errRelayFailing is Ping's error. /readyz never shows it, and the
+// readiness log line points at the "relay: drain" lines, which name the
+// cause.
+var errRelayFailing = errors.New("relay: a drain lane has failed for 30 seconds without getting a record through")
 
 // NewRelay builds the outbox relay. bus is *events.Bus in production,
 // setAside, which may be nil, counts each row the relay sets aside, and
 // budget is the bulk pass's bytes a second (RelayBudget).
 func NewRelay(st store.Store, bus publisher, log *slog.Logger, setAside func(), budget int64) *Relay {
 	return &Relay{store: st, bus: bus, log: log, tick: time.Second, batch: 128, setAside: setAside,
-		rate: budget, tokens: budget, now: time.Now, wake: make(chan struct{}, 1)}
+		rate: budget, tokens: budget, now: time.Now, failedSince: map[bool]time.Time{}, wake: make(chan struct{}, 1)}
+}
+
+// Ping is the relay's readiness check. It fails when a lane's run of
+// failed passes began 30 seconds or more ago by the relay's clock. It reads
+// memory only, so a probe makes no database read and no bus call for it,
+// and it never times a pass: a pass that runs long without an error leaves
+// its lane healthy. It is safe to call from any goroutine.
+func (r *Relay) Ping(context.Context) error {
+	now := r.now()
+	r.failMu.Lock()
+	defer r.failMu.Unlock()
+	for _, since := range r.failedSince {
+		if now.Sub(since) >= relayFailAfter {
+			return errRelayFailing
+		}
+	}
+	return nil
+}
+
+// SetClock replaces the relay's clock, which the byte budget and Ping read.
+// Tests use it to move the time of a strazad they booted, and they call it
+// before Run.
+func (r *Relay) SetClock(now func() time.Time) { r.now = now }
+
+// record notes for Ping how a pass of the lane controlOnly names ended, or
+// that the lane marked rows: an error starts the lane's run of failures
+// when none runs, and nil ends it.
+func (r *Relay) record(controlOnly bool, err error) {
+	r.failMu.Lock()
+	defer r.failMu.Unlock()
+	if err == nil {
+		delete(r.failedSince, controlOnly)
+		return
+	}
+	if _, ok := r.failedSince[controlOnly]; !ok {
+		r.failedSince[controlOnly] = r.now()
+	}
 }
 
 // RelayBudget answers the relay's budget in bytes a second for audit and
@@ -135,6 +189,9 @@ func (r *Relay) drainPass(ctx context.Context, controlOnly bool) {
 			ok := r.refill(now)
 			r.held.Store(!ok)
 			if !ok {
+				// A pass held back leaves the lane's run of failures as it
+				// is: a batch whose mark failed still spent the budget, so
+				// a clear here would end that run on every other pass.
 				r.holdBack(now)
 				return
 			}
@@ -146,19 +203,39 @@ func (r *Relay) drainPass(ctx context.Context, controlOnly bool) {
 			if errors.Is(err, nats.ErrMaxPayload) {
 				return fmt.Errorf("%w: %w", store.ErrUnpublishable, err)
 			}
-			if err == nil && strings.HasPrefix(e.Subject, "straza.audit.") {
+			if err != nil {
+				// The drain line is where the readiness sentences send an
+				// operator, so the error names the record the bus did not
+				// take.
+				return fmt.Errorf("publishing record %s on %s: %w", e.ID, e.Subject, err)
+			}
+			if strings.HasPrefix(e.Subject, "straza.audit.") {
 				r.tokens -= int64(len(e.CE))
 			}
-			return err
+			return nil
 		})
 		for _, e := range aside {
 			r.setAsideRow(e)
 		}
+		// A count above zero means the transaction that marked the rows
+		// committed, also when a publish error then ended the batch. Rows
+		// the bus took and the store did not mark count for nothing: the
+		// next pass publishes them again, and the rows behind them wait.
+		if n > 0 {
+			r.record(controlOnly, nil)
+		}
 		if err != nil {
+			// A pass that a stop cut off is no failure of the relay, and its
+			// error would send an operator to the database for nothing.
+			if ctx.Err() != nil {
+				return
+			}
 			r.log.Warn("relay: drain", "control", controlOnly, "err", err)
+			r.record(controlOnly, err)
 			return
 		}
 		if n+len(aside) < r.batch {
+			r.record(controlOnly, nil)
 			return // pass drained (or a claim raced another pod; next tick)
 		}
 	}

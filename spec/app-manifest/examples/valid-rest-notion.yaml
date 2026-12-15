@@ -1,0 +1,231 @@
+# Notion's API as a REST API server (revision 12): ten operations on users,
+# pages, blocks, comments and data sources, all with JSON bodies.
+# Source:
+# https://raw.githubusercontent.com/makenotion/notion-mcp-server/main/scripts/notion-openapi.json
+# at commit 9a8a94cdfaaaac98fa5a7023ad76257bbd26ed3e, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired. The source gives nine of these ten operations an optional
+# Notion-Version header parameter with the default 2025-09-03, and
+# create-a-comment none. Here headers sends that version on every request, so
+# the tools leave the parameter out.
+# The credential block is an illustration: an integration token stored as the
+# server's secret goes out as Authorization: Bearer.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: notion
+server:
+  name: example/notion
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.notion.com
+      headers:
+        - name: Notion-Version
+          value: "2025-09-03"
+      tools:
+        - name: get-users
+          access: read
+          description: List all users
+          request: {method: GET, path: /v1/users}
+          params:
+            start_cursor: {in: query, type: string, description: 'If supplied, this endpoint will return a page of results starting after the cursor provided. If not supplied, this endpoint will return the first page of results.'}
+            page_size: {in: query, type: integer, description: 'The number of items from the full list desired in the response. Maximum: 100'}
+        - name: get-user
+          access: read
+          description: Retrieve a user
+          request: {method: GET, path: '/v1/users/{user_id}'}
+          params:
+            user_id: {in: path, type: string, required: true}
+        - name: get-self
+          access: read
+          description: Retrieve your token's bot user
+          request: {method: GET, path: /v1/users/me}
+        - name: post-search
+          access: write
+          description: Search by title
+          request: {method: POST, path: /v1/search, encoding: json}
+          body:
+            type: object
+            properties:
+              query:
+                type: string
+                description: The text that the API compares page and database titles against.
+              sort:
+                type: object
+                description: A set of criteria, `direction` and `timestamp` keys, that orders the results. The **only** supported timestamp value is `"last_edited_time"`. Supported `direction` values are `"ascending"` and `"descending"`. If `sort` is not provided, then the most recently edited results are returned first.
+                properties:
+                  direction:
+                    type: string
+                    description: The direction to sort. Possible values include `ascending` and `descending`.
+                  timestamp:
+                    type: string
+                    description: The name of the timestamp to sort against. Possible values include `last_edited_time`.
+              filter:
+                type: object
+                description: A set of criteria, `value` and `property` keys, that limits the results to either only pages or only data sources. Possible `value` values are `"page"` or `"data_source"`. The only supported `property` value is `"object"`.
+                properties:
+                  value:
+                    type: string
+                    description: 'The value of the property to filter the results by.  Possible values for object type include `page` or `data_source`.  **Limitation**: Currently the only filter allowed is `object` which will filter by type of object (either `page` or `data_source`)'
+                    enum:
+                      - page
+                      - data_source
+                  property:
+                    type: string
+                    description: 'The name of the property to filter by. Currently the only property you can filter by is the object type.  Possible values include `object`.   Limitation: Currently the only filter allowed is `object` which will filter by type of object (either `page` or `data_source`)'
+              start_cursor:
+                type: string
+                description: A `cursor` value returned in a previous response that If supplied, limits the response to results starting after the `cursor`. If not supplied, then the first page of results is returned. Refer to [pagination](https://developers.notion.com/reference/intro#pagination) for more details.
+              page_size:
+                type: integer
+                description: 'The number of items from the full list to include in the response. Maximum: `100`.'
+                format: int32
+                default: 100
+        - name: get-block-children
+          access: read
+          description: Retrieve block children
+          request: {method: GET, path: '/v1/blocks/{block_id}/children'}
+          params:
+            block_id: {in: path, type: string, required: true, description: 'Identifier for a [block](ref:block)'}
+            start_cursor: {in: query, type: string, description: 'If supplied, this endpoint will return a page of results starting after the cursor provided. If not supplied, this endpoint will return the first page of results.'}
+            page_size: {in: query, type: integer, description: 'The number of items from the full list desired in the response. Maximum: 100'}
+        - name: retrieve-a-page
+          access: read
+          description: Retrieve a page
+          request: {method: GET, path: '/v1/pages/{page_id}'}
+          params:
+            page_id: {in: path, type: string, required: true, description: Identifier for a Notion page}
+            filter_properties: {in: query, type: string, description: 'A list of page property value IDs associated with the page. Use this param to limit the response to a specific page property value or values. To retrieve multiple properties, specify each page property ID. For example: `?filter_properties=iAk8&filter_properties=b7dh`.'}
+        - name: patch-page
+          access: write
+          description: Update page properties
+          request: {method: PATCH, path: '/v1/pages/{page_id}', encoding: json}
+          params:
+            page_id: {in: path, type: string, required: true, description: The identifier for the Notion page to be updated.}
+          body:
+            type: object
+            properties:
+              properties:
+                type: object
+                description: The property values to update for the page. The keys are the names or IDs of the property and the values are property values. If a page property ID is not included, then it is not changed.
+                additionalProperties: true
+              in_trash:
+                type: boolean
+                description: Set to true to delete a block. Set to false to restore a block.
+                default: false
+              archived:
+                type: boolean
+              icon:
+                type: object
+                description: A page icon for the page. Supported types are [external file object](https://developers.notion.com/reference/file-object) or [emoji object](https://developers.notion.com/reference/emoji-object).
+                properties:
+                  emoji:
+                    type: string
+                required:
+                  - emoji
+                additionalProperties: false
+              cover:
+                type: object
+                description: A cover image for the page. Only [external file objects](https://developers.notion.com/reference/file-object) are supported.
+                properties:
+                  external:
+                    type: object
+                    properties:
+                      url:
+                        type: string
+                    required:
+                      - url
+                    additionalProperties: false
+                  type:
+                    type: string
+                    enum:
+                      - external
+                required:
+                  - external
+                additionalProperties: false
+        - name: create-a-comment
+          access: write
+          description: Creates a comment in a page or existing discussion thread.
+          request: {method: POST, path: /v1/comments, encoding: json}
+          body:
+            type: object
+            properties:
+              parent:
+                type: object
+                description: The page that contains the comment
+                properties:
+                  page_id:
+                    type: string
+                    description: the page ID
+                required:
+                  - page_id
+              rich_text:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    text:
+                      type: object
+                      properties:
+                        content:
+                          type: string
+                          description: The content of the comment
+                      required:
+                        - content
+                  required:
+                    - text
+            required:
+              - parent
+              - rich_text
+        - name: delete-a-block
+          access: destructive
+          description: Delete a block
+          request: {method: DELETE, path: '/v1/blocks/{block_id}'}
+          params:
+            block_id: {in: path, type: string, required: true, description: Identifier for a Notion block}
+        - name: query-data-source
+          access: write
+          description: Query a data source (database) using filters and sorts
+          request: {method: POST, path: '/v1/data_sources/{data_source_id}/query', encoding: json}
+          params:
+            data_source_id: {in: path, type: string, required: true, description: Identifier for a Notion data source (database)}
+            filter_properties: {in: query, type: string, list: repeat, description: A list of page property value IDs to limit the response}
+          body:
+            type: object
+            properties:
+              filter:
+                type: object
+                description: Filter conditions for querying the data source
+              sorts:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    property:
+                      type: string
+                    direction:
+                      type: string
+                      enum:
+                        - ascending
+                        - descending
+                  required:
+                    - property
+                    - direction
+              start_cursor:
+                type: string
+              page_size:
+                type: integer
+                default: 100
+              archived:
+                type: boolean
+              in_trash:
+                type: boolean
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

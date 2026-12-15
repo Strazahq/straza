@@ -1,0 +1,16 @@
+{
+  "specversion": "1.0",
+  "id": "01a2e1c0-3a12-7e55-9abc-1f2e3d4c5b81",
+  "type": "straza.audit.authn",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-05T09:20:44.502Z",
+  "data": {
+    "action": "login",
+    "outcome": "success",
+    "via": "password",
+    "user": "break-glass",
+    "userId": "0197fa3d-0000-7abc-9def-000000000001",
+    "sourceIp": "203.0.113.9",
+    "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Firefox/142.0"
+  }
+}

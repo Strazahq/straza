@@ -1,0 +1,12 @@
+openapi: 3.0.0
+info: {title: Get Empty Body, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /v1/balance:
+    get:
+      operationId: GetBalance
+      description: Retrieves the balance.
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema: {type: object, properties: {}, additionalProperties: false}

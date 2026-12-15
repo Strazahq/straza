@@ -87,7 +87,7 @@ Each row says how long one thing lasts and what happens when it runs out. The sm
 
 | What | Default | When it runs out |
 |---|---|---|
-| One tool call to an MCP server <span class="knob">limits.timeoutSeconds in the manifest, else apps.upstreamTimeout</span> | 30 seconds | The call fails with an error that says the server did not answer within the time, that the call may have taken effect, and to check whether it did before trying once more. Straza does not send it again. The call's outcome record on the audit trail reads `timeout`. |
+| One tool call to an MCP server <span class="knob">limits.timeoutSeconds in the manifest, else apps.upstreamTimeout</span> | 30 seconds | The call fails with an error that says the server did not answer within the time, that the call may have taken effect, and to check whether it did before trying once more. For a tool on a REST API server whose document sets `access: read`, the error says instead that the tool only reads, so the agent can call it once more. Straza does not send it again. The call's outcome record on the audit trail reads `timeout`. |
 | A server's health check <span class="knob">apps.healthInterval</span> | Every 20 seconds | Each check also compares the server's tools with the last inventory. |
 | The views a server links | Read again every 10 minutes | A copy the server stops answering for is dropped at most about 20 minutes after its last answer. |
 | A person's sign-in at a server's OAuth provider, from Connect to the callback | 10 minutes | The callback is refused. Start connecting again. |

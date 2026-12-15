@@ -97,15 +97,36 @@ type App struct {
 	Agents     string
 	// Detail is the manager's reason for the server's health status.
 	Detail string
-	// Runtime is the runtime kind: command, remote or oci. URL and Auth
-	// describe a remote server, Exec, Args and Workdir a command, Image and
-	// Sandbox a container, and EnvNames are the names of the environment
-	// entries of a command or a container, never their values.
+	// Runtime is the runtime kind: command, remote, oci or rest. URL and Auth
+	// describe a remote server, URL is a rest server's base address, Exec,
+	// Args and Workdir describe a command, Image and Sandbox a container, and
+	// EnvNames are the names of the environment entries of a command or a
+	// container, never their values.
 	Runtime, URL, Auth, Exec, Workdir, Image, Sandbox string
 	Args, EnvNames                                    []string
+	// Tools are the tools a rest server's document declares, in its order,
+	// and UndescribedParams counts their parameters that have neither a
+	// fixed value nor a description.
+	Tools             []RestTool
+	UndescribedParams int
+	// Headers maps each fixed header a rest server sends on every request
+	// to the hex sha256 of its value, never the value, and is nil when the
+	// document names none. MaskedHeaders names, sorted without regard to
+	// case, those whose value every route masks, by the routes' own rule, so
+	// they count as a credential sent however the value got there.
+	// MaskedParams names the same way, sorted by tool and parameter, the
+	// tools' parameters whose fixed value every route masks.
+	Headers       map[string]string
+	MaskedHeaders []string
+	MaskedParams  []MaskedParam
 	// Provider is the OAuth provider the credential names, and InjectAs is
 	// where Straza injects a secret, header or env.
 	Provider, InjectAs string
+	// TokenURL, TokenGrant and TokenScopes are the token address, the grant
+	// and the scopes of a service_token credential, empty for every other
+	// kind.
+	TokenURL, TokenGrant string
+	TokenScopes          []string
 	// Scopes are the OAuth scopes the credential asks for in every person's
 	// sign-in at Provider.
 	Scopes []string
@@ -123,16 +144,38 @@ type App struct {
 	// SharedSecret is true when the server's own secret is stored,
 	// RoleSecrets names the roles with a secret of their own, and
 	// UserCredentials counts the users with a credential of their own. The
-	// values are never read.
-	SharedSecret    bool
-	RoleSecrets     []string
-	UserCredentials int
+	// values are never read. SharedSecretKind is the credential kind the
+	// server's own row was stored for, static or service_token, and empty
+	// when none is stored. RoleSecretKinds maps a role's name to the kind
+	// of its stored row.
+	SharedSecret     bool
+	SharedSecretKind string
+	RoleSecrets      []string
+	RoleSecretKinds  map[string]string
+	UserCredentials  int
 	// Objects is what the server read of an App item's straza.objects
 	// block against its running server, nil when the block is absent.
 	Objects *ObjectsReview
 	// Pinned is the server's pinned object type after the draft, nil when
 	// it pins none.
 	Pinned *PinnedObjects
+}
+
+// RestTool is one tool of a rest server as the risks compare it: its name,
+// its access, its request words, the method, a space and the path, and its
+// request key, which adds the encoding, each parameter's argument key,
+// place, wire name, type, list, slashes, fixed value and allowed values in a
+// stable order, and the body schema without its descriptions and titles.
+// The key is compared and never shown, so it is the hex sha256 of that
+// encoding and does not grow with the document.
+type RestTool struct {
+	Name, Access, Request, Key string
+}
+
+// MaskedParam is a rest tool's parameter, by its key, whose fixed value
+// every route masks.
+type MaskedParam struct {
+	Tool, Param string
 }
 
 // PinnedObjects is what a draft check needs of a server's pinned object

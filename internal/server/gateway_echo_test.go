@@ -115,7 +115,7 @@ straza:
 				t.Fatal(err)
 			}
 			const canary = "sk-echo-5521-NEVER-LEAK"
-			if _, err := app.broker.Set(ctx, row.ID, devRole.ID, canary); err != nil {
+			if _, err := app.broker.Set(ctx, row.ID, devRole.ID, store.CredStatic, canary); err != nil {
 				t.Fatal(err)
 			}
 			app.manager.SecretUpdated(ctx, row.ID)
@@ -185,7 +185,7 @@ spec:
 				withheld := awaitMCPRecords(t, app, n, isLeak("tool.post"))[n-1]
 				_, allowIDs := auditRecordsOf(t, app, "straza.audit.mcp", isLeak("tool.pre"))
 				out := awaitMCPRecords(t, app, n, isOutcome("leak"))[n-1]
-				checkOutcomeRecord(t, c.name, allow, out, allowIDs[n-1], "error", "reply_withheld")
+				checkOutcomeRecord(t, c.name, allow, out, allowIDs[n-1], "error", "reply_withheld", 0)
 				for k, v := range map[string]any{
 					"effect": "deny", "reason": refusal, "ruleId": "allow-leaky", "setName": "leaky-policy",
 					"session": sid, "user": user.ID, "credentialSource": "shared",

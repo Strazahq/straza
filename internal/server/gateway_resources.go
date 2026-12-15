@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -86,7 +87,7 @@ func (a *App) serveResourcesList(w http.ResponseWriter, r *http.Request, req rpc
 	count := len(out)
 	rec.listCount = &count
 	if err := a.spoolMCP(r.Context(), rec); err != nil {
-		a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err)
+		a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err, slog.LevelError)
 		return
 	}
 	writeRPCResult(w, req.ID, map[string]any{"resources": out})
@@ -112,7 +113,7 @@ func (a *App) serveResourceRead(w http.ResponseWriter, r *http.Request, req rpcR
 		rec := a.viewAuditRecord(claims, eventResourcesRead, srv.name, policy.Decision{Effect: policy.EffectAllow, Reason: "view served"})
 		rec.uri = p.URI
 		if err := a.spoolMCP(r.Context(), rec); err != nil {
-			a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err)
+			a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err, slog.LevelError)
 			return
 		}
 		writeRPCResult(w, req.ID, &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{

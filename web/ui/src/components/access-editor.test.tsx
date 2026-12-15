@@ -36,6 +36,7 @@ type HarnessProps = {
   unread?: Unread;
   written?: Plain[] | null;
   unnamed?: boolean;
+  tools?: ToolRow[];
 };
 
 // latest is the plan the harness holds after the last render, so a case
@@ -44,7 +45,7 @@ let latest: Plan = emptyPlan();
 
 // Harness holds the plan the way the sheets and the wizard do: the editor
 // draws it and hands every change back.
-function Harness({ seed, stored = null, fixed = {}, readOnly, namesOnly, unread, written, unnamed }: HarnessProps) {
+function Harness({ seed, stored = null, fixed = {}, readOnly, namesOnly, unread, written, unnamed, tools = TOOLS }: HarnessProps) {
   const [plan, setPlan] = React.useState<Plan>(() => seed || planFor(stored, NAMES));
   latest = plan;
   return (
@@ -52,7 +53,7 @@ function Harness({ seed, stored = null, fixed = {}, readOnly, namesOnly, unread,
       <AccessEditor
         role="dev-tools"
         app={app}
-        tools={TOOLS}
+        tools={tools}
         plan={plan}
         onPlan={(update) => setPlan(update)}
         fixed={fixed}
@@ -105,6 +106,28 @@ describe("the access editor", () => {
     expect(within(row("get-sum")).getAllByRole("cell")[2].textContent).toBe("Adds two numbers");
     expect(within(row("get-env")).getAllByRole("cell")[2].textContent).toBe("No description");
     expect(textOf("[data-shown]")).toBe("3 of 3 shown");
+  });
+
+  // A REST API server's tools carry an access mark, and the role editor
+  // shows it in a column of its own only when a listed tool has one. A
+  // tool without a mark keeps an empty cell.
+  const MARKED: ToolRow[] = [{ ...TOOLS[0], access: "read" }, { ...TOOLS[1], access: "destructive" }, TOOLS[2]];
+  const ACCESS: [string, ToolRow[], string[], Record<string, string>, number][] = [
+    ["no tool carries a mark", TOOLS, ["", "Tool", "What it does", "Policy"], {}, 4],
+    ["some tools carry a mark", MARKED, ["", "Tool", "What it does", "Access", "Policy"], { "get-sum": "read", "list-files": "destructive", "get-env": "" }, 5],
+  ];
+  it.each(ACCESS)("draws the Access column only when %s, and the empty filter row spans every column", async (_case, tools, heads, marks, span) => {
+    render(<Harness tools={tools} />);
+    const table = document.querySelector("[data-tool-table] table") as HTMLElement;
+    expect([...table.querySelectorAll("th")].map((h) => h.textContent)).toEqual(heads);
+    expect(table.querySelectorAll("colgroup col").length).toBe(heads.length);
+    for (const [tool, mark] of Object.entries(marks)) {
+      const cells = within(row(tool)).getAllByRole("cell");
+      expect(cells[3].textContent).toBe(mark);
+      expect(cells[3].querySelector("[data-access]")?.getAttribute("data-access") ?? "").toBe(mark);
+    }
+    await userEvent.type(screen.getByLabelText("Filter tools"), "nothing");
+    expect(screen.getByText("No tool on this server matches this filter.").closest("td")?.getAttribute("colspan")).toBe(String(span));
   });
 
   it("narrows the list to the filter and says when nothing matches", async () => {

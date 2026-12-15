@@ -46,7 +46,7 @@ Its `--harness` flag names the harness the session checks in under. Without the 
 
 {{< details summary="When Straza is not ready as your client starts" >}}
 
-If the Straza service is not running, busy or slow when your client starts the proxy, the proxy stays up. It waits about 10 seconds, then answers the client with no tools, and adds the tools once it connects. Your client shows them if it acts on the `tools/list_changed` notice. The proxy writes the reason to the client error log, and the `client-errors` row of `straza doctor` shows that log's newest entry. A client that started this way did not get the instructions Straza passes on when a client connects, so restart the client once the tools are there if your servers send any.
+If the Straza service is not running, busy or slow when your client starts the proxy, the proxy stays up. It waits about 10 seconds, then answers the client with no tools, and adds the tools once it connects. Your client shows them if it acts on the `tools/list_changed` notice. The proxy writes the reason to the client error log, which `straza logs` prints. A client that started this way did not get the instructions Straza passes on when a client connects, so restart the client once the tools are there if your servers send any.
 
 The proxy still ends when the session needs a check-in and the machine cannot reach your server, when the machine is not enrolled, and when the gateway refuses the session. Fix the cause, then reconnect the straza server in your client.
 

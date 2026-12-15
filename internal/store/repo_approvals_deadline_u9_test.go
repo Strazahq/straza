@@ -10,9 +10,10 @@ import (
 
 // TestUseDeadlineComparedAsTime pins that the use window of a hold and of a
 // ticket is judged as a time on both drivers, by FindConsumableHold,
-// FindConsumableGrant and MarkConsumed alike. SQLite keeps a time as
-// RFC3339Nano text, which drops trailing zeros, so a deadline on a whole
-// second compared as text reads as later than every moment of that second.
+// FindConsumableGrant and MarkConsumed alike. SQLite keeps a time an older
+// strazad wrote as RFC3339Nano text, which drops trailing zeros, so a
+// deadline on a whole second compared as text reads as later than every
+// moment of that second.
 // SQLite's time functions round to the millisecond, so there a use that
 // rounds to the deadline's millisecond is refused: early by under two
 // milliseconds, never late.
@@ -67,9 +68,9 @@ func TestUseDeadlineComparedAsTime(t *testing.T) {
 					}
 					var found Approval
 					if class == "hold" {
-						found, err = s.Approvals().FindConsumableHold(ctx, row.UserID, row.SessionID, row.RuleID, row.ArgvHash, tc.asOf)
+						found, err = s.Approvals().FindConsumableHold(ctx, row.UserID, row.SessionID, row.SetName, row.RuleID, row.ArgvHash, tc.asOf)
 					} else {
-						found, err = s.Approvals().FindConsumableGrant(ctx, row.UserID, row.RuleID, row.ArgvHash, tc.asOf)
+						found, err = s.Approvals().FindConsumableGrant(ctx, row.UserID, row.SetName, row.RuleID, row.ArgvHash, tc.asOf)
 					}
 					switch {
 					case want && (err != nil || found.ID != row.ID):

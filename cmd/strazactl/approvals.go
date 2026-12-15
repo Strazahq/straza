@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/strazahq/straza/internal/ctl"
+	"github.com/strazahq/straza/internal/redact"
 )
 
 func approvalsCmd(client func() *ctl.Client) *cobra.Command {
@@ -40,17 +41,8 @@ func approvalsCmd(client func() *ctl.Client) *cobra.Command {
 			}
 			if wide {
 				printApprovalsWide(os.Stdout, recs)
-			} else {
-				tw := tabwriter.NewWriter(os.Stdout, 2, 4, 2, ' ', 0)
-				fmt.Fprintln(tw, "ID\tSTATE\tREQUESTER\tSUMMARY\tROLES\tEXPIRES\tDECIDED BY")
-				for _, r := range recs {
-					fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-						r.ID, r.State, r.Username, r.Summary,
-						strings.Join(r.ApproverRoles, ","), expiresIn(r.ExpiresAt), r.DecidedByName)
-				}
-				if err := tw.Flush(); err != nil {
-					return err
-				}
+			} else if err := printApprovalsTable(os.Stdout, recs); err != nil {
+				return err
 			}
 			// Stdout is the table a script reads, so the way to decide goes to
 			// stderr, after it.
@@ -107,17 +99,35 @@ func decideWhere(server string) string {
 		"on the Requests tab of the self-service page at " + server + "/self-service/requests, or on their phone."
 }
 
+// printApprovalsTable renders the list view, one row per record. The summary
+// holds text an agent chose, such as a path, so its line breaks and tabs are
+// escaped as the server escapes other control characters, and it cannot
+// print a row or a column of its own.
+func printApprovalsTable(w io.Writer, recs []ctl.ApprovalInfo) error {
+	tw := tabwriter.NewWriter(w, 2, 4, 2, ' ', 0)
+	fmt.Fprintln(tw, "ID\tSTATE\tREQUESTER\tSUMMARY\tROLES\tEXPIRES\tDECIDED BY")
+	for _, r := range recs {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+			r.ID, r.State, r.Username, redact.NeutralizeLine(r.Summary),
+			strings.Join(r.ApproverRoles, ","), expiresIn(r.ExpiresAt), r.DecidedByName)
+	}
+	return tw.Flush()
+}
+
 // printApprovalsWide renders the detail view: the scannable one-liner per record
 // plus, when present, the redacted call-parameters preview and the
 // server-composed honesty line. The list view does not show them. Params come
 // first (the server's own record), then the unverified justification, then
-// the honesty line beneath both.
+// the honesty line beneath both. Every line of the summary and of the
+// justification after its first is indented, as the preview's lines are, so
+// no line of text an agent chose starts at the first column.
 func printApprovalsWide(w io.Writer, recs []ctl.ApprovalInfo) {
+	indent := strings.NewReplacer("\n", "\n    ")
 	for i, r := range recs {
 		if i > 0 {
 			fmt.Fprintln(w)
 		}
-		fmt.Fprintf(w, "%s  [%s]  %s  %s\n", r.ID, r.State, r.Username, r.Summary)
+		fmt.Fprintf(w, "%s  [%s]  %s  %s\n", r.ID, r.State, r.Username, indent.Replace(r.Summary))
 		fmt.Fprintf(w, "  roles: %s   expires: %s\n",
 			strings.Join(r.ApproverRoles, ","), expiresIn(r.ExpiresAt))
 		if r.ArgsPreview != "" {
@@ -130,7 +140,7 @@ func printApprovalsWide(w io.Writer, recs []ctl.ApprovalInfo) {
 			}
 		}
 		if r.Justification != "" {
-			fmt.Fprintf(w, "  stated reason (unverified): %s\n", r.Justification)
+			fmt.Fprintf(w, "  stated reason (unverified): %s\n", indent.Replace(r.Justification))
 		}
 		if r.ArgsPreview != "" {
 			fmt.Fprintf(w, "  %s\n", honestyLine(r.BindingScope, r.ArgvHashPrefix))

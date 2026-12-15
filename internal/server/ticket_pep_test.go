@@ -37,13 +37,14 @@ func v2Key(t *testing.T, ev policy.Event) string {
 }
 
 // seedTicketGrant inserts a live approved grant for (userID, the v2 key of ev) as a
-// prior/other session's approval would leave behind.
-func seedTicketGrant(t *testing.T, app *App, userID, ruleID string, ev policy.Event) {
+// prior/other session's approval would leave behind, under the rule ruleID
+// of the policy set setName.
+func seedTicketGrant(t *testing.T, app *App, userID, setName, ruleID string, ev policy.Event) {
 	t.Helper()
 	grantExp := time.Now().UTC().Add(time.Hour)
 	if _, err := app.store.Approvals().Insert(context.Background(), store.Approval{
 		SessionID: "planning-sess", UserID: userID, ArgvHash: v2Key(t, ev),
-		RuleID: ruleID, Lane: "hook", Class: "ticket", State: "approved",
+		RuleID: ruleID, SetName: setName, Lane: "hook", Class: "ticket", State: "approved",
 		DecidedBy: "u-appr", DecidedByName: "Ada Approver",
 		CreatedAt: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(24 * time.Hour),
 		GrantExpiresAt: &grantExp,
@@ -177,7 +178,7 @@ func TestResolveApproveHookTicketConsumes(t *testing.T) {
 	sub := policy.Subject{User: "kim"}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
 	d := ticketDecision()
-	seedTicketGrant(t, app, requester.ID, d.RuleID, ev)
+	seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, ev)
 
 	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 	if dec.Effect != policy.EffectAllow {
@@ -225,7 +226,7 @@ func TestTicketBindPredicateBindsExactCall(t *testing.T) {
 				sub := policy.Subject{User: "kim"}
 				d := ticketDecision()
 				d.Approve.Bind, d.Approve.Binding = bind, policy.ApproveBindingCall
-				seedTicketGrant(t, app, requester.ID, d.RuleID, lane.approved)
+				seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, lane.approved)
 				allowed := func(ev policy.Event) bool {
 					if lane.name == "hook" {
 						dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
@@ -269,7 +270,7 @@ func TestResolveApproveHookTicketDeniedFinal(t *testing.T) {
 	// A prior, within-window denial for this exact call.
 	future := time.Now().UTC().Add(12 * time.Hour)
 	if _, err := app.store.Approvals().Insert(ctx, store.Approval{
-		SessionID: "old-sess", UserID: requester.ID, RuleID: d.RuleID, ArgvHash: v2Key(t, ev),
+		SessionID: "old-sess", UserID: requester.ID, RuleID: d.RuleID, SetName: d.SetName, ArgvHash: v2Key(t, ev),
 		Lane: "hook", Class: "ticket", State: "denied",
 		DecidedBy: "u-appr", DecidedByName: "Ada Approver",
 		CreatedAt: time.Now().Add(-time.Minute), ExpiresAt: future,

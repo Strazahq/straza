@@ -1,0 +1,24 @@
+# INVALID: credential.kind service_token on a remote runtime. Straza itself
+# must make the call that carries the token, which it does only on a rest
+# runtime (revision 12). Here the Graph base address is named as a remote MCP
+# server, which it is not. The credential block is an illustration with a
+# placeholder tenant and client.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: msgraph
+server:
+  name: example/msgraph
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: remote
+    remote:
+      url: https://graph.microsoft.com/v1.0
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: secret
+      tokenUrl: https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token
+      clientId: 11111111-2222-3333-4444-555555555555
+      scopes: [https://graph.microsoft.com/.default]

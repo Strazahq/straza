@@ -64,7 +64,7 @@ func TestApprovalsLifecycle(t *testing.T) {
 			t.Errorf("duplicate pending key: want ErrConflict, got %v", err)
 		}
 
-		found, err := s.Approvals().FindPendingByKey(ctx, "s-1", "r-1", "sha256:abc")
+		found, err := s.Approvals().FindPendingByKey(ctx, "s-1", "guardrails", "r-1", "sha256:abc")
 		if err != nil || found.ID != rec.ID {
 			t.Fatalf("FindPendingByKey = %+v, %v", found, err)
 		}

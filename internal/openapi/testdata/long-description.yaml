@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info: {title: Long Description, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /reports:
+    get:
+      operationId: listReports
+      description: This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it.
+      parameters:
+        - name: q
+          in: query
+          description: This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it. This sentence has exactly fifty characters in it.
+          schema: {type: string}

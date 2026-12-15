@@ -14,6 +14,7 @@ import (
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/redact"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -70,7 +71,7 @@ func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub p
 		return a.resolveTicketHook(ctx, claims, sub, ev, decision, key, prev)
 	}
 
-	if rec, ok, err := a.approval.ConsumeHold(ctx, claims.Subject, claims.Session, decision.RuleID, key); err != nil {
+	if rec, ok, err := a.approval.ConsumeHold(ctx, claims.Subject, claims.Session, decision.SetName, decision.RuleID, key); err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return storeDownApproveDeny(decision.RuleID, decision.SetName), ""
 	} else if ok {
@@ -90,7 +91,7 @@ func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub p
 	// The gateway lane tells a held call that a person denied it. This lane
 	// cannot hold the call, so while that denial stands inside the hold's
 	// decision window it refuses the retry rather than ask the person again.
-	if rec, ok, err := a.approval.DeniedHoldWithinWindow(ctx, claims.Subject, claims.Session, decision.RuleID, key); err != nil {
+	if rec, ok, err := a.approval.DeniedHoldWithinWindow(ctx, claims.Subject, claims.Session, decision.SetName, decision.RuleID, key); err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return storeDownApproveDeny(decision.RuleID, decision.SetName), ""
 	} else if ok {
@@ -169,7 +170,7 @@ func approvalNotifiedClause(rec approval.Record) string {
 // consumable nor deny-final, so a fresh call simply opens a new ticket.
 func (a *App) resolveTicketHook(ctx context.Context, claims authn.Claims, sub policy.Subject, ev policy.Event, decision policy.Decision, key string, prev argsPreview) (policy.Decision, string) {
 	// An error on the lookup denies: uncertainty never opens a ticket.
-	if rec, ok, err := a.approval.ConsumeGrant(ctx, claims.Subject, decision.RuleID, key, claims.Session); err != nil {
+	if rec, ok, err := a.approval.ConsumeGrant(ctx, claims.Subject, decision.SetName, decision.RuleID, key, claims.Session); err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return storeDownApproveDeny(decision.RuleID, decision.SetName), ""
 	} else if ok {
@@ -185,7 +186,7 @@ func (a *App) resolveTicketHook(ctx context.Context, claims authn.Claims, sub po
 
 	// Terminal deny-final: the latest ticket for this call was denied and its
 	// window is still open. Stay blocked rather than re-ask the approvers.
-	if rec, ok, err := a.approval.DeniedTicketWithinWindow(ctx, claims.Subject, decision.RuleID, key); err != nil {
+	if rec, ok, err := a.approval.DeniedTicketWithinWindow(ctx, claims.Subject, decision.SetName, decision.RuleID, key); err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return failClosedApproveDeny(decision.RuleID, decision.SetName), ""
 	} else if ok {
@@ -466,7 +467,9 @@ func approveSummary(ev policy.Event) string {
 			paths = approval.BoundPaths(ev)
 		}
 		if len(paths) > 0 {
-			s += ": " + strings.Join(paths, ", ")
+			// A web fetch names its address, whose password the summary
+			// masks as the preview does.
+			s += ": " + redact.URLPasswords(strings.Join(paths, ", "))
 		}
 		return s
 	}

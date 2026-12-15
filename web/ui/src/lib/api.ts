@@ -24,8 +24,9 @@ export class ApiError extends Error {
 }
 
 // RequestOptions widen a call the way the device flow and the app install
-// need: form sends the body URL-encoded, yaml sends it as application/yaml
-// text, authed false sends no bearer, and oauth returns a 4xx that carries
+// need: form sends the body URL-encoded, yaml sends it as application/yaml,
+// a string as text and an ArrayBuffer byte for byte, authed false sends no
+// bearer, and oauth returns a 4xx that carries
 // an RFC 6749 error body as the answer instead of throwing. timeoutMs
 // replaces the hard timeout for a call the server itself bounds longer.
 // headers is handed the headers of a JSON answer that succeeded, for the
@@ -56,13 +57,13 @@ export async function request<T>(method: string, path: string, body?: unknown, {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const headers: Record<string, string> = {};
-  let payload: string | undefined;
+  let payload: BodyInit | undefined;
   if (form) {
     headers["Content-Type"] = "application/x-www-form-urlencoded";
     payload = new URLSearchParams(body as Record<string, string>).toString();
   } else if (yaml) {
     headers["Content-Type"] = "application/yaml";
-    payload = String(body);
+    payload = body instanceof ArrayBuffer ? body : String(body);
   } else if (body !== undefined) {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
@@ -113,6 +114,7 @@ export type Credential = {
   agents?: string;
   inject?: { as?: string; name?: string; template?: string };
   oauth?: { provider?: string; scopes?: string[] };
+  serviceToken?: { grant?: string; tokenUrl?: string; clientId?: string; scopes?: string[] };
 };
 
 export type ManifestDoc = {
@@ -126,6 +128,7 @@ export type ManifestDoc = {
       remote?: { url?: string; auth?: string };
       command?: { exec?: string; args?: string[]; env?: unknown[]; workdir?: string };
       oci?: { image?: string; sandbox?: string; env?: unknown[] };
+      rest?: { baseUrl?: string; headers?: { name: string; value: string }[]; tools?: RestToolDoc[] };
     };
     credential?: Credential;
     exposure?: { tools?: string[] };
@@ -133,6 +136,12 @@ export type ManifestDoc = {
     objects?: ObjectsBlock;
   };
 };
+
+// RestToolDoc is one tool of a REST API server's document: its name, its
+// access mark, its description and the request it makes. Every other member,
+// such as its parameters or its body, stays as stored, because an edit of
+// the document by path must not lose it.
+export type RestToolDoc = { name: string; access?: string; description?: string; request?: { method?: string; path?: string }; [k: string]: unknown };
 
 // ObjectsBlock is the straza.objects block of app-manifest revision 7: the
 // type of the objects a server's tools reach, its plural, the tool that
@@ -182,7 +191,9 @@ export type AppRow = {
   may_cover_every?: boolean;
 };
 
-export type ToolRow = { id: string; app: string; app_id: string; name: string; description?: string };
+// ToolRow is one tool of the tools list. access is a REST API tool's mark,
+// read, write or destructive, and absent from an older server.
+export type ToolRow = { id: string; app: string; app_id: string; name: string; description?: string; access?: "read" | "write" | "destructive" };
 
 // CoversLine is a binding's covers line on a server that pins an object
 // type (openapi 0.142.0): every object of the type, or these objects, each
@@ -193,7 +204,9 @@ export type BindingRow = { id: string; app: string; role: string; tools?: string
 
 // SecretRow is one sealed credential row as the secrets list returns it:
 // scope app is the server's shared row, scope role an override for one
-// role. The value never travels back.
+// role. kind is the credential type the row was stored for, static or
+// service_token. A server before openapi 0.204.0 answers static for every
+// row. The value never travels back.
 export type SecretRow = { id: string; app?: string; scope: string; role: string; kind?: string; fingerprint: string; set_at?: string };
 
 // RoleRow is one row of GET /v1/admin/roles (openapi 0.101.0). kind is
@@ -768,8 +781,9 @@ export const getPolicy = (name: string) => get<PolicyDoc>("/v1/admin/policies/" 
 export const applyPolicy = (yaml: string) => request<PolicyDoc>("PUT", "/v1/admin/policies", yaml, { yaml: true });
 export const activatePolicy = (name: string) => post<unknown>("/v1/admin/policies/" + enc(name) + "/activate", { status: "active" });
 // deactivatePolicy turns a live set into a draft: it stops governing at the
-// next snapshot and stays stored.
-export const deactivatePolicy = (name: string) => post<unknown>("/v1/admin/policies/" + enc(name) + "/activate", { status: "draft" });
+// next snapshot and stays stored. unappliedEdit is the id of a saved edit
+// that failed the checks and was closed without being applied.
+export const deactivatePolicy = (name: string) => post<{ unappliedEdit?: string }>("/v1/admin/policies/" + enc(name) + "/activate", { status: "draft" });
 // deletePolicy removes a stored set; the server refuses a live one.
 export const deletePolicy = (name: string) => del<{ status: string }>("/v1/admin/policies/" + enc(name));
 // validatePolicy runs the server's parser and gates over the text without
@@ -957,7 +971,10 @@ export const selfServers = (user = "") => get<ServerRow[]>("/v1/self/servers" + 
 
 // ConnectAnswer is what a stored token or a switch change answers: the
 // fingerprint, the expiry, who set it and the agents opt-in, never the value.
-export type ConnectAnswer = { fingerprint?: string; expires_at?: string; set_by?: string; allow_agents?: boolean };
+// probe is ok when strazad tested a stored token and none when it stored it
+// without a test, as for a REST API server. An older strazad sends no probe
+// and always tested.
+export type ConnectAnswer = { fingerprint?: string; expires_at?: string; set_by?: string; allow_agents?: boolean; probe?: string };
 // connectToken stores a pasted token for the person or a sponsored agent;
 // the value travels once, in this body, and no answer echoes it.
 export function connectToken(app: string, token: string, expiresAt: string, user = "") {

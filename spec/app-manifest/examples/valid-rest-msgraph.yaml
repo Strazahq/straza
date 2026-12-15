@@ -1,0 +1,318 @@
+# Microsoft Graph v1.0 as a REST API server (revision 12): eleven operations
+# on users, their mail and groups, one report and one access review function.
+# Graph names its OData query options with a dollar sign, such as $filter,
+# joins list values with commas, and quotes the places of its functions, one
+# of which fills a parameter named on.
+# Source:
+# https://raw.githubusercontent.com/microsoftgraph/msgraph-metadata/master/openapi/v1.0/openapi.yaml
+# at commit a55727ff617f5e834137b249c424af3af5d5595b, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired. Each tool's description is the operation's description, or its
+# summary where the source gives no description.
+# The credential block is an illustration: Straza gets the server's own token
+# from Microsoft Entra ID with the client credentials grant, for a placeholder
+# tenant and client.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: msgraph
+server:
+  name: example/msgraph
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://graph.microsoft.com/v1.0
+      tools:
+        - name: users.user.ListUser
+          access: read
+          description: Retrieve a list of user objects.
+          request: {method: GET, path: /users}
+          params:
+            ConsistencyLevel: {in: header, type: string, description: 'Indicates the requested consistency level. Documentation URL: https://docs.microsoft.com/graph/aad-advanced-queries'}
+            top: {in: query, name: $top, type: integer, description: Show only the first n items}
+            search: {in: query, name: $search, type: string, description: Search items by search phrases}
+            filter: {in: query, name: $filter, type: string, description: Filter items by property values}
+            count: {in: query, name: $count, type: boolean, description: Include count of items}
+            orderby: {in: query, name: $orderby, type: string, list: comma, description: Order items by property values}
+            select: {in: query, name: $select, type: string, list: comma, description: Select properties to be returned}
+            expand: {in: query, name: $expand, type: string, list: comma, description: Expand related entities}
+        - name: users.user.GetUser
+          access: read
+          description: Retrieve the properties and relationships of user object. This operation returns by default only a subset of the more commonly used properties for each user. These default properties are noted in the Properties section. To get properties that are not returned by default, do a GET operation for the user and specify the properties in a $select OData query option. Because the user resource supports extensions, you can also use the GET operation to get custom properties and extension data in a user instance. Customers through Microsoft Entra ID for customers can also use this API operation to retrieve their details.
+          request: {method: GET, path: '/users/{user-id}'}
+          params:
+            user-id: {in: path, type: string, required: true, description: The unique identifier of user}
+            select: {in: query, name: $select, type: string, list: comma, description: Select properties to be returned}
+            expand: {in: query, name: $expand, type: string, list: comma, description: Expand related entities}
+        - name: users.ListMessages
+          access: read
+          description: The messages in a mailbox or folder. Read-only. Nullable.
+          request: {method: GET, path: '/users/{user-id}/messages'}
+          params:
+            user-id: {in: path, type: string, required: true, description: The unique identifier of user}
+            includeHiddenMessages: {in: query, type: string, description: Include Hidden Messages}
+            top: {in: query, name: $top, type: integer, description: Show only the first n items}
+            skip: {in: query, name: $skip, type: integer, description: Skip the first n items}
+            search: {in: query, name: $search, type: string, description: Search items by search phrases}
+            filter: {in: query, name: $filter, type: string, description: Filter items by property values}
+            count: {in: query, name: $count, type: boolean, description: Include count of items}
+            orderby: {in: query, name: $orderby, type: string, list: comma, description: Order items by property values}
+            select: {in: query, name: $select, type: string, list: comma, description: Select properties to be returned}
+            expand: {in: query, name: $expand, type: string, list: comma, description: Expand related entities}
+        - name: users.user.messages.message.move
+          access: write
+          description: Move a message to another folder within the specified user's mailbox. This creates a new copy of the message in the destination folder and removes the original message.
+          request: {method: POST, path: '/users/{user-id}/messages/{message-id}/move', encoding: json}
+          params:
+            user-id: {in: path, type: string, required: true, description: The unique identifier of user}
+            message-id: {in: path, type: string, required: true, description: The unique identifier of message}
+          body:
+            type: object
+            properties:
+              DestinationId:
+                type: string
+        # Two pattern keywords and a discriminator of the source are left out, because a
+        # body schema takes neither. The source writes a field that may be null as anyOf
+        # of its type and a nullable object, and each such pair is written here as the
+        # type or null.
+        - name: users.UpdateMailboxSettings
+          access: write
+          description: Update property mailboxSettings value.
+          request: {method: PATCH, path: '/users/{user-id}/mailboxSettings', encoding: json}
+          params:
+            user-id: {in: path, type: string, required: true, description: The unique identifier of user}
+          body:
+            type: object
+            title: mailboxSettings
+            properties:
+              archiveFolder:
+                type: [string, 'null']
+                description: Folder ID of an archive folder for the user.
+              automaticRepliesSetting:
+                type: [object, 'null']
+                title: automaticRepliesSetting
+                description: Configuration settings to automatically notify the sender of an incoming email with a message from the signed-in user.
+                properties:
+                  externalAudience:
+                    type: [string, 'null']
+                    title: externalAudienceScope
+                    description: 'The set of audience external to the signed-in user''s organization who will receive the ExternalReplyMessage, if Status is AlwaysEnabled or Scheduled. The possible values are: none, contactsOnly, all.'
+                    enum:
+                      - none
+                      - contactsOnly
+                      - all
+                  externalReplyMessage:
+                    type: [string, 'null']
+                    description: The automatic reply to send to the specified external audience, if Status is AlwaysEnabled or Scheduled.
+                  internalReplyMessage:
+                    type: [string, 'null']
+                    description: The automatic reply to send to the audience internal to the signed-in user's organization, if Status is AlwaysEnabled or Scheduled.
+                  scheduledEndDateTime:
+                    type: [object, 'null']
+                    title: dateTimeTimeZone
+                    description: The date and time that automatic replies are set to end, if Status is set to Scheduled.
+                    properties:
+                      dateTime:
+                        type: string
+                        description: A single point of time in a combined date and time representation ({date}T{time}; for example, 2017-08-29T04:00:00.0000000).
+                      timeZone:
+                        type: [string, 'null']
+                        description: Represents a time zone, for example, 'Pacific Standard Time'. See below for more possible values.
+                      '@odata.type':
+                        type: string
+                    required:
+                      - '@odata.type'
+                  scheduledStartDateTime:
+                    type: [object, 'null']
+                    title: dateTimeTimeZone
+                    description: The date and time that automatic replies are set to begin, if Status is set to Scheduled.
+                    properties:
+                      dateTime:
+                        type: string
+                        description: A single point of time in a combined date and time representation ({date}T{time}; for example, 2017-08-29T04:00:00.0000000).
+                      timeZone:
+                        type: [string, 'null']
+                        description: Represents a time zone, for example, 'Pacific Standard Time'. See below for more possible values.
+                      '@odata.type':
+                        type: string
+                    required:
+                      - '@odata.type'
+                  status:
+                    type: [string, 'null']
+                    title: automaticRepliesStatus
+                    description: 'Configurations status for automatic replies. The possible values are: disabled, alwaysEnabled, scheduled.'
+                    enum:
+                      - disabled
+                      - alwaysEnabled
+                      - scheduled
+                  '@odata.type':
+                    type: string
+                required:
+                  - '@odata.type'
+              dateFormat:
+                type: [string, 'null']
+                description: The date format for the user's mailbox.
+              delegateMeetingMessageDeliveryOptions:
+                type: [string, 'null']
+                title: delegateMeetingMessageDeliveryOptions
+                description: 'If the user has a calendar delegate, this specifies whether the delegate, mailbox owner, or both receive meeting messages and meeting responses. The possible values are: sendToDelegateAndInformationToPrincipal, sendToDelegateAndPrincipal, sendToDelegateOnly.'
+                enum:
+                  - sendToDelegateAndInformationToPrincipal
+                  - sendToDelegateAndPrincipal
+                  - sendToDelegateOnly
+              language:
+                type: [object, 'null']
+                title: localeInfo
+                description: The locale information for the user, including the preferred language and country/region.
+                properties:
+                  displayName:
+                    type: [string, 'null']
+                    description: A name representing the user's locale in natural language, for example, 'English (United States)'.
+                  locale:
+                    type: [string, 'null']
+                    description: A locale representation for the user, which includes the user's preferred language and country/region. For example, 'en-us'. The language component follows 2-letter codes as defined in ISO 639-1, and the country component follows 2-letter codes as defined in ISO 3166-1 alpha-2.
+                  '@odata.type':
+                    type: string
+                required:
+                  - '@odata.type'
+              timeFormat:
+                type: [string, 'null']
+                description: The time format for the user's mailbox.
+              timeZone:
+                type: [string, 'null']
+                description: The default time zone for the user's mailbox.
+              userPurpose:
+                type: [string, 'null']
+                title: userPurpose
+                description: 'The purpose of the mailbox. Differentiates a mailbox for a single user from a shared mailbox and equipment mailbox in Exchange Online. The possible values are: user, linked, shared, room, equipment, others, unknownFutureValue. Read-only.'
+                enum:
+                  - user
+                  - linked
+                  - shared
+                  - room
+                  - equipment
+                  - others
+                  - unknownFutureValue
+              workingHours:
+                type: [object, 'null']
+                title: workingHours
+                description: The days of the week and hours in a specific time zone that the user works.
+                properties:
+                  daysOfWeek:
+                    type: array
+                    description: The days of the week on which the user works.
+                    items:
+                      type: [string, 'null']
+                      title: dayOfWeek
+                      enum:
+                        - sunday
+                        - monday
+                        - tuesday
+                        - wednesday
+                        - thursday
+                        - friday
+                        - saturday
+                  endTime:
+                    type: [string, 'null']
+                    description: The time of the day that the user stops working.
+                    format: time
+                  startTime:
+                    type: [string, 'null']
+                    description: The time of the day that the user starts working.
+                    format: time
+                  timeZone:
+                    type: [object, 'null']
+                    title: timeZoneBase
+                    description: The time zone to which the working hours apply.
+                    properties:
+                      name:
+                        type: [string, 'null']
+                        description: The name of a time zone. It can be a standard time zone name such as 'Hawaii-Aleutian Standard Time', or 'Customized Time Zone' for a custom time zone.
+                      '@odata.type':
+                        type: string
+                    required:
+                      - '@odata.type'
+                  '@odata.type':
+                    type: string
+                required:
+                  - '@odata.type'
+              '@odata.type':
+                type: string
+            required:
+              - '@odata.type'
+        - name: groups.ListMembers
+          access: read
+          description: Get a list of the group's direct members. A group can have users, organizational contacts, devices, service principals and other groups as members. This operation is not transitive.
+          request: {method: GET, path: '/groups/{group-id}/members'}
+          params:
+            group-id: {in: path, type: string, required: true, description: The unique identifier of group}
+            ConsistencyLevel: {in: header, type: string, description: 'Indicates the requested consistency level. Documentation URL: https://docs.microsoft.com/graph/aad-advanced-queries'}
+            top: {in: query, name: $top, type: integer, description: Show only the first n items}
+            skip: {in: query, name: $skip, type: integer, description: Skip the first n items}
+            search: {in: query, name: $search, type: string, description: Search items by search phrases}
+            filter: {in: query, name: $filter, type: string, description: Filter items by property values}
+            count: {in: query, name: $count, type: boolean, description: Include count of items}
+            orderby: {in: query, name: $orderby, type: string, list: comma, description: Order items by property values}
+            select: {in: query, name: $select, type: string, list: comma, description: Select properties to be returned}
+            expand: {in: query, name: $expand, type: string, list: comma, description: Expand related entities}
+        - name: groups.CreateRefMembers
+          access: write
+          description: Add a member to a security or Microsoft 365 group. When using the API to add multiple members in one request, you can add up to only 20 members.  The following table shows the types of members that can be added to either security groups or Microsoft 365 groups.
+          request: {method: POST, path: '/groups/{group-id}/members/$ref', encoding: json}
+          params:
+            group-id: {in: path, type: string, required: true, description: The unique identifier of group}
+          body:
+            type: object
+            properties:
+              '@odata.id':
+                type: string
+            additionalProperties:
+              type: object
+        - name: users.DeleteMessages
+          access: destructive
+          description: Delete navigation property messages for users
+          request: {method: DELETE, path: '/users/{user-id}/messages/{message-id}'}
+          params:
+            user-id: {in: path, type: string, required: true, description: The unique identifier of user}
+            message-id: {in: path, type: string, required: true, description: The unique identifier of message}
+            If-Match: {in: header, type: string, description: ETag}
+        - name: groups.members.DeleteRefDirectoryObject
+          access: destructive
+          description: Remove a member from a group via the members navigation property. You can't remove a member from groups with dynamic memberships.
+          request: {method: DELETE, path: '/groups/{group-id}/members/{directoryObject-id}/$ref'}
+          params:
+            group-id: {in: path, type: string, required: true, description: The unique identifier of group}
+            directoryObject-id: {in: path, type: string, required: true, description: The unique identifier of directoryObject}
+            If-Match: {in: header, type: string, description: ETag}
+        - name: reports.getEmailActivityCounts
+          access: read
+          description: Enables you to understand the trends of email activity (like how many were sent, read, and received) in your organization.
+          request: {method: GET, path: '/reports/getEmailActivityCounts(period=''{period}'')'}
+          params:
+            period: {in: path, type: string, required: true, description: 'Usage: period=''{period}'''}
+        # The source's operation id is
+        # identityGovernance.accessReviews.definitions.filterByCurrentUser, which is too
+        # long with the server's name in front, so the name leaves out its first part.
+        - name: accessReviews.definitions.filterByCurrentUser
+          access: read
+          description: Returns accessReviewScheduleDefinition objects where the calling user is a reviewer on one or more accessReviewInstance objects.
+          request: {method: GET, path: '/identityGovernance/accessReviews/definitions/filterByCurrentUser(on=''{on}'')'}
+          params:
+            on: {in: path, type: string, required: true, enum: [reviewer, unknownFutureValue], description: 'Usage: on=''{on}'''}
+            top: {in: query, name: $top, type: integer, description: Show only the first n items}
+            skip: {in: query, name: $skip, type: integer, description: Skip the first n items}
+            search: {in: query, name: $search, type: string, description: Search items by search phrases}
+            filter: {in: query, name: $filter, type: string, description: Filter items by property values}
+            count: {in: query, name: $count, type: boolean, description: Include count of items}
+            select: {in: query, name: $select, type: string, list: comma, description: Select properties to be returned}
+            orderby: {in: query, name: $orderby, type: string, list: comma, description: Order items by property values}
+            expand: {in: query, name: $expand, type: string, list: comma, description: Expand related entities}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: secret
+      tokenUrl: https://login.microsoftonline.com/contoso.onmicrosoft.com/oauth2/v2.0/token
+      clientId: 11111111-2222-3333-4444-555555555555
+      scopes: [https://graph.microsoft.com/.default]

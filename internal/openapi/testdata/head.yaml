@@ -1,0 +1,12 @@
+openapi: 3.0.3
+info: {title: Head, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /items:
+    get:
+      operationId: listItems
+      description: Lists items.
+    head:
+      operationId: headItems
+      description: Answers the headers of the item list.
+      tags: [items]

@@ -132,18 +132,48 @@ describe("the MCP servers screen", () => {
     expect(document.querySelector("[data-admin-line]")?.textContent).toBe("You administer 1 server through mcp-admin-midpoint. Adding a server needs straza-global-mcp-admin.");
   });
 
-  it("leads each row with the server's tile and says the runtime and a pause in words", async () => {
+  it("leads each row with the server's tile and says a pause in words", async () => {
     vi.mocked(listApps).mockResolvedValue([{ ...apps[0], paused: true }, apps[2]]);
     mount();
     await screen.findByRole("button", { name: "Open midpoint" });
     const cells = (name: string) => within(screen.getByRole("button", { name: "Open " + name })).getAllByRole("cell");
     expect(cells("midpoint")[0].querySelector('[data-kind-icon="server"]')).toBeTruthy();
-    expect(cells("midpoint")[1].textContent).toBe("Streamable HTTP");
-    expect(cells("filesystem")[1].textContent).toBe("stdio, a process Straza starts on the strazad host");
-    expect(cells("filesystem")[1].querySelector("[title]")?.getAttribute("title")).toBe("stdio, a process Straza starts on the strazad host");
-    expect((cells("filesystem")[1].querySelector("[title]") as HTMLElement).className).toContain("max-w-[220px]");
     expect(cells("midpoint")[2].textContent).toContain("paused");
     expect(cells("midpoint")[2].textContent).not.toContain("admin-paused");
+  });
+
+  // The Runtime column is one short pill for each kind, uncut, with the
+  // long words on mouse over and on keyboard focus.
+  const RUNTIMES: [string, string, string][] = [
+    ["remote", "HTTP", "Streamable HTTP"],
+    ["command", "stdio", "stdio, a process Straza starts on the strazad host"],
+    ["oci", "container", "A container Straza runs with docker on the strazad host"],
+    ["rest", "REST API", "A REST API Straza calls itself, with one request for each tool"],
+    ["wasm", "The wasm runtime", "The wasm runtime"],
+  ];
+  it.each(RUNTIMES)("says the runtime %s as a short pill and its long words on hover and on focus", async (runtime, short, long) => {
+    vi.mocked(listApps).mockResolvedValue([{ id: "k1", name: "kind-" + runtime, runtime, status: "running", tools: [], reached_by: [] }]);
+    const pillOf = async () => {
+      const cell = within(await screen.findByRole("button", { name: "Open kind-" + runtime })).getAllByRole("cell")[1];
+      expect(cell.querySelector(".truncate, [class*='max-w-']")).toBeNull();
+      return cell.querySelector("[data-runtime]") as HTMLElement;
+    };
+    const hovered = mount();
+    const pill = await pillOf();
+    expect(pill.textContent).toBe(short);
+    expect(pill.getAttribute("data-runtime")).toBe(runtime);
+    expect(pill.className).toContain("rounded-pill");
+    expect(pill.className).not.toContain("truncate");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    await userEvent.hover(pill);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(long);
+    hovered.unmount();
+    mount();
+    const focused = await pillOf();
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    focused.focus();
+    expect(document.activeElement).toBe(focused);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(long);
   });
 
   it("names each role that reaches a server with its kind's icon, and a server no role reaches in a pill", async () => {

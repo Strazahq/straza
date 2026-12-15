@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -14,20 +13,14 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/authn"
+	"github.com/strazahq/straza/internal/tokengrant"
 )
 
 const (
-	// maxAnswer caps what is read of a token answer. A token answer is a few
-	// kilobytes, and the body is untrusted.
-	maxAnswer = 64 << 10
 	// maxCode and maxDescription cap what is kept of an OAuth error.
 	maxCode        = 40
 	maxDescription = 200
-	// maxLifetime caps how long an entry is kept, whatever lifetime the
-	// provider names, so the arithmetic cannot overflow and a token that
-	// lives for years is still fetched again within a day.
-	maxLifetime   = 24 * time.Hour
-	assertionType = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
+	assertionType  = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
 )
 
 // longRun matches text that may be a credential: an unbroken run of the
@@ -92,9 +85,9 @@ func (t *Tokens) grant(ctx context.Context, p Provider, r Request, form url.Valu
 		return "", 0, t.unanswered(r, at, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxAnswer+1))
-	if err != nil {
-		return "", 0, t.unanswered(r, at, err)
+	ans := tokengrant.Read(resp)
+	if ans.Fault == tokengrant.Unread {
+		return "", 0, t.unanswered(r, at, ans.Err)
 	}
 	warn := func(what string, args ...any) {
 		names := []any{"provider", r.Provider, "server", r.Server, "client", client, "status", resp.StatusCode}
@@ -103,37 +96,29 @@ func (t *Tokens) grant(ctx context.Context, p Provider, r Request, form url.Valu
 		}
 		t.log.Warn("client credentials: "+what, append(names, args...)...)
 	}
-	switch {
-	case len(body) > maxAnswer:
+	switch ans.Fault {
+	case tokengrant.TooLarge:
 		warn("the answer is over the size cap")
 		return "", 0, asked(r, "%s answered the token request with more than 64 KB, which no token answer needs, so the call is refused. Check oauth.providers.%s.tokenUrl in strazad's config, then call again.", r.Provider, r.Provider)
-	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+	case tokengrant.Redirect:
 		warn("the token endpoint answered with a redirect")
 		return "", 0, asked(r, "%s answered the token request at %s with a redirect, which Straza never follows with a client assertion. Set oauth.providers.%s.tokenUrl in strazad's config to the provider's final token endpoint, then call again.", r.Provider, at, r.Provider)
-	case resp.StatusCode != http.StatusOK:
-		return "", 0, refused(at, resp.StatusCode, body, warn)
-	}
-
-	var ans struct {
-		AccessToken string  `json:"access_token"`
-		TokenType   string  `json:"token_type"`
-		ExpiresIn   float64 `json:"expires_in"`
-	}
-	switch err := json.Unmarshal(body, &ans); {
-	case err != nil:
+	case tokengrant.Refused:
+		return "", 0, refused(at, ans.Status, ans.Body, warn)
+	case tokengrant.NotJSON:
 		warn("the answer is not the JSON of RFC 6749")
 		return "", 0, asked(r, "%s answered the token request with something other than the JSON of RFC 6749, so the call is refused. Check oauth.providers.%s.tokenUrl in strazad's config, then call again.", r.Provider, r.Provider)
-	case ans.AccessToken == "":
+	case tokengrant.NoToken:
 		warn("the answer holds no access token")
 		return "", 0, asked(r, "%s answered the token request without an access token, so the call is refused. Ask the identity team to check the client %s at the provider, then call again.", r.Provider, client)
-	case !strings.EqualFold(ans.TokenType, "Bearer"):
+	case tokengrant.NotBearer:
 		warn("the token is not a Bearer token")
 		return "", 0, asked(r, "%s answered with a token that is not a Bearer token, so the call is refused. Ask the identity team to issue Bearer access tokens to the client %s, then call again.", r.Provider, client)
-	case ans.ExpiresIn < 1:
+	case tokengrant.NoLifetime:
 		warn("the token names no lifetime")
 		return "", 0, asked(r, "%s answered with a token that names no lifetime (expires_in), so Straza can neither keep nor renew it and the call is refused. Ask the identity team to set an access token lifetime for the client %s, then call again.", r.Provider, client)
 	}
-	return ans.AccessToken, time.Duration(min(ans.ExpiresIn, maxLifetime.Seconds())) * time.Second, nil
+	return ans.Token, ans.Lifetime, nil
 }
 
 // unsigned is the refusal for an assertion that could not be signed. Each key

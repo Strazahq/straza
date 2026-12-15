@@ -210,11 +210,11 @@ func TestDecideApprovedHoldIsUsableOnce(t *testing.T) {
 	assertAudit(t, h.st, "resolution", "approved")
 
 	// The approval is usable once by the identical call of the same session.
-	ex, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "r-1", "sha256:k1")
+	ex, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "guardrails", "r-1", "sha256:k1")
 	if err != nil || !ok || ex.DecidedByName != "kim" {
 		t.Fatalf("ConsumeHold = %+v, %v, %v", ex, ok, err)
 	}
-	if _, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "r-1", "sha256:k1"); ok || err != nil {
+	if _, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "guardrails", "r-1", "sha256:k1"); ok || err != nil {
 		t.Errorf("second use = %v, %v, want false: an approval runs one call", ok, err)
 	}
 }
@@ -315,7 +315,7 @@ func TestConfirmModeRequesterOnly(t *testing.T) {
 		t.Fatalf("confirmed = %+v", out)
 	}
 	// The used approval carries the mode (the "confirmed by" wording seam).
-	if ex, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "r-1", "sha256:k1"); err != nil || !ok || ex.Mode != policy.ModeConfirm {
+	if ex, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "guardrails", "r-1", "sha256:k1"); err != nil || !ok || ex.Mode != policy.ModeConfirm {
 		t.Errorf("used approval = %+v, %v, %v (want mode confirm)", ex, ok, err)
 	}
 }
@@ -489,7 +489,7 @@ func TestHoldUseWindow(t *testing.T) {
 	}
 	// Advance past the retry window: the approval is spent and refused.
 	h.svc.now = func() time.Time { return time.Now().Add(2 * time.Minute) }
-	if _, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "r-1", "sha256:k1"); ok || err != nil {
+	if _, ok, err := h.svc.ConsumeHold(ctx, requester.ID, "s-1", "guardrails", "r-1", "sha256:k1"); ok || err != nil {
 		t.Errorf("use after the window = %v, %v, want false", ok, err)
 	}
 	if n := countAuditPhase(t, h.st, "consumed"); n != 0 {

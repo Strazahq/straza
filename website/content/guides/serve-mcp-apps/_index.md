@@ -8,6 +8,7 @@ keywords: mcp apps gateway catalog servers
 ---
 
 - [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md" >}}) registers an MCP server, checks its connection and gives a role access to its tools.
+- [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md" >}}) serves a REST API from its OpenAPI file, so Straza makes each request and no agent holds the API's key.
 - [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) chooses who supplies an upstream server's credential and stores one shared secret for it.
 - [Each caller's own credential]({{< relref "guides/serve-mcp-apps/caller-credentials.md" >}}) lets each person reach an upstream server with their own token or sign-in.
 - [Access per role]({{< relref "guides/serve-mcp-apps/catalogs-per-role.md" >}}) gives a role access to selected tools and previews what its sessions see.

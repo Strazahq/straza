@@ -95,9 +95,38 @@ func (a *App) handlePolicyEventSupport(w http.ResponseWriter, r *http.Request) {
 
 // policyAdvisories is the one advisory list both validate and the
 // activate-time log speak: the document's own truths (internal/policy) plus
-// the server-known events coverage.
+// the server-known events coverage and the binding that no lane reads.
 func (a *App) policyAdvisories(doc policy.Document) []policy.Advisory {
-	return append(policy.Advisories(doc), a.eventsCoverageAdvisories(doc)...)
+	out := append(policy.Advisories(doc), a.eventsCoverageAdvisories(doc)...)
+	return append(out, bindingNotReadAdvisories(doc)...)
+}
+
+// advisoryBindingNotRead is the code of the advisory for approve.binding:
+// tool on a rule whose calls never read it.
+const advisoryBindingNotRead = "binding-not-read"
+
+// bindingNotReadAdvisories emits binding-not-read for each rule that sets
+// approve.binding: tool and names shell.exec but not mcp.call. The approval
+// key reads binding only for an MCP call, so each approval of such a rule
+// still binds the exact command. A rule that names mcp.call, or no tool and
+// so every tool, reads binding for its MCP calls and draws nothing.
+func bindingNotReadAdvisories(doc policy.Document) []policy.Advisory {
+	var out []policy.Advisory
+	for _, r := range doc.Spec.Rules {
+		if r.Approve == nil || r.Approve.Binding != policy.ApproveBindingTool ||
+			!slices.Contains(r.Tools, policy.ToolShellExec) || slices.Contains(r.Tools, policy.ToolMCPCall) {
+			continue
+		}
+		out = append(out, policy.Advisory{
+			Code:     advisoryBindingNotRead,
+			Severity: policy.AdvisorySeverityWarn,
+			Rule:     r.ID,
+			Text: fmt.Sprintf(
+				"rule %q sets approve.binding to tool, but binding is read only for an MCP call. Each approval of this rule still covers one exact command.",
+				r.ID),
+		})
+	}
+	return out
 }
 
 // eventsCoverageAdvisories emits events-never-fire (class S: believed

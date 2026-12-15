@@ -16,10 +16,16 @@ import (
 // checker stores: waived in the view of the author of the last revision,
 // with intake again for a draft of the straza-app door only, so the stored
 // check does not depend on who read the draft first. The stamp that lands
-// writes one draft.check. It answers the request itself and reports
-// false when live state cannot be read.
+// writes one draft.check. The check is charged against the memory budget
+// while it runs (chargeCheck). It answers the request itself and reports
+// false when the charge does not fit or live state cannot be read.
 func (a *App) checkOpen(w http.ResponseWriter, r *http.Request, c draftCaller, row store.DraftRow, d drafts.Draft, rows []store.DraftItemRow,
 	revs []store.DraftRevisionRow) (checkedDraft, bool) {
+	lease, ok := a.chargeCheck(w, r, d)
+	if !ok {
+		return checkedDraft{}, false
+	}
+	defer lease.release()
 	world, in, ok := a.readLive(w, r, d)
 	if !ok {
 		return checkedDraft{}, false

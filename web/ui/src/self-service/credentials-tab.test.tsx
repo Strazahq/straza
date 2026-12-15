@@ -371,7 +371,7 @@ describe("the Credentials tab", () => {
 
     await user.click(within(rowOf("github")).getByRole("button", { name: W.actionName(W.PASTE, "github") }));
     expect(await screen.findByText(W.pasteTitle("github", false, ""))).toBeTruthy();
-    expect(screen.getByText(W.sealedLine("github"))).toBeTruthy();
+    expect(screen.getByText(W.sealedLine("github", "remote"))).toBeTruthy();
 
     // An empty save says so at the box and never reaches the server.
     await user.click(screen.getByRole("button", { name: W.SAVE_TOKEN }));
@@ -390,7 +390,7 @@ describe("the Credentials tab", () => {
     await waitFor(() => expect(statusOf("github")).toBe(W.SET));
     expect(vi.mocked(connectToken).mock.calls).toEqual([["github", SECRET, "2026-12-31T00:00:00Z", ""]]);
     expect(cellOf("github", "status").querySelector("[data-status-line]")?.textContent).toBe(W.untilLine(dayWord("2026-12-31T00:00:00Z")));
-    expect(notify.ok).toHaveBeenCalledWith(W.tokenSaved("github", ""));
+    expect(notify.ok).toHaveBeenCalledWith(W.tokenSaved("github", "", true));
     expect(document.body.textContent).not.toContain(SECRET);
   });
 
@@ -408,9 +408,39 @@ describe("the Credentials tab", () => {
 
     await waitFor(() => expect(statusOf("github for " + AGENT)).toBe(W.SET));
     expect(vi.mocked(connectToken).mock.calls).toEqual([["github", SECRET, "", AGENT]]);
-    expect(notify.ok).toHaveBeenCalledWith(W.tokenSaved("github", AGENT));
+    expect(notify.ok).toHaveBeenCalledWith(W.tokenSaved("github", AGENT, true));
     expect(await helpOf("github for " + AGENT)).toBe(W.setSentence(AGENT, dayWord(new Date().toISOString()), "you"));
     expect(document.body.textContent).not.toContain(SECRET);
+  });
+
+  // Each case is a server, the probe strazad answers, whom the token is
+  // for, the line under the paste sheet's title and the toast. A REST API
+  // server stores a token without a test and answers probe none. An older
+  // strazad answers no probe, and it always tested.
+  const TESTED = "Straza tests it against github once, then keeps only an encrypted copy. Nothing shows it again.";
+  const UNTESTED = "Not tested, because a test request could change data at invoices. Kept encrypted, never shown again.";
+  const rest = tok({ app: "invoices", runtime: "rest" });
+  const probes: [string, ServerRow, string | undefined, string, string, string][] = [
+    ["a remote server that tested it", tok(), "ok", "", TESTED, "Token saved. Your agents call github as you."],
+    ["a remote server of an older strazad", tok(), undefined, "", TESTED, "Token saved. Your agents call github as you."],
+    ["a REST API server", rest, "none", "", UNTESTED, "Token saved, not tested. Your agents call invoices as you."],
+    ["a REST API server, for an agent", rest, "none", AGENT, UNTESTED, "Token saved, not tested. " + AGENT + " calls invoices as itself."],
+  ];
+  it.each(probes)("says whether Straza tests the token on %s", async (_case, server, probe, who, line, toast) => {
+    const user = userEvent.setup();
+    answers(who ? [] : [server], who ? [server] : []);
+    vi.mocked(connectToken).mockResolvedValue({ fingerprint: "3f9a", set_by: "alice", allow_agents: false, ...(probe ? { probe } : {}) });
+    show();
+    const name = who ? server.app + " for " + who : server.app;
+    await ready(name);
+
+    await user.click(within(rowOf(name)).getByRole("button", { name: W.actionName(W.PASTE, name) }));
+    expect(await screen.findByText(line)).toBeTruthy();
+    await user.type(screen.getByLabelText(W.TOKEN_LABEL), SECRET);
+    await user.click(screen.getByRole("button", { name: W.SAVE_TOKEN }));
+
+    await waitFor(() => expect(statusOf(name)).toBe(W.SET));
+    expect(vi.mocked(notify.ok).mock.calls).toEqual([[toast]]);
   });
 
   it("quotes the server's sentence when a paste is refused and empties the box", async () => {

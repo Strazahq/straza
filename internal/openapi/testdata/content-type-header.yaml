@@ -1,0 +1,15 @@
+openapi: 3.0.3
+info: {title: Content Type Header, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /notes:
+    post:
+      operationId: addNote
+      description: Adds a note.
+      parameters:
+        - {name: Content-Type, in: header, required: true, schema: {type: string, enum: [application/json]}}
+        - {name: X-Trace, in: header, schema: {type: string}}
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {text: {type: string}}}

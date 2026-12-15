@@ -106,8 +106,8 @@ func TestStatusReasonMasked(t *testing.T) {
 	_, liveCall := mgr.Call(ctx, "ses-1", "", "live", "echo", nil, nil, nil)
 	_, noHostCall := mgr.Call(ctx, "ses-1", "", "nohost", "echo", nil, nil, nil)
 	_, crashCall := mgr.Call(ctx, "ses-1", "", "crashy", "echo", nil, nil, nil)
-	liveProbe := mgr.ProbeWith(ctx, "live", nil)
-	noHostProbe := mgr.ProbeWith(ctx, "nohost", nil)
+	_, liveProbe := mgr.ProbeWith(ctx, "live", nil)
+	_, noHostProbe := mgr.ProbeWith(ctx, "nohost", nil)
 	_, parse := Parse([]byte("apiVersion: straza.dev/v1beta1\nkind: App\nmetadata: {name: ftp}\nserver: {name: straza.test/ftp, version: \"1.0.0\"}\n" +
 		"straza:\n  runtime:\n    kind: remote\n    remote: {url: \"" + strings.Replace(secretAddress("ftp.example"), "http", "ftp", 1) + "\"}\n"))
 	lines := func(name string) string {

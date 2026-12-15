@@ -1,0 +1,14 @@
+openapi: 3.0.3
+info: {title: Cookie, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /session:
+    get:
+      operationId: getSession
+      description: Reads the session.
+      parameters:
+        - {name: sid, in: cookie, required: true, schema: {type: string}}
+  /status:
+    get:
+      operationId: getStatus
+      description: Reads the status.

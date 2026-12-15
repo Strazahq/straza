@@ -591,6 +591,12 @@ func TestBootConvertsSavedEdits(t *testing.T) {
 		cancel()
 		t.Fatalf("build: %v", err)
 	}
+	t.Cleanup(func() {
+		done := make(chan error, 1)
+		go func() { done <- b.Run(ctx) }()
+		cancel()
+		<-done
+	})
 	if row := rowOf(t, a, "cv-saved"); row.YAMLSource != cvPublished {
 		t.Errorf("after the boot the row holds %q; want the published text", row.YAMLSource)
 	}
@@ -600,8 +606,4 @@ func TestBootConvertsSavedEdits(t *testing.T) {
 	if markNow(b) == (store.PolicyMark{}) {
 		t.Error("the boot run recorded no mark for the checker")
 	}
-	done := make(chan error, 1)
-	go func() { done <- b.Run(ctx) }()
-	cancel()
-	<-done
 }

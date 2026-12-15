@@ -49,7 +49,7 @@ straza:
 		t.Fatal(err)
 	}
 	const secretValue = "sk-grant-NEVER-LEAK"
-	cred, err := app.broker.Set(ctx, row.ID, devRole.ID, secretValue)
+	cred, err := app.broker.Set(ctx, row.ID, devRole.ID, store.CredStatic, secretValue)
 	if err != nil {
 		t.Fatal(err)
 	}

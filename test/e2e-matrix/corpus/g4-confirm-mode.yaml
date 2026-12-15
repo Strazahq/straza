@@ -45,8 +45,10 @@ provenance: >-
   (deciders is rejected under mode confirm too);
   spec/events/SPEC.md §2.2 (one straza.audit.approval record when the
   request opens and one when it resolves, the resolution carrying the
-  deciding user) and revision 38 (one more when a call uses a hold's
-  approval);
+  deciding user), revision 38 (one more when a call uses a hold's
+  approval) and revision 86 (one more, with the phase decide-refused and
+  one of four fixed reasons, when the rule of the decision refuses a
+  person's approve or deny of a pending request);
   pkg/api/openapi.yaml POST /v1/admin/approvals/{id}/approve (security
   userBearer, a person's session token or ID token; 200 and 403), the
   Approval schema (mode is approve or confirm, and confirm means the
@@ -258,11 +260,15 @@ steps:
       path: /v1/admin/approvals/${confirmHold}/approve
       as: rae
     want: {status: 403}
+  - name: rae's refused decide is on the chain once, and its reason is that she is not the requester
+    audit: {subject: quinn, kind: straza.audit.approval, reasonContains: "not the requester", count: 1}
   - name: the bootstrap admin is refused on the same record, because nobody can supply the requester's presence
     admin:
       method: POST
       path: /v1/admin/approvals/${confirmHold}/approve
     want: {status: 403}
+  - name: the bootstrap admin's refused decide is on the chain too, a second record with the same reason
+    audit: {subject: quinn, kind: straza.audit.approval, reasonContains: "not the requester", count: 2}
   - name: the record is still pending after both refused decides
     admin:
       method: GET
@@ -279,6 +285,8 @@ steps:
       as: quinn
       body: {reason: "G4-CONFIRM: I am here and I meant it"}
     want: {status: 403, bodyContains: "your own request"}
+  - name: quinn's refused decide is on the chain once, and its reason is the missing signature
+    audit: {subject: quinn, kind: straza.audit.approval, reasonContains: "own decision without a signature", count: 1}
   - name: the record is still pending after quinn's refused decide
     admin:
       method: GET
@@ -357,8 +365,8 @@ steps:
     # gate. The binary answers "Straza: confirmed by quinn" with the
     # reference [live].
     audit: {subject: quinn, kind: tool.pre, decision: allow, reasonContains: "confirmed by quinn", count: 1}
-  - name: the resolution and the retry's use joined the request, three approval records for one hold
-    audit: {subject: quinn, kind: straza.audit.approval, count: 3}
+  - name: the three refused decides, the resolution and the retry's use joined the request, six approval records for one hold
+    audit: {subject: quinn, kind: straza.audit.approval, count: 6}
 
   # Teardown leaves nothing behind.
   - name: the admin deactivates the PolicySet

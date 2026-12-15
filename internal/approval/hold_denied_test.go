@@ -44,7 +44,7 @@ func TestDeniedHoldWithinWindow(t *testing.T) {
 			var last store.Approval
 			for _, r := range tc.rows {
 				in, err := h.st.Approvals().Insert(ctx, store.Approval{
-					SessionID: r.session, UserID: nova.ID, Username: "nova", RuleID: "r-1", ArgvHash: "sha256:k1",
+					SessionID: r.session, UserID: nova.ID, Username: "nova", RuleID: "r-1", SetName: "guardrails", ArgvHash: "sha256:k1",
 					Lane: "hook", Class: "hold", State: r.state, DecidedBy: "u-kim", DecidedByName: "kim",
 					CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(r.expiresIn),
 				})
@@ -53,7 +53,7 @@ func TestDeniedHoldWithinWindow(t *testing.T) {
 				}
 				last = in
 			}
-			rec, ok, err := h.svc.DeniedHoldWithinWindow(ctx, nova.ID, "s-1", "r-1", "sha256:k1")
+			rec, ok, err := h.svc.DeniedHoldWithinWindow(ctx, nova.ID, "s-1", "guardrails", "r-1", "sha256:k1")
 			switch {
 			case err != nil:
 				t.Fatalf("DeniedHoldWithinWindow: %v", err)
@@ -68,7 +68,7 @@ func TestDeniedHoldWithinWindow(t *testing.T) {
 	t.Run("a store that cannot answer", func(t *testing.T) {
 		h := newHarness(t)
 		_ = h.st.Close()
-		if _, ok, err := h.svc.DeniedHoldWithinWindow(ctx, "u-nova", "s-1", "r-1", "sha256:k1"); err == nil || ok {
+		if _, ok, err := h.svc.DeniedHoldWithinWindow(ctx, "u-nova", "s-1", "guardrails", "r-1", "sha256:k1"); err == nil || ok {
 			t.Fatalf("DeniedHoldWithinWindow on a closed store = %v, %v, want an error", ok, err)
 		}
 	})

@@ -53,7 +53,8 @@ const (
 // -32000, the code of a call an MCP server was too busy to take, with msg,
 // on HTTP 200 with the request's id, and on HTTP 429 with Retry-After 2
 // and id null when it has none or body is nil, unread. The request is
-// never decided, so it writes no audit record. The budget counts the
+// never decided, so it writes no audit record. An answer the budget drops
+// after its call ran has its outcome record instead. The budget counts the
 // refusal and logs the operator's line.
 func (a *App) refuseMemoryFull(w http.ResponseWriter, body []byte, msg string) {
 	a.mem.refuse("gateway")

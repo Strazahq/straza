@@ -23,14 +23,20 @@ import (
 	"github.com/strazahq/straza/internal/store"
 )
 
-// bodyItems reads the documents of b, then its items form, into items,
-// and answers the bundle refusals of the documents.
-func bodyItems(b draftBody) ([]drafts.Item, []drafts.Finding) {
-	items, fs := drafts.ParseBundle(b.Documents)
+// bodyItems reads the documents of b from rd, then its items form, into
+// items, and answers the bundle refusals of the documents.
+func bodyItems(rd *drafts.Read, b draftBody) ([]drafts.Item, []drafts.Finding) {
+	items, fs := rd.ParseBundle(b.Documents)
+	return append(items, formItems(b)...), fs
+}
+
+// formItems is the items form of b as items.
+func formItems(b draftBody) []drafts.Item {
+	var items []drafts.Item
 	for _, it := range b.Items {
 		items = append(items, drafts.Item{Kind: it.Kind, Name: it.Name, Op: it.Op, Doc: it.Doc})
 	}
-	return items, fs
+	return items
 }
 
 // intakeOf answers the refusals d meets before it is stored when author
@@ -40,7 +46,13 @@ func bodyItems(b draftBody) ([]drafts.Item, []drafts.Finding) {
 // behind a waived finding. An item whose name the scan withholds counts as
 // refused, because the parser's words would quote the name.
 func intakeOf(d drafts.Draft, author drafts.Principal) []drafts.Finding {
-	fs := drafts.Intake(d, author)
+	return readIntake(new(drafts.Read), d, author)
+}
+
+// readIntake is intakeOf with every text of d read from rd, the Read of the
+// door that read d.
+func readIntake(rd *drafts.Read, d drafts.Draft, author drafts.Principal) []drafts.Finding {
+	fs := rd.Intake(d, author)
 	refused := map[string]bool{}
 	for _, f := range fs {
 		if !drafts.Waivable([]drafts.Finding{f}) {
@@ -64,10 +76,11 @@ func intakeOf(d drafts.Draft, author drafts.Principal) []drafts.Finding {
 }
 
 // bodyIntake answers the refusals of d, read from a body whose documents
-// drew the bundle refusals bundle: those, then intakeOf's. draft.empty
-// stays out beside a bundle refusal, because the body sent a document.
-func bodyIntake(d drafts.Draft, author drafts.Principal, bundle []drafts.Finding) []drafts.Finding {
-	fs := intakeOf(d, author)
+// drew the bundle refusals bundle and whose texts rd holds: those, then
+// intakeOf's. draft.empty stays out beside a bundle refusal, because the
+// body sent a document.
+func bodyIntake(rd *drafts.Read, d drafts.Draft, author drafts.Principal, bundle []drafts.Finding) []drafts.Finding {
+	fs := readIntake(rd, d, author)
 	if len(bundle) > 0 {
 		fs = slices.DeleteFunc(fs, func(f drafts.Finding) bool { return f.Code == "draft.empty" })
 	}
@@ -225,12 +238,13 @@ func (c draftCaller) readerVerdict(w drafts.World, d drafts.Draft, v drafts.Verd
 // live still masks a value is downgraded to the warning that the publish
 // keeps the stored value, and one with a mask that does not fit, or with
 // an anchor, an alias or a merge key that could copy a restored value
-// elsewhere, stays refused, intake's sentence naming that place or that
-// cause in place of the document's first mask, and a door's own sentence,
-// the undo's, kept as it is. A server w does not hold, an object the
-// caller may not read among them, and a server whose name the scan
-// withholds are left as intake wrote them, so the answer tells a caller
-// nothing its read routes would not show and quotes no withheld name.
+// elsewhere, stays refused, intake's sentence naming that place and why it
+// does not fit (maskCause), or that cause, in place of the document's
+// first mask, and a door's own sentence, the undo's, kept as it is. A
+// server w does not hold, an object the caller may not read among them,
+// and a server whose name the scan withholds are left as intake wrote
+// them, so the answer tells a caller nothing its read routes would not
+// show and quotes no withheld name.
 func maskWaived(w drafts.World, d drafts.Draft, fs []drafts.Finding) (refused, warnings []drafts.Finding) {
 	for _, f := range fs {
 		it, live, ok := maskedItem(w, d, f)
@@ -238,7 +252,7 @@ func maskWaived(w drafts.World, d drafts.Draft, fs []drafts.Finding) (refused, w
 			refused = append(refused, f)
 			continue
 		}
-		restored, at := keptMasks(it.Doc, live.Manifest)
+		restored, at, why := keptMasks(it.Doc, live.Manifest)
 		intakes := strings.HasPrefix(f.Sentence, f.Object+" holds a value that Straza masked for display at ")
 		switch {
 		case restored != "":
@@ -251,7 +265,7 @@ func maskWaived(w drafts.World, d drafts.Draft, fs []drafts.Finding) (refused, w
 			f.Sentence = redact.Neutralize(fmt.Sprintf("%s holds a value that Straza masked for display at %s, and an anchor, an alias or a merge key in the document could copy the stored value to another place, so the mask is not waived.", f.Object, at))
 			f.Fix = "Write the document without anchors, aliases and merge keys, and send the draft again."
 		default:
-			f.Sentence = redact.Neutralize(fmt.Sprintf("%s holds a value that Straza masked for display at %s, and the stored manifest as Straza answers it holds no mask there, so publishing it would store the mask in place of the value.", f.Object, at))
+			f.Sentence = redact.Neutralize(fmt.Sprintf("%s holds a value that Straza masked for display at %s, %s", f.Object, at, why.because()))
 		}
 		refused = append(refused, f)
 	}

@@ -1,0 +1,17 @@
+openapi: 3.0.3
+info: {title: Cred OAuth2, version: 1.0.0}
+servers: [{url: 'https://graph.example.com/v1.0'}]
+components:
+  securitySchemes:
+    azureaadv2:
+      type: oauth2
+      flows:
+        authorizationCode:
+          authorizationUrl: https://login.example.com/authorize
+          tokenUrl: https://login.example.com/token
+          scopes: {}
+paths:
+  /me:
+    get:
+      operationId: me.GetUser
+      description: Reads the signed-in user.

@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { ServerActivity } from "./server-activity";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { type AppRow, appLogs, listAudit, listChanges } from "@/lib/api";
+import { LOG_HELP_REST } from "@/lib/runtime-words";
 import { LOG_HELP, LOG_SEVERITY, LOG_SPAN } from "@/lib/server-words";
 
 vi.mock("@/lib/api", () => ({
@@ -123,6 +124,8 @@ describe("the Activity tab of a server's page", () => {
   const INSTALLS: [string, Record<string, unknown>, string][] = [
     ["a first install names its runtime", { runtime: "oci" }, "alice published it (a container Straza runs with docker on the strazad host)."],
     ["update false reads as a first install", { runtime: "remote", update: false, changed: ["straza.runtime.remote.url"] }, "alice published it (streamable HTTP)."],
+    ["a first install of a command server", { runtime: "command" }, "alice published it (stdio, a process Straza starts on the strazad host)."],
+    ["a first install of a REST API server", { runtime: "rest" }, "alice published it (a REST API Straza calls itself)."],
     ["an update that changed no field", { runtime: "remote", update: true, changed: [] }, "alice published the same manifest again."],
     ["an update strazad could not compare", { runtime: "remote", update: true },
       "alice published it again. Changed fields not recorded."],
@@ -195,12 +198,19 @@ describe("the Activity tab of a server's page", () => {
     expect(box("[data-log-lines]").textContent).not.toContain("registered 9 tools");
   });
 
-  it("puts what the log lines are behind the log heading's help icon", async () => {
-    view(app());
+  // A REST API server has no process, so its log holds Straza's own lines
+  // about its state, and its help says so.
+  const HELPS: [string, string][] = [["oci", LOG_HELP], ["command", LOG_HELP], ["rest", LOG_HELP_REST]];
+  it.each(HELPS)("puts what the log lines of a %s server are behind the log heading's help icon", async (runtime, help) => {
+    view(app({ runtime }));
     await screen.findByText("info: registered 9 tools");
-    expect(screen.queryByText(LOG_HELP)).toBeNull();
+    expect(screen.queryByText(help)).toBeNull();
     await userEvent.hover(screen.getByRole("button", { name: "Help: log" }));
-    expect((await screen.findAllByText(LOG_HELP)).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(help)).length).toBeGreaterThan(0);
+  });
+
+  it("words the help of a REST API server's log", () => {
+    expect(LOG_HELP_REST).toBe("A REST API server has no process. This log holds each change of its state, such as a fault in its document, and each failure to get its token. Calls and refusals are in Audit.");
   });
 
   it("hides the other lines behind a count under the Errors filter, and Show all brings them back", async () => {
@@ -252,11 +262,16 @@ describe("the Activity tab of a server's page", () => {
     expect(appLogs).not.toHaveBeenCalled();
   });
 
-  it("says when the runtime has written nothing yet", async () => {
+  const EMPTY: [string, string][] = [
+    ["oci", "The runtime has not written anything yet."],
+    ["command", "The runtime has not written anything yet."],
+    ["rest", "Nothing yet. A REST API server writes here when its state changes or its token cannot be fetched."],
+  ];
+  it.each(EMPTY)("says when the log of a %s server holds nothing yet", async (runtime, words) => {
     vi.mocked(appLogs).mockResolvedValue({ app: "github", lines: [], entries: [] });
-    view(app({ status: "running", detail: "" }));
+    view(app({ runtime, status: "running", detail: "" }));
     expect((await screen.findByText("No log output")).textContent).toBe("No log output");
-    expect(screen.getByText("The runtime has not written anything yet.")).toBeTruthy();
+    expect(screen.getByText(words)).toBeTruthy();
   });
   it("says the events are not readable when the audit area refuses them, instead of an error banner", async () => {
     vi.mocked(listAudit).mockRejectedValue(Object.assign(new Error("session lacks grant audit:read"), { status: 403 }));

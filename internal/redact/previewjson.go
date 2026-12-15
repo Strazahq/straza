@@ -74,20 +74,143 @@ func PreviewJSON(rendered string, max int) (preview string, truncated bool, byte
 // one joined from quoted pieces, is still one match.
 var pemInJSON = regexp.MustCompile(`(?s)-----BEGIN [^-"\\]+-----(?:[^"\\]|\\.)*?-----END [^-"\\]+-----`)
 
-// redactRendered is Redact for rendered arguments. Valid JSON gets the
-// matchers that stay inside one string, and any other text gets Redact.
+// redactRendered is Shown for rendered arguments. Valid JSON gets
+// maskJSON and then the matchers of Shown, with a PEM block matched
+// inside one string, and any other text gets URLPasswords and Shown.
 func redactRendered(rendered string) string {
 	if !json.Valid([]byte(rendered)) {
-		return Redact(rendered)
+		return Shown(URLPasswords(rendered))
 	}
+	rendered = maskJSON(rendered)
 	for _, p := range Patterns {
-		re := p.Re
-		if re == PEMBlock {
-			re = pemInJSON
+		if p.Re == PEMBlock {
+			rendered = pemInJSON.ReplaceAllString(rendered, Mark)
+			continue
 		}
-		rendered = re.ReplaceAllString(rendered, Mark)
+		rendered = maskShown(rendered, p.Re)
 	}
 	return rendered
+}
+
+// maskJSON returns rendered, which must be valid JSON, with every non-empty
+// string value at or below a key that previewKey reads as a secret's name
+// written as Mark, every number at or below a key whose numbers it masks
+// written as the string Mark, and every other string value as URLPasswords
+// writes it. Keys, other numbers, booleans, nulls, empty strings and the
+// layout stay, so a hidden value keeps its key in view. The scan keeps one
+// entry for each object or array around it, which json.Valid holds to its
+// nesting limit.
+func maskJSON(rendered string) string {
+	// hides says what a value hides: its text, and its numbers too.
+	type hides struct{ text, number bool }
+	type level struct {
+		object bool
+		hides
+	}
+	var (
+		out    strings.Builder
+		levels []level
+		copied int   // rendered[:copied] is written to out
+		key    bool  // the next string is a key
+		named  hides // what the value after the last key read hides
+	)
+	under := func() hides {
+		h := named
+		if n := len(levels); n > 0 {
+			h.text, h.number = h.text || levels[n-1].text, h.number || levels[n-1].number
+		}
+		return h
+	}
+	replace := func(start, end int, with string) {
+		out.WriteString(rendered[copied:start])
+		out.WriteString(with)
+		copied = end
+	}
+	for i := 0; i < len(rendered); i++ {
+		switch c := rendered[i]; {
+		case c == '{' || c == '[':
+			levels = append(levels, level{object: c == '{', hides: under()})
+			key, named = c == '{', hides{}
+		case c == '}' || c == ']':
+			if len(levels) > 0 {
+				levels = levels[:len(levels)-1]
+			}
+			key, named = false, hides{}
+		case c == ',':
+			key, named = len(levels) > 0 && levels[len(levels)-1].object, hides{}
+		case c == ':':
+			key = false
+		case c == '"':
+			end := stringEnd(rendered, i)
+			switch {
+			case key:
+				named.text, named.number = previewKey(jsonText(rendered[i:end]))
+			case under().text:
+				if end-i > len(`""`) {
+					replace(i, end, `"`+Mark+`"`)
+				}
+			default:
+				if s := jsonText(rendered[i:end]); strings.Contains(s, "://") {
+					if masked := URLPasswords(s); masked != s {
+						replace(i, end, jsonString(masked))
+					}
+				}
+			}
+			i = end - 1
+		case c == '-' || c >= '0' && c <= '9':
+			// A number, since the scan steps over every string whole.
+			end := i + 1
+			for end < len(rendered) && strings.IndexByte("+-.eE0123456789", rendered[end]) >= 0 {
+				end++
+			}
+			if under().number {
+				replace(i, end, `"`+Mark+`"`)
+			}
+			i = end - 1
+		}
+	}
+	if copied == 0 {
+		return rendered
+	}
+	out.WriteString(rendered[copied:])
+	return out.String()
+}
+
+// stringEnd answers the offset just past the closing quote of the JSON
+// string that starts at offset i of s.
+func stringEnd(s string, i int) int {
+	for j := i + 1; j < len(s); j++ {
+		switch s[j] {
+		case '\\':
+			j++
+		case '"':
+			return j + 1
+		}
+	}
+	return len(s)
+}
+
+// jsonText answers the text of raw, one JSON string with its quotes. A
+// string with no escape is its bytes between the quotes.
+func jsonText(raw string) string {
+	if strings.IndexByte(raw, '\\') < 0 {
+		return raw[1 : len(raw)-1]
+	}
+	var s string
+	if err := json.Unmarshal([]byte(raw), &s); err != nil {
+		return raw[1 : len(raw)-1]
+	}
+	return s
+}
+
+// jsonString writes s as one JSON string, with HTML escaping off as the
+// arguments are rendered.
+func jsonString(s string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(s) // a Go string always encodes
+	return strings.TrimSuffix(buf.String(), "\n")
 }
 
 // imitatedMark matches the bracketed count of a cut mark, with any white

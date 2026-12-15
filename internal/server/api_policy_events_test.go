@@ -2,6 +2,7 @@ package server
 
 import (
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -185,4 +186,73 @@ func TestPolicyEventsAdvisories(t *testing.T) {
 			t.Errorf("warnings twin = %v, want the two advisory texts in order", warnings)
 		}
 	})
+}
+
+// TestPolicyBindingNotReadAdvisory pins the binding-not-read advisory at
+// validate: a rule for shell commands that sets approve.binding: tool hears
+// that binding is read only for an MCP call, and a rule whose MCP calls do
+// read it, or that leaves binding alone, hears nothing.
+func TestPolicyBindingNotReadAdvisory(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	user := seedIdentity(t, app)
+	grantAdmin(t, app, user.ID)
+	adminTok, _ := checkinToken(t, app, base)
+
+	type adv struct {
+		Code     string `json:"code"`
+		Severity string `json:"severity"`
+		Rule     string `json:"rule"`
+		Text     string `json:"text"`
+	}
+	notRead := func(id string) []adv {
+		return []adv{{Code: "binding-not-read", Severity: "warn", Rule: id,
+			Text: `rule "` + id + `" sets approve.binding to tool, but binding is read only for an MCP call. Each approval of this rule still covers one exact command.`}}
+	}
+	rule := func(id, tools, approve string) string {
+		return "    - id: " + id + "\n" + tools + "      effect: allow\n" + approve
+	}
+	const approveTool = "      mode: approve\n      approve: { roles: [straza-admin], binding: tool }\n"
+	cases := []struct {
+		name string
+		rule string
+		want []adv
+	}{
+		{"a shell rule with binding tool", rule("run-deploy", "      tools: [shell.exec]\n", approveTool), notRead("run-deploy")},
+		{"a confirm rule for shell commands with binding tool", rule("run-confirm", "      tools: [shell.exec]\n",
+			"      mode: confirm\n      approve: { binding: tool }\n"), notRead("run-confirm")},
+		{"a rule for shell commands and file writes with binding tool", rule("run-write", "      tools: [shell.exec, file.write]\n", approveTool),
+			notRead("run-write")},
+		{"an MCP rule with binding tool", rule("mcp-any", "      tools: [mcp.call]\n", approveTool), nil},
+		{"a rule for MCP calls and shell commands with binding tool", rule("both", "      tools: [mcp.call, shell.exec]\n", approveTool), nil},
+		{"a rule for every tool with binding tool", rule("every", "", approveTool), nil},
+		{"a shell rule without binding", rule("run-exact", "      tools: [shell.exec]\n",
+			"      mode: approve\n      approve: { roles: [straza-admin] }\n"), nil},
+		{"a shell rule with binding call", rule("run-call", "      tools: [shell.exec]\n",
+			"      mode: approve\n      approve: { roles: [straza-admin], binding: call }\n"), nil},
+	}
+	// The cases run in turn: a parallel case waits for a free slot behind the
+	// rest of the package, past the 330 seconds that adminTok verifies.
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out struct {
+				OK         bool     `json:"ok"`
+				Warnings   []string `json:"warnings"`
+				Advisories []adv    `json:"advisories"`
+			}
+			if code := yamlReq(t, http.MethodPost, base+"/v1/admin/policies/validate", adminTok, eventsYAML(tc.rule), &out); code != http.StatusOK || !out.OK {
+				t.Fatalf("validate = %d, ok %v, want 200 and ok (an advisory, not an error)", code, out.OK)
+			}
+			if !reflect.DeepEqual(out.Advisories, tc.want) {
+				t.Errorf("advisories = %+v, want %+v", out.Advisories, tc.want)
+			}
+			var texts []string
+			for _, a := range tc.want {
+				texts = append(texts, a.Text)
+			}
+			if !reflect.DeepEqual(out.Warnings, texts) {
+				t.Errorf("warnings = %q, want %q", out.Warnings, texts)
+			}
+		})
+	}
 }

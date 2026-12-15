@@ -1,0 +1,39 @@
+openapi: 3.0.3
+info: {title: AllOf Objects, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /users:
+    post:
+      operationId: createUser
+      description: Creates a user.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Base'
+                - type: object
+                  required: [name]
+                  properties:
+                    name: {type: string}
+                    id: {type: string}
+  /conflict:
+    post:
+      operationId: conflict
+      description: Merges two members that disagree.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - type: object
+                  properties: {x: {type: string}}
+                - type: object
+                  properties: {x: {type: integer}}
+components:
+  schemas:
+    Base:
+      type: object
+      required: [id]
+      properties:
+        id: {type: string}

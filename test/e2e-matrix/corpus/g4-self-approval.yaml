@@ -37,8 +37,10 @@ provenance: >-
   of the record's roles);
   spec/events/SPEC.md §2.2 (one straza.audit.approval record when the
   request opens and one when it resolves, the resolution carrying the
-  deciding user) and revision 38 (one more when a call uses a hold's
-  approval);
+  deciding user), revision 38 (one more when a call uses a hold's
+  approval) and revision 86 (one more, with the phase decide-refused and
+  one of four fixed reasons, when the rule of the decision refuses a
+  person's approve or deny of a pending request);
   pkg/api/openapi.yaml POST /v1/admin/approvals/{id}/approve (security
   userBearer, a person's session token or ID token; 200 and 403), the
   Approval schema (state, rule, selfApproval, decidedByName), POST
@@ -196,6 +198,8 @@ steps:
       as: pat
       body: {reason: "G4-SELF: I meant this release"}
     want: {status: 403, bodyContains: "your own request"}
+  - name: the refused decide is on the chain once, and its reason is the missing signature
+    audit: {subject: pat, kind: straza.audit.approval, reasonContains: "own decision without a signature", count: 1}
 
   # 2. Under the default the same person is refused on her own record.
   - name: the deploy command is held under the rule that leaves selfApproval at its default
@@ -218,6 +222,8 @@ steps:
       path: /v1/admin/approvals/${peerHold}/approve
       as: pat
     want: {status: 403, bodyContains: "may not approve their own request"}
+  - name: the second refused decide is on the chain once, and its reason is her own request
+    audit: {subject: pat, kind: straza.audit.approval, reasonContains: "own request", count: 1}
   - name: the peer-only record is still pending after the refused decide
     admin:
       method: GET
@@ -225,8 +231,8 @@ steps:
     want:
       status: 200
       body: {approval.state: pending}
-  - name: two requests and no resolution are on the chain, two approval records
-    audit: {subject: pat, kind: straza.audit.approval, count: 2}
+  - name: two requests and two refused decides are on the chain and no resolution, four approval records
+    audit: {subject: pat, kind: straza.audit.approval, count: 4}
 
   # 3. On her enrolled browser pat decides the record that allows it, and her retry runs once.
   - name: the IdM finds the browser enrollment role on the wire
@@ -293,8 +299,8 @@ steps:
     want:
       status: 200
       body: {approval.state: pending}
-  - name: two requests, one resolution and the retry's use are on the chain, four approval records
-    audit: {subject: pat, kind: straza.audit.approval, count: 4}
+  - name: two requests, two refused decides, one resolution and the retry's use are on the chain, six approval records
+    audit: {subject: pat, kind: straza.audit.approval, count: 6}
 
   # Teardown leaves nothing behind.
   - name: the admin deactivates the PolicySet

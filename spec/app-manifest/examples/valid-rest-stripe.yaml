@@ -1,0 +1,239 @@
+# Stripe's API as a REST API server (revision 12): seven operations on
+# customers, billing meters, promotion codes, payment intents and the balance.
+# Stripe takes form bodies that write nested fields and maps with brackets,
+# and its query names a list expand[] once for each entry. The source names
+# that parameter expand with the deepObject style and shows the wire form
+# expand[] in its prose, and the tools here write the wire form.
+# Source:
+# https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json
+# at commit bcfd59f49dcac84a84d63d304c62793dff6e5916, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired. The source's server address ends in a slash, which baseUrl leaves
+# out.
+# The credential block is an illustration: a secret key stored as the server's
+# secret goes out as Authorization: Bearer.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: stripe
+server:
+  name: example/stripe
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.stripe.com
+      tools:
+        # The empty form body that the source puts on this GET is left out.
+        - name: GetCustomersSearch
+          access: read
+          description: |-
+            <p>Search for customers you’ve previously created using Stripe’s <a href="/docs/search#search-query-language">Search Query Language</a>.
+            Don’t use search in read-after-write flows where strict consistency is necessary. Under normal operating
+            conditions, data is searchable in less than a minute. Occasionally, propagation of new or updated data can be up
+            to an hour behind during outages. Search functionality is not available to merchants in India.</p>
+          request: {method: GET, path: /v1/customers/search}
+          params:
+            expand: {in: query, name: 'expand[]', type: string, list: repeat, description: Specifies which fields in the response should be expanded.}
+            limit: {in: query, type: integer, description: 'A limit on the number of objects to be returned. Limit can range between 1 and 100, and the default is 10.'}
+            page: {in: query, type: string, description: A cursor for pagination across multiple pages of results. Don't include this parameter on the first call. Use the next_page value returned in a previous response to request subsequent results.}
+            query: {in: query, type: string, required: true, description: 'The search query string. See [search query language](https://docs.stripe.com/search#search-query-language) and the list of supported [query fields for customers](https://docs.stripe.com/search#query-fields-for-customers).'}
+        # The empty form body that the source puts on this GET is left out.
+        - name: GetCustomersCustomer
+          access: read
+          description: <p>Retrieves a Customer object.</p>
+          request: {method: GET, path: '/v1/customers/{customer}'}
+          params:
+            customer: {in: path, type: string, required: true}
+            expand: {in: query, name: 'expand[]', type: string, list: repeat, description: Specifies which fields in the response should be expanded.}
+        - name: DeleteCustomersCustomer
+          access: destructive
+          description: <p>Permanently deletes a customer. It cannot be undone. Also immediately cancels any active subscriptions on the customer.</p>
+          request: {method: DELETE, path: '/v1/customers/{customer}', encoding: form}
+          params:
+            customer: {in: path, type: string, required: true}
+          body:
+            type: object
+            properties: {}
+            additionalProperties: false
+        # The source's x-stripeBypassValidation mark is left out.
+        - name: PostBillingMeters
+          access: write
+          description: <p>Creates a billing meter.</p>
+          request: {method: POST, path: /v1/billing/meters, encoding: form_brackets}
+          body:
+            type: object
+            properties:
+              customer_mapping:
+                type: object
+                title: customer_mapping_param
+                description: Fields that specify how to map a meter event to a customer.
+                properties:
+                  event_payload_key:
+                    type: string
+                    maxLength: 100
+                  type:
+                    type: string
+                    enum:
+                      - by_id
+                required:
+                  - event_payload_key
+                  - type
+              default_aggregation:
+                type: object
+                title: aggregation_settings_param
+                description: The default settings to aggregate a meter's events with.
+                properties:
+                  formula:
+                    type: string
+                    enum:
+                      - count
+                      - last
+                      - sum
+                required:
+                  - formula
+              display_name:
+                type: string
+                description: The meter’s name. Not visible to the customer.
+                maxLength: 250
+              event_name:
+                type: string
+                description: The name of the meter event to record usage for. Corresponds with the `event_name` field on meter events.
+                maxLength: 100
+              event_time_window:
+                type: string
+                description: The time window which meter events have been pre-aggregated for, if any.
+                enum:
+                  - day
+                  - hour
+              expand:
+                type: array
+                description: Specifies which fields in the response should be expanded.
+                items:
+                  type: string
+                  maxLength: 5000
+              value_settings:
+                type: object
+                title: meter_value_settings_param
+                description: Fields that specify how to calculate a meter event's value.
+                properties:
+                  event_payload_key:
+                    type: string
+                    maxLength: 100
+                required:
+                  - event_payload_key
+            required:
+              - default_aggregation
+              - display_name
+              - event_name
+            additionalProperties: false
+        - name: PostPromotionCodes
+          access: write
+          description: <p>A promotion code points to an underlying promotion. You can optionally restrict the code to a specific customer, redemption limit, and expiration date.</p>
+          request: {method: POST, path: /v1/promotion_codes, encoding: form_brackets}
+          body:
+            type: object
+            properties:
+              active:
+                type: boolean
+                description: Whether the promotion code is currently active.
+              code:
+                type: string
+                description: |-
+                  The customer-facing code. Regardless of case, this code must be unique across all active promotion codes for a specific customer. Valid characters are lower case letters (a-z), upper case letters (A-Z), digits (0-9), and dashes (-).
+
+                  If left blank, we will generate one automatically.
+                maxLength: 500
+              customer:
+                type: string
+                description: The customer who can use this promotion code. If not set, all customers can use the promotion code.
+                maxLength: 5000
+              customer_account:
+                type: string
+                description: The account representing the customer who can use this promotion code. If not set, all customers can use the promotion code.
+                maxLength: 5000
+              expand:
+                type: array
+                description: Specifies which fields in the response should be expanded.
+                items:
+                  type: string
+                  maxLength: 5000
+              expires_at:
+                type: integer
+                description: The timestamp at which this promotion code will expire. If the coupon has specified a `redeems_by`, then this value cannot be after the coupon's `redeems_by`.
+                format: unix-time
+              max_redemptions:
+                type: integer
+                description: A positive integer specifying the number of times the promotion code can be redeemed. If the coupon has specified a `max_redemptions`, then this value cannot be greater than the coupon's `max_redemptions`.
+              metadata:
+                type: object
+                description: Set of [key-value pairs](https://docs.stripe.com/api/metadata) that you can attach to an object. This can be useful for storing additional information about the object in a structured format. Individual keys can be unset by posting an empty value to them. All keys can be unset by posting an empty value to `metadata`.
+                additionalProperties:
+                  type: string
+              promotion:
+                type: object
+                title: promotion
+                description: The promotion referenced by this promotion code.
+                properties:
+                  coupon:
+                    type: string
+                    maxLength: 5000
+                  type:
+                    type: string
+                    enum:
+                      - coupon
+                required:
+                  - type
+              restrictions:
+                type: object
+                title: restrictions_params
+                description: Settings that restrict the redemption of the promotion code.
+                properties:
+                  currency_options:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      title: currency_option
+                      properties:
+                        minimum_amount:
+                          type: integer
+                  first_time_transaction:
+                    type: boolean
+                  minimum_amount:
+                    type: integer
+                  minimum_amount_currency:
+                    type: string
+                    format: currency
+            required:
+              - promotion
+            additionalProperties: false
+        # The empty form body that the source puts on this GET is left out.
+        - name: GetPaymentIntentsIntent
+          access: read
+          description: |-
+            <p>Retrieves the details of a PaymentIntent that has previously been created. </p>
+
+            <p>You can retrieve a PaymentIntent client-side using a publishable key when the <code>client_secret</code> is in the query string. </p>
+
+            <p>If you retrieve a PaymentIntent with a publishable key, it only returns a subset of properties. Refer to the <a href="/api/payment_intents/object">payment intent</a> object reference for more details.</p>
+          request: {method: GET, path: '/v1/payment_intents/{intent}'}
+          params:
+            client_secret: {in: query, type: string, description: The client secret of the PaymentIntent. We require it if you use a publishable key to retrieve the source.}
+            expand: {in: query, name: 'expand[]', type: string, list: repeat, description: Specifies which fields in the response should be expanded.}
+            intent: {in: path, type: string, required: true}
+        # The empty form body that the source puts on this GET is left out.
+        - name: GetBalance
+          access: read
+          description: |-
+            <p>Retrieves the current account balance, based on the authentication that was used to make the request.
+             For a sample request, see <a href="/docs/connect/account-balances#accounting-for-negative-balances">Accounting for negative balances</a>.</p>
+          request: {method: GET, path: /v1/balance}
+          params:
+            expand: {in: query, name: 'expand[]', type: string, list: repeat, description: Specifies which fields in the response should be expanded.}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

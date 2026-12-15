@@ -241,6 +241,7 @@ func testAppFaultLog(t *testing.T, log *slog.Logger) (*App, string, *faultStore)
 	tokens, err := authn.NewTokenService(ctx, app.store.SigningKeys(), app.kek, base, 0)
 	if err != nil {
 		cancel()
+		app.close()
 		t.Fatal(err)
 	}
 	app.tokens = tokens
@@ -435,23 +436,23 @@ type faultApprovals struct {
 	f *faultStore
 }
 
-func (a faultApprovals) FindPendingByKey(ctx context.Context, sessionID, ruleID, argvHash string) (store.Approval, error) {
+func (a faultApprovals) FindPendingByKey(ctx context.Context, sessionID, setName, ruleID, argvHash string) (store.Approval, error) {
 	if err := a.f.fault("approvals"); err != nil {
 		return store.Approval{}, err
 	}
-	return a.ApprovalRepo.FindPendingByKey(ctx, sessionID, ruleID, argvHash)
+	return a.ApprovalRepo.FindPendingByKey(ctx, sessionID, setName, ruleID, argvHash)
 }
 
-func (a faultApprovals) FindOpenTicketByUser(ctx context.Context, userID, ruleID, argvHash string) (store.Approval, error) {
+func (a faultApprovals) FindOpenTicketByUser(ctx context.Context, userID, setName, ruleID, argvHash string) (store.Approval, error) {
 	if err := a.f.fault("approvals"); err != nil {
 		return store.Approval{}, err
 	}
-	return a.ApprovalRepo.FindOpenTicketByUser(ctx, userID, ruleID, argvHash)
+	return a.ApprovalRepo.FindOpenTicketByUser(ctx, userID, setName, ruleID, argvHash)
 }
 
-func (a faultApprovals) FindLatestTicketByKey(ctx context.Context, userID, ruleID, argvHash string) (store.Approval, error) {
+func (a faultApprovals) FindLatestTicketByKey(ctx context.Context, userID, setName, ruleID, argvHash string) (store.Approval, error) {
 	if err := a.f.fault("approvals-latest"); err != nil {
 		return store.Approval{}, err
 	}
-	return a.ApprovalRepo.FindLatestTicketByKey(ctx, userID, ruleID, argvHash)
+	return a.ApprovalRepo.FindLatestTicketByKey(ctx, userID, setName, ruleID, argvHash)
 }

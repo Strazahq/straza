@@ -59,7 +59,8 @@ type heldSession struct {
 // refreshes a live one whose token is startRefreshAfter old before reusing
 // it, so a session the server dropped is found at the start: a 401
 // re-acquires it and a 403 revokes it. A revoked window is refused without
-// start and checked in again with it.
+// start and checked in again with it. Its refusal comes with the revoked
+// session, and every other failure with none.
 func (s *credStore) Session(ctx context.Context, c Caller, h localapi.Harness, start bool) (Session, error) {
 	return s.session(ctx, c, h, start, "")
 }
@@ -77,7 +78,7 @@ func (s *credStore) session(ctx context.Context, c Caller, h localapi.Harness, s
 	case hs != nil:
 		rev := a.revocation(hs)
 		if rev != "" && !start {
-			return Session{}, &Refused{Status: http.StatusForbidden, Sentence: revokedSentence(rev)}
+			return a.copyOf(hs), &Refused{Status: http.StatusForbidden, Sentence: revokedSentence(rev)}
 		}
 		if rev == "" {
 			before := a.copyOf(hs).ID
@@ -85,7 +86,7 @@ func (s *credStore) session(ctx context.Context, c Caller, h localapi.Harness, s
 			rev = a.revocation(hs)
 			switch {
 			case rev != "" && !start:
-				return Session{}, &Refused{Status: http.StatusForbidden, Sentence: revokedSentence(rev)}
+				return a.copyOf(hs), &Refused{Status: http.StatusForbidden, Sentence: revokedSentence(rev)}
 			case rev == "" && (!start || s.now().Before(ses.ExpiresAt)):
 				ses.Reused = start && ses.ID == before
 				return ses, nil
@@ -383,10 +384,13 @@ func (s *credStore) recordRenewal(a *account, hs *heldSession, class RenewalClas
 	}
 }
 
-// refreshRefusedAfter is how long past its expiry a session token is sure
-// to be refused by strazad, which accepts one for 30 seconds of clock skew,
-// with a margin for the request's own time.
-const refreshRefusedAfter = time.Minute
+// refreshRefusedAfter is how long past its expiry a session token is still
+// sent in a refresh. strazad accepts one for 30 seconds past its expiry,
+// and the 5 seconds less leave room for the difference between the two
+// clocks and the request's time on the way. A later refresh would be
+// refused and leave a failed sign-in record at strazad, so the window
+// checks in again instead.
+const refreshRefusedAfter = 25 * time.Second
 
 // refreshOrReacquire refreshes hs. When the server refuses its token with 401 the
 // enrollment may still be good, so it re-acquires the window once through

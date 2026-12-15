@@ -21,6 +21,7 @@ const statusPending = "pending"
 // the live list marks read-only or destructive, while its runtime kind,
 // address, command, arguments and image stay the same, and otherwise takes
 // the list apps gives, which Check fills from what a Contact read, or none.
+// A rest server always takes the lists of its document, which apps gives.
 func (w World) Overlay(d Draft, apps map[string]App) World {
 	after := w
 	after.Apps = cloneMap(w.Apps)
@@ -91,7 +92,8 @@ func overlayApp(w World, name string, next App) App {
 	next.ID, next.Status, next.Detail, next.Paused, next.File = live.ID, live.Status, live.Detail, live.Paused, live.File
 	next.Source, next.AdminRole, next.RolePrefix = live.Source, live.AdminRole, live.RolePrefix
 	next.SharedSecret, next.RoleSecrets, next.UserCredentials = live.SharedSecret, live.RoleSecrets, live.UserCredentials
-	if sameRuntime(live, next) {
+	next.SharedSecretKind, next.RoleSecretKinds = live.SharedSecretKind, live.RoleSecretKinds
+	if sameRuntime(live, next) && next.Runtime != runtimeRest {
 		next.Offered, next.ReadOnly, next.Destructive = live.Offered, live.ReadOnly, live.Destructive
 	}
 	return next

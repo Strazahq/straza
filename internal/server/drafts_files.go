@@ -118,7 +118,7 @@ func (a *App) fileRefusal(f manager.File, live drafts.World) (string, manager.Ma
 	case len(fs) > 0:
 		sentence, fix = fs[0].Sentence, fs[0].Fix
 	case err != nil:
-		sentence = err.Error()
+		sentence = drafts.ManifestProblem(err)
 	default:
 		var fs []drafts.Finding
 		if err := a.manager.CheckProvider(mf); err != nil {
@@ -232,10 +232,14 @@ func (a *App) bootRemovals(ctx context.Context, w *manager.Watcher) {
 			"Make it readable to strazad, then restart strazad", "dir", a.cfg.AppsDir())
 		return
 	}
+	// A read that ends because strazad stops, which cancels ctx, is no
+	// failure, so it writes no Error line, here and below.
 	links, err := a.fileLinks(ctx)
 	if err != nil {
-		a.log.Error("apps directory: the links of the servers to their files could not be read, so no removal was proposed at start. "+
-			"Restart strazad to try again once its database answers", "err", err)
+		if !errors.Is(ctx.Err(), context.Canceled) {
+			a.log.Error("apps directory: the links of the servers to their files could not be read, so no removal was proposed at start. "+
+				"Restart strazad to try again once its database answers", "err", err)
+		}
 		return
 	}
 	var due, unread []string
@@ -255,7 +259,11 @@ func (a *App) bootRemovals(ctx context.Context, w *manager.Watcher) {
 		return
 	}
 	for _, name := range due {
-		if err := a.proposeRemoval(ctx, name, links[name]); err != nil {
+		err := a.proposeRemoval(ctx, name, links[name])
+		if err != nil && errors.Is(ctx.Err(), context.Canceled) {
+			return
+		}
+		if err != nil {
 			a.log.Error("apps directory: the removal of a server whose file is gone could not be proposed. Restart strazad to try again",
 				"app", name, "file", links[name].source, "err", err)
 		}

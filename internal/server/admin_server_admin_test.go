@@ -44,7 +44,7 @@ func TestMCPAdminRoleBoot(t *testing.T) {
 		t.Errorf("mia lists apps = %d, want 200", code)
 	}
 	var refused map[string]string
-	if code := adminReq(t, "GET", base+"/v1/admin/users", miaTok, nil, &refused); code != http.StatusForbidden || refused["error"] != "session lacks scope identity:read" {
+	if code := adminReq(t, "GET", base+"/v1/admin/users", miaTok, nil, &refused); code != http.StatusForbidden || refused["error"] != "your admin roles lack the scope identity:read, which this route needs. Ask an administrator for a role that grants it." {
 		t.Errorf("mia lists users = %d %v, want 403 lacking identity:read", code, refused)
 	}
 	if code := adminReq(t, "DELETE", base+"/v1/admin/roles/"+role.ID, root, nil, &refused); code != http.StatusConflict || !strings.Contains(refused["error"], "comes with the product") {

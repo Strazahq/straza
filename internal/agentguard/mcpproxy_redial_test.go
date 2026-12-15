@@ -364,8 +364,12 @@ func TestMCPProxyReconnectAnswer(t *testing.T) {
 			wantReceived: 1, wantDials: 0},
 		{name: "call that never left the bridge with a failed reconnect did not run",
 			latch: true, dialFails: true,
-			wantEnd:      "; gateway reconnect also failed: dial refused (test). " + notRun,
-			wantReceived: 0, wantDials: 1},
+			wantEnd:  "; gateway reconnect also failed: dial refused (test). " + notRun,
+			wantCode: sdkCodeRejected, wantReceived: 0, wantDials: 1},
+		{name: "call that never left the bridge while the reconnect backs off did not run",
+			latch: true, backoff: true,
+			wantEnd:  "; gateway reconnect also failed: gateway reconnect backing off after 1 failed attempts. " + notRun,
+			wantCode: sdkCodeRejected, wantReceived: 0, wantDials: 0},
 		{name: "gateway answer that names a closing client passes through",
 			code: -32000, message: relayed,
 			wantEnd: relayed, wantCode: -32000, wantReceived: 1, wantDials: 0},
@@ -409,16 +413,17 @@ func TestMCPProxyReconnectAnswer(t *testing.T) {
 				return
 			}
 			// The bridge answers with a JSON-RPC error. Its own text starts
-			// "Straza: gateway call failed:" and its code is 0. The
-			// gateway's own answer passes as the gateway wrote it, code
-			// and all.
+			// "Straza: gateway call failed:", and its code is -32005 for a
+			// call that did not run and 0 otherwise. The gateway's own
+			// answer passes as the gateway wrote it, code and all.
 			var rpcErr *jsonrpc.Error
 			if !errors.As(err, &rpcErr) {
 				t.Fatalf("the bridge must answer with a JSON-RPC error, got: %v", err)
 			}
 			msg := rpcErr.Message
-			relayed := tc.wantCode != 0 && msg == tc.wantEnd
-			bridged := tc.wantCode == 0 && strings.HasPrefix(msg, "Straza: gateway call failed: ") && strings.HasSuffix(msg, tc.wantEnd)
+			own := tc.wantCode == 0 || tc.wantCode == sdkCodeRejected
+			relayed := !own && msg == tc.wantEnd
+			bridged := own && strings.HasPrefix(msg, "Straza: gateway call failed: ") && strings.HasSuffix(msg, tc.wantEnd)
 			if rpcErr.Code != tc.wantCode || !relayed && !bridged {
 				t.Errorf("error code %d, text:\n%s\nwant code %d and the text, or the Straza prefix and the ending:\n%s",
 					rpcErr.Code, msg, tc.wantCode, tc.wantEnd)

@@ -153,6 +153,14 @@ func TestPolicyActivateLinesSayWhetherItChanged(t *testing.T) {
 			`{"status":"draft"}`, "set-a is already off at snapshot snap-8, so nothing changed.\n"},
 		{"a deactivate on a server without the field", "deactivate", `{"snapshot":"snap-9"}`,
 			`{"status":"draft"}`, "turned set-a off; new snapshot snap-9\n"},
+		{"a deactivate that closed its saved edit unapplied", "deactivate",
+			`{"status":"draft","snapshot":"snap-9","changed":true,"unappliedEdit":"41","blockers":["policy: set set-a: its Rego module calls glob.match on line 3","rules[0] (quiet): obligations are not supported and never ran"]}`,
+			`{"status":"draft"}`, "turned set-a off with its published text; new snapshot snap-9\n" +
+				"Its saved edit 41 does not pass the checks, so it was closed and not applied. Read it with strazactl drafts show 41. The checks found:\n" +
+				"  - policy: set set-a: its Rego module calls glob.match on line 3\n" +
+				"  - rules[0] (quiet): obligations are not supported and never ran\n"},
+		{"a deactivate whose saved edit passed", "deactivate", `{"status":"draft","snapshot":"snap-9","changed":true,"blockers":[]}`,
+			`{"status":"draft"}`, "turned set-a off; new snapshot snap-9\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

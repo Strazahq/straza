@@ -292,6 +292,7 @@ func testAppCounting(t *testing.T, mutators ...func(*config.Config)) (*App, stri
 	tokens, err := authn.NewTokenService(ctx, app.store.SigningKeys(), app.kek, base, 0)
 	if err != nil {
 		cancel()
+		app.close()
 		t.Fatal(err)
 	}
 	app.tokens = tokens

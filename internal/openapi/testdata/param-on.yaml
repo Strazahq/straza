@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info: {title: Param On, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /events:
+    get:
+      operationId: listEvents
+      description: Lists events.
+      parameters:
+        - name: on
+          in: query
+          description: The day.
+          schema: {type: string}

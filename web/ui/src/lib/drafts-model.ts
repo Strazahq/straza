@@ -6,7 +6,7 @@
 import { type Covers, coversOf } from "./access-covers";
 import type { Draft, DraftConflict, DraftDetail, DraftFinding, DraftGain, DraftItem, DraftKind, DraftOp, DraftPublishBody, DraftVerdict, FindingClass, ManifestDoc } from "./api";
 import type { Kind } from "./chip-words";
-import { callerKind, changeRows } from "./manifest-edit";
+import { callerKind, changeRows, narrowed } from "./manifest-edit";
 import { nounsOf } from "./object-words";
 import { type Bucket, type RuleView, bucketOf, openDoc, rulesOf } from "./policy-model";
 import { KIND_NAME, exposeWords, rpsWords, sentWords, timeoutWords, transportWords } from "./server-words";
@@ -296,7 +296,15 @@ export function remoteApp(text: string | undefined): boolean {
   return !!m && (m.straza?.runtime?.kind || "remote") === "remote";
 }
 
-const withPuny = (label: string, words: string) => (label === "Address" ? punyURL(words) : words);
+// punyBase is punyURL for a REST API server's base address, without the
+// slash a URL gains after a bare host, so the row shows the address the
+// document holds.
+export function punyBase(u: string): string {
+  const p = punyURL(u);
+  return p.endsWith("/") && !u.endsWith("/") ? p.slice(0, -1) : p;
+}
+
+const withPuny = (label: string, words: string) => (label === "Address" ? punyURL(words) : label === "Base address" ? punyBase(words) : words);
 
 // appFacts reads a server's document in the server page's own words, for a
 // server the draft adds. remoteRps is the rate limit a remote server without
@@ -309,6 +317,7 @@ export function appFacts(doc: ManifestDoc, remoteRps: number | null): [string, s
   const lim = doc.straza?.limits || {};
   const rows: [string, string][] = [["Transport", transportWords(kind)]];
   if (kind === "remote") rows.push(["Address", punyURL(rt.remote?.url || "")]);
+  if (kind === "rest") rows.push(["Base address", punyBase(rt.rest?.baseUrl || "")]);
   if (kind === "command") rows.push(["Executable", rt.command?.exec || ""], ["Arguments", (rt.command?.args || []).join(" ")]);
   if (kind === "oci") rows.push(["Image", rt.oci?.image || ""]);
   rows.push(["Type", KIND_NAME[ck] || ck]);
@@ -316,7 +325,9 @@ export function appFacts(doc: ManifestDoc, remoteRps: number | null): [string, s
   if (callerKind(ck)) rows.push(["Agents with nothing of their own", agentsLine(cred)]);
   if (ck === "oauth") rows.push(["Provider", cred?.oauth?.provider || ""], ["Scopes", (cred?.oauth?.scopes || []).join(" ")]);
   if (doc.metadata?.description) rows.push(["Description", doc.metadata.description]);
-  rows.push(["Tools exposed", exposeWords(doc.straza?.exposure?.tools)], ["Rate limit", rpsWords(lim.rps, kind === "remote", remoteRps)]);
+  // A REST API server has an exposure fact only when its document narrows it.
+  if (kind !== "rest" || narrowed(doc)) rows.push(["Tools exposed", exposeWords(doc.straza?.exposure?.tools)]);
+  rows.push(["Rate limit", rpsWords(lim.rps, kind, remoteRps)]);
   if (lim.timeoutSeconds) rows.push(["Per-call timeout", timeoutWords(lim.timeoutSeconds, null)]);
   return rows.filter((r) => r[1] !== "");
 }

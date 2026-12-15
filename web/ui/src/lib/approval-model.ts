@@ -21,21 +21,25 @@ export type Call = { where: string; call: string; whereKind: "server" | "shell" 
 
 // callOf reads the stored summary the way the two lanes write it:
 // "mcp.call <app>:<tool>" from the gateway and "shell.exec: <command>" from
-// the hook. Anything else is shown as stored, with no where.
+// the hook. Anything else is shown as stored, with no where. The summary is
+// read through visible first, so a hidden character that a record stored
+// before the server escaped it still holds reads as its escape wherever
+// the call is shown. A command may hold a raw line break.
 export function callOf(summary: string): Call {
-  const mcp = /^mcp\.call\s+([^:\s]+):(\S.*)$/.exec(summary || "");
+  const s = visible(summary || "");
+  const mcp = /^mcp\.call\s+([^:\s]+):(\S.*)$/.exec(s);
   if (mcp) return { where: mcp[1], call: mcp[2].trim(), whereKind: "server" };
-  const shell = /^shell\.exec:?\s+(\S.*)$/.exec(summary || "");
+  const shell = /^shell\.exec:?\s+(\S.*)$/s.exec(s);
   if (shell) return { where: "shell", call: shell[1].trim(), whereKind: "shell" };
   // A harness tool Straza does not classify is "other: <name>", and reads
   // as its name alone.
-  const unclassified = /^other:\s+(\S.*)$/.exec(summary || "");
+  const unclassified = /^other:\s+(\S.*)$/.exec(s);
   if (unclassified) return { where: "", call: unclassified[1].trim(), whereKind: "other" };
   // Any other hook tool is "<tool>: <paths>" or the bare tool name; the
   // word before the dot is where the call goes.
-  const other = /^([a-z]+)\.([a-z_]+)(?::\s+(\S.*))?$/.exec(summary || "");
+  const other = /^([a-z]+)\.([a-z_]+)(?::\s+(\S.*))?$/.exec(s);
   if (other) return { where: OTHER_WHERE[other[1]] || other[1], call: other[3] ? other[3].trim() : other[2], whereKind: "other" };
-  return { where: "", call: summary || "", whereKind: "other" };
+  return { where: "", call: s, whereKind: "other" };
 }
 
 const OTHER_WHERE: Record<string, string> = { file: "files", net: "network" };
@@ -189,29 +193,61 @@ export type Param = { name: string; value: string };
 // answers null and the caller shows the text as it is.
 export function paramsOf(preview: string | undefined): Param[] | null {
   if (!preview) return null;
+  // JSON.parse rounds an integer past 2^53, so an integer literal of 16 or
+  // more digits is read as a string of tag and its digits, and untag writes
+  // it back as the bare number. The tag is drawn for each preview, so no
+  // text of the agent's can carry it.
+  const tag = "n" + crypto.getRandomValues(new Uint32Array(2)).join("n") + "n";
+  const untag = (s: string) => s.replace(new RegExp('("?)' + tag + "(-?\\d+)\\1", "g"), "$2");
   let obj: unknown;
-  try { obj = JSON.parse(preview); } catch { return null; }
+  try { obj = JSON.parse(preview.replace(TOKEN, (m, big?: string) => (big ? '"' + tag + big + '"' : m))); } catch { return null; }
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
   const out: Param[] = [];
   const walk = (o: Record<string, unknown>, prefix: string) => {
     for (const [k, v] of Object.entries(o)) {
       const name = prefix ? prefix + "." + k : k;
       if (v && typeof v === "object" && !Array.isArray(v)) walk(v as Record<string, unknown>, name);
-      else out.push({ name: visible(name), value: visible(wordsOf(v)) });
+      else out.push({ name: visible(name), value: visible(untag(wordsOf(v))) });
     }
   };
   walk(obj as Record<string, unknown>, "");
   return out;
 }
 
+// TOKEN matches a whole JSON string, an integer literal of 16 or more
+// digits outside a string, which it captures, or any other number, so the
+// walk over the text never starts inside a string or a number.
+const TOKEN = /"(?:[^"\\]|\\.)*"|(-?\d{16,})(?![\d.eE])|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
+
 // HIDDEN matches what the server's stored preview writes as an escape:
 // control characters but the line break and the tab, the soft hyphen, the
-// direction marks, embeddings, overrides and isolates, and the zero-width
-// characters.
+// direction marks, embeddings, overrides and isolates, the zero-width
+// characters, the line and paragraph separators, the invisible operators,
+// the characters that draw only a blank and the tag characters. VARIATION
+// is a variation selector, which the server escapes after an ASCII
+// character, after an escape and at the start of the text, where it draws
+// nothing, and keeps after any other character, where it picks its form.
 // Reading the preview as JSON turns each escape back into its character,
-// so visible writes them as escapes again and no table cell draws one.
-const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u0080-\u009F\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g;
-const visible = (s: string) => s.replace(HIDDEN, (c) => "\\u" + c.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0"));
+// so visible writes them as escapes again and no table cell draws one. A
+// character past U+FFFF reads as the two escapes of its UTF-16 pair, as
+// the server writes it. The call card escapes a stored command the same
+// way, for a record stored before the server escaped all of these.
+const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u0080-\u009F\u00AD\u034F\u061C\u115F\u1160\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]/u;
+const VARIATION = /[\uFE00-\uFE0F]/u;
+export function visible(s: string): string {
+  let out = "";
+  let ascii = true;
+  for (const c of s) {
+    if (HIDDEN.test(c) || (ascii && VARIATION.test(c))) {
+      for (let i = 0; i < c.length; i++) out += "\\u" + c.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0");
+      ascii = true;
+    } else {
+      out += c;
+      ascii = c.charCodeAt(0) < 0x80;
+    }
+  }
+  return out;
+}
 
 function wordsOf(v: unknown): string {
   if (v === null || v === undefined) return "none";

@@ -50,11 +50,11 @@ type flakyApprovals struct {
 	err error
 }
 
-func (f flakyApprovals) FindOpenTicketByUser(ctx context.Context, userID, ruleID, argvHash string) (store.Approval, error) {
+func (f flakyApprovals) FindOpenTicketByUser(ctx context.Context, userID, setName, ruleID, argvHash string) (store.Approval, error) {
 	if f.err != nil {
 		return store.Approval{}, f.err
 	}
-	return f.ApprovalRepo.FindOpenTicketByUser(ctx, userID, ruleID, argvHash)
+	return f.ApprovalRepo.FindOpenTicketByUser(ctx, userID, setName, ruleID, argvHash)
 }
 
 func (f *flakyStore) Approvals() store.ApprovalRepo {

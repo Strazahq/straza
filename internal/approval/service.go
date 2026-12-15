@@ -83,6 +83,10 @@ type Service struct {
 	mu      sync.Mutex
 	waiters map[string][]chan struct{} // approval id → Await signal channels
 
+	// refusedDecides holds, per person, the decideRefusal of the last
+	// decide-refused record this replica wrote (decide.go).
+	refusedDecides sync.Map
+
 	// rate holds the buckets of the request rate (rate.go), in memory on
 	// this replica.
 	rate *ratelimit.Limiter
@@ -218,6 +222,15 @@ func (s *Service) HandleSlackCallback(w http.ResponseWriter, r *http.Request) {
 // shape emitEventCtx uses). Optional fields are omitted when empty; the
 // justification rides only the request phase on the gateway lane (privacy).
 func (s *Service) auditPhase(ctx context.Context, phase string, rec Record) {
+	if err := s.writePhase(ctx, phase, rec, nil); err != nil {
+		s.log.Error("approval: the record could not be written after one retry, so the approval stands without it on the audit chain",
+			"phase", phase, "approval", rec.ID, "err", err)
+	}
+}
+
+// writePhase writes auditPhase's record of rec with the fields of extra
+// beside it, each omitted when empty, and answers insertRecord's error.
+func (s *Service) writePhase(ctx context.Context, phase string, rec Record, extra map[string]string) error {
 	data := map[string]any{
 		"phase":      phase,
 		"approvalId": rec.ID,
@@ -233,7 +246,11 @@ func (s *Service) auditPhase(ctx context.Context, phase string, rec Record) {
 	put("rule", rec.RuleID)
 	put("set", rec.SetName)
 	put("lane", rec.Lane)
-	put("summary", rec.Summary)
+	// The stored summary is masked as an approver reads it, by
+	// redact.Shown, which leaves some shapes in view so the approver
+	// sees the whole command. The audit chain and its sinks keep Redact's
+	// wider mask, as auditSummary writes it.
+	put("summary", auditSummary(rec.Summary))
 	put("decidedBy", rec.DecidedBy)
 	put("channel", rec.Channel)
 	// Decided attribution (spec/events). The reason is the decider's
@@ -254,6 +271,9 @@ func (s *Service) auditPhase(ctx context.Context, phase string, rec Record) {
 			data["consumedAt"] = rec.ConsumedAt.UTC().Format(time.RFC3339)
 		}
 	}
+	for k, v := range extra {
+		put(k, v)
+	}
 	ce, err := json.Marshal(map[string]any{
 		"specversion": "1.0",
 		"id":          uuid.NewString(),
@@ -263,12 +283,9 @@ func (s *Service) auditPhase(ctx context.Context, phase string, rec Record) {
 		"data":        data,
 	})
 	if err != nil {
-		return
+		return err
 	}
-	if err := s.insertRecord(ctx, store.OutboxEvent{Subject: auditSubject, CE: string(ce)}); err != nil {
-		s.log.Error("approval: the record could not be written after one retry, so the approval stands without it on the audit chain",
-			"phase", phase, "approval", rec.ID, "err", err)
-	}
+	return s.insertRecord(ctx, store.OutboxEvent{Subject: auditSubject, CE: string(ce)})
 }
 
 // recordInsertTimeout bounds each try of a record's outbox insert.

@@ -1,0 +1,446 @@
+# GitHub's REST API as a REST API server (revision 12): ten operations that
+# read and change repositories, issues, releases, refs and files. The tools
+# pass back the Link header that pages a list, and the file path argument may
+# hold slashes.
+# Source:
+# https://raw.githubusercontent.com/github/rest-api-description/main/descriptions/api.github.com/api.github.com.json
+# at commit eda9ff5eb228a9b9ff65ea6f0de0bc210dd48bd9, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired. Each tool's description is the operation's description, and its
+# summary is left out.
+# The credential block is an illustration: a token stored as the server's
+# secret goes out as Authorization: Bearer.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: github
+server:
+  name: example/github
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.github.com
+      tools:
+        - name: search_repos
+          access: read
+          description: |-
+            Find repositories via various criteria. This method returns up to 100 results [per page](https://docs.github.com/rest/guides/using-pagination-in-the-rest-api).
+
+            When searching for repositories, you can get text match metadata for the **name** and **description** fields when you pass the `text-match` media type. For more details about how to receive highlighted search results, see [Text match metadata](https://docs.github.com/rest/search/search#text-match-metadata).
+
+            For example, if you want to search for popular Tetris repositories written in assembly code, your query might look like this:
+
+            `q=tetris+language:assembly&sort=stars&order=desc`
+
+            This query searches for repositories with the word `tetris` in the name, the description, or the README. The results are limited to repositories where the primary language is assembly. The results are sorted by stars in descending order, so that the most popular repositories appear first in the search results.
+          request: {method: GET, path: /search/repositories}
+          params:
+            q: {in: query, type: string, required: true, description: 'The query contains one or more search keywords and qualifiers. Qualifiers allow you to limit your search to specific areas of GitHub. The REST API supports the same qualifiers as the web interface for GitHub. To learn more about the format of the query, see [Constructing a search query](https://docs.github.com/rest/search/search#constructing-a-search-query). See "[Searching for repositories](https://docs.github.com/articles/searching-for-repositories/)" for a detailed list of qualifiers.'}
+            sort: {in: query, type: string, enum: [stars, forks, help-wanted-issues, updated], description: 'Sorts the results of your query by number of `stars`, `forks`, or `help-wanted-issues` or how recently the items were `updated`. Default: [best match](https://docs.github.com/rest/search/search#ranking-search-results)'}
+            order: {in: query, type: string, enum: [desc, asc], description: Determines whether the first search result returned is the highest number of matches (`desc`) or lowest number of matches (`asc`). This parameter is ignored unless you provide `sort`.}
+            per_page: {in: query, type: integer, description: 'The number of results per page (max 100). For more information, see "[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api)."'}
+            page: {in: query, type: integer, description: 'The page number of the results to fetch. For more information, see "[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api)."'}
+        - name: issues_list-comments
+          access: read
+          description: |-
+            You can use the REST API to list comments on issues and pull requests. Every pull request is an issue, but not every issue is a pull request.
+
+            Issue comments are ordered by ascending ID.
+
+            This endpoint supports the following custom media types. For more information, see "[Media types](https://docs.github.com/rest/using-the-rest-api/getting-started-with-the-rest-api#media-types)."
+
+            - **`application/vnd.github.raw+json`**: Returns the raw markdown body. Response will include `body`. This is the default if you do not pass any specific media type.
+            - **`application/vnd.github.text+json`**: Returns a text only representation of the markdown body. Response will include `body_text`.
+            - **`application/vnd.github.html+json`**: Returns HTML rendered from the body's markdown. Response will include `body_html`.
+            - **`application/vnd.github.full+json`**: Returns raw, text, and HTML representations. Response will include `body`, `body_text`, and `body_html`.
+          request: {method: GET, path: '/repos/{owner}/{repo}/issues/{issue_number}/comments'}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+            repo: {in: path, type: string, required: true, description: The name of the repository without the `.git` extension. The name is not case sensitive.}
+            issue_number: {in: path, type: integer, required: true, description: The number that identifies the issue.}
+            since: {in: query, type: string, description: 'Only show results that were last updated after the given time. This is a timestamp in [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601) format: `YYYY-MM-DDTHH:MM:SSZ`.'}
+            per_page: {in: query, type: integer, description: 'The number of results per page (max 100). For more information, see "[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api)."'}
+            page: {in: query, type: integer, description: 'The page number of the results to fetch. For more information, see "[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api)."'}
+          responseHeaders: [Link]
+        - name: repos_get
+          access: read
+          description: |-
+            The `parent` and `source` objects are present when the repository is a fork. `parent` is the repository this repository was forked from, `source` is the ultimate source for the network.
+
+            When present and non-empty, `temp_clone_token` is a temporary credential for read-only Git access to this repository. It expires five minutes after generation and cannot be used to push changes. Treat this value as sensitive and avoid recording it in logs.
+
+            > [!NOTE]
+            > - In order to see the `security_and_analysis` block for a repository you must have admin permissions for the repository or be an owner or security manager for the organization that owns the repository. For more information, see "[Managing security managers in your organization](https://docs.github.com/organizations/managing-peoples-access-to-your-organization-with-roles/managing-security-managers-in-your-organization)."
+            > - To view merge-related settings, you must have the `contents:read` and `contents:write` permissions.
+          request: {method: GET, path: '/repos/{owner}/{repo}'}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+            repo: {in: path, type: string, required: true, description: The name of the repository without the `.git` extension. The name is not case sensitive.}
+        # The source's example values are left out, because a body schema takes no
+        # example keyword.
+        - name: repos_create-for-authenticated-user
+          access: write
+          description: |-
+            Creates a new repository for the authenticated user.
+
+            OAuth app tokens and personal access tokens (classic) need the `public_repo` or `repo` scope to create a public repository, and `repo` scope to create a private repository.
+          request: {method: POST, path: /user/repos, encoding: json}
+          body:
+            type: object
+            properties:
+              name:
+                type: string
+                description: The name of the repository.
+              description:
+                type: string
+                description: A short description of the repository.
+              homepage:
+                type: string
+                description: A URL with more information about the repository.
+              private:
+                type: boolean
+                description: Whether the repository is private.
+                default: false
+              has_issues:
+                type: boolean
+                description: Whether issues are enabled.
+                default: true
+              has_projects:
+                type: boolean
+                description: Whether projects are enabled.
+                default: true
+              has_wiki:
+                type: boolean
+                description: Whether the wiki is enabled.
+                default: true
+              has_discussions:
+                type: boolean
+                description: Whether discussions are enabled.
+                default: false
+              team_id:
+                type: integer
+                description: The id of the team that will be granted access to this repository. This is only valid when creating a repository in an organization.
+              auto_init:
+                type: boolean
+                description: Whether the repository is initialized with a minimal README.
+                default: false
+              gitignore_template:
+                type: string
+                description: The desired language or platform to apply to the .gitignore.
+              license_template:
+                type: string
+                description: The license keyword of the open source license for this repository.
+              allow_squash_merge:
+                type: boolean
+                description: Whether to allow squash merges for pull requests.
+                default: true
+              allow_merge_commit:
+                type: boolean
+                description: Whether to allow merge commits for pull requests.
+                default: true
+              allow_rebase_merge:
+                type: boolean
+                description: Whether to allow rebase merges for pull requests.
+                default: true
+              allow_auto_merge:
+                type: boolean
+                description: Whether to allow Auto-merge to be used on pull requests.
+                default: false
+              delete_branch_on_merge:
+                type: boolean
+                description: Whether to delete head branches when pull requests are merged
+                default: false
+              squash_merge_commit_title:
+                type: string
+                description: |-
+                  Required when using `squash_merge_commit_message`.
+
+                  The default value for a squash merge commit title:
+
+                  - `PR_TITLE` - default to the pull request's title.
+                  - `COMMIT_OR_PR_TITLE` - default to the commit's title (if only one commit) or the pull request's title (when more than one commit).
+                enum:
+                  - PR_TITLE
+                  - COMMIT_OR_PR_TITLE
+              squash_merge_commit_message:
+                type: string
+                description: |-
+                  The default value for a squash merge commit message:
+
+                  - `PR_BODY` - default to the pull request's body.
+                  - `COMMIT_MESSAGES` - default to the branch's commit messages.
+                  - `BLANK` - default to a blank commit message.
+                enum:
+                  - PR_BODY
+                  - COMMIT_MESSAGES
+                  - BLANK
+              merge_commit_title:
+                type: string
+                description: |-
+                  Required when using `merge_commit_message`.
+
+                  The default value for a merge commit title.
+
+                  - `PR_TITLE` - default to the pull request's title.
+                  - `MERGE_MESSAGE` - default to the classic title for a merge message (e.g., Merge pull request #123 from branch-name).
+                enum:
+                  - PR_TITLE
+                  - MERGE_MESSAGE
+              merge_commit_message:
+                type: string
+                description: |-
+                  The default value for a merge commit message.
+
+                  - `PR_TITLE` - default to the pull request's title.
+                  - `PR_BODY` - default to the pull request's body.
+                  - `BLANK` - default to a blank commit message.
+                enum:
+                  - PR_BODY
+                  - PR_TITLE
+                  - BLANK
+              has_downloads:
+                type: boolean
+                description: Whether downloads are enabled.
+                default: true
+              is_template:
+                type: boolean
+                description: Whether this repository acts as a template that can be used to generate new repositories.
+                default: false
+              hash_algorithm:
+                type: string
+                description: |-
+                  The hash algorithm to be used for this repository.  This value cannot be changed after repository creation.
+
+                  - `sha1` - Use the SHA-1 hash algorithm.
+                  - `sha256` - Use the SHA-256 hash algorithm, which requires Git 2.30 or newer.
+
+                  > [!NOTE]
+                  > Repositories with the SHA-256 hash algorithm are in preview and subject to change.
+                enum:
+                  - sha1
+                  - sha256
+            required:
+              - name
+          responseHeaders: [Location]
+        - name: repos_update-release
+          access: write
+          description: |-
+            Users with push access to the repository can edit a release.
+
+            > [!NOTE]
+            > If the resolved target commit (the new value of `target_commitish` if you are changing it, otherwise the existing target) adds or modifies any file under `.github/workflows/` relative to the repository's default branch, the authenticating token must be authorized to modify workflows. Otherwise, this endpoint returns `404 Not Found`; some authentication paths surface `403 Resource not accessible by integration` instead.
+
+            OAuth app tokens and personal access tokens (classic) need the `workflow` scope when the resolved target commit modifies workflow files. Fine-grained access tokens and GitHub App installation tokens also need the "Workflows" repository permission (write). The `GITHUB_TOKEN` available to GitHub Actions cannot be authorized for this; for more information, see "[Automatic token authentication](https://docs.github.com/actions/security-guides/automatic-token-authentication#permissions-for-the-github_token)".
+          request: {method: PATCH, path: '/repos/{owner}/{repo}/releases/{release_id}', encoding: json}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+            repo: {in: path, type: string, required: true, description: The name of the repository without the `.git` extension. The name is not case sensitive.}
+            release_id: {in: path, type: integer, required: true, description: The unique identifier of the release.}
+          body:
+            type: object
+            properties:
+              tag_name:
+                type: string
+                description: The name of the tag.
+              target_commitish:
+                type: string
+                description: 'Specifies the commitish value that determines where the Git tag is created from. Can be any branch or commit SHA. Unused if the Git tag already exists. Default: the repository''s default branch.'
+              name:
+                type: string
+                description: The name of the release.
+              body:
+                type: string
+                description: Text describing the contents of the tag.
+              draft:
+                type: boolean
+                description: '`true` makes the release a draft, and `false` publishes the release.'
+              prerelease:
+                type: boolean
+                description: '`true` to identify the release as a prerelease, `false` to identify the release as a full release.'
+              make_latest:
+                type: string
+                description: Specifies whether this release should be set as the latest release for the repository. Drafts and prereleases cannot be set as latest. Defaults to `true` for newly published releases. `legacy` specifies that the latest release should be determined based on the release creation date and higher semantic version.
+                enum:
+                  - 'true'
+                  - 'false'
+                  - legacy
+                default: 'true'
+              discussion_category_name:
+                type: string
+                description: If specified, a discussion of the specified category is created and linked to the release. The value must be a category that already exists in the repository. If there is already a discussion linked to the release, this parameter is ignored. For more information, see "[Managing categories for discussions in your repository](https://docs.github.com/discussions/managing-discussions-for-your-community/managing-categories-for-discussions-in-your-repository)."
+        - name: issues_delete-comment
+          access: destructive
+          description: You can use the REST API to delete comments on issues and pull requests. Every pull request is an issue, but not every issue is a pull request.
+          request: {method: DELETE, path: '/repos/{owner}/{repo}/issues/comments/{comment_id}'}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+            repo: {in: path, type: string, required: true, description: The name of the repository without the `.git` extension. The name is not case sensitive.}
+            comment_id: {in: path, type: integer, required: true, description: The unique identifier of the comment.}
+        # slashes on path is set by hand. The source names the parameter only as path
+        # parameter and never says that the value holds slashes.
+        - name: repos_delete-file
+          access: destructive
+          description: |-
+            Deletes a file in a repository.
+
+            You can provide an additional `committer` parameter, which is an object containing information about the committer. Or, you can provide an `author` parameter, which is an object containing information about the author.
+
+            The `author` section is optional and is filled in with the `committer` information if omitted. If the `committer` information is omitted, the authenticated user's information is used.
+
+            You must provide values for both `name` and `email`, whether you choose to use `author` or `committer`. Otherwise, you'll receive a `422` status code.
+
+            > [!NOTE]
+            > If you use this endpoint and the "[Create or update file contents](https://docs.github.com/rest/repos/contents/#create-or-update-file-contents)" endpoint in parallel, the concurrent requests will conflict and you will receive errors. You must use these endpoints serially instead.
+          request: {method: DELETE, path: '/repos/{owner}/{repo}/contents/{path}', encoding: json}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+            repo: {in: path, type: string, required: true, description: The name of the repository without the `.git` extension. The name is not case sensitive.}
+            path: {in: path, type: string, slashes: true, required: true, description: path parameter}
+          body:
+            type: object
+            properties:
+              message:
+                type: string
+                description: The commit message.
+              sha:
+                type: string
+                description: The blob SHA of the file being deleted.
+              branch:
+                type: string
+                description: 'The branch name. Default: the repository’s default branch'
+              committer:
+                type: object
+                description: object containing information about the committer.
+                properties:
+                  name:
+                    type: string
+                    description: The name of the author (or committer) of the commit
+                  email:
+                    type: string
+                    description: The email of the author (or committer) of the commit
+              author:
+                type: object
+                description: object containing information about the author.
+                properties:
+                  name:
+                    type: string
+                    description: The name of the author (or committer) of the commit
+                  email:
+                    type: string
+                    description: The email of the author (or committer) of the commit
+            required:
+              - message
+              - sha
+        - name: orgs_list-pat-grants
+          access: read
+          description: |-
+            Lists approved fine-grained personal access tokens owned by organization members that can access organization resources.
+
+            Only GitHub Apps can use this endpoint.
+          request: {method: GET, path: '/orgs/{org}/personal-access-tokens'}
+          params:
+            org: {in: path, type: string, required: true, description: The organization name. The name is not case sensitive.}
+            per_page: {in: query, type: integer, description: 'The number of results per page (max 100). For more information, see "[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api)."'}
+            page: {in: query, type: integer, description: 'The page number of the results to fetch. For more information, see "[Using pagination in the REST API](https://docs.github.com/rest/using-the-rest-api/using-pagination-in-the-rest-api)."'}
+            sort: {in: query, type: string, enum: [created_at], description: The property by which to sort the results.}
+            direction: {in: query, type: string, enum: [asc, desc], description: The direction to sort the results by.}
+            owner: {in: query, type: string, list: repeat, description: A list of owner usernames to use to filter the results.}
+            repository: {in: query, type: string, description: The name of the repository to use to filter the results.}
+            permission: {in: query, type: string, description: The permission to use to filter the results.}
+            last_used_before: {in: query, type: string, description: 'Only show fine-grained personal access tokens used before the given time. This is a timestamp in [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601) format: `YYYY-MM-DDTHH:MM:SSZ`.'}
+            last_used_after: {in: query, type: string, description: 'Only show fine-grained personal access tokens used after the given time. This is a timestamp in [ISO 8601](https://en.wikipedia.org/wiki/ISO_8601) format: `YYYY-MM-DDTHH:MM:SSZ`.'}
+            token_id: {in: query, type: string, list: repeat, description: The ID of the token}
+          responseHeaders: [Link]
+        # slashes on path is set by hand. The source names the parameter only as path
+        # parameter and never says that the value holds slashes. The source's example
+        # values are left out, because a body schema takes no example keyword.
+        - name: repos_create-or-update-file-contents
+          access: write
+          description: |-
+            Creates a new file or replaces an existing file in a repository.
+
+            > [!NOTE]
+            > If you use this endpoint and the "[Delete a file](https://docs.github.com/rest/repos/contents/#delete-a-file)" endpoint in parallel, the concurrent requests will conflict and you will receive errors. You must use these endpoints serially instead.
+
+            OAuth app tokens and personal access tokens (classic) need the `repo` scope to use this endpoint. The `workflow` scope is also required in order to modify files in the `.github/workflows` directory.
+          request: {method: PUT, path: '/repos/{owner}/{repo}/contents/{path}', encoding: json}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+            repo: {in: path, type: string, required: true, description: The name of the repository without the `.git` extension. The name is not case sensitive.}
+            path: {in: path, type: string, slashes: true, required: true, description: path parameter}
+          body:
+            type: object
+            properties:
+              message:
+                type: string
+                description: The commit message.
+              content:
+                type: string
+                description: The new file content, using Base64 encoding.
+              sha:
+                type: string
+                description: '**Required if you are updating a file**. The blob SHA of the file being replaced.'
+              branch:
+                type: string
+                description: 'The branch name. Default: the repository’s default branch.'
+              committer:
+                type: object
+                description: 'The person that committed the file. Default: the authenticated user.'
+                properties:
+                  name:
+                    type: string
+                    description: The name of the author or committer of the commit. You'll receive a `422` status code if `name` is omitted.
+                  email:
+                    type: string
+                    description: The email of the author or committer of the commit. You'll receive a `422` status code if `email` is omitted.
+                  date:
+                    type: string
+                required:
+                  - name
+                  - email
+              author:
+                type: object
+                description: 'The author of the file. Default: The `committer` or the authenticated user if you omit `committer`.'
+                properties:
+                  name:
+                    type: string
+                    description: The name of the author or committer of the commit. You'll receive a `422` status code if `name` is omitted.
+                  email:
+                    type: string
+                    description: The email of the author or committer of the commit. You'll receive a `422` status code if `email` is omitted.
+                  date:
+                    type: string
+                required:
+                  - name
+                  - email
+            required:
+              - message
+              - content
+        - name: git_create-ref
+          access: write
+          description: Creates a reference for your repository. You are unable to create new references for empty repositories, even if the commit object ID used exists. Empty repositories are repositories without branches.
+          request: {method: POST, path: '/repos/{owner}/{repo}/git/refs', encoding: json}
+          params:
+            owner: {in: path, type: string, required: true, description: The account owner of the repository. The name is not case sensitive.}
+            repo: {in: path, type: string, required: true, description: The name of the repository without the `.git` extension. The name is not case sensitive.}
+          body:
+            type: object
+            properties:
+              ref:
+                type: string
+                description: 'The name of the fully qualified reference (ie: `refs/heads/master`). If it doesn''t start with ''refs'' and have at least two slashes, it will be rejected.'
+              sha:
+                type: string
+                description: The SHA1 value for this reference.
+            required:
+              - ref
+              - sha
+          responseHeaders: [Location]
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

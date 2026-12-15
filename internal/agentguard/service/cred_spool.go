@@ -2,9 +2,11 @@ package service
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
@@ -24,12 +26,38 @@ const forgetAfter = 7 * 24 * time.Hour
 // drain. A record the spool could not take is counted in memory, and the
 // drain moves the count into the loss ledger once it can be written.
 func (s *credStore) Record(c Caller, ceType string, data map[string]any) error {
+	return s.record(c, ceType, data, false)
+}
+
+// RecordWithinCap is Record for a record that may not take c's spool past
+// its cap. One that would is not written and is counted apart from the
+// records the spool could not write, the service log gets one line for each
+// fill, and no older record is dropped for it.
+func (s *credStore) RecordWithinCap(c Caller, ceType string, data map[string]any) error {
+	return s.record(c, ceType, data, true)
+}
+
+// record is Record, within the spool's cap when capped.
+func (s *credStore) record(c Caller, ceType string, data map[string]any, capped bool) error {
 	a := s.account(c.UID)
 	err := os.MkdirAll(a.dir, 0o700)
-	if err == nil {
+	switch {
+	case err != nil:
+	case capped:
+		err = a.spool.AppendCEWithinCap(ceType, data)
+	default:
 		err = a.spool.AppendCE(ceType, data)
 	}
-	if err != nil {
+	switch {
+	case err == nil:
+		a.unwritten.atCap.Store(false)
+	case errors.Is(err, spool.ErrFull):
+		a.unwritten.addFull(s.now())
+		// Only a revoked window's denial is capped, so the line can say so.
+		if !a.unwritten.atCap.Swap(true) {
+			s.log.Warn("spool: full at its limit of 32 MiB while the session is revoked. The denials that follow are counted and reported to strazad as lost, and they are not recorded", "uid", a.uid)
+		}
+	default:
 		a.unwritten.add(s.now())
 	}
 	a.kickDrain()
@@ -37,14 +65,21 @@ func (s *credStore) Record(c Caller, ceType string, data map[string]any) error {
 }
 
 // unwrittenCount is the count of records an account's spool could not take,
-// with the times of the first and the last. It lives in memory because the
-// loss ledger beside the spool cannot be written either, so a restart of the
-// service before a drain moved it loses it. mu also spans the move into the
-// ledger and the status read, so neither sees a count twice or not at all.
+// with the times of the first and the last, and apart from it the count of
+// those the spool refused at its cap, with theirs. It lives in memory because
+// the loss ledger beside a spool that cannot be written cannot be written
+// either, and the count at the cap goes the same way, so a restart of the
+// service before a drain moved them loses them. mu also spans the move into
+// the ledger and the status read, so neither sees a count twice or not at
+// all. atCap, outside mu, is set by a refusal at the cap and cleared by a
+// record the spool took, so each fill is logged once.
 type unwrittenCount struct {
-	mu          sync.Mutex
-	n           int
-	first, last time.Time
+	mu                  sync.Mutex
+	n                   int
+	first, last         time.Time
+	full                int
+	fullFirst, fullLast time.Time
+	atCap               atomic.Bool
 }
 
 // add counts one record the spool could not take at at.
@@ -58,17 +93,33 @@ func (u *unwrittenCount) add(at time.Time) {
 	u.last = at
 }
 
-// moveUnwritten moves a's count of unwritten records into its loss ledger,
-// and clears the count only once the ledger holds it, so a drain that fails
-// after the move reports it once from the ledger.
+// addFull counts one record the spool refused at its cap at at.
+func (u *unwrittenCount) addFull(at time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.full == 0 {
+		u.fullFirst = at
+	}
+	u.full++
+	u.fullLast = at
+}
+
+// moveUnwritten moves a's counts of unwritten records into its loss ledger,
+// and clears each count only once the ledger holds it, so a drain that
+// fails after the move reports it once from the ledger.
 func (a *account) moveUnwritten() {
 	u := &a.unwritten
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.n == 0 || os.MkdirAll(a.dir, 0o700) != nil || a.spool.NoteUnwritten(u.n, u.first, u.last) != nil {
+	if u.n+u.full == 0 || os.MkdirAll(a.dir, 0o700) != nil {
 		return
 	}
-	u.n, u.first, u.last = 0, time.Time{}, time.Time{}
+	if u.n > 0 && a.spool.NoteUnwritten(u.n, u.first, u.last) == nil {
+		u.n, u.first, u.last = 0, time.Time{}, time.Time{}
+	}
+	if u.full > 0 && a.spool.NoteFull(u.full, u.fullFirst, u.fullLast) == nil {
+		u.full, u.fullFirst, u.fullLast = 0, time.Time{}, time.Time{}
+	}
 }
 
 // The service's accounts keep the ledger the API half notes refusals in.
@@ -85,6 +136,27 @@ func (s *credStore) NoteRefused(c Caller, call string) {
 	a.kickDrain()
 }
 
+// revokedCaptureLedger is the loss ledger the capture route counts a
+// capture in that it refused because the caller's window was revoked.
+// credStore keeps one per account.
+type revokedCaptureLedger interface {
+	NoteRevokedCapture(c Caller)
+}
+
+var _ revokedCaptureLedger = (*credStore)(nil)
+
+// NoteRevokedCapture counts in c's loss ledger one prompt or reply that
+// the capture route refused because c's window was revoked, and starts a
+// drain to report it.
+func (s *credStore) NoteRevokedCapture(c Caller) {
+	a := s.account(c.UID)
+	if os.MkdirAll(a.dir, 0o700) != nil {
+		return
+	}
+	a.spool.NoteRevokedCapture()
+	a.kickDrain()
+}
+
 // kickDrain asks a's drain loop to drain now.
 func (a *account) kickDrain() {
 	select {
@@ -95,8 +167,10 @@ func (a *account) kickDrain() {
 
 // drainLoop drains a's spool every drainEvery, after a record and at a
 // session start, until the service ends. Each tick also forgets a's
-// sessions that lapsed long ago.
+// sessions that lapsed long ago. The caller has added the loop to
+// s.drains.
 func (s *credStore) drainLoop(a *account) {
+	defer s.drains.Done()
 	t := time.NewTicker(s.drainEvery)
 	defer t.Stop()
 	for {
@@ -106,6 +180,11 @@ func (s *credStore) drainLoop(a *account) {
 		case <-t.C:
 			s.forgetLapsed(a)
 		case <-a.kick:
+		}
+		// The wait picks at random among ready cases, so a stop that came
+		// with a tick or a kick wins here, before the drain writes.
+		if s.ctx.Err() != nil {
+			return
 		}
 		s.drainOnce(a)
 	}
@@ -196,7 +275,7 @@ func (a *account) spoolStatus(drainErr string) localapi.SpoolStatus {
 	st := localapi.SpoolStatus{LastError: drainErr}
 	st.Pending, _ = a.spool.Pending()
 	a.unwritten.mu.Lock()
-	st.Dropped = spool.Dropped(a.dir).Lost() + a.unwritten.n
+	st.Dropped = spool.Dropped(a.dir).Lost() + a.unwritten.n + a.unwritten.full
 	a.unwritten.mu.Unlock()
 	if fi, err := os.Stat(filepath.Join(a.dir, spool.LastDrainMarkerName)); err == nil {
 		st.LastDrain = fi.ModTime()

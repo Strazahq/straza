@@ -100,11 +100,14 @@ export const FACTS: Entry[] = [
   { group: "authn", key: "userAgent", label: "Client" },
   { group: "authn", key: "harness", label: "Harness" },
   { group: "authn", key: "device", label: "Device" },
+  { group: "authn", key: "approvalId", label: "Request" },
 
   { group: "approval", key: "justification", label: "Justification", draw: "words" },
   { group: "approval", key: "set", label: "Policy" },
   { group: "approval", key: "channel", label: "Channel", draw: "tag" },
   { group: "approval", key: "decidedDeviceId", label: "Signed with" },
+  { group: "approval", key: "triedBy", label: "Tried by" },
+  { group: "approval", key: "verdict", label: "Tried", draw: "tag" },
   { group: "approval", key: "approvalId", label: "Request" },
   { group: "approval", key: "consumedAt", label: "Used", read: time },
 

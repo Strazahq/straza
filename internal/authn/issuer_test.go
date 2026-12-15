@@ -574,7 +574,7 @@ func TestDeviceApprovalRechecksTheGrant(t *testing.T) {
 				f.issuer.mu.Unlock()
 			}}
 			var logins int
-			f.issuer.OnLogin = func(string, string) { logins++ }
+			f.issuer.OnLogin = func(string, string, *http.Request) { logins++ }
 			f.issuer.mu.Lock()
 			before := *g
 			f.issuer.mu.Unlock()
@@ -608,7 +608,7 @@ func TestDeviceApprovalOnce(t *testing.T) {
 	_, auth := f.postForm(t, "/oidc/device_authorization", url.Values{"client_id": {"straza"}})
 	var mu sync.Mutex
 	var logins int
-	f.issuer.OnLogin = func(string, string) {
+	f.issuer.OnLogin = func(string, string, *http.Request) {
 		mu.Lock()
 		logins++
 		mu.Unlock()

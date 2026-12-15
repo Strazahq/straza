@@ -597,7 +597,8 @@ func (r orderRoles) List(ctx context.Context) ([]store.Role, error) {
 // read before anything else, the fingerprint of every item and every
 // implied object equal to the store's own function over the rows read
 // straight from the store, the credential facts of the servers the draft
-// names and never a value, the facts of the Apps it puts, the proposer as
+// names with the kind each row was stored for and never a value, the facts
+// of the Apps it puts, the proposer as
 // its user row reads, and the push lane and Slack as the approval service
 // runs them.
 // A base equal to the live fingerprint checks fresh and any other stale.
@@ -637,7 +638,7 @@ func TestDraftWorld(t *testing.T) {
 	must(err)
 	for _, c := range []store.Credential{
 		{AppID: srv.ID, Scope: store.CredScopeApp, OwnerID: srv.ID, Kind: store.CredStatic, EncPayload: []byte("sealed-app-value")},
-		{AppID: srv.ID, Scope: store.CredScopeRole, OwnerID: readers.ID, Kind: store.CredStatic, EncPayload: []byte("sealed-role-value")},
+		{AppID: srv.ID, Scope: store.CredScopeRole, OwnerID: readers.ID, Kind: store.CredServiceToken, EncPayload: []byte("sealed-role-value")},
 		{AppID: srv.ID, Scope: store.CredScopeUser, OwnerID: ann.ID, Kind: store.CredToken, EncPayload: []byte("sealed-ann-value")},
 		{AppID: srv.ID, Scope: store.CredScopeUser, OwnerID: bot.ID, Kind: store.CredToken, EncPayload: []byte("sealed-bot-value")},
 	} {
@@ -705,6 +706,9 @@ func TestDraftWorld(t *testing.T) {
 	}
 	if got := w.Apps["dw-srv"]; !got.SharedSecret || !reflect.DeepEqual(got.RoleSecrets, []string{"dw-srv-readers"}) || got.UserCredentials != 2 {
 		t.Errorf("credential facts of dw-srv = %v %v %d, want its own secret, dw-srv-readers and 2 users", got.SharedSecret, got.RoleSecrets, got.UserCredentials)
+	}
+	if got := w.Apps["dw-srv"]; got.SharedSecretKind != store.CredStatic || !reflect.DeepEqual(got.RoleSecretKinds, map[string]string{"dw-srv-readers": store.CredServiceToken}) {
+		t.Errorf("the kinds of dw-srv's rows = %q %v, want its own static and dw-srv-readers' service_token", got.SharedSecretKind, got.RoleSecretKinds)
 	}
 	if strings.Contains(fmt.Sprintf("%+v %+v", w, in), "sealed-") {
 		t.Error("a credential value reached the World")

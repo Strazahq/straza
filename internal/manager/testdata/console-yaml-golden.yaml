@@ -1,0 +1,1606 @@
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: corpus
+server:
+  name: corpus
+  version: "0"
+  keys:
+    "<<": k0
+    "=": k1
+    "~": k2
+    "null": k3
+    "Null": k4
+    "yes": k5
+    "NO": k6
+    "y": k7
+    "on": k8
+    "1e3": k9
+    "0x1f": k10
+    "0o17": k11
+    "1_000": k12
+    ".5": k13
+    "+.inf": k14
+    ".NaN": k15
+    "2001-01-01": k16
+    "1:30": k17
+    "190:20:30.15": k18
+    "- x": k19
+    "? x": k20
+    "a: b": k21
+    "a #b": k22
+    "#x": k23
+    "x:": k24
+    "!!str x": k25
+    "&a": k26
+    "*a": k27
+    "%x": k28
+    "@x": k29
+    "`x`": k30
+    "'": k31
+    "\"": k32
+    it's "quoted": k33
+    "[x]": k34
+    "{x}": k35
+    "|": k36
+    ">": k37
+    " lead": k38
+    "trail ": k39
+    "a\tb": k40
+    "\n": k41
+    "a\r\nb": k42
+    "a\u0000b": k43
+    "\u0007": k44
+    "\u001b[31m": k45
+    "a\u007fb": k46
+    "a\u0085b": k47
+    a b: k48
+    " ": k49
+    "a\u2028b": k50
+    "a\u2029b": k51
+    "\ufeffa": k52
+    "a\ufeffb": k53
+    "a\ufffeb": k54
+    🙂: k55
+    a🙂b: k56
+    "\ufffd": k57
+    "x\ufffdy": k58
+    "---": k59
+    ...: k60
+    "{{x}}": k61
+    "": k62
+    ? ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+    : k63
+    "1e3_": k64
+    "1_e3": k65
+    "+_7": k66
+    "0_x10": k67
+    "0o-7": k68
+    "0b+1": k69
+    "1__0": k70
+    "_1": k71
+  values:
+    v0: "<<"
+    v1: "="
+    v2: "~"
+    v3: "null"
+    v4: "Null"
+    v5: "yes"
+    v6: "NO"
+    v7: "y"
+    v8: "on"
+    v9: "1e3"
+    v10: "0x1f"
+    v11: "0o17"
+    v12: "1_000"
+    v13: ".5"
+    v14: "+.inf"
+    v15: ".NaN"
+    v16: "2001-01-01"
+    v17: "1:30"
+    v18: "190:20:30.15"
+    v19: "- x"
+    v20: "? x"
+    v21: "a: b"
+    v22: "a #b"
+    v23: "#x"
+    v24: "x:"
+    v25: "!!str x"
+    v26: "&a"
+    v27: "*a"
+    v28: "%x"
+    v29: "@x"
+    v30: "`x`"
+    v31: "'"
+    v32: "\""
+    v33: it's "quoted"
+    v34: "[x]"
+    v35: "{x}"
+    v36: "|"
+    v37: ">"
+    v38: " lead"
+    v39: "trail "
+    v40: "a\tb"
+    v41: "\n"
+    v42: "a\r\nb"
+    v43: "a\u0000b"
+    v44: "\u0007"
+    v45: "\u001b[31m"
+    v46: "a\u007fb"
+    v47: "a\u0085b"
+    v48: a b
+    v49: " "
+    v50: "a\u2028b"
+    v51: "a\u2029b"
+    v52: "\ufeffa"
+    v53: "a\ufeffb"
+    v54: "a\ufffeb"
+    v55: 🙂
+    v56: a🙂b
+    v57: "\ufffd"
+    v58: "x\ufffdy"
+    v59: "---"
+    v60: ...
+    v61: "{{x}}"
+    v62: ""
+    v63: ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+    v64: "1e3_"
+    v65: "1_e3"
+    v66: "+_7"
+    v67: "0_x10"
+    v68: "0o-7"
+    v69: "0b+1"
+    v70: "1__0"
+    v71: "_1"
+  items:
+    - "<<"
+    - "="
+    - "~"
+    - "null"
+    - "Null"
+    - "yes"
+    - "NO"
+    - "y"
+    - "on"
+    - "1e3"
+    - "0x1f"
+    - "0o17"
+    - "1_000"
+    - ".5"
+    - "+.inf"
+    - ".NaN"
+    - "2001-01-01"
+    - "1:30"
+    - "190:20:30.15"
+    - "- x"
+    - "? x"
+    - "a: b"
+    - "a #b"
+    - "#x"
+    - "x:"
+    - "!!str x"
+    - "&a"
+    - "*a"
+    - "%x"
+    - "@x"
+    - "`x`"
+    - "'"
+    - "\""
+    - it's "quoted"
+    - "[x]"
+    - "{x}"
+    - "|"
+    - ">"
+    - " lead"
+    - "trail "
+    - "a\tb"
+    - "\n"
+    - "a\r\nb"
+    - "a\u0000b"
+    - "\u0007"
+    - "\u001b[31m"
+    - "a\u007fb"
+    - "a\u0085b"
+    - a b
+    - " "
+    - "a\u2028b"
+    - "a\u2029b"
+    - "\ufeffa"
+    - "a\ufeffb"
+    - "a\ufffeb"
+    - 🙂
+    - a🙂b
+    - "\ufffd"
+    - "x\ufffdy"
+    - "---"
+    - ...
+    - "{{x}}"
+    - ""
+    - ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+    - "1e3_"
+    - "1_e3"
+    - "+_7"
+    - "0_x10"
+    - "0o-7"
+    - "0b+1"
+    - "1__0"
+    - "_1"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.example.com
+      tools:
+        - name: t0
+          access: read
+          description: "<<"
+          request:
+            method: POST
+            path: /x
+          params:
+            "<<":
+              in: query
+              type: string
+              enum:
+                - "<<"
+          body:
+            type: object
+            properties:
+              "<<":
+                type: string
+                enum:
+                  - "<<"
+        - name: t1
+          access: read
+          description: "="
+          request:
+            method: POST
+            path: /x
+          params:
+            "=":
+              in: query
+              type: string
+              enum:
+                - "="
+          body:
+            type: object
+            properties:
+              "=":
+                type: string
+                enum:
+                  - "="
+        - name: t2
+          access: read
+          description: "~"
+          request:
+            method: POST
+            path: /x
+          params:
+            "~":
+              in: query
+              type: string
+              enum:
+                - "~"
+          body:
+            type: object
+            properties:
+              "~":
+                type: string
+                enum:
+                  - "~"
+        - name: t3
+          access: read
+          description: "null"
+          request:
+            method: POST
+            path: /x
+          params:
+            "null":
+              in: query
+              type: string
+              enum:
+                - "null"
+          body:
+            type: object
+            properties:
+              "null":
+                type: string
+                enum:
+                  - "null"
+        - name: t4
+          access: read
+          description: "Null"
+          request:
+            method: POST
+            path: /x
+          params:
+            "Null":
+              in: query
+              type: string
+              enum:
+                - "Null"
+          body:
+            type: object
+            properties:
+              "Null":
+                type: string
+                enum:
+                  - "Null"
+        - name: t5
+          access: read
+          description: "yes"
+          request:
+            method: POST
+            path: /x
+          params:
+            "yes":
+              in: query
+              type: string
+              enum:
+                - "yes"
+          body:
+            type: object
+            properties:
+              "yes":
+                type: string
+                enum:
+                  - "yes"
+        - name: t6
+          access: read
+          description: "NO"
+          request:
+            method: POST
+            path: /x
+          params:
+            "NO":
+              in: query
+              type: string
+              enum:
+                - "NO"
+          body:
+            type: object
+            properties:
+              "NO":
+                type: string
+                enum:
+                  - "NO"
+        - name: t7
+          access: read
+          description: "y"
+          request:
+            method: POST
+            path: /x
+          params:
+            "y":
+              in: query
+              type: string
+              enum:
+                - "y"
+          body:
+            type: object
+            properties:
+              "y":
+                type: string
+                enum:
+                  - "y"
+        - name: t8
+          access: read
+          description: "on"
+          request:
+            method: POST
+            path: /x
+          params:
+            "on":
+              in: query
+              type: string
+              enum:
+                - "on"
+          body:
+            type: object
+            properties:
+              "on":
+                type: string
+                enum:
+                  - "on"
+        - name: t9
+          access: read
+          description: "1e3"
+          request:
+            method: POST
+            path: /x
+          params:
+            "1e3":
+              in: query
+              type: string
+              enum:
+                - "1e3"
+          body:
+            type: object
+            properties:
+              "1e3":
+                type: string
+                enum:
+                  - "1e3"
+        - name: t10
+          access: read
+          description: "0x1f"
+          request:
+            method: POST
+            path: /x
+          params:
+            "0x1f":
+              in: query
+              type: string
+              enum:
+                - "0x1f"
+          body:
+            type: object
+            properties:
+              "0x1f":
+                type: string
+                enum:
+                  - "0x1f"
+        - name: t11
+          access: read
+          description: "0o17"
+          request:
+            method: POST
+            path: /x
+          params:
+            "0o17":
+              in: query
+              type: string
+              enum:
+                - "0o17"
+          body:
+            type: object
+            properties:
+              "0o17":
+                type: string
+                enum:
+                  - "0o17"
+        - name: t12
+          access: read
+          description: "1_000"
+          request:
+            method: POST
+            path: /x
+          params:
+            "1_000":
+              in: query
+              type: string
+              enum:
+                - "1_000"
+          body:
+            type: object
+            properties:
+              "1_000":
+                type: string
+                enum:
+                  - "1_000"
+        - name: t13
+          access: read
+          description: ".5"
+          request:
+            method: POST
+            path: /x
+          params:
+            ".5":
+              in: query
+              type: string
+              enum:
+                - ".5"
+          body:
+            type: object
+            properties:
+              ".5":
+                type: string
+                enum:
+                  - ".5"
+        - name: t14
+          access: read
+          description: "+.inf"
+          request:
+            method: POST
+            path: /x
+          params:
+            "+.inf":
+              in: query
+              type: string
+              enum:
+                - "+.inf"
+          body:
+            type: object
+            properties:
+              "+.inf":
+                type: string
+                enum:
+                  - "+.inf"
+        - name: t15
+          access: read
+          description: ".NaN"
+          request:
+            method: POST
+            path: /x
+          params:
+            ".NaN":
+              in: query
+              type: string
+              enum:
+                - ".NaN"
+          body:
+            type: object
+            properties:
+              ".NaN":
+                type: string
+                enum:
+                  - ".NaN"
+        - name: t16
+          access: read
+          description: "2001-01-01"
+          request:
+            method: POST
+            path: /x
+          params:
+            "2001-01-01":
+              in: query
+              type: string
+              enum:
+                - "2001-01-01"
+          body:
+            type: object
+            properties:
+              "2001-01-01":
+                type: string
+                enum:
+                  - "2001-01-01"
+        - name: t17
+          access: read
+          description: "1:30"
+          request:
+            method: POST
+            path: /x
+          params:
+            "1:30":
+              in: query
+              type: string
+              enum:
+                - "1:30"
+          body:
+            type: object
+            properties:
+              "1:30":
+                type: string
+                enum:
+                  - "1:30"
+        - name: t18
+          access: read
+          description: "190:20:30.15"
+          request:
+            method: POST
+            path: /x
+          params:
+            "190:20:30.15":
+              in: query
+              type: string
+              enum:
+                - "190:20:30.15"
+          body:
+            type: object
+            properties:
+              "190:20:30.15":
+                type: string
+                enum:
+                  - "190:20:30.15"
+        - name: t19
+          access: read
+          description: "- x"
+          request:
+            method: POST
+            path: /x
+          params:
+            "- x":
+              in: query
+              type: string
+              enum:
+                - "- x"
+          body:
+            type: object
+            properties:
+              "- x":
+                type: string
+                enum:
+                  - "- x"
+        - name: t20
+          access: read
+          description: "? x"
+          request:
+            method: POST
+            path: /x
+          params:
+            "? x":
+              in: query
+              type: string
+              enum:
+                - "? x"
+          body:
+            type: object
+            properties:
+              "? x":
+                type: string
+                enum:
+                  - "? x"
+        - name: t21
+          access: read
+          description: "a: b"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a: b":
+              in: query
+              type: string
+              enum:
+                - "a: b"
+          body:
+            type: object
+            properties:
+              "a: b":
+                type: string
+                enum:
+                  - "a: b"
+        - name: t22
+          access: read
+          description: "a #b"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a #b":
+              in: query
+              type: string
+              enum:
+                - "a #b"
+          body:
+            type: object
+            properties:
+              "a #b":
+                type: string
+                enum:
+                  - "a #b"
+        - name: t23
+          access: read
+          description: "#x"
+          request:
+            method: POST
+            path: /x
+          params:
+            "#x":
+              in: query
+              type: string
+              enum:
+                - "#x"
+          body:
+            type: object
+            properties:
+              "#x":
+                type: string
+                enum:
+                  - "#x"
+        - name: t24
+          access: read
+          description: "x:"
+          request:
+            method: POST
+            path: /x
+          params:
+            "x:":
+              in: query
+              type: string
+              enum:
+                - "x:"
+          body:
+            type: object
+            properties:
+              "x:":
+                type: string
+                enum:
+                  - "x:"
+        - name: t25
+          access: read
+          description: "!!str x"
+          request:
+            method: POST
+            path: /x
+          params:
+            "!!str x":
+              in: query
+              type: string
+              enum:
+                - "!!str x"
+          body:
+            type: object
+            properties:
+              "!!str x":
+                type: string
+                enum:
+                  - "!!str x"
+        - name: t26
+          access: read
+          description: "&a"
+          request:
+            method: POST
+            path: /x
+          params:
+            "&a":
+              in: query
+              type: string
+              enum:
+                - "&a"
+          body:
+            type: object
+            properties:
+              "&a":
+                type: string
+                enum:
+                  - "&a"
+        - name: t27
+          access: read
+          description: "*a"
+          request:
+            method: POST
+            path: /x
+          params:
+            "*a":
+              in: query
+              type: string
+              enum:
+                - "*a"
+          body:
+            type: object
+            properties:
+              "*a":
+                type: string
+                enum:
+                  - "*a"
+        - name: t28
+          access: read
+          description: "%x"
+          request:
+            method: POST
+            path: /x
+          params:
+            "%x":
+              in: query
+              type: string
+              enum:
+                - "%x"
+          body:
+            type: object
+            properties:
+              "%x":
+                type: string
+                enum:
+                  - "%x"
+        - name: t29
+          access: read
+          description: "@x"
+          request:
+            method: POST
+            path: /x
+          params:
+            "@x":
+              in: query
+              type: string
+              enum:
+                - "@x"
+          body:
+            type: object
+            properties:
+              "@x":
+                type: string
+                enum:
+                  - "@x"
+        - name: t30
+          access: read
+          description: "`x`"
+          request:
+            method: POST
+            path: /x
+          params:
+            "`x`":
+              in: query
+              type: string
+              enum:
+                - "`x`"
+          body:
+            type: object
+            properties:
+              "`x`":
+                type: string
+                enum:
+                  - "`x`"
+        - name: t31
+          access: read
+          description: "'"
+          request:
+            method: POST
+            path: /x
+          params:
+            "'":
+              in: query
+              type: string
+              enum:
+                - "'"
+          body:
+            type: object
+            properties:
+              "'":
+                type: string
+                enum:
+                  - "'"
+        - name: t32
+          access: read
+          description: "\""
+          request:
+            method: POST
+            path: /x
+          params:
+            "\"":
+              in: query
+              type: string
+              enum:
+                - "\""
+          body:
+            type: object
+            properties:
+              "\"":
+                type: string
+                enum:
+                  - "\""
+        - name: t33
+          access: read
+          description: it's "quoted"
+          request:
+            method: POST
+            path: /x
+          params:
+            it's "quoted":
+              in: query
+              type: string
+              enum:
+                - it's "quoted"
+          body:
+            type: object
+            properties:
+              it's "quoted":
+                type: string
+                enum:
+                  - it's "quoted"
+        - name: t34
+          access: read
+          description: "[x]"
+          request:
+            method: POST
+            path: /x
+          params:
+            "[x]":
+              in: query
+              type: string
+              enum:
+                - "[x]"
+          body:
+            type: object
+            properties:
+              "[x]":
+                type: string
+                enum:
+                  - "[x]"
+        - name: t35
+          access: read
+          description: "{x}"
+          request:
+            method: POST
+            path: /x
+          params:
+            "{x}":
+              in: query
+              type: string
+              enum:
+                - "{x}"
+          body:
+            type: object
+            properties:
+              "{x}":
+                type: string
+                enum:
+                  - "{x}"
+        - name: t36
+          access: read
+          description: "|"
+          request:
+            method: POST
+            path: /x
+          params:
+            "|":
+              in: query
+              type: string
+              enum:
+                - "|"
+          body:
+            type: object
+            properties:
+              "|":
+                type: string
+                enum:
+                  - "|"
+        - name: t37
+          access: read
+          description: ">"
+          request:
+            method: POST
+            path: /x
+          params:
+            ">":
+              in: query
+              type: string
+              enum:
+                - ">"
+          body:
+            type: object
+            properties:
+              ">":
+                type: string
+                enum:
+                  - ">"
+        - name: t38
+          access: read
+          description: " lead"
+          request:
+            method: POST
+            path: /x
+          params:
+            " lead":
+              in: query
+              type: string
+              enum:
+                - " lead"
+          body:
+            type: object
+            properties:
+              " lead":
+                type: string
+                enum:
+                  - " lead"
+        - name: t39
+          access: read
+          description: "trail "
+          request:
+            method: POST
+            path: /x
+          params:
+            "trail ":
+              in: query
+              type: string
+              enum:
+                - "trail "
+          body:
+            type: object
+            properties:
+              "trail ":
+                type: string
+                enum:
+                  - "trail "
+        - name: t40
+          access: read
+          description: "a\tb"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\tb":
+              in: query
+              type: string
+              enum:
+                - "a\tb"
+          body:
+            type: object
+            properties:
+              "a\tb":
+                type: string
+                enum:
+                  - "a\tb"
+        - name: t41
+          access: read
+          description: "\n"
+          request:
+            method: POST
+            path: /x
+          params:
+            "\n":
+              in: query
+              type: string
+              enum:
+                - "\n"
+          body:
+            type: object
+            properties:
+              "\n":
+                type: string
+                enum:
+                  - "\n"
+        - name: t42
+          access: read
+          description: "a\r\nb"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\r\nb":
+              in: query
+              type: string
+              enum:
+                - "a\r\nb"
+          body:
+            type: object
+            properties:
+              "a\r\nb":
+                type: string
+                enum:
+                  - "a\r\nb"
+        - name: t43
+          access: read
+          description: "a\u0000b"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\u0000b":
+              in: query
+              type: string
+              enum:
+                - "a\u0000b"
+          body:
+            type: object
+            properties:
+              "a\u0000b":
+                type: string
+                enum:
+                  - "a\u0000b"
+        - name: t44
+          access: read
+          description: "\u0007"
+          request:
+            method: POST
+            path: /x
+          params:
+            "\u0007":
+              in: query
+              type: string
+              enum:
+                - "\u0007"
+          body:
+            type: object
+            properties:
+              "\u0007":
+                type: string
+                enum:
+                  - "\u0007"
+        - name: t45
+          access: read
+          description: "\u001b[31m"
+          request:
+            method: POST
+            path: /x
+          params:
+            "\u001b[31m":
+              in: query
+              type: string
+              enum:
+                - "\u001b[31m"
+          body:
+            type: object
+            properties:
+              "\u001b[31m":
+                type: string
+                enum:
+                  - "\u001b[31m"
+        - name: t46
+          access: read
+          description: "a\u007fb"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\u007fb":
+              in: query
+              type: string
+              enum:
+                - "a\u007fb"
+          body:
+            type: object
+            properties:
+              "a\u007fb":
+                type: string
+                enum:
+                  - "a\u007fb"
+        - name: t47
+          access: read
+          description: "a\u0085b"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\u0085b":
+              in: query
+              type: string
+              enum:
+                - "a\u0085b"
+          body:
+            type: object
+            properties:
+              "a\u0085b":
+                type: string
+                enum:
+                  - "a\u0085b"
+        - name: t48
+          access: read
+          description: a b
+          request:
+            method: POST
+            path: /x
+          params:
+            a b:
+              in: query
+              type: string
+              enum:
+                - a b
+          body:
+            type: object
+            properties:
+              a b:
+                type: string
+                enum:
+                  - a b
+        - name: t49
+          access: read
+          description: " "
+          request:
+            method: POST
+            path: /x
+          params:
+            " ":
+              in: query
+              type: string
+              enum:
+                - " "
+          body:
+            type: object
+            properties:
+              " ":
+                type: string
+                enum:
+                  - " "
+        - name: t50
+          access: read
+          description: "a\u2028b"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\u2028b":
+              in: query
+              type: string
+              enum:
+                - "a\u2028b"
+          body:
+            type: object
+            properties:
+              "a\u2028b":
+                type: string
+                enum:
+                  - "a\u2028b"
+        - name: t51
+          access: read
+          description: "a\u2029b"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\u2029b":
+              in: query
+              type: string
+              enum:
+                - "a\u2029b"
+          body:
+            type: object
+            properties:
+              "a\u2029b":
+                type: string
+                enum:
+                  - "a\u2029b"
+        - name: t52
+          access: read
+          description: "\ufeffa"
+          request:
+            method: POST
+            path: /x
+          params:
+            "\ufeffa":
+              in: query
+              type: string
+              enum:
+                - "\ufeffa"
+          body:
+            type: object
+            properties:
+              "\ufeffa":
+                type: string
+                enum:
+                  - "\ufeffa"
+        - name: t53
+          access: read
+          description: "a\ufeffb"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\ufeffb":
+              in: query
+              type: string
+              enum:
+                - "a\ufeffb"
+          body:
+            type: object
+            properties:
+              "a\ufeffb":
+                type: string
+                enum:
+                  - "a\ufeffb"
+        - name: t54
+          access: read
+          description: "a\ufffeb"
+          request:
+            method: POST
+            path: /x
+          params:
+            "a\ufffeb":
+              in: query
+              type: string
+              enum:
+                - "a\ufffeb"
+          body:
+            type: object
+            properties:
+              "a\ufffeb":
+                type: string
+                enum:
+                  - "a\ufffeb"
+        - name: t55
+          access: read
+          description: 🙂
+          request:
+            method: POST
+            path: /x
+          params:
+            🙂:
+              in: query
+              type: string
+              enum:
+                - 🙂
+          body:
+            type: object
+            properties:
+              🙂:
+                type: string
+                enum:
+                  - 🙂
+        - name: t56
+          access: read
+          description: a🙂b
+          request:
+            method: POST
+            path: /x
+          params:
+            a🙂b:
+              in: query
+              type: string
+              enum:
+                - a🙂b
+          body:
+            type: object
+            properties:
+              a🙂b:
+                type: string
+                enum:
+                  - a🙂b
+        - name: t57
+          access: read
+          description: "\ufffd"
+          request:
+            method: POST
+            path: /x
+          params:
+            "\ufffd":
+              in: query
+              type: string
+              enum:
+                - "\ufffd"
+          body:
+            type: object
+            properties:
+              "\ufffd":
+                type: string
+                enum:
+                  - "\ufffd"
+        - name: t58
+          access: read
+          description: "x\ufffdy"
+          request:
+            method: POST
+            path: /x
+          params:
+            "x\ufffdy":
+              in: query
+              type: string
+              enum:
+                - "x\ufffdy"
+          body:
+            type: object
+            properties:
+              "x\ufffdy":
+                type: string
+                enum:
+                  - "x\ufffdy"
+        - name: t59
+          access: read
+          description: "---"
+          request:
+            method: POST
+            path: /x
+          params:
+            "---":
+              in: query
+              type: string
+              enum:
+                - "---"
+          body:
+            type: object
+            properties:
+              "---":
+                type: string
+                enum:
+                  - "---"
+        - name: t60
+          access: read
+          description: ...
+          request:
+            method: POST
+            path: /x
+          params:
+            ...:
+              in: query
+              type: string
+              enum:
+                - ...
+          body:
+            type: object
+            properties:
+              ...:
+                type: string
+                enum:
+                  - ...
+        - name: t61
+          access: read
+          description: "{{x}}"
+          request:
+            method: POST
+            path: /x
+          params:
+            "{{x}}":
+              in: query
+              type: string
+              enum:
+                - "{{x}}"
+          body:
+            type: object
+            properties:
+              "{{x}}":
+                type: string
+                enum:
+                  - "{{x}}"
+        - name: t62
+          access: read
+          description: ""
+          request:
+            method: POST
+            path: /x
+          params:
+            "":
+              in: query
+              type: string
+              enum:
+                - ""
+          body:
+            type: object
+            properties:
+              "":
+                type: string
+                enum:
+                  - ""
+        - name: t63
+          access: read
+          description: ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+          request:
+            method: POST
+            path: /x
+          params:
+            ? ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+            :
+              in: query
+              type: string
+              enum:
+                - ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+          body:
+            type: object
+            properties:
+              ? ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+              :
+                type: string
+                enum:
+                  - ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab ab
+        - name: t64
+          access: read
+          description: "1e3_"
+          request:
+            method: POST
+            path: /x
+          params:
+            "1e3_":
+              in: query
+              type: string
+              enum:
+                - "1e3_"
+          body:
+            type: object
+            properties:
+              "1e3_":
+                type: string
+                enum:
+                  - "1e3_"
+        - name: t65
+          access: read
+          description: "1_e3"
+          request:
+            method: POST
+            path: /x
+          params:
+            "1_e3":
+              in: query
+              type: string
+              enum:
+                - "1_e3"
+          body:
+            type: object
+            properties:
+              "1_e3":
+                type: string
+                enum:
+                  - "1_e3"
+        - name: t66
+          access: read
+          description: "+_7"
+          request:
+            method: POST
+            path: /x
+          params:
+            "+_7":
+              in: query
+              type: string
+              enum:
+                - "+_7"
+          body:
+            type: object
+            properties:
+              "+_7":
+                type: string
+                enum:
+                  - "+_7"
+        - name: t67
+          access: read
+          description: "0_x10"
+          request:
+            method: POST
+            path: /x
+          params:
+            "0_x10":
+              in: query
+              type: string
+              enum:
+                - "0_x10"
+          body:
+            type: object
+            properties:
+              "0_x10":
+                type: string
+                enum:
+                  - "0_x10"
+        - name: t68
+          access: read
+          description: "0o-7"
+          request:
+            method: POST
+            path: /x
+          params:
+            "0o-7":
+              in: query
+              type: string
+              enum:
+                - "0o-7"
+          body:
+            type: object
+            properties:
+              "0o-7":
+                type: string
+                enum:
+                  - "0o-7"
+        - name: t69
+          access: read
+          description: "0b+1"
+          request:
+            method: POST
+            path: /x
+          params:
+            "0b+1":
+              in: query
+              type: string
+              enum:
+                - "0b+1"
+          body:
+            type: object
+            properties:
+              "0b+1":
+                type: string
+                enum:
+                  - "0b+1"
+        - name: t70
+          access: read
+          description: "1__0"
+          request:
+            method: POST
+            path: /x
+          params:
+            "1__0":
+              in: query
+              type: string
+              enum:
+                - "1__0"
+          body:
+            type: object
+            properties:
+              "1__0":
+                type: string
+                enum:
+                  - "1__0"
+        - name: t71
+          access: read
+          description: "_1"
+          request:
+            method: POST
+            path: /x
+          params:
+            "_1":
+              in: query
+              type: string
+              enum:
+                - "_1"
+          body:
+            type: object
+            properties:
+              "_1":
+                type: string
+                enum:
+                  - "_1"
+  exposure:
+    tools:
+      - "*"

@@ -40,7 +40,7 @@ The server's manifest declares which credential it needs, and the gateway resolv
 On the demo stack, the server postgres takes one shared secret. The gateway sends it to adaptive-pg-mcp as a bearer header on every call. All its callers reach the database as the same upstream identity, and only Straza's records tell them apart. [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) stores a shared secret, and [Each caller's own credential]({{< relref "guides/serve-mcp-apps/caller-credentials.md" >}}) sets up tokens and sign-ins.
 
 
-A shared secret goes to a remote server as a header, and to a server that runs as a process in its environment. A token or a sign-in of each caller works only with a remote server, because a process is one identity and cannot carry a credential per caller.
+A shared secret goes to a remote server as a header, and to a server that runs as a process in its environment. A token or a sign-in of each caller works with a remote server and a REST API server, because a process is one identity and cannot carry a credential per caller.
 
 
 Straza denies a person who has no token or sign-in of their own, and a person never falls back to another credential. An agent with none of its own runs on what the manifest names for agents: nothing, its [sponsor's]({{< relref "concepts/identities.md" >}}) own credential once the sponsor has allowed it, or the server's shared secret. On a server that takes each caller's sign-in, an agent can also get a token of its own client at the provider. The [audit record]({{< relref "concepts/evidence.md" >}}) of each call names which credential it used and whose it was, so a review can tell an agent on its sponsor's account from the sponsor's own calls.
@@ -70,7 +70,7 @@ The keys and session tokens that prove who is calling Straza itself are separate
 
 {{< details summary="What an expert asks about credentials" >}}
 
-For a server with a shared secret, the gateway uses the first credential it finds in this order: an override on the role that allowed the call, the override of the held role whose name sorts first, and the server's own secret. On a server that declares objects, the role that allowed the call is the first role by name that covers it. The health check uses the server's own secret, or the first role override by name when there is none.
+For a server with a shared secret, the gateway uses the override on the role that allowed the call, else the server's own secret. A command or oci server runs on one secret for every call and its health check, its own or else the first role override by name. On a server that declares objects, the role that allowed the call is the first role by name that covers it. The health check uses the server's own secret, or the first role override by name when there is none. A secret that you stored for another credential type is not used in any of these cases, and the call is refused, as [Switch the credential type]({{< relref "guides/serve-mcp-apps/credentials.md#switch-credential-type" >}}) shows.
 
 
 Straza does not reach a server that takes a shared secret until the secret is stored, so a newly added server of that kind lists no tools until then. A server that runs as a process does not start until its secret arrives.

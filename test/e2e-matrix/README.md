@@ -59,7 +59,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp/home \
   -e GOCACHE=/tmp/gocache -e GOMODCACHE=/go/pkg/mod -e GOTOOLCHAIN=local \
   -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
   -e STRAZA_E2E_MATRIX=1 -v "$PWD":/src -v "$(go env GOMODCACHE)":/go/pkg/mod:ro \
-  -w /src golang:1.26.11-bookworm \
+  -w /src golang:1.26.12-bookworm \
   go test -count=1 -timeout 45m -run TestJourneys -v ./test/e2e-matrix
 ```
 

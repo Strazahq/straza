@@ -284,8 +284,9 @@ func (r sessionRepo) SetStatus(ctx context.Context, id, status string) error {
 // principal. Returns how many were closed. Revoked rows keep their status.
 // LastSeenByUsers batches "when was this user last seen" for a page of user
 // ids into one grouped query, because the users list must never do per-row
-// session lookups. MAX over tArg-formatted timestamps carries the same
-// coarse sub-second caveat CloseIdle accepts.
+// session lookups. MAX over the stored text carries the coarse sub-second
+// caveat CloseIdle accepts only for a last_seen an older strazad wrote as
+// RFC3339Nano text.
 func (r sessionRepo) LastSeenByUsers(ctx context.Context, userIDs []string) (map[string]time.Time, error) {
 	out := map[string]time.Time{}
 	if len(userIDs) == 0 {

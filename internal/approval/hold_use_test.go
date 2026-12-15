@@ -114,12 +114,12 @@ func TestHoldApprovalRunsOnce(t *testing.T) {
 	held := func(h *harness, rec Record, _ string) (bool, error) { return h.svc.ConsumeHeld(ctx, rec) }
 	retry := func(session string) use {
 		return func(h *harness, _ Record, userID string) (bool, error) {
-			_, ok, err := h.svc.ConsumeHold(ctx, userID, session, "r-1", "sha256:k1")
+			_, ok, err := h.svc.ConsumeHold(ctx, userID, session, "guardrails", "r-1", "sha256:k1")
 			return ok, err
 		}
 	}
 	restarted := func(h *harness, _ Record, userID string) (bool, error) {
-		_, ok, err := serviceOn(h.st, newFakeBus(), h.resolver).ConsumeHold(ctx, userID, "s-1", "r-1", "sha256:k1")
+		_, ok, err := serviceOn(h.st, newFakeBus(), h.resolver).ConsumeHold(ctx, userID, "s-1", "guardrails", "r-1", "sha256:k1")
 		return ok, err
 	}
 	cases := []struct {
@@ -320,7 +320,7 @@ func TestHoldApprovalOneWinnerAcrossReplicas(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					<-start
-					_, ok, err := replica.ConsumeHold(ctx, c.nova.ID, "s-1", "r-1", "sha256:k1")
+					_, ok, err := replica.ConsumeHold(ctx, c.nova.ID, "s-1", "guardrails", "r-1", "sha256:k1")
 					if err != nil {
 						t.Errorf("ConsumeHold: %v", err)
 					}
@@ -421,11 +421,11 @@ type holdFaultApprovals struct {
 	findErr, useErr error
 }
 
-func (a holdFaultApprovals) FindConsumableHold(ctx context.Context, userID, sessionID, ruleID, argvHash string, now time.Time) (store.Approval, error) {
+func (a holdFaultApprovals) FindConsumableHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time) (store.Approval, error) {
 	if a.findErr != nil {
 		return store.Approval{}, a.findErr
 	}
-	return a.ApprovalRepo.FindConsumableHold(ctx, userID, sessionID, ruleID, argvHash, now)
+	return a.ApprovalRepo.FindConsumableHold(ctx, userID, sessionID, setName, ruleID, argvHash, now)
 }
 
 func (a holdFaultApprovals) MarkConsumed(ctx context.Context, id, consumedBy string, now, asOf time.Time) (bool, error) {
@@ -461,7 +461,7 @@ func TestHoldUseStoreFault(t *testing.T) {
 			if tc.held {
 				_, err = h.svc.ConsumeHeld(ctx, rec)
 			} else {
-				_, _, err = h.svc.ConsumeHold(ctx, userID, "s-1", "r-1", "sha256:k1")
+				_, _, err = h.svc.ConsumeHold(ctx, userID, "s-1", "guardrails", "r-1", "sha256:k1")
 			}
 			if err == nil {
 				t.Fatal("a store fault at the use step returned no error")
@@ -470,7 +470,7 @@ func TestHoldUseStoreFault(t *testing.T) {
 				t.Fatalf("consumed records = %d, want 0 after a failed use", n)
 			}
 			fs.arm(nil, nil)
-			if _, ok, err := h.svc.ConsumeHold(ctx, userID, "s-1", "r-1", "sha256:k1"); err != nil || !ok {
+			if _, ok, err := h.svc.ConsumeHold(ctx, userID, "s-1", "guardrails", "r-1", "sha256:k1"); err != nil || !ok {
 				t.Fatalf("use after the database answered = %v, %v, want the unused approval", ok, err)
 			}
 			assertOneUse(t, h.st, rec, userID, "s-1")

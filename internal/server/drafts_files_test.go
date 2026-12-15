@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -845,6 +846,101 @@ func TestFileDoorBootPassLeavesServersWhoseFilesDoNotRead(t *testing.T) {
 			t.Errorf("removals after two boots = %+v, want one of link %d", rm, link)
 		}
 	})
+}
+
+// removalStore is a store for the boot pass alone. It holds one server,
+// tagged, that the apps directory links and no file names, no file
+// decisions and no open drafts. The read that step names fails: when stop
+// is set, as strazad's stop cancels the pass's context while the read
+// runs, and otherwise as the database fails. It serves no other read.
+type removalStore struct {
+	store.Store
+	step string // "links" for the read of the links, "propose" for the read of the open drafts
+	stop context.CancelFunc
+}
+
+func (s removalStore) Apps() store.AppRepo     { return removalApps{s: s} }
+func (s removalStore) Drafts() store.DraftRepo { return removalDrafts{s: s} }
+
+// read is the end of the read step under ctx.
+func (s removalStore) read(ctx context.Context, step string) error {
+	switch {
+	case step != s.step:
+		return nil
+	case s.stop != nil:
+		s.stop()
+		return fmt.Errorf("sql: %w", ctx.Err())
+	}
+	return errors.New("database is locked")
+}
+
+type removalApps struct {
+	store.AppRepo
+	s removalStore
+}
+
+func (a removalApps) List(ctx context.Context) ([]store.App, error) {
+	if err := a.s.read(ctx, "links"); err != nil {
+		return nil, err
+	}
+	return []store.App{{Name: "tagged", Source: store.AppSourceGitops}}, nil
+}
+
+type removalDrafts struct {
+	store.DraftRepo
+	s removalStore
+}
+
+func (d removalDrafts) FileDecisions(context.Context) ([]store.FileDecision, error) { return nil, nil }
+
+func (d removalDrafts) List(ctx context.Context, _ store.DraftFilter, _ int64, _ int) ([]store.DraftRow, error) {
+	return nil, d.s.read(ctx, "propose")
+}
+
+// TestBootRemovalsAtAStop pins the log of the boot pass when a read ends:
+// a read that ended because strazad stops, which cancels the pass's
+// context, writes no Error line, at the read of the links and at the
+// proposal of a removal, and a read the database failed writes its one
+// Error line at each.
+func TestBootRemovalsAtAStop(t *testing.T) {
+	t.Parallel()
+	const (
+		linksLine   = "apps directory: the links of the servers to their files could not be read"
+		proposeLine = "apps directory: the removal of a server whose file is gone could not be proposed"
+	)
+	rows := []struct {
+		name, step string
+		stop       bool
+		want       string // the one Error line, empty for none
+	}{
+		{"a stop while the links are read", "links", true, ""},
+		{"a failed read of the links", "links", false, linksLine},
+		{"a stop while a removal is proposed", "propose", true, ""},
+		{"a failed proposal of a removal", "propose", false, proposeLine},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			st := removalStore{step: row.step}
+			if row.stop {
+				st.stop = cancel
+			}
+			log, buf := captureLogger()
+			a := &App{log: log, store: st, cfg: config.Config{DataDir: t.TempDir()}}
+			w := manager.NewWatcher(t.TempDir(), time.Hour, log)
+			w.Sweep(ctx)
+			a.bootRemovals(ctx, w)
+			got := errorRecords(buf)
+			switch {
+			case row.want == "" && len(got) != 0:
+				t.Errorf("Error lines at a stop = %q, want none", got)
+			case row.want != "" && (len(got) != 1 || !strings.Contains(got[0], row.want) || !strings.Contains(got[0], "database is locked")):
+				t.Errorf("Error lines = %q, want one that starts %q with its cause", got, row.want)
+			}
+		})
+	}
 }
 
 // TestFileDoorRemovesARenamedServerWhoseFileWent pins the file door for a

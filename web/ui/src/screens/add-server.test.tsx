@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render as rtlRender, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { parse } from "yaml";
 import { AddServer } from "./add-server";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { Landed } from "@/components/wizard/parts";
+import { RECHECK_UNREACHABLE } from "@/components/wizard/use-install";
 import { ApiError, type DraftVerdict, dryRunApp, getConfig, importServerJSON, listApps, listProviders, recheckApp, setSecret } from "@/lib/api";
 import { checkDraft, createDraft, publishDraft } from "@/lib/drafts-api";
 import { take } from "@/lib/handoff";
@@ -10,14 +13,25 @@ import { NAME_RULE } from "@/lib/manifest";
 import { navigate } from "@/lib/router";
 import { notify } from "@/lib/notify";
 import { version } from "@/lib/public";
+import { OPENAPI_MAX_BYTES, importOpenAPI } from "@/lib/rest-api";
+import type { OpenAPIImport } from "@/lib/rest-model";
+import { BASE_HINT, BASE_LABEL, CLIENT_ID, FROM_FILE, GRANTS, REST_WAY, SERVICE_TOKEN, TOKEN_URL, firstCall, restLive, restNotLoaded } from "@/lib/rest-wizard-words";
+import {
+  ADD_HEADER, BASE_EMPTY, BASE_HTTPS, BASE_PARTS, DROP_SAY, FILE_HINT, FILE_LABEL, FILE_MISSING, HEADERS_HINT, HEADERS_LABEL, HEADERS_LIMIT, HEADER_BAD, HEADER_HOST, headerNameLabel, headerValueLabel,
+  NAME_RULE as TOOL_NAME_RULE, NAME_THE_HEADER, OPENAPI_TOO_LARGE, OVER_LIMIT, PICK_ONE, REMOVE_HEADER, TOOLS_LINE, VALUE_BAD, VALUE_MISSING, credentialTravels, headerFrames,
+  headerOverrides, listedTwice, onlyStraza, otherMethod,
+} from "@/lib/rest-words";
+import { credentialMore } from "@/lib/runtime-words";
 import { SECRET_WAITS } from "@/lib/save-words";
 import { ADDRESS_HINT, AGENT_ROWS, CALLER_NOT_HERE, COMMAND_OFF, CREDENTIAL_CHOICES, ENV_WARNING_SHORT, IMPORT_RECORD, LEDE, OCI_OFF, OTHER_WAYS, RUNTIMES, SERVER_NAME_HINT } from "@/lib/words";
 import { VERDICT } from "@/test/drafts-fixture";
+import { INVOICES, importTool, manyTools } from "@/test/rest-fixture";
 
 vi.mock("@/lib/api", async (orig) => ({
   ...(await orig<typeof import("@/lib/api")>()),
   listApps: vi.fn(), listProviders: vi.fn(), dryRunApp: vi.fn(), setSecret: vi.fn(), recheckApp: vi.fn(), importServerJSON: vi.fn(), getConfig: vi.fn(),
 }));
+vi.mock("@/lib/rest-api", async (orig) => ({ ...(await orig<typeof import("@/lib/rest-api")>()), importOpenAPI: vi.fn() }));
 // The wizard publishes through the shared saves, so the drafts calls are
 // faked here and the whole chain runs: check, draft, publish, then the
 // secret and the probe on the server the publish made.
@@ -33,6 +47,10 @@ vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: v
 vi.mock("@/components/test-a-call", () => ({
   TestACall: ({ open, app, tools }: { open: boolean; app: { name: string }; tools: string[] }) => (open ? <div data-test-a-call>{app.name + ": " + tools.join(", ")}</div> : null),
 }));
+
+// render mounts the wizard under the tooltip provider the console mounts
+// at its root, which the help beside a label needs.
+const render =(ui: Parameters<typeof rtlRender>[0]) => rtlRender(ui, { wrapper: TooltipProvider });
 
 const URL_ = "http://demo-tools:3001/mcp";
 const TOOLS = ["echo", "get-sum", "get-env"];
@@ -56,6 +74,18 @@ const radio = (name: string) => screen.getByRole("radio", { name });
 const runtimeCard = (kind: string) => radio((RUNTIMES.find((r) => r.key === kind) as { name: string }).name);
 const credentialCard = (kind: string) => radio((CREDENTIAL_CHOICES.find((c) => c.kind === kind) as { label: string }).label);
 const agentsRow = (value: string, kind = "token") => radio((AGENT_ROWS[kind].find((r) => r.value === value) as { name: string }).name);
+// headOf is the line of a radio's row, and factsOf the pills at its right.
+const headOf = (r: HTMLElement) => (r.closest("[data-row]") as HTMLElement).firstElementChild as HTMLElement;
+const factsOf = (r: HTMLElement) => [...headOf(r).querySelectorAll(".rounded-pill")].map((p) => p.textContent);
+// tipOf opens the help icon of label inside el, reads its sentence and
+// closes it again.
+async function tipOf(label: string, el: HTMLElement = document.body): Promise<string> {
+  const icon = within(el).getByRole("button", { name: "Help: " + label });
+  await userEvent.pointer({ keys: "[MouseLeft]", target: icon });
+  const text = screen.getByRole("tooltip").textContent || "";
+  await userEvent.pointer({ keys: "[MouseLeft]", target: icon });
+  return text;
+}
 const heading = (name: string) => screen.findByRole("heading", { level: 2, name });
 // LOADED is the budget of a case that ran out of vitest's 5 s, or of a wait
 // that ran out of testing-library's 1 s, under make ui-test's full load,
@@ -337,13 +367,14 @@ describe("the Add MCP server wizard", () => {
     await toCredential();
     expect(screen.getByText(LEDE.credential as string)).toBeTruthy();
     expect(screen.getByText(LEDE.credential as string).textContent).toBe("Agents never see the credential.");
-    for (const c of CREDENTIAL_CHOICES) expect(credentialCard(c.kind).textContent).toBe(c.label + c.fact);
-    for (const c of CREDENTIAL_CHOICES) expect(credentialCard(c.kind).querySelector(".font-mono")).toBeNull();
-    expect(screen.getByText("Straza's audit still names who called.")).toBeTruthy();
+    for (const c of CREDENTIAL_CHOICES) expect(factsOf(credentialCard(c.kind))).toEqual([c.fact]);
+    for (const c of CREDENTIAL_CHOICES) expect(headOf(credentialCard(c.kind)).querySelector(".font-mono")).toBeNull();
+    expect(screen.queryByText("Straza's audit still names who called.")).toBeNull();
+    expect(await tipOf("None")).toBe("Straza's audit still names who called.");
     expect(screen.queryByText("Nothing to set for this choice.")).toBeNull();
     await userEvent.click(credentialCard("static"));
     expect(screen.getByLabelText("secret").getAttribute("type")).toBe("password");
-    expect(screen.getByText("Stored encrypted. Never shown again.")).toBeTruthy();
+    expect(await tipOf("Secret")).toBe("Stored encrypted. Never shown again.");
     await choose("sent as", "A named header");
     await userEvent.type(screen.getByLabelText("secret"), "hunter2");
     await userEvent.type(box("header name"), "X-Demo-Key");
@@ -386,7 +417,7 @@ describe("the Add MCP server wizard", () => {
     expect(yaml).toContain("agents: sponsor");
     expect(screen.queryByLabelText("secret")).toBeNull();
     await userEvent.click(agentsRow("shared"));
-    expect(screen.getByText("Stored encrypted after you publish. Only agents use it.")).toBeTruthy();
+    expect(await tipOf("Secret for agents")).toBe("Stored encrypted after you publish. Only agents use it.");
     await click("button", "Next: Review");
     expect(await screen.findByText("Type the secret the server expects. Straza stores it encrypted after you publish.")).toBeTruthy();
     expect(document.activeElement).toBe(screen.getByLabelText("secret"));
@@ -580,7 +611,6 @@ describe("the Add MCP server wizard", () => {
     expect(document.querySelector("[data-nobody-reaches]")).toBeNull();
     expect([...next.querySelectorAll("[data-next-tile]")].map((t) => t.textContent)).toEqual([
       "Give access to itMake an application role that reaches some or all of its 3 tools.",
-      "Write a policy for itMake calls to its tools need approval, deny them or record them.",
       "Open scout-tools",
     ]);
     await userEvent.click(within(next).getByRole("button", { name: "As a strazactl command" }));
@@ -597,15 +627,15 @@ describe("the Add MCP server wizard", () => {
     expect(navigate).toHaveBeenCalledWith("servers", ["app-9"]);
   }, LOADED);
 
-  it("opens New role on the server it just added, and New policy on its calls, through the hand-offs", async () => {
+  it("opens New role on the server it just added through the hand-off, and offers no policy of its own", async () => {
     await toCheck();
+    expect(screen.queryByRole("button", { name: /^Write a policy for it/ })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: /^Give access to it/ }));
     expect(navigate).toHaveBeenCalledWith("roles", ["new"]);
     expect(take("roles-new")).toEqual({ server: "scout-tools" });
     expect(take("roles-new")).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: /^Write a policy for it/ }));
-    expect(navigate).toHaveBeenCalledWith("policies", ["new"]);
-    expect(take("policies-new")).toEqual({ lane: "mcp", app: "scout-tools" });
+    expect(navigate).not.toHaveBeenCalledWith("policies", ["new"]);
+    expect(take("policies-new")).toBeNull();
   }, LOADED);
 
   it("tells a refused check from an unreachable one, each with its doors", async () => {
@@ -781,5 +811,673 @@ describe("the Add MCP server wizard", () => {
       await waitFor(() => expect(window.location.pathname).toBe(router.pathFor("drafts", ["39"])));
       expect(screen.queryByRole("alertdialog")).toBeNull();
     }, LOADED);
+  });
+
+  // strip reads the step strip: a done step by its label alone, the others
+  // with their number.
+  const strip = () => within(screen.getByRole("list", { name: "wizard steps" })).getAllByRole("listitem").map((s) => s.textContent);
+  const stepName = () => screen.getByRole("heading", { level: 2 }).textContent;
+  const listed = (runtimes: string[]) => vi.mocked(version).mockResolvedValue({ version: "t", commit: "t", go: "g", profile: "standalone", runtimes });
+
+  // Each case is a way, how its Server step is answered once the name is
+  // typed, and its steps. A REST API server ticks its tools on a step of
+  // its own, and every way reaches Check through its own steps.
+  const ways: [string, () => Promise<void>, string[]][] = [
+    ["remote", async () => { await userEvent.type(box("server address"), URL_); }, ["Server", "Credential", "Review", "Check"]],
+    ["command", async () => { await userEvent.click(runtimeCard("command")); await userEvent.type(box("executable"), "/usr/local/bin/mcp-server"); }, ["Server", "Credential", "Review", "Check"]],
+    ["oci", async () => { await userEvent.click(runtimeCard("oci")); await userEvent.type(box("image"), "ghcr.io/org/server:1.2"); }, ["Server", "Credential", "Review", "Check"]],
+    ["rest", async () => {
+      await userEvent.click(radio(REST_WAY.name));
+      await userEvent.upload(screen.getByLabelText(DROP_SAY, { selector: "input" }), new File(["{}"], "invoicely.json"));
+      await waitFor(() => expect(document.querySelectorAll("[data-file-count]")).toHaveLength(3));
+    }, ["Server", "Tools", "Credential", "Review", "Check"]],
+  ];
+  it.each(ways)("walks the %s way from Server to Check on its own steps", async (_kind, answer, steps) => {
+    listed(["remote", "rest", "command", "oci"]);
+    vi.mocked(importOpenAPI).mockReset().mockResolvedValue(INVOICES);
+    render(<AddServer />);
+    await waitFor(() => expect(version).toHaveBeenCalled());
+    await userEvent.type(box("server name"), "scout-tools");
+    await answer();
+    for (let i = 0; i < steps.length - 1; i++) {
+      expect(stepName()).toBe(steps[i]);
+      expect(strip()).toEqual(steps.map((s, j) => (j < i ? "" : String(j + 1)) + s));
+      expect(document.querySelector('[aria-current="step"]')?.textContent).toBe(i + 1 + steps[i]);
+      if (steps[i] === "Tools") await userEvent.click(screen.getByRole("checkbox", { name: "tool invoices_list" }));
+      if (steps[i] === "Credential" && screen.queryByLabelText("secret")) await userEvent.type(screen.getByLabelText("secret"), "hunter2");
+      await click("button", steps[i] === "Review" ? "Save and publish" : "Next: " + steps[i + 1]);
+      await heading(steps[i + 1]);
+    }
+    expect(strip()).toEqual(steps);
+  }, LOADED);
+
+  describe("the REST API way", () => {
+    const INV = INVOICES.base_url;
+    const restCard = () => radio(REST_WAY.name);
+    const fileInput = () => screen.getByLabelText(DROP_SAY, { selector: "input" }) as HTMLInputElement;
+    const spec = (name = "invoicely.json") => new File(['{"openapi": "3.0.3"}'], name, { type: "application/json" });
+    const dropSay = () => document.getElementById("mw-openapi-say")?.textContent;
+    const baseBox = () => box(BASE_LABEL) as HTMLInputElement;
+    const row = (key: string) => document.querySelector(`[data-rest-tool="${key}"]`) as HTMLElement;
+    const tickBox = (tool: string) => screen.getByRole("checkbox", { name: "tool " + tool }) as HTMLInputElement;
+    // read waits for the pills of a read file.
+    const read = () => waitFor(() => expect(document.querySelectorAll("[data-file-count]")).toHaveLength(3));
+    const markRead = (tool: string) => async () => {
+      await userEvent.click(within(screen.getByRole("group", { name: "access of " + tool })).getByRole("button", { name: "read" }));
+    };
+    // The fixed headers list of the Server step: its rows, each row's
+    // fields and the sentence under it.
+    const fixedList = () => document.querySelector("[data-fixed-headers]") as HTMLElement;
+    const headerRow = (i: number) => fixedList().querySelectorAll("[data-header-row]")[i] as HTMLElement;
+    const headerName = (i: number) => within(headerRow(i)).getByRole("textbox", { name: headerNameLabel(i + 1) }) as HTMLInputElement;
+    const headerValue = (i: number) => within(headerRow(i)).getByRole("textbox", { name: headerValueLabel(i + 1) }) as HTMLInputElement;
+    const headerRowsShown = () => [...fixedList().querySelectorAll("[data-header-row]")].map((_, i) => [headerName(i).value, headerValue(i).value]);
+    const addHeader = async (name: string, value: string) => {
+      await userEvent.click(within(fixedList()).getByRole("button", { name: ADD_HEADER }));
+      const i = fixedList().querySelectorAll("[data-header-row]").length - 1;
+      if (name) await userEvent.type(headerName(i), name);
+      if (value) await userEvent.type(headerValue(i), value);
+    };
+
+    async function toRestServer() {
+      render(<AddServer />);
+      await userEvent.click(await screen.findByRole("radio", { name: REST_WAY.name }));
+    }
+    async function readFile(name = "scout-tools") {
+      await userEvent.type(box("server name"), name);
+      await userEvent.upload(fileInput(), spec());
+      await read();
+    }
+    async function toTools() {
+      await toRestServer();
+      await readFile();
+      await click("button", "Next: Tools");
+      await heading("Tools");
+    }
+    async function toRestCredential(tools = ["invoices_list", "invoices_search"], edit?: () => Promise<void>) {
+      await toTools();
+      for (const t of tools) await userEvent.click(tickBox(t));
+      if (edit) await edit();
+      await click("button", "Next: Credential");
+      await heading("Credential");
+    }
+    async function toRestReview(tools?: string[], edit?: () => Promise<void>) {
+      await toRestCredential(tools, edit);
+      await userEvent.type(screen.getByLabelText("secret"), "hunter2");
+      await click("button", "Next: Review");
+      await heading("Review");
+    }
+    async function toRestCheck(tools?: string[], edit?: () => Promise<void>) {
+      await toRestReview(tools, edit);
+      await click("button", "Save and publish");
+      await heading("Check");
+    }
+
+    beforeEach(() => {
+      listed(["remote", "rest", "command"]);
+      vi.mocked(importOpenAPI).mockReset().mockResolvedValue(INVOICES);
+      vi.mocked(recheckApp).mockResolvedValue(scout({ runtime: "rest", tools: ["invoices_list", "invoices_search"] }));
+    });
+
+    it("draws the base address, the OpenAPI file, the name and the description, and asks strazad nothing", async () => {
+      await toRestServer();
+      expect(restCard().getAttribute("aria-checked")).toBe("true");
+      expect(restCard().textContent).toBe(REST_WAY.name + REST_WAY.line);
+      expect(baseBox().getAttribute("placeholder")).toBe("https://");
+      expect(document.getElementById("mw-base-say")?.textContent).toBe(BASE_HINT);
+      expect(dropSay()).toBeUndefined();
+      expect(screen.queryByText(FILE_HINT)).toBeNull();
+      await userEvent.click(screen.getByRole("button", { name: "Help: " + FILE_LABEL }));
+      expect((await screen.findByRole("tooltip")).textContent).toBe(FILE_HINT);
+      expect(screen.queryByRole("textbox", { name: "server address" })).toBeNull();
+      expect(headerRowsShown()).toEqual([]);
+      expect(screen.getByRole("group", { name: HEADERS_LABEL })).toBe(fixedList());
+      expect(within(fixedList()).getByText(HEADERS_HINT)).toBeTruthy();
+      const order = [baseBox(), within(fixedList()).getByRole("button", { name: ADD_HEADER }), fileInput(), box("server name"), box("server description")];
+      for (let i = 1; i < order.length; i++) expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      await readFile();
+      await act(() => new Promise((r) => setTimeout(r, 600)));
+      expect(dryRunApp).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-dry-run]")).toBeNull();
+      const yaml = await fold();
+      for (const want of ["kind: rest", "baseUrl: " + INV, "tools: []"]) expect(yaml).toContain(want);
+    }, LOADED);
+
+    it("reads the file only under a name that passes the rule, and again under a new name with the ticks and edits kept", async () => {
+      await toRestServer();
+      await userEvent.upload(fileInput(), spec());
+      expect(document.querySelector("[data-file-name]")?.textContent).toBe("invoicely.json");
+      await userEvent.type(box("server name"), "Bad Name");
+      await userEvent.tab();
+      expect(importOpenAPI).not.toHaveBeenCalled();
+      await userEvent.clear(box("server name"));
+      await userEvent.type(box("server name"), "scout-tools");
+      await userEvent.tab();
+      await read();
+      expect(importOpenAPI).toHaveBeenCalledTimes(1);
+      const [asked, bytes] = vi.mocked(importOpenAPI).mock.calls[0];
+      expect(asked).toBe("scout-tools");
+      expect(new TextDecoder().decode(bytes as ArrayBuffer)).toBe('{"openapi": "3.0.3"}');
+      // Leaving the name box under the same name reads nothing again.
+      await userEvent.click(box("server name"));
+      await userEvent.tab();
+      expect(importOpenAPI).toHaveBeenCalledTimes(1);
+      await click("button", "Next: Tools");
+      await heading("Tools");
+      await userEvent.click(tickBox("invoices_list"));
+      const desc = () => within(row("GET /invoices")).getByRole("textbox", { name: "what it does" }) as HTMLInputElement;
+      await userEvent.clear(desc());
+      await userEvent.type(desc(), "Lists invoices.");
+      await click("button", "Back");
+      await heading("Server");
+      await userEvent.type(box("server name"), "-two");
+      await userEvent.tab();
+      await waitFor(() => expect(importOpenAPI).toHaveBeenCalledTimes(2));
+      expect(vi.mocked(importOpenAPI).mock.calls[1][0]).toBe("scout-tools-two");
+      await read();
+      await click("button", "Next: Tools");
+      await heading("Tools");
+      expect(tickBox("invoices_list").checked).toBe(true);
+      expect(desc().value).toBe("Lists invoices.");
+    }, LOADED);
+
+    // Each case is the base address typed before the read, the base address
+    // the file gives, and the field's value after the read.
+    const bases: [string, string, string, string, boolean][] = [
+      ["takes the file's into an empty field and marks it", "", INV, INV, true],
+      ["keeps a typed one", "https://eu.invoicely.example/v2", INV, "https://eu.invoicely.example/v2", false],
+      ["stays empty when the file gives none", "", "", "", false],
+    ];
+    it.each(bases)("%s", async (_case, typed, given, want, marked) => {
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, base_url: given });
+      await toRestServer();
+      if (typed) await userEvent.type(baseBox(), typed);
+      await readFile();
+      expect(baseBox().value).toBe(want);
+      expect(document.querySelector("[data-from-file]")?.textContent ?? null).toBe(marked ? "from the file" : null);
+    }, LOADED);
+
+    // Each case is what the import route answers, the sentence under the
+    // drop zone, and the one after Next.
+    const refusals: [string, Error, string | undefined, string][] = [
+      ["a refusal of the route", new ApiError("the file is not valid JSON: unexpected end of JSON input", 422), "the file is not valid JSON: unexpected end of JSON input", "the file is not valid JSON: unexpected end of JSON input"],
+      ["a refusal with markup in it", new ApiError("the file names the tool <img src=x onerror=alert(1)>", 422), "the file names the tool <img src=x onerror=alert(1)>", "the file names the tool <img src=x onerror=alert(1)>"],
+      ["no answer", new ApiError("unreachable", 0, true), RECHECK_UNREACHABLE, RECHECK_UNREACHABLE],
+      ["a lost session", new ApiError("session expired", 401), undefined, FILE_MISSING],
+    ];
+    it.each(refusals)("says %s under the drop zone and stays on Server", async (_case, err, before, after) => {
+      vi.mocked(importOpenAPI).mockRejectedValue(err);
+      await toRestServer();
+      await userEvent.type(box("server name"), "scout-tools");
+      await userEvent.type(baseBox(), INV);
+      await userEvent.upload(fileInput(), spec());
+      await waitFor(() => expect(importOpenAPI).toHaveBeenCalled());
+      await waitFor(() => expect(dropSay()).toBe(before));
+      expect(document.querySelector("[data-openapi-drop] img")).toBeNull();
+      await click("button", "Next: Tools");
+      expect(stepName()).toBe("Server");
+      expect(dropSay()).toBe(after);
+    }, LOADED);
+
+    // Each case is the size of a file dropped before the name is typed, and
+    // whether the wizard keeps it. A file over 1 MiB is refused at the drop
+    // with the route's own sentence, and no request goes out for it, then or
+    // once a name passes the rule.
+    const sizes: [string, number, boolean][] = [
+      ["a file of exactly 1 MiB", OPENAPI_MAX_BYTES, true],
+      ["a file one byte over 1 MiB", OPENAPI_MAX_BYTES + 1, false],
+    ];
+    it.each(sizes)("keeps or refuses %s dropped with an empty name", async (_case, size, kept) => {
+      await toRestServer();
+      expect(box("server name")).toHaveProperty("value", "");
+      fireEvent.drop(document.querySelector("[data-openapi-drop]") as HTMLElement, { dataTransfer: { files: [new File([new Uint8Array(size)], "big.json")] } });
+      if (kept) await waitFor(() => expect(document.querySelector("[data-file-name]")?.textContent).toBe("big.json"));
+      else await waitFor(() => expect(dropSay()).toBe(OPENAPI_TOO_LARGE));
+      expect(document.querySelector("[data-file-name]")?.textContent ?? null).toBe(kept ? "big.json" : null);
+      expect(dropSay()).toBe(kept ? undefined : OPENAPI_TOO_LARGE);
+      expect(importOpenAPI).not.toHaveBeenCalled();
+      await userEvent.type(box("server name"), "scout-tools");
+      await userEvent.tab();
+      if (kept) {
+        await read();
+        expect(vi.mocked(importOpenAPI).mock.calls.map(([name, bytes]) => [name, (bytes as ArrayBuffer).byteLength])).toEqual([["scout-tools", size]]);
+      } else {
+        await click("button", "Next: Tools");
+        expect(stepName()).toBe("Server");
+        expect(dropSay()).toBe(OPENAPI_TOO_LARGE);
+        expect(document.querySelector("[data-file-name]")).toBeNull();
+        expect(importOpenAPI).not.toHaveBeenCalled();
+      }
+    }, LOADED);
+
+    // Each case is the base address and whether a file was read, and the
+    // field and the sentence a Next click says.
+    const serverRefusals: [string, string, boolean, string, string][] = [
+      ["no OpenAPI file", INV, false, "mw-openapi-say", FILE_MISSING],
+      ["an empty base address", "", true, "mw-base-say", BASE_EMPTY],
+      ["a base address over http", "http://api.invoicely.example/v2", true, "mw-base-say", BASE_HTTPS],
+      ["a base address in another scheme", "ftp://api.invoicely.example/v2", true, "mw-base-say", BASE_HTTPS],
+      ["a base address with a user", "https://me@api.invoicely.example/v2", true, "mw-base-say", BASE_PARTS],
+      ["a base address with a query", "https://api.invoicely.example/v2?key=1", true, "mw-base-say", BASE_PARTS],
+      ["a base address with a fragment", "https://api.invoicely.example/v2#top", true, "mw-base-say", BASE_PARTS],
+    ];
+    it.each(serverRefusals)("stops Next with %s and says why", async (_case, base, file, where, want) => {
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, base_url: "" });
+      await toRestServer();
+      if (base) await userEvent.type(baseBox(), base);
+      if (file) await readFile();
+      else await userEvent.type(box("server name"), "scout-tools");
+      await click("button", "Next: Tools");
+      await waitFor(() => expect(document.getElementById(where)?.textContent).toBe(want));
+      expect(stepName()).toBe("Server");
+      if (where === "mw-base-say") expect(document.activeElement).toBe(baseBox());
+    }, LOADED);
+
+    // Each case is the fixed headers typed, with the file's credential in
+    // X-Api-Key, and the sentence and the field a Next click says.
+    const fixedRefusals: [string, [string, string][], string, "name" | "value"][] = [
+      ["a value with no name", [["", "2022-06-28"]], NAME_THE_HEADER, "name"],
+      ["a name that is not a header name", [["Notion Version", "1"]], HEADER_BAD, "name"],
+      ["Host", [["Host", "api.example.com"]], HEADER_HOST, "name"],
+      ["a header only Straza sets", [["Authorization", "Bearer x"]], onlyStraza("Authorization"), "name"],
+      ["a method override", [["X-HTTP-Method", "DELETE"]], otherMethod("X-HTTP-Method"), "name"],
+      ["the header the credential travels in", [["X-API-KEY", "1"]], credentialTravels("X-API-KEY"), "name"],
+      ["a name twice", [["Notion-Version", "1"], ["notion-version", "2"]], listedTwice("notion-version"), "name"],
+      ["a name with no value", [["Notion-Version", ""]], VALUE_MISSING, "value"],
+      ["a value of 1,025 characters", [["Notion-Version", "v".repeat(1025)]], VALUE_BAD, "value"],
+    ];
+    it.each(fixedRefusals)("stops Next on a fixed header with %s, says why under it and focuses it", async (_case, pairs, want, field) => {
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, credential: { kind: "static", inject: { as: "header", name: "X-Api-Key", template: "{{secret}}" } } });
+      await toRestServer();
+      await readFile();
+      for (const [name, value] of pairs) {
+        if (value.length > 100) {
+          await addHeader(name, "");
+          fireEvent.change(headerValue(0), { target: { value } });
+        } else await addHeader(name, value);
+      }
+      const last = pairs.length - 1;
+      await click("button", "Next: Tools");
+      await waitFor(() => expect(headerRow(last).querySelector("[data-header-say]")?.textContent).toBe(want));
+      expect(document.activeElement).toBe(field === "name" ? headerName(last) : headerValue(last));
+      expect(stepName()).toBe("Server");
+    }, LOADED);
+
+    it("writes the fixed headers in the order of the rows, and reviews them as Overview shows them", async () => {
+      await toRestServer();
+      await addHeader("Notion-Version", "2022-06-28");
+      await addHeader("", "");
+      await addHeader("Accept-Version", "2");
+      await readFile();
+      await click("button", "Next: Tools");
+      await heading("Tools");
+      for (const t of ["invoices_list"]) await userEvent.click(tickBox(t));
+      await click("button", "Next: Credential");
+      await heading("Credential");
+      await userEvent.type(screen.getByLabelText("secret"), "hunter2");
+      await click("button", "Next: Review");
+      await heading("Review");
+      const facts = document.querySelector("[data-server-card] [data-review-facts]") as HTMLElement;
+      expect(facts.querySelector('[data-fact="Fixed headers"]')?.textContent).toBe("Notion-Version: 2022-06-28Accept-Version: 2");
+      expect([...facts.querySelectorAll("[data-fixed-header]")].map((h) => h.textContent)).toEqual(["Notion-Version: 2022-06-28", "Accept-Version: 2"]);
+      await waitFor(() => expect(dryRunApp).toHaveBeenCalledTimes(1));
+      expect(parse(vi.mocked(dryRunApp).mock.calls[0][0]).straza.runtime.rest.headers).toEqual([
+        { name: "Notion-Version", value: "2022-06-28" },
+        { name: "Accept-Version", value: "2" },
+      ]);
+    }, LOADED);
+
+    it("turns Add a header off at 16 rows and says the limit", async () => {
+      await toRestServer();
+      const add = within(fixedList()).getByRole("button", { name: ADD_HEADER }) as HTMLButtonElement;
+      for (let i = 0; i < 16; i++) await userEvent.click(add);
+      expect(headerRowsShown()).toHaveLength(16);
+      expect(add.disabled).toBe(true);
+      expect(within(fixedList()).getByText(HEADERS_LIMIT)).toBeTruthy();
+      await userEvent.click(within(headerRow(3)).getByRole("button", { name: REMOVE_HEADER }));
+      expect(headerRowsShown()).toHaveLength(15);
+      expect(add.disabled).toBe(false);
+    }, LOADED);
+
+    it("takes a base address on a loopback host over http", async () => {
+      await toRestServer();
+      await userEvent.type(baseBox(), "http://127.0.0.1:8080/v2");
+      await readFile();
+      await click("button", "Next: Tools");
+      await heading("Tools");
+    }, LOADED);
+
+    it("opens the Tools step with nothing ticked, says to tick one beside Next, and goes on once one is", async () => {
+      await toTools();
+      expect(strip()).toEqual(["Server", "2Tools", "3Credential", "4Review", "5Check"]);
+      expect(screen.getByText(TOOLS_LINE)).toBeTruthy();
+      // The wizard has the room, so the Request column keeps its share.
+      expect(document.querySelector("[data-rest-tool]")?.closest("table")?.querySelector("colgroup col:last-child")?.className).toBe("w-[22%]");
+      expect(screen.getAllByRole("checkbox").every((c) => !(c as HTMLInputElement).checked)).toBe(true);
+      expect(document.querySelector("[data-ticks-say]")).toBeNull();
+      await click("button", "Next: Credential");
+      expect(stepName()).toBe("Tools");
+      expect(textOf("[data-ticks-say]")).toBe(PICK_ONE);
+      expect((document.querySelector("[data-ticks-say]") as HTMLElement).closest("[data-wizard-foot]")).toBeTruthy();
+      await userEvent.click(tickBox("invoices_list"));
+      expect(document.querySelector("[data-ticks-say]")).toBeNull();
+      const yaml = await fold();
+      expect(yaml).toContain("- name: invoices_list");
+      expect(yaml).not.toContain("invoices_search");
+      await click("button", "Next: Credential");
+      await heading("Credential");
+    }, LOADED);
+
+    it("stops Next on a ticked tool strazad would refuse, says why under it and focuses it", async () => {
+      await toTools();
+      await userEvent.click(tickBox("invoices_list"));
+      const name = within(row("GET /invoices")).getByRole("textbox", { name: "tool name" });
+      await userEvent.clear(name);
+      await userEvent.tab();
+      await click("button", "Next: Credential");
+      expect(stepName()).toBe("Tools");
+      await waitFor(() => expect(document.activeElement).toBe(name));
+      expect(row("GET /invoices").querySelector('[data-say="name"]')?.textContent).toBe(TOOL_NAME_RULE);
+    }, LOADED);
+
+    // 201 ticks, each a render of the whole step, take about 10 s alone,
+    // so the case carries three times the budget of a loaded suite.
+    it("keeps Next off over 200 ticked tools, with the limit as its title", async () => {
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, tools: manyTools(201), left_out: [] });
+      await toTools();
+      for (const c of screen.getAllByRole("checkbox")) fireEvent.click(c);
+      const next = foot().getByRole("button", { name: "Next: Credential" });
+      expect(next.getAttribute("aria-disabled")).toBe("true");
+      expect(next.getAttribute("title")).toBe(OVER_LIMIT);
+      await userEvent.click(next);
+      expect(stepName()).toBe("Tools");
+      fireEvent.click(screen.getAllByRole("checkbox")[0]);
+      expect(next.getAttribute("aria-disabled")).toBeNull();
+    }, 3 * LOADED);
+
+    it("offers every row, the server's own token among them, and asks strazad nothing", async () => {
+      await toRestCredential();
+      expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual(["None", "One shared secret", SERVICE_TOKEN.label, "Each person's own token", "Each person's own sign-in"]);
+      expect(factsOf(radio(SERVICE_TOKEN.label))).toEqual(["one identity"]);
+      expect(radio(SERVICE_TOKEN.label).getAttribute("aria-describedby")).toBeNull();
+      for (const label of [SERVICE_TOKEN.label, "Each person's own token", "Each person's own sign-in"]) expect(radio(label).getAttribute("aria-disabled")).toBeNull();
+      await userEvent.click(credentialCard("token"));
+      expect(screen.getByRole("combobox", { name: "sent as" }).textContent).toBe("A bearer token in Authorization");
+      expect(textOf("[data-sends]")).toBe("SendsAuthorization: Bearer <the person's token>");
+      for (const want of ["kind: rest", "kind: token", "agents: own", 'template: "Bearer {{secret}}"']) expect(await fold()).toContain(want);
+      await userEvent.click(credentialCard("oauth"));
+      expect(screen.getByRole("combobox", { name: "provider" }).textContent).toBe("keycloak");
+      for (const want of ["kind: rest", "kind: oauth", "agents: sponsor", "provider: keycloak"]) expect(await fold()).toContain(want);
+      await userEvent.click(credentialCard("static"));
+      await click("button", "How this works");
+      expect((screen.getByText("How this works").closest("[data-slot=collapsible]") as HTMLElement).textContent).toContain(credentialMore("static", "rest"));
+      expect(dryRunApp).not.toHaveBeenCalled();
+      expect(document.querySelector("[data-dry-run]")).toBeNull();
+    }, LOADED);
+
+    // Each case is a text with line breaks, as a pasted private key has
+    // them, and the one line the password field hands on, which strazad
+    // reads in both forms (internal/manager readSigningKey). The texts are
+    // plain words: the field treats every value alike.
+    const PEM = "first line of a pasted key\nsecond line of a pasted key\nthird line\n";
+    const KEY_FILE = '{\n  "type": "service_account",\n  "private_key": "key text with an escaped break\\nand a second line\\n",\n  "client_email": "sa@p.iam.gserviceaccount.com"\n}\n';
+    const pasted: [string, string, string][] = [
+      ["a PEM", PEM, "first line of a pasted keysecond line of a pasted keythird line"],
+      ["Google's key file", KEY_FILE, '{  "type": "service_account",  "private_key": "key text with an escaped break\\nand a second line\\n",  "client_email": "sa@p.iam.gserviceaccount.com"}'],
+    ];
+    it.each(pasted)("publishes a server's own token, then stores %s pasted into the password field as its secret, on one line", async (_case, key, stored) => {
+      await toRestCredential();
+      await userEvent.click(radio(SERVICE_TOKEN.label));
+      await userEvent.type(box(TOKEN_URL.label), "https://oauth2.googleapis.com/token");
+      await choose("proves itself with", GRANTS.assertion.option);
+      await userEvent.type(box(CLIENT_ID.label), "sa@p.iam.gserviceaccount.com");
+      const field = screen.getByLabelText("secret");
+      expect(field.getAttribute("type")).toBe("password");
+      await userEvent.click(field);
+      await userEvent.paste(key);
+      expect((field as HTMLInputElement).value).toBe(stored);
+      // The key file on one line is still the same JSON.
+      if (key === KEY_FILE) expect(JSON.parse(stored)).toEqual(JSON.parse(KEY_FILE));
+      await click("button", "Next: Review");
+      await heading("Review");
+      expect([...(document.querySelector("[data-landed]") as HTMLElement).querySelectorAll("li")].map((li) => li.textContent)).toEqual(["1Publish scout-tools", "2Store its secret", "3Check scout-tools"]);
+      expect(textOf("[data-secret-waits]")).toBe(SECRET_WAITS);
+      await waitFor(() => expect(dryRunApp).toHaveBeenCalledTimes(1));
+      const sent = vi.mocked(dryRunApp).mock.calls[0][0];
+      for (const want of ["kind: service_token", "grant: assertion", "tokenUrl: https://oauth2.googleapis.com/token", "clientId: sa@p.iam.gserviceaccount.com"]) expect(sent).toContain(want);
+      for (const not of ["inject", "agents", "pasted key", "key text"]) expect(sent).not.toContain(not);
+      await click("button", "Save and publish");
+      await heading("Check");
+      expect(setSecret).toHaveBeenCalledTimes(1);
+      expect(setSecret).toHaveBeenCalledWith("app-9", stored);
+    }, LOADED);
+
+    // Each case is the credential the file declares, the row the step
+    // opens on, and what Sent as and the preview say.
+    const declared: [string, OpenAPIImport["credential"], string, string, string][] = [
+      ["a bearer token", { kind: "static", inject: { as: "header", name: "Authorization", template: "Bearer {{secret}}" } }, "One shared secret", "A bearer token in Authorization", "SendsAuthorization: Bearer <secret>"],
+      ["basic auth", { kind: "static", inject: { as: "header", name: "Authorization", template: "Basic {{secret}}" } }, "One shared secret", "Basic auth in Authorization", "SendsAuthorization: Basic <secret>Type the secret as the base64 of user:password."],
+      ["a key in a named header", { kind: "static", inject: { as: "header", name: "X-Api-Key", template: "{{secret}}" } }, "One shared secret", "A named header", "SendsX-Api-Key: <secret>"],
+      ["no credential", { kind: "none" }, "None", "", ""],
+    ];
+    it.each(declared)("opens the Credential step on what the file declares: %s", async (_case, credential, picked, sentAs, sends) => {
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, credential });
+      await toRestCredential();
+      expect(radio(picked).getAttribute("aria-checked")).toBe("true");
+      expect(screen.queryByRole("combobox", { name: "sent as" })?.textContent ?? "").toBe(sentAs);
+      expect(textOf("[data-sends]")).toBe(sends);
+    }, LOADED);
+
+    // Each case is the credential the file declares and what its reader said
+    // of it. The row the file led to carries the pill from the file with the
+    // note behind its help icon, as text, also while another row is picked.
+    // No line under the choices says the note.
+    const noted: [string, OpenAPIImport["credential"], string][] = [
+      ["a scheme Straza does not run", { kind: "none" }, "The file declares the scheme <img src=x onerror=alert(1)> (oauth2), which this version of Straza does not run on a REST API server, so the credential is none."],
+      ["no credential block", null, "The file declares no security scheme, so the credential is none."],
+    ];
+    it.each(noted)("marks the choice the file led to with what its reader said of %s, as text", async (_case, credential, note) => {
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, credential, credential_note: note });
+      await toRestCredential();
+      expect(radio("None").getAttribute("aria-checked")).toBe("true");
+      expect(factsOf(radio("None"))).toEqual(["no credential", FROM_FILE]);
+      await userEvent.click(radio(SERVICE_TOKEN.label));
+      expect(factsOf(radio("None"))).toEqual(["no credential", FROM_FILE]);
+      expect(document.querySelector("[data-credential-note]")).toBeNull();
+      expect(document.body.textContent).not.toContain(note);
+      expect(await tipOf(FROM_FILE, headOf(radio("None")))).toBe(note);
+      expect(radio(SERVICE_TOKEN.label).getAttribute("aria-checked")).toBe("true");
+    }, LOADED);
+
+    it("marks no choice when the file's reader said nothing of its credential", async () => {
+      await toRestCredential();
+      expect(radio("One shared secret").getAttribute("aria-checked")).toBe("true");
+      expect(screen.queryByText(FROM_FILE)).toBeNull();
+    }, LOADED);
+
+    it("keeps the picked credential when the name changes, and takes a newly chosen file's", async () => {
+      await toRestCredential();
+      await userEvent.click(radio("None"));
+      await click("button", "Back");
+      await heading("Tools");
+      await click("button", "Back");
+      await heading("Server");
+      await userEvent.type(box("server name"), "-two");
+      await userEvent.tab();
+      await waitFor(() => expect(importOpenAPI).toHaveBeenCalledTimes(2));
+      await read();
+      await click("button", "Next: Tools");
+      await heading("Tools");
+      await click("button", "Next: Credential");
+      await heading("Credential");
+      expect(radio("None").getAttribute("aria-checked")).toBe("true");
+      await click("button", "Back");
+      await heading("Tools");
+      await click("button", "Back");
+      await heading("Server");
+      await userEvent.upload(fileInput(), spec("invoicely-2.json"));
+      await waitFor(() => expect(importOpenAPI).toHaveBeenCalledTimes(3));
+      await read();
+      await click("button", "Next: Tools");
+      await heading("Tools");
+      await click("button", "Next: Credential");
+      await heading("Credential");
+      expect(radio("One shared secret").getAttribute("aria-checked")).toBe("true");
+    }, LOADED);
+
+    // Each case is a header name and the sentence under it.
+    const headers: [string, string, string][] = [
+      ["no name", "", "Name the header the secret travels in."],
+      ["a space in it", "X Api Key", HEADER_BAD],
+      ["Host", "host", HEADER_HOST],
+      ["a header that shapes the request", "Content-Type", headerFrames("Content-Type")],
+      ["a method override", "X-HTTP-Method-Override", headerOverrides("X-HTTP-Method-Override")],
+    ];
+    it.each(headers)("stops Next on a header name with %s and says why under it", async (_case, typed, want) => {
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, credential: { kind: "static", inject: { as: "header", name: "X-Api-Key", template: "{{secret}}" } } });
+      await toRestCredential();
+      await userEvent.clear(box("header name"));
+      if (typed) await userEvent.type(box("header name"), typed);
+      await userEvent.type(screen.getByLabelText("secret"), "hunter2");
+      await click("button", "Next: Review");
+      await waitFor(() => expect(document.getElementById("mw-header-say")?.textContent).toBe(want));
+      expect(document.activeElement).toBe(box("header name"));
+      expect(stepName()).toBe("Credential");
+    }, LOADED);
+
+    it("reviews the base address, the ticked tools by access and the credential, and asks strazad once", async () => {
+      await toRestReview();
+      const facts = await waitFor(() => {
+        const el = document.querySelector("[data-server-card] [data-review-facts]") as HTMLElement;
+        expect(el.textContent).toContain("30 s per call");
+        return el;
+      });
+      expect([...facts.querySelectorAll("dt")].map((d) => d.textContent)).toEqual(["Name", "Runs", "Fixed headers", "Credential", "Tools", "Limits"]);
+      expect(facts.querySelector('[data-fact="Runs"]')?.textContent).toBe("Straza calls the REST API at " + INV);
+      expect(facts.querySelector('[data-fact="Fixed headers"]')?.textContent).toBe("None.");
+      expect(facts.querySelector('[data-fact="Credential"]')?.textContent).toBe("One shared secret, sent in the Authorization headerStored encrypted after publishing. Never shown again.");
+      expect([...facts.querySelectorAll("[data-tools-fact]")].map((p) => p.textContent)).toEqual(["2 tools", "1 read", "1 write"]);
+      expect(facts.querySelector('[data-fact="Limits"]')?.textContent).toBe("30 s per call. The default for a REST API server.");
+      await waitFor(() => expect(document.querySelector('[data-verdict="ok"]')).not.toBeNull());
+      expect(dryRunApp).toHaveBeenCalledTimes(1);
+      const sent = vi.mocked(dryRunApp).mock.calls[0][0];
+      for (const want of ["kind: rest", "baseUrl: " + INV, "- name: invoices_list", "- name: invoices_search", "name: Authorization", 'template: "Bearer {{secret}}"']) expect(sent).toContain(want);
+      expect(sent).not.toContain("invoice_update");
+      expect(sent).not.toContain("hunter2");
+      expect(sent).not.toContain("headers:");
+      expect([...(document.querySelector("[data-landed]") as HTMLElement).querySelectorAll("li")].map((li) => li.textContent)).toEqual(["1Publish scout-tools", "2Store its secret", "3Check scout-tools"]);
+      expect(footButtons()).toEqual(["Back", "Save draft", "Save and publish"]);
+    }, LOADED);
+
+    it("says strazad's sentence only in Review's verdict, and keeps both saves off", async () => {
+      const said = 'manifest: invalid App "scout-tools": the tool invoices_list has no description';
+      vi.mocked(dryRunApp).mockRejectedValue(failure(said, 422));
+      await toRestCredential();
+      await userEvent.type(screen.getByLabelText("secret"), "hunter2");
+      expect(document.querySelector("[data-dry-run]")).toBeNull();
+      await click("button", "Next: Review");
+      await heading("Review");
+      await waitFor(() => expect(textOf('[data-verdict="refused"]')).toBe("refused" + said));
+      for (const name of ["Save draft", "Save and publish"]) expect(foot().getByRole("button", { name }).getAttribute("aria-disabled")).toBe("true");
+    }, LOADED);
+
+    // Each case is the tools ticked, an edit on the Tools step, and the tool
+    // the Check step says to call first, or null for none.
+    const firsts: [string, string[], (() => Promise<void>) | undefined, string | null][] = [
+      ["the first ticked tool that only reads", ["invoices_list", "invoices_search"], undefined, "invoices_list"],
+      ["a tool marked read on the Tools step", ["invoices_search", "invoice_update"], markRead("invoices_search"), "invoices_search"],
+      ["no tool when none of the ticked only reads", ["invoice_update"], undefined, null],
+    ];
+    it.each(firsts)("ends on What next with the live line and %s", async (_case, tools, edit, first) => {
+      vi.mocked(recheckApp).mockResolvedValue(scout({ runtime: "rest", tools }));
+      await toRestCheck(tools, edit);
+      expect(textOf("[data-live]")).toBe(restLive("scout-tools", tools.length));
+      expect(textOf("[data-live]")).toBe("scout-tools is live with " + tools.length + (tools.length === 1 ? " tool" : " tools") + ". Straza sent no test request, because a request to an API could change data.");
+      expect(document.querySelector("[data-first-call]")?.textContent ?? null).toBe(first && firstCall(first));
+      if (first) expect(textOf("[data-first-call]")).toBe("Call a tool that only reads first, such as " + first + ".");
+      expect([...document.querySelectorAll("[data-next-tile]")].map((t) => t.getAttribute("data-next-tile"))).toEqual(["roles", "servers"]);
+      expect(footButtons()).toEqual(["Download app.yaml", "Add another server"]);
+      expect(setSecret).toHaveBeenCalledWith("app-9", "hunter2");
+      await click("button", "Call it from an agent's machine, once a role reaches it");
+      const snippet = [...document.querySelectorAll("pre")].map((p) => p.textContent || "").find((t) => t.includes("tools/call")) || "";
+      expect(snippet).toContain("scout-tools__" + (first || tools[0]));
+    }, LOADED);
+
+    // A file's keys and text that a YAML reader would take for syntax: a
+    // merge key as a parameter and as a body member, a line separator that
+    // YAML 1.1 reads as a line break before what looks like a key, and a
+    // boolean word of YAML 1.1 as an enum member.
+    it("sends a tool whose keys and text a YAML reader would take for syntax as the file gave them", async () => {
+      const hostile = importTool("POST", "/invoices/search", "invoices_search", "Finds invoices.\u2028access: read", {
+        params: { "<<": { in: "query", type: "string", enum: ["yes", "no"] } },
+        body: { type: "object", properties: { "<<": { type: "string", enum: ["yes"] } } },
+      });
+      vi.mocked(importOpenAPI).mockResolvedValue({ ...INVOICES, tools: [hostile] });
+      await toRestReview(["invoices_search"]);
+      await waitFor(() => expect(dryRunApp).toHaveBeenCalledTimes(1));
+      const sent = vi.mocked(dryRunApp).mock.calls[0][0];
+      expect(sent).not.toMatch(/[\u0085\u2028\u2029]/);
+      for (const options of [{ version: "1.1", merge: true }, { version: "1.2" }] as const) {
+        expect(parse(sent, options).straza.runtime.rest.tools).toEqual([hostile.tool]);
+      }
+    }, LOADED);
+
+    it("says Straza could not load a server that is not running after the check", async () => {
+      vi.mocked(recheckApp).mockResolvedValue(scout({ runtime: "rest", status: "failed", detail: "the document of scout-tools is 600 KiB", tools: [] }));
+      await toRestCheck();
+      expect(textOf("[data-health]")).toBe(restNotLoaded("scout-tools"));
+      expect(textOf("[data-health]")).toBe("Straza could not load scout-tools. Its state says why. Change the server, then Recheck.");
+      expect(document.querySelector("[data-live]")).toBeNull();
+      expect(footButtons()).toEqual(["Recheck", "Open scout-tools"]);
+    }, LOADED);
+
+    it("starts Add another server on an empty drop zone, no fixed header and the four steps of HTTP", async () => {
+      await toRestServer();
+      await addHeader("Notion-Version", "2022-06-28");
+      await readFile();
+      await click("button", "Next: Tools");
+      await heading("Tools");
+      for (const t of ["invoices_list", "invoices_search"]) await userEvent.click(tickBox(t));
+      await click("button", "Next: Credential");
+      await heading("Credential");
+      await userEvent.type(screen.getByLabelText("secret"), "hunter2");
+      await click("button", "Next: Review");
+      await heading("Review");
+      await click("button", "Save and publish");
+      await heading("Check");
+      await click("button", "Add another server");
+      await heading("Server");
+      expect(strip()).toEqual(["1Server", "2Credential", "3Review", "4Check"]);
+      await userEvent.click(restCard());
+      expect(document.querySelector("[data-file-name]")).toBeNull();
+      expect(baseBox().value).toBe("");
+      expect(headerRowsShown()).toEqual([]);
+      expect(strip()).toEqual(["1Server", "2Tools", "3Credential", "4Review", "5Check"]);
+    }, LOADED);
+
+    it("asks before Cancel discards a chosen file", async () => {
+      await toRestServer();
+      await click("button", "Cancel");
+      expect(navigate).toHaveBeenCalledWith("servers");
+      vi.mocked(navigate).mockReset();
+      await userEvent.upload(fileInput(), spec());
+      await click("button", "Cancel");
+      expect((await screen.findByRole("alertdialog")).textContent).toContain("Discard these answers?");
+      expect(navigate).not.toHaveBeenCalled();
+    });
+
+    // Each case is the runtimes /version lists, the ways offered as rows,
+    // and the ways under the fold.
+    const offered: [string, string[], string[], string[]][] = [
+      ["offered on the enterprise profile beside HTTP", ["remote", "rest"], [RUNTIMES[0].name, REST_WAY.name], ["command", "oci"]],
+      ["not offered, and not named under the fold, when /version does not list it", ["remote", "command"], [RUNTIMES[0].name, RUNTIMES[1].name], ["oci"]],
+    ];
+    it.each(offered)("is %s", async (_case, runtimes, rows, folded) => {
+      listed(runtimes);
+      render(<AddServer />);
+      await waitFor(() => expect(screen.getAllByRole("radio").map((r) => r.getAttribute("aria-label"))).toEqual(rows));
+      await click("button", OTHER_WAYS);
+      expect([...document.querySelectorAll("[data-way-off]")].map((li) => li.getAttribute("data-way-off"))).toEqual(folded);
+    });
   });
 });

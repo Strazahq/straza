@@ -70,8 +70,6 @@ var (
 	secretTokenRe = regexp.MustCompile(`^[A-Za-z0-9/+=_.~-]+$`)
 	// secretPlainRe matches a key or a name plain enough to print in a path.
 	secretPlainRe = regexp.MustCompile(`^[A-Za-z0-9_$.-]{1,64}$`)
-	// secretCamelRe finds where a camelCase name starts a new word.
-	secretCamelRe = regexp.MustCompile(`([a-z0-9])([A-Z])`)
 
 	// secretCapability, secretLooksGenerated and secretSwitches are the
 	// redact leaf's readings, so the scan and every text the manager masks
@@ -316,19 +314,7 @@ func secretCounts(m string) bool {
 // character that is not a letter or a digit, and where a camelCase name
 // starts a new word, so apiKey, API_KEY and api-key agree.
 func secretNamed(name string) bool {
-	words := strings.FieldsFunc(strings.ToLower(secretCamelRe.ReplaceAllString(name, "${1}_${2}")), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	for _, entry := range secretNames {
-		tail := strings.Split(entry, "_")
-		if len(words) >= len(tail) && slices.Equal(words[len(words)-len(tail):], tail) {
-			return true
-		}
-		if len(tail) == 1 && len(entry) >= 5 && len(words) > 0 && strings.HasSuffix(words[len(words)-1], entry) {
-			return true
-		}
-	}
-	return false
+	return redact.SecretNamed(name, secretNames)
 }
 
 // secretPrintable reports whether a key or a name may appear in a finding:

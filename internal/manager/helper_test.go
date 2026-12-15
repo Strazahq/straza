@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -174,7 +175,8 @@ func runHelperServer() {
 	}
 
 	// STRAZA_HELPER_BIG adds a tool that answers a text of size bytes, so its
-	// answer is one line of about that size.
+	// answer is one line of about that size, and a tool that answers a
+	// JSON-RPC error whose message is size bytes of fill, or of x.
 	if os.Getenv("STRAZA_HELPER_BIG") == "1" {
 		type bigArgs struct {
 			Size int `json:"size"`
@@ -183,6 +185,7 @@ func runHelperServer() {
 			func(_ context.Context, _ *mcp.CallToolRequest, a bigArgs) (*mcp.CallToolResult, any, error) {
 				return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: strings.Repeat("x", a.Size)}}}, nil, nil
 			})
+		srv.AddTool(&mcp.Tool{Name: "big_error", Description: "answer an error of size bytes", InputSchema: map[string]any{"type": "object"}}, bigError)
 	}
 
 	// STRAZA_HELPER_SLOW adds a tool that answers after ms milliseconds, or
@@ -210,6 +213,20 @@ func runHelperServer() {
 	if os.Getenv("STRAZA_HELPER_IGNORE_STDIN") == "1" {
 		time.Sleep(time.Hour)
 	}
+}
+
+// bigError answers a JSON-RPC error whose message is size bytes of fill,
+// or of x when the call names no fill.
+func bigError(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	var a struct {
+		Size int    `json:"size"`
+		Fill string `json:"fill"`
+	}
+	_ = json.Unmarshal(req.Params.Arguments, &a)
+	if a.Fill == "" {
+		a.Fill = "x"
+	}
+	return nil, errors.New(strings.Repeat(a.Fill, a.Size))
 }
 
 // helperSpec returns a CommandSpec that re-executes this test binary as the

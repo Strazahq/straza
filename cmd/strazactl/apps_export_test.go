@@ -43,12 +43,21 @@ straza:
 `
 
 // TestAppsExportRoundTrips pins apps export against every valid example in
-// spec/app-manifest and a server block of tricky scalars: the manifest the
-// server stored comes back as a document that strazactl spec validate app
-// takes as it is and that parses to the same stored manifest, by name and by
-// id, with nothing else on either stream.
+// spec/app-manifest, a server block of tricky scalars, and the manager's
+// documents that name a body member, a wire name and a server block key <<
+// or = in quotes: the manifest the server stored comes back as a document
+// that strazactl spec validate app takes as it is and that parses to the
+// same stored manifest, by name and by id, with nothing else on either
+// stream.
 func TestAppsExportRoundTrips(t *testing.T) {
 	docs := map[string][]byte{"server block scalars": []byte(serverBlockManifest)}
+	for _, name := range []string{"merge-key-tool.yaml", "merge-key-tool.json", "merge-key-server.yaml", "merge-key-server.json"} {
+		raw, err := os.ReadFile("../../internal/manager/testdata/" + name) // #nosec G304 -- the repo's own testdata
+		if err != nil {
+			t.Fatal(err)
+		}
+		docs[name] = raw
+	}
 	examples, err := filepath.Glob("../../spec/app-manifest/examples/valid-*.yaml")
 	if err != nil || len(examples) < 3 {
 		t.Fatalf("spec examples: %v (%d found)", err, len(examples))

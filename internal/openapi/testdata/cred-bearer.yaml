@@ -1,0 +1,14 @@
+openapi: 3.0.3
+info: {title: Cred Bearer, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+components:
+  securitySchemes:
+    token: {type: http, scheme: bearer, bearerFormat: JWT}
+security: [{token: []}]
+paths:
+  /me:
+    get:
+      operationId: getMe
+      description: Reads the caller.
+      parameters:
+        - {name: Authorization, in: header, required: true, schema: {type: string}}

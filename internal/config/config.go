@@ -363,6 +363,9 @@ func (l Loader) Load() (Config, error) {
 	cfg.Profile = profile
 
 	normalizeOAuth(&cfg.OAuth)
+	// Names are compared exactly, so a space typed around the name would
+	// keep the first admin from ever matching.
+	cfg.OIDC.BootstrapAdmin = strings.TrimSpace(cfg.OIDC.BootstrapAdmin)
 
 	if err := cfg.Validate(); err != nil {
 		return Config{}, err

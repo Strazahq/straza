@@ -13,8 +13,10 @@ keywords: strazactl, policy, apply
 
 ## Synopsis
 
-Uploads every PolicySet document in the -f files to the server, which validates
-each one. A set the server does not have yet is stored off and governs nothing.
+Uploads every PolicySet document in the -f files to the server. A document that
+does not parse is refused. One that parses is saved, and what
+`strazactl policy activate` would refuse in it is printed, so a set can be saved
+half-written. A set the server does not have yet is stored off and governs nothing.
 For a set that is already live, the upload is stored as edits and
 the published version keeps deciding. `strazactl policy list` shows such a set
 as Live, edits not published, until `strazactl policy activate <name>` checks the

@@ -45,7 +45,9 @@ func (t *commandTransport) Connect(ctx context.Context) (mcp.Connection, error) 
 	}
 	// MCP's stdio transport forbids a raw newline inside a message, so one
 	// line is one message. A server that pretty-prints its JSON anyway is
-	// bounded per line only.
+	// bounded per line only. The reader books nothing on a call's charge,
+	// because one reader serves every call of the process and cannot tell
+	// whose answer a line is. Manager.Call books each answer whole.
 	out := io.NopCloser(&answerReader{r: stdout, split: splitLine, tripped: func() {
 		_ = stdout.Close()
 		if t.tripped != nil {

@@ -119,19 +119,19 @@ func (r signingKeyRepo) ReplacePrivateKey(ctx context.Context, kid string, from,
 type settingsRepo struct{ s *sqlStore }
 
 func (r settingsRepo) Set(ctx context.Context, key, value string) error {
-	_, err := r.s.exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, $2)
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`, key, value)
+	_, err := r.s.exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`, key, value, r.s.tArg(now()))
 	return err
 }
 
 func (r settingsRepo) SetIfAbsent(ctx context.Context, key, value string) error {
-	_, err := r.s.exec(ctx, `INSERT INTO settings (key, value) VALUES ($1, $2)
-		ON CONFLICT (key) DO NOTHING`, key, value)
+	_, err := r.s.exec(ctx, `INSERT INTO settings (key, value, updated_at) VALUES ($1, $2, $3)
+		ON CONFLICT (key) DO NOTHING`, key, value, r.s.tArg(now()))
 	return err
 }
 
 func (r settingsRepo) Update(ctx context.Context, key, value string) error {
-	return mustAffect(r.s.exec(ctx, `UPDATE settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = $2`, value, key))
+	return mustAffect(r.s.exec(ctx, `UPDATE settings SET value = $1, updated_at = $2 WHERE key = $3`, value, r.s.tArg(now()), key))
 }
 
 func (r settingsRepo) Get(ctx context.Context, key string) (string, error) {

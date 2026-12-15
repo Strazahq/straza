@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/url"
 	"strings"
+	"unicode/utf8"
 
 	"gopkg.in/yaml.v3"
 
@@ -132,14 +133,27 @@ func gitToolPin(op, tool string, o *ObjectsSpec, fail func(string, ...any)) {
 	}
 }
 
-// canonicalGitURL answers the canonical form of a git block URL: the scheme
-// and host in lower case, no port when it is the scheme's default, and no
+// canonicalGitURL answers the canonical form of a git block URL. field names
+// the key and what says what the key holds.
+func canonicalGitURL(field, what, raw string) (string, error) {
+	return canonicalURL(urlWords{field: field, what: what, crosses: "git grants and repo data",
+		userWhy: "Straza signs each git grant itself and a manifest must hold no secret",
+		pathWhy: "Straza adds the paths git needs to this base URL"}, raw)
+}
+
+// urlWords are the words of the refusals of one URL key: the key, what it
+// holds, what would cross the network over plain http, why a user name is
+// refused, and why a query or a fragment is.
+type urlWords struct{ field, what, crosses, userWhy, pathWhy string }
+
+// canonicalURL answers the canonical form of a base URL: the scheme and
+// host in lower case, no port when it is the scheme's default, and no
 // trailing slash. It refuses a URL that is not absolute, a scheme other than
 // https, http on a host that is not loopback, userinfo, a query and a
-// fragment. field names the key and what says what the key holds. A
-// refusal quotes the URL redacted or not at all, because a URL can carry a
-// secret.
-func canonicalGitURL(field, what, raw string) (string, error) {
+// fragment, in the words w. A refusal quotes the URL redacted or not at
+// all, because a URL can carry a secret.
+func canonicalURL(w urlWords, raw string) (string, error) {
+	field, what := w.field, w.what
 	if raw == "" {
 		return "", fmt.Errorf("%s is empty. Write %s", field, what)
 	}
@@ -152,18 +166,18 @@ func canonicalGitURL(field, what, raw string) (string, error) {
 	switch {
 	case scheme == "https":
 	case scheme == "http" && !loopbackHost(host):
-		return "", fmt.Errorf("%s %q uses http on %s, which is not this machine, so git grants and repo data would cross the network unencrypted. Write an https URL, or keep http for a loopback host such as localhost or 127.0.0.1", field, shown, host)
+		return "", fmt.Errorf("%s %q uses http on %s, which is not this machine, so %s would cross the network unencrypted. Write an https URL, or keep http for a loopback host such as localhost or 127.0.0.1", field, shown, host, w.crosses)
 	case scheme != "http":
 		return "", fmt.Errorf("%s %q uses the scheme %s. Write %s", field, shown, scheme, what)
 	}
 	if u.User != nil {
-		return "", fmt.Errorf("%s carries a user name or password before the host. Remove it, because Straza signs each git grant itself and a manifest must hold no secret. Write %s", field, what)
+		return "", fmt.Errorf("%s carries a user name or password before the host. Remove it, because %s. Write %s", field, w.userWhy, what)
 	}
 	if u.RawQuery != "" || u.ForceQuery {
-		return "", fmt.Errorf("%s carries a query. Remove the part from the question mark on, because Straza adds the paths git needs to this base URL", field)
+		return "", fmt.Errorf("%s carries a query. Remove the part from the question mark on, because %s", field, w.pathWhy)
 	}
 	if strings.Contains(raw, "#") {
-		return "", fmt.Errorf("%s carries a fragment. Remove the part from the # on, because Straza adds the paths git needs to this base URL", field)
+		return "", fmt.Errorf("%s carries a fragment. Remove the part from the # on, because %s", field, w.pathWhy)
 	}
 	port := u.Port()
 	if scheme == "https" && port == "443" || scheme == "http" && port == "80" {
@@ -176,6 +190,33 @@ func canonicalGitURL(field, what, raw string) (string, error) {
 		host += ":" + port
 	}
 	return scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/"), nil
+}
+
+// restURL answers the canonical form of a URL of a rest runtime of at most
+// 2,048 characters whose host holds no %. With keepPath the path stays as
+// written, a trailing slash included, and only the scheme, host and port
+// take the canonical form.
+func restURL(w urlWords, raw string, keepPath bool) (string, error) {
+	if n := utf8.RuneCountInString(raw); n > maxRestURL {
+		return "", fmt.Errorf("%s is %d characters long, and the limit is 2,048. Write %s", w.field, n, w.what)
+	}
+	u, err := canonicalURL(w, raw)
+	if err != nil {
+		return "", err
+	}
+	// canonicalURL took raw, so it is scheme://host and a path.
+	host, path, slash := strings.Cut(raw[strings.Index(raw, "//")+2:], "/")
+	if strings.Contains(host, "%") {
+		return "", fmt.Errorf("%s %q has a %% in its host, which no host name holds. Write %s", w.field, redact.URL(raw), w.what)
+	}
+	if !keepPath || !slash {
+		return u, nil
+	}
+	if ch := pathFault(path); ch != "" {
+		return "", fmt.Errorf("%s %q holds %q in its path, which a URL path cannot carry as it is. Percent-encode it, such as %%20 for a space", w.field, redact.URL(raw), ch)
+	}
+	origin, err := canonicalURL(w, raw[:len(raw)-len(path)-1])
+	return origin + "/" + path, err
 }
 
 // loopbackHost reports whether a lower-case host names this machine only:

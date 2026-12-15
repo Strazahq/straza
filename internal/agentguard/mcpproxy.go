@@ -74,20 +74,8 @@ func runMCPProxy(ctx context.Context, harnessOverride, server string, transport 
 	// Boot and revival dial through the same factory so a revived session is
 	// wired exactly like this first one (mcpproxy_redial.go).
 	p.dial = newGatewayDialer(p, bridgeHTTPClient(svc, harness), gatewayEndpoint(server))
-	p.logf = func(event, msg string) {
-		store.logClientError(ClientError{Kind: "mcp", Harness: harness, Event: event, Err: msg})
-	}
+	p.logf = store.bridgeLog(harness)
 	return p.run(ctx, transport, start)
-}
-
-// gatewayUnreachable words a failed boot dial, with outcome saying what the
-// failure means for the bridge: the service's sentence when the service
-// itself is gone, else the dial error.
-func gatewayUnreachable(err error, outcome string) error {
-	if errors.Is(err, localapi.ErrUnreachable) {
-		return errors.New(denyLine(serviceSentence(err, outcome)))
-	}
-	return fmt.Errorf("Straza: the gateway did not answer through the Straza background service: %w", err) //nolint:staticcheck // ST1005: deliberate brand prefix; this text reaches the agent as the tool-failure reason
 }
 
 // Tunable defaults for the resync machinery. They are struct fields (not raw
@@ -114,8 +102,9 @@ type mcpProxy struct {
 	// share it so every session is wired identically.
 	dial func(ctx context.Context) (*mcp.ClientSession, error)
 	// logf records one proxy lifecycle breadcrumb (event, message) to the
-	// client error log; nil in tests that don't observe it.
-	logf func(event, msg string)
+	// client error log, with note set for one that is no error; nil in tests
+	// that don't observe it.
+	logf func(event, msg string, note bool)
 	// tr is the decision journal / debug trace (trace package): one "call"
 	// record per proxied tool call, lifecycle records in a debug window. nil
 	// (tests that don't wire it) writes nothing. harness names the dialect
@@ -410,7 +399,8 @@ type notSentKey struct{}
 // 429, such as a revoked session's 403, comes back as a
 // *localapi.RefusalError with the service's sentence, which the go-sdk
 // would drop for the bare status text. As a transport error it also leaves
-// the gateway session open, which the refusal never reached.
+// the gateway session open, which the refusal never reached. Every other
+// answer goes on to go-sdk as it came, and keepRefusal keeps its sentence.
 type notSentTransport struct {
 	base        http.RoundTripper
 	deleteBound time.Duration // bound of go-sdk's session close (defaultDeleteBound)
@@ -422,13 +412,13 @@ func (t notSentTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp, err := t.base.RoundTrip(req)
 	if err != nil || resp.Header.Get(localapi.HeaderNotSent) == "" {
-		return resp, err
+		return keepRefusal(req, resp), err
 	}
 	if mark, ok := req.Context().Value(notSentKey{}).(*atomic.Bool); ok {
 		mark.Store(true)
 	}
 	if req.Method != http.MethodPost || resp.StatusCode < 400 || resp.StatusCode >= 500 || resp.StatusCode == http.StatusTooManyRequests {
-		return resp, nil
+		return keepRefusal(req, resp), nil
 	}
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	_ = resp.Body.Close()
@@ -498,7 +488,7 @@ func (p *mcpProxy) reconcile(tools []*mcp.Tool) {
 	if names := strings.Join(skipped, ", "); names != p.skipped {
 		p.skipped = names
 		if names != "" {
-			p.log("tools", "skipped the tools "+names+" that the gateway listed, because the input schema of each is not a JSON object of type object, which MCP requires. "+
+			p.note("tools", "skipped the tools "+names+" that the gateway listed, because the input schema of each is not a JSON object of type object, which MCP requires. "+
 				"Every other tool works. The MCP server's author publishes an object schema for the tool's arguments")
 		}
 	}
@@ -520,13 +510,14 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 	ctx = trace.WithCall(ctx, call)
 	notSent := new(atomic.Bool)
 	ctx = context.WithValue(ctx, notSentKey{}, notSent)
+	sendCtx, kept := keepingRefusals(ctx) // the call's sends and its revival's dial
 	revived := false
 	cs := p.session()
 	if cs == nil {
-		return nil, errors.New(p.notConnected()) // never sent, so no revival
+		return nil, refusedUnsent(p.notConnected()) // never sent, so no revival
 	}
 	params := &mcp.CallToolParams{Name: name, Arguments: args}
-	out, err := cs.CallTool(ctx, params)
+	out, err := cs.CallTool(sendCtx, params)
 	// worded marks an error whose outcome the revival below already words.
 	worded := false
 	if err != nil && sessionDeadErr(err) {
@@ -534,19 +525,20 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 		// exhaustion). Revive so no failure is ever permanent, then
 		// split on proof: only a request that provably never left
 		// the process may be replayed by plumbing.
-		fresh, rerr := p.revive(ctx, cs)
+		fresh, rerr := p.revive(sendCtx, cs)
 		switch {
-		case rerr != nil && neverSentErr(err) && ctx.Err() == nil && errors.As(rerr, new(*localapi.RefusalError)):
-			// The service refused the new gateway session, so the call
-			// did not run and the service's sentence below says why.
+		case rerr != nil && neverSentErr(err) && ctx.Err() == nil &&
+			(errors.As(rerr, new(*localapi.RefusalError)) || keptRefusal(kept, new(*localapi.RefusalError))):
+			// The service or the gateway refused the new gateway session, so
+			// the call did not run and the refusal's sentence below says why.
 			err = rerr
 		case rerr != nil && neverSentErr(err) && ctx.Err() == nil:
 			// A cancelled call can carry the never-sent text from its
 			// failed cancel notice after it was written, so a call
 			// whose context ended gets the unknown outcome below.
-			err = fmt.Errorf("%v; gateway reconnect also failed: %v. "+
+			err = refusedUnsent(fmt.Sprintf("%v; gateway reconnect also failed: %v. "+
 				"The call did not run, because the gateway could not be reached. "+
-				"Send it again once the gateway answers, and run `straza doctor` if it stays out of reach", err, rerr)
+				"Send it again once the gateway answers, and run `straza doctor` if it stays out of reach", err, rerr))
 			worded = true
 		case rerr != nil:
 			// The call may have reached the gateway before the
@@ -555,7 +547,7 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 			worded = true
 		case neverSentErr(err):
 			revived = true
-			out, err = fresh.CallTool(ctx, params)
+			out, err = fresh.CallTool(sendCtx, params)
 		default:
 			// Indeterminate original failure: the lane is healed but
 			// the call may have executed and is NOT replayed. The
@@ -574,10 +566,11 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 			return nil, said
 		}
 		// A refusal the service made before the send is its own sentence,
-		// as for a revoked session, which reaches the agent as written.
+		// as for a revoked session, which reaches the agent as written, and
+		// so is the gateway's, as for a disabled user (keptRefusal).
 		var refused *localapi.RefusalError
-		if errors.As(err, &refused) {
-			return nil, errors.New(denyLine(refused.Msg))
+		if errors.As(err, &refused) || !worded && keptRefusal(kept, &refused) {
+			return nil, refusedUnsent(denyLine(refused.Msg))
 		}
 		// What is left is infrastructure: fail closed with an
 		// actionable reason. A replay's failure gets the same rule as
@@ -586,6 +579,9 @@ func (p *mcpProxy) callGateway(ctx context.Context, name string, args json.RawMe
 		if !worded {
 			status, _ := call.Get()
 			err = fmt.Errorf("%w. %s", err, nextStep(err, status, notSent.Load()))
+			if notSent.Load() {
+				err = refusedUnsent(err.Error()) // the service's refusal, so the call did not run
+			}
 		}
 		return nil, fmt.Errorf("Straza: gateway call failed: %w", err) //nolint:staticcheck // ST1005: deliberate brand prefix; this text reaches the agent as the tool-failure reason
 	}

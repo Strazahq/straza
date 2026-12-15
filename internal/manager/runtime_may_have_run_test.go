@@ -112,6 +112,13 @@ func TestRemoteRuntimeCallThatMayHaveRun(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
 			up := newMayRunUpstream(t)
+			if row.down {
+				// The upstream closes each connection after its answer, so
+				// the warm ping leaves none in the pool and the call has to
+				// dial. A pooled connection the server closed could carry the
+				// POST, and a POST written whole may have run.
+				up.Config.SetKeepAlivesEnabled(false)
+			}
 			r := besideRuntime("mayrun", RemoteSpec{URL: up.URL, Auth: AuthInject}, nil)
 			t.Cleanup(r.Stop)
 			if err := r.Ping(ctx, nil); err != nil {
@@ -122,8 +129,7 @@ func TestRemoteRuntimeCallThatMayHaveRun(t *testing.T) {
 			r.mu.Unlock()
 			up.mode.Store(row.mode)
 			if row.down {
-				// The runtime's idle connection goes too, so the call has to
-				// dial, as when the server stopped before it.
+				// The server stops before the call.
 				up.Close()
 				r.transport.CloseIdleConnections()
 			}
@@ -272,7 +278,7 @@ func (b traceBase) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 // TestCallTrace pins what markTrace records of a call's POST and what the
-// trace concludes: a POST counts as sent only once it was written whole, a
+// trace concludes: a POST counts as sent once it was written whole or answered, a
 // 4xx answer but 408 is a refusal in place of running the call, and a
 // request written to a connection the server had closed as idle was never
 // read. Anything else written may have run.
@@ -289,6 +295,8 @@ func TestCallTrace(t *testing.T) {
 		{"written and answered 404", traceBase{wrote: "ok", status: 404}, false, 404},
 		{"written and answered 408", traceBase{wrote: "ok", status: 408}, true, 0},
 		{"written and answered 502", traceBase{wrote: "ok", status: 502}, true, 0},
+		{"answered 502 before the write was reported", traceBase{status: 502}, true, 0},
+		{"answered 401 before the write was reported", traceBase{status: 401}, false, 401},
 		{"written, then the connection ended", traceBase{wrote: "ok", err: io.EOF}, true, 0},
 		{"written to a connection the server closed as idle", traceBase{wrote: "ok", err: errors.New(serverClosedIdle)}, false, 0},
 		{"the write failed", traceBase{wrote: "failed", err: errors.New("broken pipe")}, false, 0},

@@ -3,6 +3,7 @@ package drafts
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -159,13 +160,15 @@ func TestParseBundleRefuses(t *testing.T) {
 		{"a Role with two bindings", []string{role("  kind: application\n  bindings:\n    - {app: a, tools: [x]}\n    - {app: b, tools: [y]}\n")}, 0,
 			[]string{"role.bindings Role/dev Role dev lists 2 bindings, and an application role reaches one MCP server."}},
 		{"a Role with a field it does not have", []string{role("  kind: business\n  owner: x\n")}, 0,
-			[]string{"role.parse Role/dev Role dev does not read as a Role document: line 7: field owner not found in type spec."}},
+			[]string{"role.parse Role/dev Role dev does not read as a Role document: line 7: field owner not found in spec."}},
 		{"a PolicySet that does not parse", []string{"apiVersion: straza.dev/v1beta1\nkind: PolicySet\nmetadata:\n  name: p\nspec:\n  rules: []\n"}, 0,
-			[]string{`policy.parse PolicySet/p policy: spec.rules must contain at least one rule`}},
+			[]string{`policy.parse PolicySet/p policy: spec.rules must contain at least one rule.`}},
 		{"a Removal of a kind a draft does not hold", []string{strings.Replace(bundleRemoval, "kind: App", "kind: Pack", 1)}, 0,
 			[]string{`removal.kind  The Removal of old-server names spec.kind "Pack".`}},
 		{"a Removal with a field it does not have", []string{bundleRemoval + "  reason: x\n"}, 0,
-			[]string{"removal.parse  The Removal of old-server, document 1, does not read as a Removal document: line 7: field reason not found in type spec."}},
+			[]string{"removal.parse  The Removal of old-server, document 1, does not read as a Removal document: line 7: field reason not found in spec."}},
+		{"a Removal whose spec.kind is a list", []string{strings.Replace(bundleRemoval, "  kind: App", "  kind: [App]", 1)}, 0,
+			[]string{"removal.parse  The Removal of old-server, document 1, does not read as a Removal document: line 6: a list stands where text belongs."}},
 		{"a Removal of another apiVersion", []string{strings.Replace(bundleRemoval, "v1beta1", "v2", 1)}, 0,
 			[]string{`removal.parse  The Removal of old-server, document 1, does not read as a Removal document: apiVersion must be straza.dev/v1beta1, and it is "straza.dev/v2".`}},
 		{"an empty text holds nothing", []string{"", "---\n", "# only a comment\n"}, 0, nil},
@@ -197,6 +200,74 @@ func TestParseBundleRefuses(t *testing.T) {
 				if f.Class != ClassRefused || f.Fix == "" && f.Code != codePolicyParse {
 					t.Errorf("finding %s has class %s and fix %q, want a refusal with a fix", f.Code, f.Class, f.Fix)
 				}
+			}
+		})
+	}
+}
+
+// TestReadPolicyNamesNoGoType pins that a PolicySet the policy parser
+// refuses names each type a strict decode can name in the words of its
+// YAML path, with no "type" before it, and starts at the line of the first
+// problem, as a Role's refusal does, while the cut at 300 bytes and the
+// count of the other problems stay as they are.
+func TestReadPolicyNamesNoGoType(t *testing.T) {
+	t.Parallel()
+	set := func(spec string) string {
+		return "apiVersion: straza.dev/v1beta1\nkind: PolicySet\nmetadata:\n  name: p\nspec:\n" + spec
+	}
+	const rule = "  rules:\n    - id: r\n      effect: deny\n"
+	const long = "line 9: field "
+	cases := []struct{ name, doc, want string }{
+		{"a field the document does not have", set(rule) + "kkk: 1\n", "line 9: field kkk not found in the document."},
+		{"a field metadata does not have", strings.Replace(set(rule), "  name: p\n", "  name: p\n  kkk: 1\n", 1), "line 5: field kkk not found in metadata."},
+		{"a field spec does not have", set(rule + "  kkk: 1\n"), "line 9: field kkk not found in spec."},
+		{"a field capture does not have", set(rule + "  capture:\n    kkk: 1\n"), "line 10: field kkk not found in capture."},
+		{"a field identity does not have", set(rule + "  match:\n    identity:\n      kkk: 1\n"), "line 11: field kkk not found in identity."},
+		{"a field match does not have", set(rule + "  match:\n    kkk: 1\n"), "line 10: field kkk not found in match."},
+		{"a field a rule does not have", set(rule + "      kkk: 1\n"), "line 9: field kkk not found in a rule."},
+		{"a field approve does not have", set(rule + "      approve:\n        kkk: 1\n"), "line 10: field kkk not found in approve."},
+		{"a field toolNames does not have", set(rule + "      toolNames:\n        kkk: 1\n"), "line 10: field kkk not found in an allow and deny list."},
+		{"a field paths does not have", set(rule + "      paths:\n        kkk: 1\n"), "line 10: field kkk not found in an allow and deny list."},
+		{"a field command does not have", set(rule + "      command:\n        kkk: 1\n"), "line 10: field kkk not found in command."},
+		{"a field require does not have", set(rule + "      require:\n        kkk: 1\n"), "line 10: field kkk not found in require."},
+		{"a field escape does not have", set(rule + "  escape:\n    kkk: 1\n"), "line 10: field kkk not found in escape."},
+		{"a list where the document belongs", "- kind: PolicySet\n", "line 1: a list stands where the document belongs."},
+		{"a list where metadata belongs", strings.Replace(set(rule), "metadata:\n  name: p\n", "metadata: [p]\n", 1), "line 3: a list stands where metadata belongs."},
+		{"a list where a rule belongs", set("  rules:\n    - [r]\n"), "line 7: a list stands where a rule belongs."},
+		{"a list where approve belongs", set(rule + "      approve: [x]\n"), "line 9: a list stands where approve belongs."},
+		{"a value where the list of rules belongs", set("  rules: x\n"), "line 6: `x` stands where the list of rules belongs."},
+		{"a list where text belongs", set(rule + "      reason: [x]\n"), "line 9: a list stands where text belongs."},
+		{"a block of fields where text belongs", set(rule + "      reason: {x: 1}\n"), "line 9: a block of fields stands where text belongs."},
+		{"a value where a whole number belongs", set("  priority: x\n" + rule), "line 6: `x` stands where a whole number belongs."},
+		{"true where a whole number belongs", set("  priority: true\n" + rule), "line 6: `true` stands where a whole number belongs."},
+		{"a whole number past the range of its field", set("  priority: 99999999999999999999\n" + rule),
+			"line 6: `9999999...` stands where a whole number belongs."},
+		{"a date where a whole number belongs", set("  priority: 2001-12-14\n" + rule), "line 6: `2001-12-14` stands where a whole number belongs."},
+		{"a value with a local tag where a whole number belongs", set("  priority: !foo x\n" + rule), "line 6: `x` stands where a whole number belongs."},
+		{"empty text where a whole number belongs", set("  priority: \"\"\n" + rule), "line 6: text stands where a whole number belongs."},
+		{"empty binary data where a whole number belongs", set("  priority: !!binary \"\"\n" + rule), "line 6: binary data stands where a whole number belongs."},
+		{"a list tagged as a date where text belongs", set(rule + "      reason: !!timestamp [x]\n"), "line 9: a date stands where text belongs."},
+		{"a list with a local tag where text belongs", set(rule + "      reason: !foo [x]\n"), "line 9: a tagged value stands where text belongs."},
+		{"a value where true or false belongs", set(rule + "      mode: approve\n      approve:\n        selfApproval: maybe\n"),
+			"line 11: `maybe` stands where true or false belongs."},
+		{"a whole number where a list belongs", set(rule + "      tools: 5\n"), "line 9: `5` stands where a list belongs."},
+		{"a block of fields where a list belongs", set(rule + "      tools: {x: 1}\n"), "line 9: a block of fields stands where a list belongs."},
+		{"a long value keeps the parser's cut", set("  priority: abcdefghijkl\n" + rule), "line 6: `abcdefg...` stands where a whole number belongs."},
+		{"a value that holds the word into", set("  priority: a into b\n" + rule), "line 6: `a into b` stands where a whole number belongs."},
+		{"a second type error is counted", set("  priority: x\n" + rule + "      reason: [x]\n"), "line 6: `x` stands where a whole number belongs (and 1 more)."},
+		{"a problem an alias repeats keeps its count", set("  rules:\n    - &r {id: r, effect: deny, kkk: 1}\n    - *r\n    - *r\n"),
+			"line 7: field kkk not found in a rule (and 2 more)."},
+		{"a problem 30,000 aliases repeat, as the drafts page quotes it", set("  rules:\n    - &r\n      kkk: 1\n" + strings.Repeat("    - *r\n", 29999)),
+			"line 8: field kkk not found in a rule (and 29,999 more)."},
+		{"a problem longer than 300 bytes keeps its cut", set(rule + "      " + strings.Repeat("k", 400) + ": 1\n"),
+			long + strings.Repeat("k", maxProblemBytes-len(long)) + "…."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, fs := readPolicy(nil, Item{Kind: KindPolicySet, Name: "p"}, tc.doc)
+			want := []string{"policy.parse PolicySet/p " + tc.want}
+			if got := findingLines(fs); !reflect.DeepEqual(got, want) {
+				t.Errorf("readPolicy findings:\n got %q\nwant %q", got, want)
 			}
 		})
 	}
@@ -262,7 +333,7 @@ func TestFindingForChange(t *testing.T) {
 			Sentence: "The manifest of the server github holds a value that Straza masked for display at straza.runtime.command.env[0].value, so publishing it would store the mask in place of the value.",
 			Fix:      "Write the real value in place of the mask, or leave that place exactly as strazactl apps export prints it to keep the stored value, and make the change again."}},
 		{"a role document with a field it does not have", intakeRole("dev", "    kind: business\n    owner: x\n"), "role.parse", Finding{
-			Sentence: "Role dev does not read as a Role document: line 7: field owner not found in type spec.",
+			Sentence: "Role dev does not read as a Role document: line 7: field owner not found in spec.",
 			Fix:      "Compare it with strazactl roles export dev and make the change again."}},
 		{"a role description that holds a secret", intakeRole("dev", "    kind: business\n    description: key wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY\n"), "secret.value", Finding{
 			Sentence: "In the role dev, spec.description holds a value after a word that names a secret. " + why,
@@ -313,6 +384,38 @@ func TestFindingForChange(t *testing.T) {
 			}
 			if got.Code != f.Code || got.Class != f.Class || got.Object != f.Object {
 				t.Errorf("ForChange changed the code, class or object: %+v from %+v", got, f)
+			}
+		})
+	}
+}
+
+// TestOneManifest pins the refusal of a server's manifest that is not one
+// YAML document, in the words the install of that one server answers, and
+// that a text of one document passes, with a --- before or after it.
+func TestOneManifest(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name, doc string
+		want      []string
+	}{
+		{"one document", bundleApp, nil},
+		{"one document and a --- that nothing follows", bundleApp + "---\n", nil},
+		{"a --- and one document", "---\n" + bundleApp, nil},
+		{"two documents", bundleApp + "---\n" + bundleRemoval,
+			[]string{"bundle.split The manifest of the server github holds 2 documents, and a change takes one. Send each document as a change of its own."}},
+		{"three documents", bundleApp + "---\n" + bundleApp + "---\n" + bundleRemoval,
+			[]string{"bundle.split The manifest of the server github holds 3 documents, and a change takes one. Send each document as a change of its own."}},
+		{"a manifest followed by a broken document", bundleApp + "---\n{{{\n",
+			[]string{"bundle.yaml The manifest of the server github is not valid YAML: yaml: line 14: did not find expected node content. Fix the document and make the change again."}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, f := range OneManifest("github", tc.doc) {
+				got = append(got, f.Code+" "+f.Sentence+" "+f.Fix)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("OneManifest =\n%q\nwant\n%q", got, tc.want)
 			}
 		})
 	}

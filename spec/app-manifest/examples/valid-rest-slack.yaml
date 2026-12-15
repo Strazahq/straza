@@ -1,0 +1,214 @@
+# Slack's Web API as a REST API server (revision 12): ten methods that read
+# and post in conversations and read users. Slack takes plain form bodies.
+# Source:
+# https://raw.githubusercontent.com/slackapi/slack-api-specs/master/web-api/slack_web_openapi_v2.json
+# at commit dfea73e06d146c368d7f94b52ac90796dc4e27e1, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired. The source is Swagger 2.0, and its formData parameters became
+# form bodies. Every tool leaves out the source's token parameter, because the
+# credential carries the token.
+# The credential block is an illustration: each person's own sign-in through
+# the provider slack, and an agent runs on its sponsor's sign-in when the
+# sponsor allowed it.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: slack
+server:
+  name: example/slack
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://slack.com/api
+      tools:
+        - name: conversations_list
+          access: read
+          description: Lists all channels in a Slack team.
+          request: {method: GET, path: /conversations.list}
+          params:
+            exclude_archived: {in: query, type: boolean, description: Set to `true` to exclude archived channels from the list}
+            types: {in: query, type: string, description: 'Mix and match channel types by providing a comma-separated list of any combination of `public_channel`, `private_channel`, `mpim`, `im`'}
+            limit: {in: query, type: integer, description: 'The maximum number of items to return. Fewer than the requested number of items may be returned, even if the end of the list hasn''t been reached. Must be an integer no larger than 1000.'}
+            cursor: {in: query, type: string, description: 'Paginate through collections of data by setting the `cursor` parameter to a `next_cursor` attribute returned by a previous request''s `response_metadata`. Default value fetches the first "page" of the collection. See [pagination](/docs/pagination) for more detail.'}
+        - name: conversations_info
+          access: read
+          description: Retrieve information about a conversation.
+          request: {method: GET, path: /conversations.info}
+          params:
+            channel: {in: query, type: string, description: Conversation ID to learn more about}
+            include_locale: {in: query, type: boolean, description: Set this to `true` to receive the locale for this conversation. Defaults to `false`}
+            include_num_members: {in: query, type: boolean, description: Set to `true` to include the member count for the specified conversation. Defaults to `false`}
+        - name: conversations_history
+          access: read
+          description: Fetches a conversation's history of messages and events.
+          request: {method: GET, path: /conversations.history}
+          params:
+            channel: {in: query, type: string, description: Conversation ID to fetch history for.}
+            latest: {in: query, type: number, description: End of time range of messages to include in results.}
+            oldest: {in: query, type: number, description: Start of time range of messages to include in results.}
+            inclusive: {in: query, type: boolean, description: Include messages with latest or oldest timestamp in results only when either timestamp is specified.}
+            limit: {in: query, type: integer, description: 'The maximum number of items to return. Fewer than the requested number of items may be returned, even if the end of the users list hasn''t been reached.'}
+            cursor: {in: query, type: string, description: 'Paginate through collections of data by setting the `cursor` parameter to a `next_cursor` attribute returned by a previous request''s `response_metadata`. Default value fetches the first "page" of the collection. See [pagination](/docs/pagination) for more detail.'}
+        - name: chat_postMessage
+          access: write
+          description: Sends a message to a channel.
+          request: {method: POST, path: /chat.postMessage, encoding: form}
+          body:
+            type: object
+            properties:
+              as_user:
+                type: string
+                description: Pass true to post the message as the authed user, instead of as a bot. Defaults to false. See [authorship](#authorship) below.
+              attachments:
+                type: string
+                description: A JSON-based array of structured attachments, presented as a URL-encoded string.
+              blocks:
+                type: string
+                description: A JSON-based array of structured blocks, presented as a URL-encoded string.
+              channel:
+                type: string
+                description: Channel, private group, or IM channel to send message to. Can be an encoded ID, or a name. See [below](#channels) for more details.
+              icon_emoji:
+                type: string
+                description: Emoji to use as the icon for this message. Overrides `icon_url`. Must be used in conjunction with `as_user` set to `false`, otherwise ignored. See [authorship](#authorship) below.
+              icon_url:
+                type: string
+                description: URL to an image to use as the icon for this message. Must be used in conjunction with `as_user` set to false, otherwise ignored. See [authorship](#authorship) below.
+              link_names:
+                type: boolean
+                description: Find and link channel names and usernames.
+              mrkdwn:
+                type: boolean
+                description: Disable Slack markup parsing by setting to `false`. Enabled by default.
+              parse:
+                type: string
+                description: Change how messages are treated. Defaults to `none`. See [below](#formatting).
+              reply_broadcast:
+                type: boolean
+                description: Used in conjunction with `thread_ts` and indicates whether reply should be made visible to everyone in the channel or conversation. Defaults to `false`.
+              text:
+                type: string
+                description: How this field works and whether it is required depends on other fields you use in your API call. [See below](#text_usage) for more detail.
+              thread_ts:
+                type: string
+                description: Provide another message's `ts` value to make this message a reply. Avoid using a reply's `ts` value; use its parent instead.
+              unfurl_links:
+                type: boolean
+                description: Pass true to enable unfurling of primarily text-based content.
+              unfurl_media:
+                type: boolean
+                description: Pass false to disable unfurling of media content.
+              username:
+                type: string
+                description: Set your bot's user name. Must be used in conjunction with `as_user` set to false, otherwise ignored. See [authorship](#authorship) below.
+            required:
+              - channel
+        - name: chat_update
+          access: write
+          description: Updates a message.
+          request: {method: POST, path: /chat.update, encoding: form}
+          body:
+            type: object
+            properties:
+              as_user:
+                type: string
+                description: Pass true to update the message as the authed user. [Bot users](/bot-users) in this context are considered authed users.
+              attachments:
+                type: string
+                description: A JSON-based array of structured attachments, presented as a URL-encoded string. This field is required when not presenting `text`. If you don't include this field, the message's previous `attachments` will be retained. To remove previous `attachments`, include an empty array for this field.
+              blocks:
+                type: string
+                description: A JSON-based array of [structured blocks](/block-kit/building), presented as a URL-encoded string. If you don't include this field, the message's previous `blocks` will be retained. To remove previous `blocks`, include an empty array for this field.
+              channel:
+                type: string
+                description: Channel containing the message to be updated.
+              link_names:
+                type: string
+                description: Find and link channel names and usernames. Defaults to `none`. If you do not specify a value for this field, the original value set for the message will be overwritten with the default, `none`.
+              parse:
+                type: string
+                description: Change how messages are treated. Defaults to `client`, unlike `chat.postMessage`. Accepts either `none` or `full`. If you do not specify a value for this field, the original value set for the message will be overwritten with the default, `client`.
+              text:
+                type: string
+                description: New text for the message, using the [default formatting rules](/reference/surfaces/formatting). It's not required when presenting `blocks` or `attachments`.
+              ts:
+                type: string
+                description: Timestamp of the message to be updated.
+            required:
+              - channel
+              - ts
+        - name: chat_delete
+          access: write
+          description: Deletes a message.
+          request: {method: POST, path: /chat.delete, encoding: form}
+          body:
+            type: object
+            properties:
+              ts:
+                type: number
+                description: Timestamp of the message to be deleted.
+              channel:
+                type: string
+                description: Channel containing the message to be deleted.
+              as_user:
+                type: boolean
+                description: Pass true to delete the message as the authed user with `chat:write:user` scope. [Bot users](/bot-users) in this context are considered authed users. If unused or false, the message will be deleted with `chat:write:bot` scope.
+        - name: users_list
+          access: read
+          description: Lists all users in a Slack team.
+          request: {method: GET, path: /users.list}
+          params:
+            limit: {in: query, type: integer, description: 'The maximum number of items to return. Fewer than the requested number of items may be returned, even if the end of the users list hasn''t been reached. Providing no `limit` value will result in Slack attempting to deliver you the entire result set. If the collection is too large you may experience `limit_required` or HTTP 500 errors.'}
+            cursor: {in: query, type: string, description: 'Paginate through collections of data by setting the `cursor` parameter to a `next_cursor` attribute returned by a previous request''s `response_metadata`. Default value fetches the first "page" of the collection. See [pagination](/docs/pagination) for more detail.'}
+            include_locale: {in: query, type: boolean, description: Set this to `true` to receive the locale for users. Defaults to `false`}
+        - name: users_info
+          access: read
+          description: Gets information about a user.
+          request: {method: GET, path: /users.info}
+          params:
+            include_locale: {in: query, type: boolean, description: Set this to `true` to receive the locale for this user. Defaults to `false`}
+            user: {in: query, type: string, description: User to get info on}
+        - name: reactions_add
+          access: write
+          description: Adds a reaction to an item.
+          request: {method: POST, path: /reactions.add, encoding: form}
+          body:
+            type: object
+            properties:
+              channel:
+                type: string
+                description: Channel where the message to add reaction to was posted.
+              name:
+                type: string
+                description: Reaction (emoji) name.
+              timestamp:
+                type: string
+                description: Timestamp of the message to add reaction to.
+            required:
+              - channel
+              - name
+              - timestamp
+        - name: conversations_create
+          access: write
+          description: Initiates a public or private channel-based conversation
+          request: {method: POST, path: /conversations.create, encoding: form}
+          body:
+            type: object
+            properties:
+              name:
+                type: string
+                description: Name of the public or private channel to create
+              is_private:
+                type: boolean
+                description: Create a private channel instead of a public one
+  credential:
+    kind: oauth
+    agents: sponsor
+    oauth:
+      provider: slack
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

@@ -153,9 +153,10 @@ type credentials interface {
 	// seconds or less left, re-acquires once through the enrollment on a
 	// 401 (D30), and reports that renewal on Session.Renewal. With start
 	// set it checks in when h has no live session. An empty h.Session
-	// picks c's newest live session of h.Name. Failures are *Refused. A
-	// check-in for a window c still holds, revoked or lapsed, sends that
-	// window's folder.
+	// picks c's newest live session of h.Name. Failures are *Refused. The
+	// refusal of a window the server revoked comes with the revoked
+	// session, and every other failure with none. A check-in for a window c
+	// still holds, revoked or lapsed, sends that window's folder.
 	Session(ctx context.Context, c Caller, h localapi.Harness, start bool) (Session, error)
 	// Start is Session with start set, for a session start that names
 	// folder, the folder the window started in. A session it checks in for
@@ -176,6 +177,10 @@ type credentials interface {
 	// Record appends one audit record of type ceType to c's spool, and the
 	// credential half drains it.
 	Record(c Caller, ceType string, data map[string]any) error
+	// RecordWithinCap is Record for a record that may not take c's spool
+	// past its cap. One that would is not written and is counted in the
+	// loss ledger, and no older record is dropped for it.
+	RecordWithinCap(c Caller, ceType string, data map[string]any) error
 	// Transport sends a request for s to strazad with the session token and
 	// a fresh proof, renewing the token first when it is near expiry. The
 	// API half sets the request's URL to strazad's.

@@ -1,0 +1,10 @@
+openapi: 3.0.0
+info: {title: Plus Path, version: v3}
+servers: [{url: 'https://androidpublisher.example.com'}]
+paths:
+  /v3/{+name}:
+    get:
+      operationId: androidpublisher.get
+      description: Gets the resource the name names.
+      parameters:
+        - {name: name, in: path, required: true, schema: {type: string}}

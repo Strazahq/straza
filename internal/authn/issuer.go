@@ -47,9 +47,11 @@ type Issuer struct {
 	LoginOnly string
 
 	// OnLogin, when set, observes every successful interactive login
-	// (userID, username). The server uses it to alarm break-glass
-	// authentications on the audit chain.
-	OnLogin func(userID, username string)
+	// (userID, username). r is the accepted password submit (the
+	// sourceIp/userAgent source). It fires before any code or grant is
+	// redeemed. The server uses it to alarm break-glass authentications on
+	// the audit chain.
+	OnLogin func(userID, username string, r *http.Request)
 
 	// OnLoginFailed, when set, observes every refused password submit
 	// (spec/events rev 21 authn producer). username is the post-zeroing
@@ -270,7 +272,7 @@ func (i *Issuer) handleLoginSubmit(w http.ResponseWriter, r *http.Request) {
 	// The person authenticated, whatever happens to the grant next, so the
 	// break-glass alarm never depends on the grant's timing.
 	if i.OnLogin != nil {
-		i.OnLogin(u.ID, u.Username)
+		i.OnLogin(u.ID, u.Username, r)
 	}
 
 	// The grant may have changed during the password check: an overlapping

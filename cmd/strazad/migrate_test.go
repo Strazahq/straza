@@ -40,8 +40,8 @@ func migratedStore(t *testing.T) (string, int) {
 	return path, schemaVersionAt(t, path)
 }
 
-// schemaVersionAt reads the migration version golang-migrate recorded in
-// the sqlite database at path.
+// schemaVersionAt reads the migration version recorded in the sqlite
+// database at path.
 func schemaVersionAt(t *testing.T, path string) int {
 	t.Helper()
 	db, err := sql.Open("sqlite", path)
@@ -67,6 +67,112 @@ func runStrazad(t *testing.T, args ...string) (string, error) {
 	root.SetArgs(args)
 	err := root.Execute()
 	return out.String(), err
+}
+
+// runStrazadSplit runs the strazad root command with args and answers what
+// it printed on standard output, what it printed on standard error, and its
+// error.
+func runStrazadSplit(t *testing.T, args ...string) (string, string, error) {
+	t.Helper()
+	root := rootCmd()
+	var out, errOut bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&errOut)
+	root.SetArgs(args)
+	err := root.Execute()
+	return out.String(), errOut.String(), err
+}
+
+// TestMigrateCommandLogsToStandardError pins that the command logs each
+// step and a settled mark on standard error, as serve logs them, and that
+// standard output keeps the command's own sentences.
+func TestMigrateCommandLogsToStandardError(t *testing.T) {
+	cases := []struct {
+		name string
+		// prepare runs the command or SQL that leaves the database as the
+		// case needs, and to is the --to of the run.
+		prepare func(t *testing.T, path string, head int)
+		to      func(head int) int
+		out     func(at int) string
+		logged  func(head int) string
+	}{
+		{
+			name: "a step down",
+			to:   func(head int) int { return head - 1 },
+			out: func(at int) string {
+				return "The database is at migration " + strconv.Itoa(at) + " now. To go further back, run strazad migrate --to " + strconv.Itoa(at-1) +
+					". To stay here, start the strazad release whose newest migration is " + strconv.Itoa(at) + ".\n"
+			},
+			logged: func(head int) string { return `"level":"INFO","msg":"undoing migration ` + strconv.Itoa(head) + `"` },
+		},
+		{
+			name: "a step up",
+			prepare: func(t *testing.T, path string, head int) {
+				if _, _, err := runStrazadSplit(t, "migrate", "--store-dsn", path, "--to", strconv.Itoa(head-1)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			to: func(head int) int { return head },
+			out: func(at int) string {
+				return "The database is at migration " + strconv.Itoa(at) + " now. To go further back, run strazad migrate --to " + strconv.Itoa(at-1) +
+					". To stay here, start the strazad release whose newest migration is " + strconv.Itoa(at) + ".\n"
+			},
+			logged: func(head int) string {
+				return `"level":"INFO","msg":"applying migration ` + strconv.Itoa(head) + " of " + strconv.Itoa(head) + `"`
+			},
+		},
+		{
+			name: "a mark the tables settle",
+			prepare: func(t *testing.T, path string, _ int) {
+				db, err := sql.Open("sqlite", path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer func() { _ = db.Close() }()
+				if _, err := db.Exec(`UPDATE schema_migrations SET dirty = 1`); err != nil {
+					t.Fatal(err)
+				}
+			},
+			to: func(head int) int { return head },
+			out: func(at int) string {
+				return "The database is at migration " + strconv.Itoa(at) + " now. To go further back, run strazad migrate --to " + strconv.Itoa(at-1) +
+					". To stay here, start the strazad release whose newest migration is " + strconv.Itoa(at) + ".\n"
+			},
+			logged: func(head int) string {
+				return `"level":"WARN","msg":"an earlier strazad left the database marked dirty at migration ` + strconv.Itoa(head) +
+					". Its tables match migration " + strconv.Itoa(head) + `, so strazad cleared the mark and went on"`
+			},
+		},
+		{
+			name: "nothing to do",
+			to:   func(head int) int { return head },
+			out: func(at int) string {
+				return "The database is at migration " + strconv.Itoa(at) + " already. Nothing changed.\n"
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			path, head := migratedStore(t)
+			if tc.prepare != nil {
+				tc.prepare(t, path, head)
+			}
+			at := tc.to(head)
+			out, errOut, err := runStrazadSplit(t, "migrate", "--store-dsn", path, "--to", strconv.Itoa(at))
+			if err != nil {
+				t.Fatalf("migrate: %v", err)
+			}
+			if want := tc.out(at); out != want {
+				t.Errorf("standard output %q, want %q", out, want)
+			}
+			switch {
+			case tc.logged == nil && errOut != "":
+				t.Errorf("standard error %q, want nothing", errOut)
+			case tc.logged != nil && !strings.Contains(errOut, tc.logged(head)):
+				t.Errorf("standard error %q lacks %q", errOut, tc.logged(head))
+			}
+		})
+	}
 }
 
 // TestMigrateCommandAnswersTheMigrationItFinds pins what the command
@@ -141,7 +247,9 @@ func TestMigrateCommandRefuses(t *testing.T) {
 			},
 		},
 		{
-			name: "a database marked dirty",
+			// A column of a table every migration has was added by hand, so
+			// the tables match no migration the mark can stand for.
+			name: "a database marked dirty whose tables match no migration",
 			args: func(head int) []string { return []string{"--to", strconv.Itoa(head)} },
 			prepare: func(t *testing.T, path string) {
 				db, err := sql.Open("sqlite", path)
@@ -149,13 +257,15 @@ func TestMigrateCommandRefuses(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = db.Close() }()
-				if _, err := db.Exec(`UPDATE schema_migrations SET dirty = 1`); err != nil {
-					t.Fatal(err)
+				for _, q := range []string{`UPDATE schema_migrations SET dirty = 1`, `ALTER TABLE users ADD COLUMN extra TEXT`} {
+					if _, err := db.Exec(q); err != nil {
+						t.Fatal(err)
+					}
 				}
 			},
 			want: func(head int) string {
-				return "the database is marked dirty at migration " + strconv.Itoa(head) + ", because a migration was stopped or failed part way. " +
-					"Restore the backup taken before the upgrade. Or read from the migration files of this release, internal/store/migrations in its source, which migration the schema is really at, and set it by hand: UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again"
+				return "the database is marked dirty at migration " + strconv.Itoa(head) + ", and its tables match none of the migrations " +
+					strconv.Itoa(head-1) + " to " + strconv.Itoa(head) + ", so nothing changed. Restore the backup taken before the upgrade"
 			},
 		},
 	}
@@ -193,8 +303,8 @@ func TestMigrateCommandCreatesNothingAndNamesNoPassword(t *testing.T) {
 		{
 			name: "a Postgres DSN read by the sqlite driver",
 			args: func(string) []string { return []string{"--store-dsn", dsn} },
-			want: "the store driver is sqlite, and no database file exists where the store settings point, so nothing changed. " +
-				"Give the command the same --config, --profile, --data-dir and --store-dsn that strazad serve runs with",
+			want: "store.dsn is a Postgres address, but store.driver is not postgres, so strazad would create a SQLite file under that name. " +
+				"Set store.driver to postgres, or set store.dsn to a file path. An earlier strazad that ran with these settings kept its data in such a file, and \"Upgrade from 2.4.0 to 2.5.0\" in the upgrade guide says how to keep it.",
 		},
 		{
 			name: "a mistyped sqlite path",
@@ -204,7 +314,8 @@ func TestMigrateCommandCreatesNothingAndNamesNoPassword(t *testing.T) {
 		{
 			name: "a Postgres DSN with serve's --profile",
 			args: func(string) []string { return []string{"--profile", "enterprise", "--store-dsn", dsn} },
-			want: "failed to connect",
+			want: "), so nothing changed. Check that Postgres runs, that store.dsn names it and that its user and password are right, " +
+				"then start strazad or run the command again",
 		},
 	}
 	for _, tc := range cases {

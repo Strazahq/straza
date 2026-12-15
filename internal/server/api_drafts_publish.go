@@ -257,6 +257,8 @@ func (p *publishRun) reread() bool {
 // check takes steps 3 to 6 over live state read now, the verdict waived in
 // the publisher's view as waiveFor says, and plans the publish. It answers
 // the request itself and reports done when a step refuses or a read fails.
+// A publish is not charged against the memory budget, so an admin can
+// publish the change that stops agents while they fill it.
 func (p *publishRun) check() (*draftPlan, bool) {
 	a, c := p.a, p.c
 	d := draftOf(p.row, p.rows, authorsOf(p.revs))

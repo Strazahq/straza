@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 
@@ -42,6 +43,10 @@ func (e *LinkMismatchError) Error() string {
 	return fmt.Sprintf("authn: username %q is bound to another identity", e.User.Username)
 }
 
+// signInInsertTimeout bounds the insert of a user row that a sign-in
+// creates, the bound of the server's audit record inserts.
+const signInInsertTimeout = 5 * time.Second
+
 // ExternalVerifier validates ID tokens minted by an external OIDC IdP
 // (Keycloak, Okta, Entra, …) and maps their claims onto local users.
 //
@@ -69,6 +74,10 @@ type ExternalVerifier struct {
 	// Relinked, when set, is told each user whose external_id a sign-in
 	// rewrote from the token's sub to its oid, after the write.
 	Relinked func(ctx context.Context, u store.User)
+
+	// Created, when set, is told each user a sign-in created, a person
+	// provisioned just in time or the BootstrapUsername, after the write.
+	Created func(ctx context.Context, u store.User)
 
 	// ProtectedUsername names the local break-glass account. No external
 	// identity resolves to it: not by its external id, not by the username
@@ -271,11 +280,20 @@ func (v *ExternalVerifier) mapUser(ctx context.Context, sub, oid string, claims 
 	if v.protects(username) {
 		return store.User{}, ErrProtectedAccount
 	}
-	u, err := v.users.Create(ctx, store.User{
+	// A context error leaves an insert unsure (store.MaybeWritten), and a
+	// stored row that Created never hears of gets no record from a later
+	// sign-in, which finds the row. So the request cannot cancel the insert,
+	// and the bound keeps a store that stops answering from holding it.
+	insertCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), signInInsertTimeout)
+	u, err := v.users.Create(insertCtx, store.User{
 		Username: username, Email: claims.Email, ExternalID: keys[0], Origin: store.OriginLocal,
 	})
+	cancel()
 	if err != nil {
 		return store.User{}, fmt.Errorf("authn: jit provision: %w", err)
+	}
+	if v.Created != nil {
+		v.Created(ctx, u)
 	}
 	return u, nil
 }

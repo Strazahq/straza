@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // prepareStateDir creates dir and restricts it to the service's account. When
@@ -23,14 +24,32 @@ func prepareStateDir(dir string) error {
 	return nil
 }
 
-// createStateDirErr words a failure to create the state directory dir.
+// createStateDirErr words a failure to create the state directory dir. It
+// names dir's parent, the folder that has to take it. A set STRAZA_HOME is
+// that folder, as localapi.Paths builds dir, so the advice is then to point
+// it elsewhere and not to set it.
 func createStateDirErr(dir string, err error) error {
-	if errors.Is(err, fs.ErrPermission) {
-		return fmt.Errorf("`straza service` cannot create its state directory %s, because the account it runs as (uid %d) may not write to %s. "+ //nolint:staticcheck // ST1005: the operator-facing sentence is printed as it is
-			"Make that directory writable for the account, then start the service again.",
+	home := os.Getenv("STRAZA_HOME") != ""
+	var first, advice string
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		first = fmt.Sprintf("`straza service` cannot create its state directory %s, because the account it runs as (uid %d) may not write to %s.",
 			dir, os.Getuid(), filepath.Dir(dir))
+		advice = "To run it as your own user, set STRAZA_HOME to a folder you own, for example `export STRAZA_HOME=\"$HOME/.straza\"`, and start it again. " +
+			"For the installed service, make that directory writable for the account."
+		if home {
+			advice = "STRAZA_HOME points there. Point it at a folder you own, for example `export STRAZA_HOME=\"$HOME/.straza\"`, and start it again."
+		}
+	case errors.Is(err, syscall.EROFS):
+		first = fmt.Sprintf("`straza service` cannot create its state directory %s, because %s is on a read-only file system.", dir, filepath.Dir(dir))
+		advice = "Set STRAZA_HOME to a folder you can write, for example `export STRAZA_HOME=\"$HOME/.straza\"`, and start it again."
+		if home {
+			advice = "STRAZA_HOME points there. Point it at a folder you can write, for example `export STRAZA_HOME=\"$HOME/.straza\"`, and start it again."
+		}
+	default:
+		return fmt.Errorf("create the state directory %s: %w", dir, err)
 	}
-	return fmt.Errorf("create the state directory %s: %w", dir, err)
+	return errors.New(first + " " + advice)
 }
 
 // restrictStateDirErr words a failure to restrict the state directory dir.

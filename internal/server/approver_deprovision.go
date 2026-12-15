@@ -39,13 +39,39 @@ func (a *App) deprovisionApproverDevices(ctx context.Context, userID, username, 
 			"action": "approver-device-revoked", "device": d.ID, "user": userID,
 			"via": "admin", "reason": reason,
 		})
-		a.emitIdentityAudit(ctx, map[string]any{
-			"action": actionApproverRevoke, "target": d.ID, "device": d.ID,
-			"user": userID, "username": username, "reason": reason,
-		})
+		a.auditApproverRevoke(ctx, d.ID, userID, username, reason)
 	}
 }
 
 // actionApproverRevoke is the straza.audit.admin action of an approver
-// device that a user delete or a SCIM deactivation removed.
+// device that was removed: by its owner, by an admin, by a user delete or by
+// a SCIM deactivation or revive.
 const actionApproverRevoke = "approver.revoke"
+
+// The reasons of the approver.revoke record of a device that its owner or
+// an admin removed by hand.
+const (
+	approverRemovedByPerson = "removed by the person"
+	approverRemovedByAdmin  = "removed by an admin"
+)
+
+// actorViaApproverToken is the actorVia of the approver.revoke record of a
+// device that removed itself with its own approver token, the one
+// credential that route presents.
+const actorViaApproverToken = "approver-token"
+
+// auditApproverRevoke chains the approver.revoke record of one approver
+// device that was deleted, under the actor ctx holds. It names the device
+// as target and device, and the owner as user and username when the caller
+// read them, so an empty userID or username leaves that field out rather
+// than make it up.
+func (a *App) auditApproverRevoke(ctx context.Context, deviceID, userID, username, reason string) {
+	data := map[string]any{"action": actionApproverRevoke, "target": deviceID, "device": deviceID, "reason": reason}
+	if userID != "" {
+		data["user"] = userID
+	}
+	if username != "" {
+		data["username"] = username
+	}
+	a.emitIdentityAudit(ctx, data)
+}

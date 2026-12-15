@@ -56,7 +56,8 @@ type RoleBinding struct {
 // docTypeWords names the Go types of the documents this package decodes
 // strictly in the words of their YAML paths, so a decoder's refusal reads in
 // the document's own terms.
-var docTypeWords = strings.NewReplacer(
+var docTypeWords = typeWords(
+	"[]drafts.RoleBinding", "the list of bindings",
 	"drafts.RoleDocSpec", "spec",
 	"drafts.RoleDocMeta", "metadata",
 	"drafts.RoleBinding", "a binding",
@@ -65,10 +66,105 @@ var docTypeWords = strings.NewReplacer(
 	"drafts.removalDoc", "the document",
 )
 
+// typeWords answers the replacer of pairs of a Go type's name and its
+// words. It puts the words in place of the name, and in place of "type "
+// and the name, as yaml.v3 writes "field x not found in type T". The
+// replacer compares in the order of pairs, so a name that starts another
+// name comes after it, and a list type comes before the type it lists.
+func typeWords(pairs ...string) *strings.Replacer {
+	withType := make([]string, 0, 2*len(pairs))
+	for i := 0; i+1 < len(pairs); i += 2 {
+		withType = append(withType, "type "+pairs[i], pairs[i+1])
+	}
+	return strings.NewReplacer(append(withType, pairs...)...)
+}
+
+// yamlTagWords names the YAML tags yaml.v3 writes in a type error. A local
+// tag, such as !foo, is a tagged value.
+var yamlTagWords = map[string]string{
+	"!!seq":       "a list",
+	"!!map":       "a block of fields",
+	"!!str":       "text",
+	"!!int":       "a whole number",
+	"!!float":     "a number",
+	"!!bool":      "true or false",
+	"!!null":      "an empty value",
+	"!!timestamp": "a date",
+	"!!binary":    "binary data",
+}
+
+// valueTypeWords names the Go types of a single value.
+var valueTypeWords = map[string]string{
+	"string":  "text",
+	"int":     "a whole number",
+	"int8":    "a whole number",
+	"int16":   "a whole number",
+	"int32":   "a whole number",
+	"int64":   "a whole number",
+	"uint":    "a whole number",
+	"uint8":   "a whole number",
+	"uint16":  "a whole number",
+	"uint32":  "a whole number",
+	"uint64":  "a whole number",
+	"float64": "a number",
+	"bool":    "true or false",
+}
+
+// plainTypeErrors puts each type error yaml.v3 writes in s, "line N: cannot
+// unmarshal" a tag, the value it quotes, "into" and a Go type, in the words
+// a person reads. A value the parser quotes stands for itself, as in "line
+// N: `true` stands where a whole number belongs". A list, a block of fields
+// or an empty value has no value to quote, so its tag names it, as in "line
+// N: a list stands where text belongs". named names the document's own
+// types. A line whose type, or whose tag with no value, has no words keeps
+// the parser's.
+func plainTypeErrors(s string, named *strings.Replacer) string {
+	lines := strings.Split(s, "\n")
+	for i, line := range lines {
+		head, rest, found := strings.Cut(line, "cannot unmarshal ")
+		cut := strings.LastIndex(rest, " into ")
+		if !found || cut < 0 {
+			continue
+		}
+		tag, what, _ := strings.Cut(rest[:cut], " ")
+		known := what != "" && what != "``"
+		if !known {
+			what, known = yamlTagWords[tag]
+		}
+		if !known && strings.HasPrefix(tag, "!") && !strings.HasPrefix(tag, "!!") {
+			what, known = "a tagged value", true
+		}
+		where, typed := typeWord(rest[cut+len(" into "):], named)
+		if !known || !typed {
+			continue
+		}
+		lines[i] = head + what + " stands where " + where + " belongs"
+	}
+	return strings.Join(lines, "\n")
+}
+
+// typeWord answers the words of the Go type t: those named gives a type of
+// the document, those of a single value, or those of its shape.
+func typeWord(t string, named *strings.Replacer) (string, bool) {
+	if w, ok := valueTypeWords[t]; ok {
+		return w, true
+	}
+	if w := named.Replace(t); w != t {
+		return w, true
+	}
+	switch {
+	case strings.HasPrefix(t, "[]"):
+		return "a list", true
+	case strings.HasPrefix(t, "map["), strings.HasPrefix(t, "struct {"):
+		return "a block of fields", true
+	}
+	return "", false
+}
+
 // decodeWords is a strict decoder's refusal on one line, in the document's
 // own terms.
 func decodeWords(err error) string {
-	s := strings.TrimPrefix(err.Error(), "yaml: unmarshal errors:\n  ")
+	s := strings.TrimPrefix(plainTypeErrors(err.Error(), docTypeWords), "yaml: unmarshal errors:\n  ")
 	return docTypeWords.Replace(strings.ReplaceAll(s, "\n  ", "; "))
 }
 
@@ -140,6 +236,44 @@ func ParseRole(doc string) (RoleDoc, error) {
 		}
 	}
 	return d, nil
+}
+
+// ReadRoleDocument reads text, the text of one file, as a draft that holds
+// only that text reads it, and answers the refusals when text is not one
+// Role document. A draft's limits come first, its size and the limits of
+// its YAML, with the draft's refusals. A file of more than one document,
+// or whose one document is of another kind, gets a sentence of its own,
+// since the command that asks checks one Role in each file. The rest is
+// read as a draft reads a Role, the head rules, which refuse a tag, an
+// alias or a merge key on the kind or the name, then ParseRole, then the
+// shape check, with the draft's refusals. It runs none of the checks
+// against live state, so a draft may still refuse a role it accepts.
+func ReadRoleDocument(text string) []Finding {
+	if _, fs := DraftSize([]string{text}, nil, ""); len(fs) > 0 {
+		return fs
+	}
+	r, fs := ReadYAML(text)
+	if len(fs) > 0 {
+		return fs
+	}
+	if n, err := yamlDocuments(r, text); err == nil && n > 1 {
+		return []Finding{refusal(codeRoleParse, "",
+			fmt.Sprintf("This file holds %d documents, and this command checks one Role document for each -f file.", n),
+			"Put each document in a file of its own.")}
+	}
+	if head, err := headOf(r, text); (err == nil || errors.Is(err, errNoName)) && head.Kind != string(KindRole) {
+		check := ""
+		if word, ok := map[Kind]string{KindPolicySet: "policyset", KindApp: "app"}[Kind(head.Kind)]; ok {
+			check = fmt.Sprintf("Check it with `strazactl spec validate %s -f <file>`.", word)
+		}
+		return []Finding{refusal(codeRoleParse, "",
+			fmt.Sprintf("This file holds a document of kind %s, and this command was asked to check a Role.", visible(head.Kind)), check)}
+	}
+	items, fs := r.ParseBundle([]string{text})
+	if len(fs) == 0 && len(items) == 0 {
+		return []Finding{emptyDraft()}
+	}
+	return fs
 }
 
 // repeated answers the first entry of list that an earlier entry repeats,

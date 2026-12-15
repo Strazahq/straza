@@ -2,15 +2,18 @@
 // what publishing does, the server's check, and the result of a publish. The
 // field words come from server-words, so a sheet and the card it changes
 // name a fact the same way.
-import type { ManifestDoc } from "./api";
-import { callerKind } from "./manifest-edit";
+import type { ManifestDoc, SecretRow } from "./api";
+import { callerKind, restNamesNew, restNewOut, restRemoves } from "./manifest-edit";
 
-type Which = "connection" | "credential" | "settings";
+// Which is the sheet: one per Overview card, and the Change tools sheet of
+// a REST API server, whose Connection sheet changes its base address.
+type Which = "connection" | "credential" | "settings" | "tools";
 
 export const SHEET_TITLE: Record<Which, string> = {
   connection: "Change how Straza reaches ",
   credential: "Change server authentication of ",
   settings: "Change tools and limits of ",
+  tools: "Change tools of ",
 };
 
 export const SHEET_SUB: Partial<Record<Which, string>> = {
@@ -56,32 +59,98 @@ export const SHARED_LINE: Record<string, string> = {
 
 export const NOTHING_YET = "Nothing edited yet.";
 export const NOTHING_TO_SAVE = "Change a field first.";
-export const DRY_PENDING = "Checking the change with Straza.";
+// DRY_CHIP is the state of the server's check as the chip beside "What
+// changes" says it, and DRY_UNREACHABLE the help beside the chip not
+// checked. TOOL_CHANGED marks a tool that keeps its name and changes
+// otherwise, beside its name in the table.
+export const DRY_CHIP = { pending: "checking", ok: "accepted", refused: "refused", unreachable: "not checked" };
 export const DRY_UNREACHABLE = "Straza is unreachable, so the change is not checked here. Saving will say.";
-export const DRY_ACCEPTED = "Straza accepts this change.";
+export const TOOL_CHANGED = "changed";
 
 const bare = (s: string) => s.trim().replace(/\.$/, "");
 
 const KEPT = "Access rows and stored secrets stay as they are.";
-const readsShared = (kind: string, agents: string) => kind === "static" || (callerKind(kind) && agents === "shared");
+// RELOAD_REST is what a publish does to a REST API server, which has no
+// process and no connection to open again.
+const RELOAD_REST = "Straza loads the server again from the new document and sends no request to the API.";
+// LEFT_OUT is what a tool that leaves the server's list does. It is true
+// of a tool a REST API server's document drops, which no exposure brings
+// back, so only the Settings sheet adds what an exposure does.
+const LEFT_OUT = "Tools you leave out leave every session's list at once.";
+// REACH_NEW_NAME is what an added or renamed tool of a REST API server
+// does: an access row stores names or a pattern, so it reaches the tool
+// only when it covers the new name.
+const REACH_NEW_NAME = "A role reaches an added or renamed tool only when its access covers the new name.";
+// exposesSome is what an added or renamed tool of a REST API server does
+// when the server's exposure lets through only some of its tools and none
+// of its entries admits the new name.
+const exposesSome = (name: string) => name + " exposes only some of its tools. An added or renamed tool stays out until the Tools exposed setting names it.";
+const readsShared = (kind: string, agents: string) => kind === "static" || kind === "service_token" || (callerKind(kind) && agents === "shared");
 
-type When = { name: string; paused: boolean; which: Which; before: ManifestDoc; after: ManifestDoc; changed: boolean };
+// A call of a server with one shared secret and no secret for it is
+// refused, on every runtime kind. A role's own secret serves that role's
+// calls only.
+const EVERY_CALL = "Every call carries the one shared secret from now on.";
+const REFUSED_UNTIL = "Calls are refused until a shared secret is set on the Server authentication card.";
+// EVERY_CALL_BUT stands for EVERY_CALL when a role holds a secret of its
+// own, which strazad sends for that role's calls before the shared one.
+const EVERY_CALL_BUT = "Calls carry the shared secret from now on. Roles with their own secret keep using it.";
+// OTHER_KIND_SHARED stands for both when the stored shared secret was saved
+// for another credential type than the one the change reads, and
+// OTHER_KIND_ROLES for EVERY_CALL_BUT when a role's own secret was.
+const OTHER_KIND_SHARED = "Calls are refused until the shared secret is stored again on the Server authentication card. The stored one was saved for the other credential type.";
+const ROLE_OTHER = "Calls of a role whose own secret was saved for the other credential type are refused until that secret is stored again.";
+const OTHER_KIND_ROLES = "Calls carry the shared secret from now on. " + ROLE_OTHER;
+// agentRolesOther is what the agents of roles whose own secret was saved
+// for the other credential type meet, the names joined with commas and
+// "and" before the last, or "" for no role.
+const agentRolesOther = (roles: string[]) => (roles.length === 0 ? ""
+  : roles.length === 1 ? " Agents in " + roles[0] + " are refused until its secret is stored again on the Server authentication card. It was saved for the other credential type."
+    : " Agents in " + roles.slice(0, -1).join(", ") + " and " + roles[roles.length - 1] + " are refused until their secrets are stored again on the Server authentication card. They were saved for the other credential type.");
+// GETS is what a change to a server's own token does, and ownRefused what
+// it says when the client secret or private key it takes is not stored.
+const GETS = "Straza gets a token at the token address and adds it to every call from now on.";
+const ownRefused = (what: string) => "Calls are refused until the " + what + " is stored on the Server authentication card.";
+// sharedStored is the server's own secret, as the Server authentication
+// card finds it among the stored rows.
+const sharedStored = (r: SecretRow) => r.scope === "app" || !r.role;
+// savedOther tells a row saved for another type than kind reads: a server's
+// own token reads a row saved for service_token, every other kind one
+// saved to be sent as it is. A row that names no type is never one.
+const savedOther = (kind: string) => (r: SecretRow) => !!r.kind && r.kind !== (kind === "service_token" ? "service_token" : "static");
+
+// secrets are the server's stored secrets as the sheet read them, and null
+// or absent when they were not read.
+type When = { name: string; paused: boolean; which: Which; before: ManifestDoc; after: ManifestDoc; changed: boolean; secrets?: SecretRow[] | null };
 
 // whenWords is "When you publish": one paragraph per thing Straza does, the
-// restart and reconnect left out while the server is paused, and on the
-// Connection sheet last what stays as it is. It is empty before an edit.
-export function whenWords({ name, paused, which, before, after, changed }: When): string[] {
+// restart and reconnect left out while the server is paused, a REST API
+// server's reload in their place, and on the Connection sheet last what
+// stays as it is. A change to one shared secret says what the stored
+// secrets make of it: calls carry the shared secret when it is stored, and
+// are refused when it was saved for the other credential type or when none
+// is stored. A role's own secret, and the secret agents fall back to, saved
+// for the other type refuse in the same way. With only a role's own
+// secrets, or secrets not read, none is said. A change to a server's own
+// token, or of its grant, says that Straza gets a token and that calls are
+// refused while the client secret or private key is not stored. On a REST
+// API server's tools sheet, a tool removed says it leaves the lists, a tool
+// added or renamed which roles reach it, and one that a narrowed exposure
+// does not admit that it stays out. It is empty before an edit.
+export function whenWords({ name, paused, which, before, after, changed, secrets }: When): string[] {
   if (!changed) return [];
   const p: string[] = [];
-  if (paused) p.push(name + " stays paused. Enable starts it with this change.");
+  const ra = before.straza?.runtime?.kind || "remote";
+  const rb = after.straza?.runtime?.kind || "remote";
+  const rest = ra === "rest" && rb === "rest";
+  if (paused) p.push(name + " stays paused. Enable " + (rb === "rest" ? "loads" : "starts") + " it with this change.");
   if (which === "connection" && !paused) {
-    const ka = before.straza?.runtime?.kind || "remote";
-    const kb = after.straza?.runtime?.kind || "remote";
-    if (ka !== kb) p.push("Straza stops the old runtime, starts the new one and reads the tools again.");
-    else if (kb === "remote") p.push("Straza closes its connections to the old address, connects to the new one and reads the tools again.");
-    else if (kb === "oci") p.push("Straza stops the container, starts one from the new image and reads the tools again.");
+    if (rest) p.push(RELOAD_REST);
+    else if (ra !== rb) p.push("Straza stops the old runtime, starts the new one and reads the tools again.");
+    else if (rb === "remote") p.push("Straza closes its connections to the old address, connects to the new one and reads the tools again.");
+    else if (rb === "oci") p.push("Straza stops the container, starts one from the new image and reads the tools again.");
     else p.push("Straza stops the process, starts it with the new command and reads the tools again.");
-    p.push("A call in flight gets an error and can be retried.");
+    if (!rest) p.push("A call in flight gets an error and can be retried.");
   }
   if (which === "credential") {
     const ca = before.straza?.credential;
@@ -90,29 +159,54 @@ export function whenWords({ name, paused, which, before, after, changed }: When)
     const kb = cb?.kind || "none";
     const aa = ca?.agents || "own";
     const ab = cb?.agents || "own";
+    const other = savedOther(kb);
+    // takes is what a server's own token is got with after the change.
+    const takes = cb?.serviceToken?.grant === "assertion" ? "private key" : "client secret";
     if (kb !== ka) {
       if (kb === "token") p.push("Each person's calls carry their own token from now on, and a person without one is refused until they paste it on the Credentials tab of their self-service page.");
       if (kb === "oauth") p.push("Each person's calls carry their own sign-in from now on, and a person who has not signed in is refused until they do.");
-      if (kb === "none") p.push("Calls and health checks run without a credential from now on.");
-      if (kb === "static") p.push("Every call carries the one shared secret from now on.");
-    }
-    if (readsShared(ka, aa) && !readsShared(kb, ab)) p.push("The stored shared secret stays, unused. Remove it on the Server authentication card.");
+      if (kb === "none") p.push(rest ? "Calls run without a credential from now on." : "Calls and health checks run without a credential from now on.");
+      if (kb === "static" && secrets?.some(sharedStored)) {
+        const roles = secrets.filter((r) => !sharedStored(r));
+        p.push(secrets.some((r) => sharedStored(r) && other(r)) ? OTHER_KIND_SHARED
+          : roles.some(other) ? OTHER_KIND_ROLES : roles.length > 0 ? EVERY_CALL_BUT : EVERY_CALL);
+      } else if (kb === "static" && secrets?.length === 0) p.push(REFUSED_UNTIL);
+      if (kb === "service_token") {
+        p.push(GETS);
+        if (secrets?.some((r) => sharedStored(r) && other(r))) p.push(ownRefused(takes) + " The stored secret was saved for the other credential type.");
+        else if (secrets && !secrets.some((r) => sharedStored(r) || r.kind === "service_token")) p.push(ownRefused(takes));
+        else if (secrets?.some(sharedStored) && secrets.some((r) => !sharedStored(r) && other(r))) p.push(ROLE_OTHER);
+      }
+    } else if (kb === "service_token" && ca?.serviceToken?.grant !== cb?.serviceToken?.grant) p.push(ownRefused(takes));
+    // Said unless the list was read and holds no shared secret.
+    if (readsShared(ka, aa) && !readsShared(kb, ab) && (!secrets || secrets.some(sharedStored))) p.push("The stored shared secret stays, unused. Remove it on the Server authentication card.");
     if (callerKind(kb) && ab === "shared" && !(callerKind(ka) && aa === "shared")) {
-      p.push("Agents with no " + (kb === "token" ? "token" : "sign-in") + " of their own run on this server's shared secret. People never fall back to it.");
+      const what = kb === "token" ? "token" : "sign-in";
+      p.push(secrets?.some((r) => sharedStored(r) && other(r))
+        ? "Agents with no " + what + " of their own are refused until the shared secret is stored again on the Server authentication card. The stored one was saved for the other credential type."
+        : "Agents with no " + what + " of their own run on this server's shared secret. People never fall back to it."
+          + agentRolesOther((secrets || []).filter((r) => !sharedStored(r) && other(r)).map((r) => r.role)));
     }
   }
   if (which === "settings") {
-    if (!paused) p.push("Straza reconnects to the server.");
+    if (!paused) p.push(rest ? RELOAD_REST : "Straza reconnects to the server.");
     const ta = before.straza?.exposure?.tools;
     const tb = after.straza?.exposure?.tools;
     if (JSON.stringify(ta) !== JSON.stringify(tb) && tb && !tb.includes("*")) {
-      p.push("Tools you leave out leave every session's list at once. Access rows that name them stay and reach nothing until you expose them again.");
+      p.push(LEFT_OUT + " Access rows that name them stay and reach nothing until you expose them again.");
     }
+  }
+  if (which === "tools") {
+    if (!paused) p.push(RELOAD_REST);
+    if (restRemoves(before, after)) p.push(LEFT_OUT);
+    if (restNamesNew(before, after)) p.push(REACH_NEW_NAME);
+    if (restNewOut(before, after)) p.push(exposesSome(name));
   }
   if (which === "connection") p.push(KEPT);
   return p;
 }
 
 // pausedWords is the toast after a paused server's change is published:
-// the server keeps it and stays paused.
-export const pausedWords = (name: string) => name + " keeps the new settings and stays paused. Enable starts it with them.";
+// the server keeps it and stays paused. Enable loads a REST API server of
+// the runtime kind and starts every other.
+export const pausedWords = (name: string, kind: string) => name + " keeps the new settings and stays paused. Enable " + (kind === "rest" ? "loads" : "starts") + " it with them.";

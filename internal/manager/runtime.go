@@ -60,6 +60,10 @@ type Secret struct {
 	ID string
 	// Value is the decrypted secret material.
 	Value string
+	// stored is the stored secret a server's own token was got with, and
+	// issuer the token cache that got it. Only serviceCredential sets them.
+	stored string
+	issuer *restTokens
 }
 
 // CallInput is one governed upstream tool invocation.
@@ -136,10 +140,15 @@ func mayHaveRunErr(what string, cause error) error {
 
 // RefusedError is the error of a call the MCP server answered with an HTTP
 // status in place of running it: a 4xx status other than 408, and other
-// than 404 to its session, which reads as a session the server lost.
+// than 404 to its session, which reads as a session the server lost. A
+// rest server answers it for a 401 to a request that carried its
+// credential, and for a 429.
 type RefusedError struct {
 	Server string
 	Status int
+	// RetryAfter is the wait a rest server's 429 asked for in Retry-After,
+	// and 0 when it named none Straza reads.
+	RetryAfter time.Duration
 }
 
 func (e *RefusedError) Error() string {

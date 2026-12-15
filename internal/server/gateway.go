@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -55,14 +56,16 @@ func writeRPCError(w http.ResponseWriter, id json.RawMessage, code int, msg stri
 	writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": id, "error": rpcError{Code: code, Message: msg}})
 }
 
-// rpcFail is writeRPCError for internal-class failures (upstream call failed,
-// approval service error; never a policy deny, which is a decision): the
-// JSON-RPC body is unchanged, and exactly one Error record lands with the
-// correlation id, the route and rpc_code (middleware.go). The HTTP
-// status stays 200 (JSON-RPC errors ride 200), so the counter label is the
-// rpc code.
-func (a *App) rpcFail(w http.ResponseWriter, r *http.Request, id json.RawMessage, code int, msg string, err error) {
-	a.logFailure(r, strconv.Itoa(http.StatusOK), msg, err, "rpc_code", code)
+// rpcFail is writeRPCError for a request that ended without a result
+// (upstream call failed, approval service error; never a policy deny, which
+// is a decision): the JSON-RPC body is unchanged, and exactly one record at
+// level lands with the correlation id, the route and rpc_code
+// (middleware.go). level is slog.LevelWarn for an end the server or the
+// agent caused, such as a 429 or a timeout, and slog.LevelError for a
+// failure of Straza itself. The HTTP status stays 200 (JSON-RPC errors ride
+// 200), so the counter label is the rpc code.
+func (a *App) rpcFail(w http.ResponseWriter, r *http.Request, id json.RawMessage, code int, msg string, err error, level slog.Level) {
+	a.logFailureAt(r, level, strconv.Itoa(http.StatusOK), msg, err, "rpc_code", code)
 	a.countHTTPError(r, "rpc"+strconv.Itoa(code))
 	writeRPCError(w, id, code, msg)
 }
@@ -176,6 +179,15 @@ func refuseVersion(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+// allowedID answers id when it is a string or a number, an id JSON-RPC
+// allows a request besides null, and nil otherwise.
+func allowedID(id json.RawMessage) json.RawMessage {
+	if len(id) > 0 && (id[0] == '"' || id[0] == '-' || id[0] >= '0' && id[0] <= '9') {
+		return id
+	}
+	return nil
+}
+
 // withoutID reports whether a JSON-RPC message carries no id, its id member
 // absent or JSON null. Such a message is a notification, which the gateway
 // never runs and never answers with a body.
@@ -211,6 +223,41 @@ func connLabel(r *http.Request) (string, bool) {
 		}
 	}
 	return v, true
+}
+
+// The sentences of a body the gateway cannot read as one message: a batch,
+// which the gateway does not take, a body that ends before its JSON does,
+// and any other body that is not valid JSON, each with the parse error
+// -32700, and JSON that is not one message, with the invalid request -32600.
+const (
+	batchBodyMsg      = "parse error: single JSON-RPC message expected (batching is not supported)"
+	cutBodyMsg        = "parse error: the request body is not complete JSON, so it may have been cut off on the way. Send the message again."
+	notMessageBodyMsg = "invalid request: the request body is JSON, but it is not one JSON-RPC message. A request is one JSON object with jsonrpc, method and, for a call, id."
+	notJSONBodyMsg    = "parse error: the request body is not valid JSON. A request is one JSON-RPC message."
+)
+
+// parseErrorMsg answers the sentence for a body that was read whole and
+// that err, the error of decoding it, refused. It tells the cases apart by
+// err and the first byte of body that is not white space alone, so nothing
+// is parsed again: a body that opens a JSON array is a batch, a type error
+// is JSON that is not one message, since encoding/json checks the whole
+// body's syntax first, and a syntax error at the end of the body was cut
+// off.
+func parseErrorMsg(body []byte, err error) string {
+	start := bytes.TrimLeft(body, " \t\r\n")
+	var syntax *json.SyntaxError
+	var mismatch *json.UnmarshalTypeError
+	switch {
+	case len(start) == 0:
+		return notJSONBodyMsg
+	case start[0] == '[':
+		return batchBodyMsg
+	case errors.As(err, &mismatch):
+		return notMessageBodyMsg
+	case errors.As(err, &syntax) && syntax.Error() == "unexpected end of JSON input":
+		return cutBodyMsg
+	}
+	return notJSONBodyMsg
 }
 
 func (a *App) handleMCPPost(w http.ResponseWriter, r *http.Request, claims authn.Claims, sub policy.Subject) {
@@ -253,11 +300,37 @@ func (a *App) handleMCPPost(w http.ResponseWriter, r *http.Request, claims authn
 		}
 		r = r.WithContext(withHeldCharge(r.Context(), lease, heldCost(int64(len(body)))))
 	}
-	var req rpcRequest
-	if err != nil || json.Unmarshal(body, &req) != nil {
-		writeRPCError(w, nil, -32700, "parse error: single JSON-RPC message expected (batching is not supported)")
+	if err != nil {
+		// A read that failed otherwise, as the read of a body shorter than
+		// its Content-Length does, did not get the whole body.
+		writeRPCError(w, nil, -32700, cutBodyMsg)
 		return
 	}
+	// A response holds a result or an error and no method. Both members
+	// are decoded with the message only to tell a response from JSON that
+	// holds none of the three, such as null, {} or {"id":null}, which would
+	// otherwise read as a notification.
+	var msg struct {
+		rpcRequest
+		Result json.RawMessage `json:"result"`
+		Error  json.RawMessage `json:"error"`
+	}
+	// JSON that is no message is an invalid request, whose answer carries
+	// the id the body names when JSON-RPC allows that id. A type error
+	// leaves the id decoded, since encoding/json goes on past it.
+	if err := json.Unmarshal(body, &msg); err != nil {
+		if text := parseErrorMsg(body, err); text != notMessageBodyMsg {
+			writeRPCError(w, nil, -32700, text)
+			return
+		}
+		writeRPCError(w, allowedID(msg.ID), -32600, notMessageBodyMsg)
+		return
+	}
+	if msg.Method == "" && msg.Result == nil && msg.Error == nil {
+		writeRPCError(w, allowedID(msg.ID), -32600, notMessageBodyMsg)
+		return
+	}
+	req := msg.rpcRequest
 	// A client may send its own newest version with initialize, before any
 	// version is agreed.
 	if req.Method != "initialize" && refuseVersion(w, r) {

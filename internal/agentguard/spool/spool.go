@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -50,14 +51,35 @@ const LastDrainMarkerName = "audit-last-drain"
 
 // AppendCE appends one CloudEvent of ceType carrying data as a JSONL line,
 // fsync'd. The record shapes themselves live with their producers in
-// agentguard (spoolwrite.go); this is the only writer of the file.
+// agentguard (spoolwrite.go); this and AppendCEWithinCap are the only
+// writers of the file.
 func (s *Spool) AppendCE(ceType string, data map[string]any) error {
+	return s.appendCE(ceType, data, false)
+}
+
+// ErrFull refuses a record that would take the spool past its cap. A
+// failed write returns another error, so a caller can count the two apart.
+var ErrFull = errors.New("the audit spool is at its byte cap, so the record was not written")
+
+// AppendCEWithinCap is AppendCE for a record that may not take the spool,
+// its live file and its parked files together, past maxSpoolBytes. It
+// writes nothing for one that would and returns ErrFull, and it never
+// drops an older record to make room.
+func (s *Spool) AppendCEWithinCap(ceType string, data map[string]any) error {
+	return s.appendCE(ceType, data, true)
+}
+
+// appendCE is AppendCE, within the cap when capped.
+func (s *Spool) appendCE(ceType string, data map[string]any, capped bool) error {
 	line, err := encodeCE(uuid.NewString(), ceType, data)
 	if err != nil {
 		return err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if capped && s.bytes()+int64(len(line))+1 > maxSpoolBytes {
+		return ErrFull
+	}
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
@@ -80,6 +102,19 @@ func (s *Spool) AppendCE(ceType string, data map[string]any) error {
 		_ = os.Truncate(s.path, fi.Size())
 	}
 	return err
+}
+
+// bytes is the size of the live file and the parked files together. The
+// caller holds s.mu, so no drain parks the live file meanwhile.
+func (s *Spool) bytes() int64 {
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(s.path), "audit-pending-*.jsonl"))
+	var n int64
+	for _, p := range append(files, s.path) {
+		if fi, err := os.Stat(p); err == nil {
+			n += fi.Size()
+		}
+	}
+	return n
 }
 
 // encodeCE is the CloudEvent of ceType carrying data under id, as the

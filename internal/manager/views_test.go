@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/store"
 )
@@ -84,13 +86,25 @@ func TestManifestViewsSwitch(t *testing.T) {
 	for _, e := range entries {
 		raw, _ := os.ReadFile(filepath.Join(specExamples, e.Name()))
 		mf, err := Parse(raw)
-		if err != nil || strings.Contains(string(raw), "views:") {
+		var written map[string]any
+		if err != nil || yaml.Unmarshal(raw, &written) != nil || viewsKey(written) {
 			continue
 		}
-		if js, _ := mf.JSON(); strings.Contains(js, "views") {
+		js, _ := mf.JSON()
+		var stored map[string]any
+		if err := json.Unmarshal([]byte(js), &stored); err != nil || viewsKey(stored) {
 			t.Errorf("%s: the stored form names views: %s", e.Name(), js)
 		}
 	}
+}
+
+// viewsKey reports whether a decoded manifest holds the key
+// straza.exposure.views.
+func viewsKey(m map[string]any) bool {
+	straza, _ := m["straza"].(map[string]any)
+	exposure, _ := straza["exposure"].(map[string]any)
+	_, ok := exposure["views"]
+	return ok
 }
 
 // goldenToolsHash is the drift hash of goldenTools alone. A server with no

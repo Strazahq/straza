@@ -37,20 +37,16 @@ type RemoteRuntime struct {
 	// refuse anonymous initialize surface as degraded). Tool calls still
 	// always require the caller's grant; see Call.
 	PerUser bool
-	// AllowLoopback lets the runtime dial a loopback address, which reaches
-	// strazad's own host: apps.allowLoopbackUpstreams, true under the
-	// standalone profile and false under enterprise. The unspecified,
-	// link-local and cloud metadata classes stay refused whatever it says.
-	AllowLoopback bool
 	// Views makes the upstream initialize advertise the MCP Apps extension
 	// (straza.exposure.views). Set it before the first call.
 	Views bool
+	// dialGuard is the address check, with AllowLoopback, the server's name
+	// and the pooled transport.
+	dialGuard
 
-	name      string
-	spec      RemoteSpec
-	inject    *InjectSpec // nil when credential.kind is none or auth passthrough
-	ring      *Ring
-	transport *http.Transport
+	spec   RemoteSpec
+	inject *InjectSpec // nil when credential.kind is none or auth passthrough
+	ring   *Ring
 
 	// idleAfter is how long a caller's session may go without a call before
 	// a health pass closes it (callerIdle).
@@ -81,7 +77,7 @@ func NewRemoteRuntime(name string, spec RemoteSpec, inject *InjectSpec, ring *Ri
 	}
 	r := &RemoteRuntime{
 		ConnectTimeout: 15 * time.Second,
-		name:           name,
+		dialGuard:      dialGuard{name: name, url: spec.URL},
 		spec:           spec,
 		inject:         inject,
 		ring:           ring,
@@ -236,7 +232,8 @@ func (r *RemoteRuntime) onSession(ctx context.Context, secret *Secret, what stri
 // the call may have run, because its POST was written and no answer of the
 // server came back, the error matches ErrMayHaveRun and the call is never
 // sent again. An answer that passed maxAnswerBytes is an
-// AnswerTooLargeError, and it is never sent again either.
+// AnswerTooLargeError, one that the call's charge refused is
+// ErrAnswerNoMemory, and neither is sent again.
 func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolResult, error) {
 	if r.inject != nil && in.Secret == nil {
 		// Unlike inventory/health, a tool call may NEVER go upstream
@@ -252,6 +249,11 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 		p, key, err := r.entry(context.WithValue(ctx, traceKey{}, &dial), in.Session, in.Conn, in.Secret)
 		if status := dial.refusedWith(); err != nil && status != 0 {
 			return nil, &RefusedError{Server: r.name, Status: status}
+		}
+		if err != nil && dial.status.Load() != 0 {
+			// The server answered the start of the session with another
+			// status, such as a proxy's 504.
+			return nil, &serverEnd{err}
 		}
 		if err != nil {
 			return nil, err
@@ -270,6 +272,12 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 			// it. The session closes, so the next call dials a new one.
 			r.evict(key, s)
 			return nil, &AnswerTooLargeError{}
+		}
+		if tr.noMemory.Load() {
+			// The call's charge refused the answer, and the SDK read no more
+			// of it. The session closes as after the cap.
+			r.evict(key, s)
+			return nil, ErrAnswerNoMemory
 		}
 		if !errors.Is(ctx.Err(), context.Canceled) {
 			// Every call of this session and credential shares s. A call that
@@ -307,7 +315,7 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 			// once more on a new session cannot run it twice.
 			continue
 		case !tr.ran():
-			return nil, fmt.Errorf("the MCP server %s did not take the call on a new session either, so the call did not run", r.name)
+			return nil, &serverEnd{fmt.Errorf("the MCP server %s did not take the call on a new session either, so the call did not run", r.name)}
 		}
 		return nil, mayHaveRunErr(fmt.Sprintf("the MCP server %s ended its session while the call ran", r.name), err)
 	}
@@ -409,8 +417,8 @@ func (r *RemoteRuntime) dial(ctx context.Context, secret *Secret) (*mcp.ClientSe
 			return nil, refusal
 		}
 		if errors.Is(cctx.Err(), context.DeadlineExceeded) {
-			return nil, fmt.Errorf("the MCP server %s did not answer the connect handshake within %s, so Straza dials it again on the next call or health check. "+
-				"An administrator checks that the server runs and answers at the address in its manifest", r.name, bound.Round(10*time.Millisecond))
+			return nil, &serverEnd{fmt.Errorf("the MCP server %s did not answer the connect handshake within %s, so Straza dials it again on the next call or health check. "+
+				"An administrator checks that the server runs and answers at the address in its manifest", r.name, bound.Round(10*time.Millisecond))}
 		}
 		return nil, fmt.Errorf("the connection to MCP server %s failed: %w. An administrator checks that the server runs and answers at the address in its manifest", r.name, err)
 	}

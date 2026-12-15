@@ -26,7 +26,7 @@ import {
   ADD_RULE, CANCEL, DELETE, DELETE_BODY, DELETE_LIVE_TITLE, DRAFT, DRAFT_TITLE, EDITED, EDITED_TITLE, LEAVE, LEAVE_BODY, LEAVE_TITLE,
   LIVE, LIVE_TITLE, MENU, META, MISSING_TITLE, MORE, NOT_PARSED_PAGE, OFF_HELP, OFF_KEEPS, ON_BODY, OPEN_POLICIES,
   READING_POLICY, SAVE, STAY, SUBJECT_POLICY, SUBJECT_ROLES, TAB, TEST_A_CALL, TOUCHED, TURN_OFF, TURN_ON,
-  deleteTitle, deletedToast, metaRules, missingPolicy, movedOut, offBody, offTitle, offToast, onTitle, onToast, policyFileName, savedToast,
+  deleteTitle, deletedToast, metaRules, missingPolicy, movedOut, offBody, offEditClosedToast, offTitle, offToast, onTitle, onToast, policyFileName, savedToast,
 } from "@/lib/policy-words";
 import { take } from "@/lib/handoff";
 import { notify } from "@/lib/notify";
@@ -238,8 +238,9 @@ export function PolicyPage({ name, tab }: Props) {
   const turnOff = async () => {
     setRefusal(null);
     try {
-      await deactivatePolicy(name);
-      notify.ok(offToast(name));
+      const off = await deactivatePolicy(name);
+      if (off.unappliedEdit) notify.warn(offEditClosedToast(name));
+      else notify.ok(offToast(name));
       setAsk(null);
       await load();
     } catch (e) {

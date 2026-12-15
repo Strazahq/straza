@@ -69,3 +69,32 @@ func TestNotes(t *testing.T) {
 		})
 	}
 }
+
+// TestServerDownNoteEndsOnce pins that the note on a server that does not
+// run ends in one period, whether its detail ends in one or not.
+func TestServerDownNoteEndsOnce(t *testing.T) {
+	t.Parallel()
+	jira := App{Runtime: "remote", URL: "https://jira.example.com/mcp", Credential: CredentialNone, Manifest: "{}"}
+	rows := []struct{ name, detail, want string }{
+		{"a detail with no final period", "upstream answered 502",
+			"info.server-down App/jira jira reads degraded now: upstream answered 502."},
+		{"a detail that ends in a period", "jira has no secret yet. Every call fails until one is stored.",
+			"info.server-down App/jira jira reads degraded now: jira has no secret yet. Every call fails until one is stored."},
+	}
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := gainWorld()
+			live := w.Apps["jira"]
+			live.Status, live.Detail = "degraded", tc.detail
+			w.Apps["jira"] = live
+			v := Check(w, stamped(w, appItem("jira")), CheckInput{Apps: map[string]App{"jira": jira}, Now: checkNow})
+			if len(v.Refused) > 0 {
+				t.Fatalf("refused: %q", findingLines(v.Refused))
+			}
+			if got := noteLines(v.Info); !reflect.DeepEqual(got, []string{tc.want}) {
+				t.Errorf("Info\n got %q\nwant %q", got, []string{tc.want})
+			}
+		})
+	}
+}

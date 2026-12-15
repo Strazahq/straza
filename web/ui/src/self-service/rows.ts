@@ -46,13 +46,21 @@ export type ApproverRow = {
 // puts on a row the person may decide.
 export type SelfRow = ApprovalRow & { challenge?: string; requesterKind?: string };
 
+// LINE_MARK stands for a line break in a command on its row: U+21B5 with a
+// space on each side.
+const LINE_MARK = " ↵ ";
+
 // summaryString rebuilds the stored summary the console parses: the wire
 // identity for an MCP call, and the command after the kind for a hook
-// call, which the redacted preview carries.
+// call, which the redacted preview carries. A command's lines are joined
+// with LINE_MARK, as the server's own summary joins them, so a second line
+// shows on the row. Any other hook call reads the preview's first line,
+// what the call acts on.
 export function summaryString(r: Pick<ApproverRow, "summary" | "args_preview">): string {
   const s = r.summary || {};
   if (s.tool === "mcp.call") return machineText(s);
-  const line = (r.args_preview || "").split("\n")[0].trim();
+  const lines = (r.args_preview || "").split("\n");
+  const line = s.tool === "shell.exec" ? lines.map((l) => l.trim()).filter(Boolean).join(LINE_MARK) : lines[0].trim();
   return line && s.tool ? s.tool + ": " + line : machineText(s);
 }
 

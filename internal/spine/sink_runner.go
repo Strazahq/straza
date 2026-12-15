@@ -165,6 +165,14 @@ func (r *SinkRunner) runBatched(ctx context.Context, cons jetstream.Consumer, si
 			evs = append(evs, SinkEvent{Subject: m.Subject(), CE: m.Data()})
 		}
 		if err := batch.Error(); err != nil {
+			if len(msgs) == 0 {
+				// A deleted stream or consumer answers every fetch at once
+				// with an error and no message, so the loop would spin.
+				if ctx.Err() != nil {
+					return nil
+				}
+				return fmt.Errorf("spine: sink %s fetch: %w", r.sink.Name(), err)
+			}
 			r.log.Warn("sink fetch", "sink", r.sink.Name(), "err", err)
 		}
 		if len(msgs) == 0 {

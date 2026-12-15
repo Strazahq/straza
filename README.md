@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <strong>Straza is under heavy development.</strong> v2.4.0 is the latest release. Read the release
+  <strong>Straza is under heavy development.</strong> v2.5.0 is the latest release. Read the release
   notes before you upgrade, and the <a href="https://docs.straza.ai/project/roadmap/">roadmap</a>
   for what comes next.
 </p>
@@ -64,9 +64,9 @@ each one.
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="website/static/readme/held-call-dark.svg">
     <img alt="Claude Code calls resources_scale on the Kubernetes MCP server through the Straza
-      gateway. A mode: approve rule makes the call wait until the agent's sponsor approves it on the
-      Straza approver app, and the phone's key signs the decision. The scale change then runs with
-      the token added at the gateway, and the decision joins the hash-chained audit record."
+      gateway. A rule with mode: approve makes the call wait until the agent's sponsor approves it
+      in the Straza approver app, and the phone's key signs the decision. The scale change runs
+      with the token added at the gateway, and the decision joins the hash-chained audit record."
       src="website/static/readme/held-call-light.svg" width="760">
   </picture>
 </p>
@@ -179,14 +179,14 @@ process. This quickstart runs in user mode.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="website/static/readme/architecture-dark.svg">
-    <img alt="Architecture. The IGA sends people, AI agents and roles to strazad over
-      SCIM 2.0, and people sign in through the identity provider over OIDC. Hooks, the Python kit
-      and straza exec are decided by straza beside the agent, and any MCP client reaches the MCP
-      servers registered in Straza through the strazad gateway. strazad holds policy, approvals
-      and the audit hash chain, and sends requests to approvers, records to a SIEM and calls to
-      MCP servers with credentials injected. Three example actions are drawn in the colors of
-      their outcomes: a denied action stops at straza, one that needs approval goes on to the
-      approvers, and an allowed MCP call runs through the gateway to its server."
+    <img alt="Architecture. The IGA sends people, AI agents and roles to strazad over SCIM 2.0, and
+      people sign in through the identity provider over OIDC. straza beside the agent decides for
+      hooks, the Python kit and straza exec, and any MCP client reaches the MCP servers registered
+      in Straza through the strazad gateway. strazad holds policy, approvals and the audit hash
+      chain. It sends requests to approvers, records to a SIEM and calls to MCP servers with the
+      credentials added. Actions reach straza and the gateway on plain arrows. Both carry three
+      badges, for allowed, denied and needs approval. An amber arrow takes an action that needs
+      approval on to the approvers, and a green one takes an allowed MCP call to its server."
       src="website/static/readme/architecture-light.svg" width="760">
   </picture>
 </p>

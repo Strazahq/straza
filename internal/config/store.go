@@ -4,8 +4,11 @@ package config
 // Types, validation. The env faces stay in config.go's applyEnv.
 
 import (
+	"errors"
 	"fmt"
+	"regexp"
 	"slices"
+	"strings"
 )
 
 // Log configures structured logging.
@@ -48,7 +51,44 @@ func (s Store) validateDSN() error {
 	if s.Driver == DriverPostgres && s.DSN == "" {
 		return fmt.Errorf("store driver %q requires store.dsn (postgres connection string)", DriverPostgres)
 	}
+	// The sqlite driver reads the DSN as a file path, so a Postgres address
+	// would become folders named after it, password included. The sentence
+	// quotes no part of the DSN for the same reason.
+	if s.Driver == DriverSQLite && isPostgresDSN(s.DSN) {
+		return errors.New("store.dsn is a Postgres address, but store.driver is not postgres, so strazad would create a SQLite file under that name. " + //nolint:staticcheck // ST1005: the operator-facing sentence is printed as it is
+			"Set store.driver to postgres, or set store.dsn to a file path. " +
+			"An earlier strazad that ran with these settings kept its data in such a file, and \"Upgrade from 2.4.0 to 2.5.0\" in the upgrade guide says how to keep it.")
+	}
 	return nil
+}
+
+// pgKeywords are the words that start a setting of a Postgres DSN in the
+// keyword form, read by isPostgresDSN.
+var pgKeywords = []string{"host=", "hostaddr=", "port=", "dbname=", "user=", "password=", "sslmode="}
+
+// equalsSpaceRe finds an equals sign with the white space around it, which
+// a Postgres DSN in the keyword form may hold.
+var equalsSpaceRe = regexp.MustCompile(`\s*=\s*`)
+
+// isPostgresDSN reports whether dsn, with the white space around it removed
+// and in any letter case, is a Postgres URL or a Postgres DSN in the keyword
+// form: a word of its own starts with an entry of pgKeywords, once the white
+// space around each equals sign is taken out. A file path that holds those
+// letters inside a word is not one. Only the check changes the text, so the
+// store opens the DSN as it was set.
+func isPostgresDSN(dsn string) bool {
+	dsn = strings.ToLower(strings.TrimSpace(dsn))
+	if strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://") {
+		return true
+	}
+	for _, word := range strings.Fields(equalsSpaceRe.ReplaceAllString(dsn, "=")) {
+		for _, k := range pgKeywords {
+			if strings.HasPrefix(word, k) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // applyEnvLog binds the log section's env faces; applyEnv

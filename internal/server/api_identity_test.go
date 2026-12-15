@@ -65,6 +65,7 @@ func testAppPreRun(t *testing.T, preRun []func(*App), mutators ...func(*config.C
 	tokens, err := authn.NewTokenService(ctx, app.store.SigningKeys(), app.kek, base, 0)
 	if err != nil {
 		cancel()
+		app.close()
 		t.Fatal(err)
 	}
 	app.tokens = tokens

@@ -66,7 +66,7 @@ The refusals of a NUL character in check-in, enrollment and key proof fields, ad
 ## Validate a document
 
 
-`strazactl spec validate` checks a document against the embedded validator of one of three kinds, `policyset`, `app` or `event`. It needs no server. The validators are tested to agree with the JSON Schemas on the whole example corpus, so a third party may use the schemas directly instead.
+`strazactl spec validate` checks a document against the embedded validator of one of four kinds, `policyset`, `app`, `event` or `role`. It needs no server. A role document is read as a draft reads it, without the checks that need the server. The other three validators are tested to agree with the JSON Schemas on the whole example corpus, so a third party may use the schemas directly instead.
 
 {{< command terminal="Terminal" purpose="any machine" >}}
 ```sh

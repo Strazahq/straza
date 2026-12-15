@@ -1,0 +1,22 @@
+openapi: 3.0.3
+info: {title: AllOf One, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /pets:
+    post:
+      operationId: addPet
+      description: Adds a pet.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              description: The pet to add.
+              allOf: [{$ref: '#/components/schemas/Pet'}]
+components:
+  schemas:
+    Pet:
+      type: object
+      description: A pet.
+      required: [name]
+      properties:
+        name: {type: string}

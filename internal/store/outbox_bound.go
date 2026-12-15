@@ -40,10 +40,11 @@ const cutMark = "... (%d bytes, sha256 %s)"
 
 // keptKeys are the data fields a record keeps when cutting its strings
 // cannot bring it under MaxRecordBytes: who acted, on what, with what
-// outcome and reason, and the command, workspace and arguments it ran.
+// outcome, HTTP status and reason, and the command, workspace and arguments
+// it ran.
 var keptKeys = []string{
 	"action", "actor", "actorId", "actorVia", "agentId", "agentType", "app", "approvalId", "arguments", "call",
-	"command", "decidedBy", "device", "durationMs", "effect", "errorClass", "event", "harness", "outcome", "phase",
+	"command", "decidedBy", "device", "durationMs", "effect", "errorClass", "event", "harness", "httpStatus", "outcome", "phase",
 	"reason", "ruleId", "session", "setName", "snapshot", "state", "target", "tool", "toolName", "user", "userId",
 	"via", "workspace",
 }

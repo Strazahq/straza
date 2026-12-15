@@ -12,23 +12,12 @@ import (
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/strazahq/straza/internal/tokengrant"
 )
 
-const (
-	// fetchLimit bounds one token request. The refusal sentence names it.
-	fetchLimit = 3 * time.Second
-	// renewWindow is how long before its expiry a served token starts its
-	// renewal, so steady calls never wait on the provider.
-	renewWindow = 60 * time.Second
-	// maxSessions bounds the sessions an entry remembers for DropSession.
-	maxSessions = 64
-	// sweepEvery paces the removal of dead entries.
-	sweepEvery = time.Minute
-	// pauseFirst and pauseMax bound the pause after a refused or failed
-	// request, which doubles from the first to the second.
-	pauseFirst = time.Second
-	pauseMax   = 30 * time.Second
-)
+// maxSessions bounds the sessions an entry remembers for DropSession.
+const maxSessions = 64
 
 // Signer signs the client assertion of RFC 7523 section 2.2 for clientID, and
 // the certificate assertion of an Entra blueprint, which also names the key
@@ -139,7 +128,7 @@ func New(opts Options) *Tokens {
 	}
 	return &Tokens{
 		providers: opts.Providers, signer: opts.Signer, keysURL: opts.KeysURL, log: opts.Log, now: opts.Now,
-		limit: fetchLimit,
+		limit: tokengrant.FetchLimit,
 		http: &http.Client{
 			Transport:     opts.Transport,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
@@ -149,7 +138,7 @@ func New(opts Options) *Tokens {
 }
 
 // Token returns the agent's token for the server. A token with more than
-// renewWindow left is served from memory. Inside the window it is served and
+// tokengrant.RenewWindow left is served from memory. Inside the window it is served and
 // one renewal starts in the background. With no live token the call waits for
 // the one fetch of its key, which other callers share and which survives a
 // caller that hangs up. Every failure is a refusal sentence and no token.
@@ -180,7 +169,7 @@ func (t *Tokens) Token(ctx context.Context, r Request) (string, error) {
 	}
 	e.note(r.Session)
 	if e.token != "" && now.Before(e.expiry) {
-		if e.expiry.Sub(now) <= renewWindow && e.flight == nil && !now.Before(e.retryAt) {
+		if e.expiry.Sub(now) <= tokengrant.RenewWindow && e.flight == nil && !now.Before(e.retryAt) {
 			t.start(k, e, p, r)
 		}
 		token := e.token
@@ -234,7 +223,7 @@ func (t *Tokens) start(k key, e *entry, p Provider, r Request) {
 			f.token = token
 		case asRefusal(err, &rf) && rf.asked:
 			e.failures++
-			e.retryAt, e.lastErr = t.now().Add(pause(e.failures)), err
+			e.retryAt, e.lastErr = t.now().Add(tokengrant.Pause(e.failures)), err
 			f.err = err
 		default:
 			f.err = err
@@ -242,15 +231,6 @@ func (t *Tokens) start(k key, e *entry, p Provider, r Request) {
 		t.mu.Unlock()
 		close(f.done)
 	}()
-}
-
-// pause is how long a key stays quiet after its n-th consecutive failure.
-func pause(n int) time.Duration {
-	d := pauseFirst
-	for ; n > 1 && d < pauseMax; n-- {
-		d *= 2
-	}
-	return min(d, pauseMax)
 }
 
 // note remembers that session used the entry, up to maxSessions.
@@ -268,13 +248,13 @@ func (e *entry) note(session string) {
 // sweep removes entries that serve nothing any more: no live token, no fetch
 // in flight and no pause left to remember. The caller holds t.mu.
 func (t *Tokens) sweep(now time.Time) {
-	if now.Sub(t.lastSweep) < sweepEvery {
+	if now.Sub(t.lastSweep) < tokengrant.SweepEvery {
 		return
 	}
 	t.lastSweep = now
 	for k, e := range t.entries {
 		live := e.token != "" && now.Before(e.expiry)
-		if !live && e.flight == nil && !now.Before(e.retryAt.Add(pauseMax)) {
+		if !live && e.flight == nil && !now.Before(e.retryAt.Add(tokengrant.PauseMax)) {
 			delete(t.entries, k)
 		}
 	}

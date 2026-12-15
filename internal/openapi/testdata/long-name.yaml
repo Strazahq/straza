@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info: {title: Long, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /drives/{drive-id}/items/{driveItem-id}/workbook/worksheets:
+    get:
+      operationId: drives.items.workbook.worksheets.ListWorksheetsOfTheWorkbookInTheDriveItem
+      description: Lists the worksheets of a workbook.
+      parameters:
+        - {name: drive-id, in: path, required: true, schema: {type: string}}
+        - {name: driveItem-id, in: path, required: true, schema: {type: string}}
+  /me/events/{event-id}/instances:
+    get:
+      description: Lists the instances of an event, with a name made from the path.
+      parameters:
+        - {name: event-id, in: path, required: true, schema: {type: string}}

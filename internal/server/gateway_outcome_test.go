@@ -30,7 +30,7 @@ import (
 
 // errorClasses are the words an outcome record's errorClass may hold.
 var errorClasses = []string{
-	"answer_too_large", "busy", "credential_rejected", "rate_limited", "refused", "not_running",
+	"answer_too_large", "memory_full", "busy", "credential_rejected", "rate_limited", "refused", "not_running",
 	"rpc_error", "reply_withheld", "upstream_failed", "no_answer", "cancelled",
 }
 
@@ -69,6 +69,9 @@ func TestCallOutcome(t *testing.T) {
 		{"a command server's line over 16 MiB ended the call", alive, nil,
 			errors.Join(fmt.Errorf("the MCP server pg gave no answer to the call that Straza could read, so %w", manager.ErrMayHaveRun), &manager.AnswerTooLargeError{}),
 			"error", "answer_too_large"},
+		{"the answer was dropped for lack of memory", alive, nil, manager.ErrAnswerNoMemory, "error", "memory_full"},
+		{"a runtime's wrapped drop for lack of memory", alive, nil, fmt.Errorf("calling \"tools/call\": %w", manager.ErrAnswerNoMemory), "error", "memory_full"},
+		{"the answer was dropped for lack of memory as the call's time ran out", expired, nil, manager.ErrAnswerNoMemory, "error", "memory_full"},
 		{"the server ended its session while the call ran", alive, nil,
 			fmt.Errorf("the MCP server pg ended its session while the call ran, so %w", manager.ErrMayHaveRun), "unknown", "no_answer"},
 		{"the session runs a call on each of its connections", alive, nil, &manager.BusyError{Server: "pg"}, "error", "busy"},
@@ -166,7 +169,7 @@ func startOutcomeUpstream(t *testing.T) *httptest.Server {
 }
 
 // outcomeKeys are the keys an outcome record of a call by an access row
-// carries, errorClass aside.
+// carries, errorClass and httpStatus aside.
 var outcomeKeys = []string{
 	"app", "bindingId", "call", "durationMs", "event", "harness", "outcome", "role",
 	"ruleId", "session", "setName", "snapshot", "tool", "toolName", "user",
@@ -174,13 +177,20 @@ var outcomeKeys = []string{
 
 // checkOutcomeRecord asserts that out is the outcome record of the call
 // whose allow record is allow, with the id allowID: exactly outcomeKeys,
-// plus errorClass cls when it is set, the allow record's values in each
-// key they share, call naming allowID, and the outcome want.
-func checkOutcomeRecord(t *testing.T, name string, allow, out map[string]any, allowID, want, cls string) {
+// plus errorClass cls when it is set and httpStatus status when it is
+// above 0, the allow record's values in each key they share, call naming
+// allowID, and the outcome want.
+func checkOutcomeRecord(t *testing.T, name string, allow, out map[string]any, allowID, want, cls string, status int) {
 	t.Helper()
 	keys := slices.Clone(outcomeKeys)
 	if cls != "" {
 		keys = append(keys, "errorClass")
+	}
+	if status > 0 {
+		keys = append(keys, "httpStatus")
+		if out["httpStatus"] != float64(status) {
+			t.Errorf("%s: httpStatus = %v, want %d", name, out["httpStatus"], status)
+		}
 	}
 	sort.Strings(keys)
 	var got []string
@@ -225,7 +235,8 @@ func isAllow(toolName string) func(map[string]any) bool {
 // gateway hands to an MCP server, for each way a call ends that a fake
 // server can show: the call's allow record comes first, exactly one outcome
 // record follows it whose call names the allow record's id, with no effect,
-// reason or arguments, the outcome and the errorClass of the ending, and no
+// reason or arguments, the outcome and the errorClass of the ending, the
+// HTTP status of a 4xx answer the server refused the call with, and no
 // text of the server. A caller that leaves before the call ends still gets
 // its record. The outcome record does not change the agent's answer.
 func TestGatewayCallOutcomeRecords(t *testing.T) {
@@ -244,18 +255,20 @@ func TestGatewayCallOutcomeRecords(t *testing.T) {
 		// leave is how long the caller waits before it gives up, 0 for the
 		// whole answer.
 		leave time.Duration
+		// status is the httpStatus of the record, 0 for none.
+		status int
 	}{
-		{"an answer", "outapp", "echo", "ok", "", 0},
-		{"an error result", "outapp", "fail", "tool_error", "", 0},
-		{"a JSON-RPC error", "outapp", "rpc", "error", "rpc_error", 0},
-		{"no answer within the server's time", "timeapp", "hang", "timeout", "", 0},
-		{"the caller leaves first", "outapp", "linger", "unknown", "cancelled", 200 * time.Millisecond},
-		{"an answer over 16 MiB", "outapp", "big", "error", "answer_too_large", 0},
-		{"HTTP 401", "outapp", "s401", "error", "credential_rejected", 0},
-		{"HTTP 403", "outapp", "s403", "error", "credential_rejected", 0},
-		{"HTTP 429", "outapp", "s429", "error", "rate_limited", 0},
-		{"HTTP 400", "outapp", "s400", "error", "refused", 0},
-		{"HTTP 504 after the call was sent", "outapp", "s504", "unknown", "no_answer", 0},
+		{"an answer", "outapp", "echo", "ok", "", 0, 0},
+		{"an error result", "outapp", "fail", "tool_error", "", 0, 0},
+		{"a JSON-RPC error", "outapp", "rpc", "error", "rpc_error", 0, 0},
+		{"no answer within the server's time", "timeapp", "hang", "timeout", "", 0, 0},
+		{"the caller leaves first", "outapp", "linger", "unknown", "cancelled", 200 * time.Millisecond, 0},
+		{"an answer over 16 MiB", "outapp", "big", "error", "answer_too_large", 0, 0},
+		{"HTTP 401", "outapp", "s401", "error", "credential_rejected", 0, 401},
+		{"HTTP 403", "outapp", "s403", "error", "credential_rejected", 0, 403},
+		{"HTTP 429", "outapp", "s429", "error", "rate_limited", 0, 429},
+		{"HTTP 400", "outapp", "s400", "error", "refused", 0, 400},
+		{"HTTP 504 after the call was sent", "outapp", "s504", "unknown", "no_answer", 0, 0},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -278,7 +291,7 @@ func TestGatewayCallOutcomeRecords(t *testing.T) {
 			allow := awaitMCPRecords(t, app, 1, isAllow(row.tool))[0]
 			_, allowIDs := auditRecordsOf(t, app, "straza.audit.mcp", isAllow(row.tool))
 			out := awaitMCPRecords(t, app, 1, isOutcome(row.tool))[0]
-			checkOutcomeRecord(t, row.name, allow, out, allowIDs[0], row.outcome, row.cls)
+			checkOutcomeRecord(t, row.name, allow, out, allowIDs[0], row.outcome, row.cls, row.status)
 			if raw := rawMCPRecord(t, app, isOutcome(row.tool)); strings.Contains(raw, serverWords) || strings.Contains(raw, "private words") {
 				t.Errorf("the outcome record carries the server's text: %s", raw)
 			}
@@ -404,7 +417,7 @@ spec:
 			allow := awaitMCPRecords(t, app, 1, isAllow("echo"))[0]
 			_, allowIDs := auditRecordsOf(t, app, "straza.audit.mcp", isAllow("echo"))
 			out := awaitMCPRecords(t, app, 1, func(d map[string]any) bool { return d["outcome"] != nil })[0]
-			checkOutcomeRecord(t, row.name, allow, out, allowIDs[0], "ok", "")
+			checkOutcomeRecord(t, row.name, allow, out, allowIDs[0], "ok", "", 0)
 		})
 	}
 }

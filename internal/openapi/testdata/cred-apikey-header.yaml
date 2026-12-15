@@ -1,0 +1,14 @@
+openapi: 3.0.3
+info: {title: Cred Api Key Header, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+components:
+  securitySchemes:
+    key: {type: apiKey, in: header, name: X-Api-Key}
+paths:
+  /items:
+    get:
+      operationId: listItems
+      description: Lists items.
+      parameters:
+        - {name: x-api-key, in: header, required: true, schema: {type: string}}
+        - {name: limit, in: query, schema: {type: integer}}

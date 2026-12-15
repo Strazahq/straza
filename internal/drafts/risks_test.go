@@ -2,8 +2,11 @@ package drafts
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
+	"math"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -771,6 +774,110 @@ func TestFoldRisks(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("foldRisks\n got %q\nwant %q", got, want)
+	}
+}
+
+// foldRule is the policy.local-allow risk of rule ri of set s, with one
+// row named after the rule.
+func foldRule(i int) Finding {
+	f := risk(codeLocalAllow, "PolicySet/s", "", fmt.Sprintf("Rule r%d of s allows every tool of every MCP server.", i), "", fmt.Sprintf("r%d", i))
+	f.Rows = []ToolRow{{Server: "x", Tool: fmt.Sprintf("r%d", i)}}
+	return f
+}
+
+// TestFoldRisksSentences pins the sentence of a folded risk: each sentence
+// once, in the order it first comes, joined by a space, the first 20 of
+// them and then one sentence that counts the rest. Its after words and its
+// rows keep every part, sorted and each once.
+func TestFoldRisksSentences(t *testing.T) {
+	t.Parallel()
+	span := func(from, to int) []int {
+		var out []int
+		for i := from; i < to; i++ {
+			out = append(out, i)
+		}
+		return out
+	}
+	listed := func(ids ...int) string {
+		var out []string
+		for _, i := range ids {
+			out = append(out, foldRule(i).Sentence)
+		}
+		return strings.Join(out, " ")
+	}
+	first20 := listed(span(0, 20)...)
+	cases := []struct {
+		name string
+		ids  []int
+		want string
+	}{
+		{"one part", []int{0}, listed(0)},
+		{"two equal sentences", []int{0, 0}, listed(0)},
+		{"two different sentences", []int{0, 1}, listed(0, 1)},
+		{"20 different sentences", span(0, 20), first20},
+		{"21 different sentences", span(0, 21), first20 + " And 1 more like these."},
+		{"8,000 different sentences", span(0, 8000), first20 + " And 7,980 more like these."},
+		{"the order each sentence first comes", []int{2, 0, 2, 1, 0}, listed(2, 0, 1)},
+		{"21 parts with 20 different sentences", append(span(0, 20), 7), first20},
+		{"a sentence left out comes again", append(span(0, 22), 21, 20, 3), first20 + " And 2 more like these."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			parts := make([]Finding, len(tc.ids))
+			words, rows := map[string]bool{}, map[ToolRow]bool{}
+			for k, i := range tc.ids {
+				parts[k] = foldRule(i)
+				words[parts[k].After], rows[parts[k].Rows[0]] = true, true
+			}
+			got := foldRisks(parts)
+			if len(got) != 1 {
+				t.Fatalf("foldRisks folded into %d findings, want 1", len(got))
+			}
+			if got[0].Sentence != tc.want {
+				t.Errorf("sentence\n got %q\nwant %q", got[0].Sentence, tc.want)
+			}
+			if want := strings.Join(slices.Sorted(maps.Keys(words)), "; "); got[0].After != want || got[0].Before != "" {
+				t.Errorf("before %q after %q, want none and %q", got[0].Before, got[0].After, want)
+			}
+			want := slices.SortedFunc(maps.Keys(rows), func(x, y ToolRow) int { return strings.Compare(x.Tool, y.Tool) })
+			if !reflect.DeepEqual(got[0].Rows, want) {
+				t.Errorf("%d rows, want %d", len(got[0].Rows), len(want))
+			}
+		})
+	}
+}
+
+// TestFoldRisksCostGrowsWithParts pins that folding the risks of a set's
+// rules allocates in step with the rules: 8,000 parts may cost at most 10
+// times what 1,000 parts cost. It does not run in parallel, because it
+// reads the bytes the whole process allocates, and it keeps the least of
+// three runs.
+func TestFoldRisksCostGrowsWithParts(t *testing.T) {
+	cost := func(n int) uint64 {
+		parts := make([]Finding, n)
+		for i := range parts {
+			parts[i] = foldRule(i)
+		}
+		least := uint64(math.MaxUint64)
+		for range 3 {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			foldRisks(parts)
+			runtime.ReadMemStats(&after)
+			least = min(least, after.TotalAlloc-before.TotalAlloc)
+		}
+		return least
+	}
+	small, large := cost(1000), cost(8000)
+	t.Logf("folding 1,000 parts allocated %d bytes and 8,000 parts %d", small, large)
+	// Eight times the parts may cost up to 16 times the bytes: Go grows a
+	// slice in steps, so a linear fold measures about 11 times, and a fold
+	// that copies the whole sentence for every part grows with the square
+	// of the parts.
+	if large > 16*small {
+		t.Errorf("folding 8,000 parts allocated %d bytes, more than 16 times the %d bytes of 1,000 parts", large, small)
 	}
 }
 

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -240,7 +241,7 @@ func TestGatewaySlowBodyAnswers(t *testing.T) {
 		{"stalled before an id", `{"jsonrpc":"2.0",`, deadline, http.StatusRequestTimeout, nil, -32600, slow, true},
 		{"a net.Error that times out", `{"jsonrpc":"2.0","id":"a",`, timeoutError{}, http.StatusOK, "a", -32600, slow, true},
 		{"a body that is not JSON", `not json`, io.EOF, http.StatusOK, nil, -32700,
-			"parse error: single JSON-RPC message expected (batching is not supported)", false},
+			"parse error: the request body is not valid JSON. A request is one JSON-RPC message.", false},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -264,5 +265,161 @@ func TestGatewaySlowBodyAnswers(t *testing.T) {
 				t.Errorf("%d Warn lines for the slow body, want %d with the session:\n%s", n, want, logs.String())
 			}
 		})
+	}
+}
+
+// The sentences of a body the gateway cannot read as one message.
+const (
+	wantBatchBodyMsg   = "parse error: single JSON-RPC message expected (batching is not supported)"
+	wantCutBodyMsg     = "parse error: the request body is not complete JSON, so it may have been cut off on the way. Send the message again."
+	wantNotJSONBodyMsg = "parse error: the request body is not valid JSON. A request is one JSON-RPC message."
+	wantNotMessageMsg  = "invalid request: the request body is JSON, but it is not one JSON-RPC message. A request is one JSON object with jsonrpc, method and, for a call, id."
+)
+
+// TestGatewayParseErrorAnswers pins the answer, on HTTP 200, to a body the
+// gateway cannot read as one message. A body whose first byte that is not
+// white space opens a JSON array is a batch. A body that ends before its
+// JSON does, or whose read ends before its Content-Length, may have been
+// cut off on the way. Any other body that is not valid JSON is no JSON.
+// Each of these gets the parse error -32700 with id null. JSON that does
+// not decode into a message, or that holds no method, result or error, is
+// no message, and gets the invalid request -32600 with the id it names when
+// that id is a string or a number, and id null otherwise.
+func TestGatewayParseErrorAnswers(t *testing.T) {
+	t.Parallel()
+	app, _ := testAppPreRun(t, nil)
+	rows := []struct {
+		name, body string
+		err        error   // what the read ends with after body
+		code       float64 // the error code of the answer
+		id         any     // the id of the answer
+		want       string
+	}{
+		{"a batch", `[{"jsonrpc":"2.0","id":1,"method":"ping"}]`, io.EOF, -32700, nil, wantBatchBodyMsg},
+		{"an empty batch", `[]`, io.EOF, -32700, nil, wantBatchBodyMsg},
+		{"a batch after white space", " \r\n\t[]", io.EOF, -32700, nil, wantBatchBodyMsg},
+		{"a batch cut off", `[{"jsonrpc":"2.0","id":1`, io.EOF, -32700, nil, wantBatchBodyMsg},
+		{"a body cut in a string", `{"jsonrpc":"2.0","id":1,"method":"tools/ca`, io.EOF, -32700, nil, wantCutBodyMsg},
+		{"a body cut after a key", `{"jsonrpc":"2.0","id":1,"method"`, io.EOF, -32700, nil, wantCutBodyMsg},
+		{"a body cut in a number", `{"jsonrpc":"2.0","id":12`, io.EOF, -32700, nil, wantCutBodyMsg},
+		{"a body shorter than its Content-Length", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, io.ErrUnexpectedEOF, -32700, nil, wantCutBodyMsg},
+		{"no body where its Content-Length says one", ``, io.ErrUnexpectedEOF, -32700, nil, wantCutBodyMsg},
+		{"plain text", `not json`, io.EOF, -32700, nil, wantNotJSONBodyMsg},
+		{"an empty body", ``, io.EOF, -32700, nil, wantNotJSONBodyMsg},
+		{"a body of white space", " \r\n\t", io.EOF, -32700, nil, wantNotJSONBodyMsg},
+		{"two messages in one body", `{"jsonrpc":"2.0","id":1,"method":"ping"}{"jsonrpc":"2.0","id":2,"method":"ping"}`, io.EOF, -32700, nil, wantNotJSONBodyMsg},
+		{"a string in place of a message", `"ping"`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"a number in place of a message", `12`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"an object whose method is a number", `{"jsonrpc":"2.0","id":1,"method":5}`, io.EOF, -32600, 1.0, wantNotMessageMsg},
+		{"an object whose jsonrpc is a number, with a string id", `{"jsonrpc":2,"id":"a-1","method":"ping"}`, io.EOF, -32600, "a-1", wantNotMessageMsg},
+		{"null", `null`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"an empty object", `{}`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"an object with a null id alone", `{"id":null}`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"an object with jsonrpc alone", `{"jsonrpc":"2.0"}`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"an object with a number id alone", `{"id":7}`, io.EOF, -32600, 7.0, wantNotMessageMsg},
+		{"an object with a negative number id and white space", `{ "id" : -3 }`, io.EOF, -32600, -3.0, wantNotMessageMsg},
+		{"an object with a string id alone", `{"jsonrpc":"2.0","id":"req-9"}`, io.EOF, -32600, "req-9", wantNotMessageMsg},
+		{"an object with an object id", `{"id":{"n":1}}`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"an object with an array id", `{"id":[1]}`, io.EOF, -32600, nil, wantNotMessageMsg},
+		{"an object with a boolean id", `{"id":true}`, io.EOF, -32600, nil, wantNotMessageMsg},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			r.Body = &stalledBody{prefix: strings.NewReader(row.body), err: row.err}
+			w := httptest.NewRecorder()
+			app.handleMCPPost(w, r, authn.Claims{Session: "sess-parse"}, policy.Subject{})
+			var answer map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("answer %q: %v", w.Body.String(), err)
+			}
+			errObj, _ := answer["error"].(map[string]any)
+			if w.Code != http.StatusOK || answer["id"] != row.id || errObj["code"] != row.code || errObj["message"] != row.want {
+				t.Errorf("answer = %d %s, want 200 id %v code %v %q", w.Code, w.Body.String(), row.id, row.code, row.want)
+			}
+		})
+	}
+}
+
+// TestGatewayMessagesPastTheParse pins the answers to the messages the parse
+// lets through: a notification, with a method and no id, is answered 202 with
+// no body, and a response, with an id and a result or an error and no method,
+// is refused as a method /mcp does not serve, with the response's id.
+func TestGatewayMessagesPastTheParse(t *testing.T) {
+	t.Parallel()
+	app, _ := testAppPreRun(t, nil)
+	const noMethod = `method "" is not served by this gateway (tools only in v0)`
+	rows := []struct {
+		name, body string
+		status     int
+		id         any     // the id of the answer, for an answer with a body
+		code       float64 // the error code of the answer, for an answer with a body
+		msg        string
+	}{
+		{"a notification", `{"jsonrpc":"2.0","method":"notifications/initialized"}`, http.StatusAccepted, nil, 0, ""},
+		{"a response with a result", `{"jsonrpc":"2.0","id":1,"result":{}}`, http.StatusOK, 1.0, -32601, noMethod},
+		{"a response with an error", `{"jsonrpc":"2.0","id":2,"error":{"code":-1,"message":"no"}}`, http.StatusOK, 2.0, -32601, noMethod},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := httptest.NewRequest(http.MethodPost, "/mcp", nil)
+			r.Body = &stalledBody{prefix: strings.NewReader(row.body), err: io.EOF}
+			w := httptest.NewRecorder()
+			app.handleMCPPost(w, r, authn.Claims{Session: "sess-parse"}, policy.Subject{})
+			if row.status == http.StatusAccepted {
+				if w.Code != http.StatusAccepted || w.Body.Len() != 0 {
+					t.Errorf("answer = %d %q, want 202 with no body", w.Code, w.Body.String())
+				}
+				return
+			}
+			var answer map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("answer %q: %v", w.Body.String(), err)
+			}
+			errObj, _ := answer["error"].(map[string]any)
+			if w.Code != row.status || answer["id"] != row.id || errObj["code"] != row.code || errObj["message"] != row.msg {
+				t.Errorf("answer = %d %s, want %d id %v code %v %q", w.Code, w.Body.String(), row.status, row.id, row.code, row.msg)
+			}
+		})
+	}
+}
+
+// TestGatewayShortBodyOverTheWire pins that a body that ends before its
+// Content-Length, on a connection the client closes for writing, reads as
+// cut off on the way.
+func TestGatewayShortBodyOverTheWire(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	seedGatewayUser(t, app, "kim", "dev")
+	tok, _ := gatewaySession(t, base, "kim")
+	host := strings.TrimPrefix(base, "http://")
+	conn, err := net.Dial("tcp", host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	const body = `{"jsonrpc":"2.0","id":1,"method":"ping"}`
+	if _, err := fmt.Fprintf(conn, "POST /mcp HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+		host, tok, len(body)+10, body); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, _ := io.ReadAll(resp.Body)
+	var answer map[string]any
+	if err := json.Unmarshal(raw, &answer); err != nil {
+		t.Fatalf("answer %q: %v", raw, err)
+	}
+	errObj, _ := answer["error"].(map[string]any)
+	if resp.StatusCode != http.StatusOK || answer["id"] != nil || errObj["code"] != -32700.0 || errObj["message"] != wantCutBodyMsg {
+		t.Errorf("answer = %d %s, want 200 id null code -32700 %q", resp.StatusCode, raw, wantCutBodyMsg)
 	}
 }
