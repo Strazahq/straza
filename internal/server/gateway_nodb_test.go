@@ -65,7 +65,7 @@ straza:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.broker.Set(ctx, row.ID, devRole.ID, "sk-live-nodb-NEVER-LEAK"); err != nil {
+	if _, err := app.broker.Set(ctx, row.ID, devRole.ID, store.CredStatic, "sk-live-nodb-NEVER-LEAK"); err != nil {
 		t.Fatal(err)
 	}
 	app.manager.SecretUpdated(ctx, row.ID)

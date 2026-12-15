@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/ctl"
 	"github.com/strazahq/straza/internal/manager"
@@ -67,5 +66,5 @@ func manifestYAML(name string, stored json.RawMessage) ([]byte, error) {
 		return nil, fmt.Errorf("the stored manifest of the MCP server %s does not fit this strazactl (%v), and an export would drop what does not fit. "+
 			"Use a strazactl of the same version as strazad, then export again", name, err)
 	}
-	return yaml.Marshal(m)
+	return m.YAML()
 }

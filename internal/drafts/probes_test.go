@@ -343,20 +343,32 @@ func TestCheckRunsNoLiveRegoModule(t *testing.T) {
 }
 
 // TestRevertLossySitsOnTheUndo pins that the undo of a published draft says
-// what re-creating an object cannot bring back, and a removal says nothing
-// of an undo.
+// what re-creating an object cannot bring back, a stored secret only for a
+// role with an access row, and a removal says nothing of an undo.
 func TestRevertLossySitsOnTheUndo(t *testing.T) {
 	t.Parallel()
 	w := gainWorld()
-	undo := stamped(w, appItem("gitlab"), gainRole("ops", "    kind: business\n"))
-	undo.Reverts = "40"
-	v := Check(w, undo, CheckInput{Apps: map[string]App{"gitlab": {Runtime: "remote", URL: "https://gitlab.example.com/mcp", Credential: CredentialNone}}, Now: checkNow})
-	want := []string{
-		"revert.lossy App/gitlab Undoing draft 40 re-creates gitlab, and does not bring back its stored secrets, each person's connection or a pause. | After publishing, store its secrets again with strazactl apps secret set gitlab, and each person runs straza connect gitlab.",
-		"revert.lossy Role/ops Undoing draft 40 re-creates ops, and does not bring back its memberships. | Assign ops again in your identity manager, or with strazactl assign ops --user <name>.",
-	}
-	if got := only(warningLines(v.Warnings), codeRevertLossy); !reflect.DeepEqual(got, want) {
-		t.Errorf("revert.lossy\n got %q\nwant %q", got, want)
+	gitlab := map[string]App{"gitlab": {Runtime: "remote", URL: "https://gitlab.example.com/mcp", Credential: CredentialNone}}
+	for _, tc := range []struct {
+		name string
+		item Item
+		want string
+	}{
+		{"server", appItem("gitlab"),
+			"revert.lossy App/gitlab Undoing draft 40 re-creates gitlab, and does not bring back its stored secrets, each person's connection or a pause. | After publishing, store its secrets again with strazactl apps secret set gitlab, and each person runs straza connect gitlab."},
+		{"role with an access row", gainRole("github-deployers", "    kind: application\n    server: github\n    bindings:\n        - app: github\n          tools: [get_me]\n"),
+			"revert.lossy Role/github-deployers Undoing draft 40 re-creates github-deployers, and does not bring back its memberships or a secret stored for it. | Assign github-deployers again in your identity manager, or with strazactl assign github-deployers --user <name>."},
+		{"business role", gainRole("ops", "    kind: business\n"),
+			"revert.lossy Role/ops Undoing draft 40 re-creates ops, and does not bring back its memberships. | Assign ops again in your identity manager, or with strazactl assign ops --user <name>."},
+		{"application role with no access row", gainRole("ops", "    kind: application\n"),
+			"revert.lossy Role/ops Undoing draft 40 re-creates ops, and does not bring back its memberships. | Assign ops again in your identity manager, or with strazactl assign ops --user <name>."},
+	} {
+		undo := stamped(w, tc.item)
+		undo.Reverts = "40"
+		v := Check(w, undo, CheckInput{Apps: gitlab, Now: checkNow})
+		if got := only(warningLines(v.Warnings), codeRevertLossy); !reflect.DeepEqual(got, []string{tc.want}) {
+			t.Errorf("%s: revert.lossy\n got %q\nwant %q", tc.name, got, tc.want)
+		}
 	}
 	removal := Check(w, stamped(w, Item{Kind: KindApp, Name: "github", Op: OpRemove}, Item{Kind: KindRole, Name: "readers", Op: OpRemove}), CheckInput{Now: checkNow})
 	if got := only(warningLines(removal.Warnings), codeRevertLossy); len(got) > 0 {

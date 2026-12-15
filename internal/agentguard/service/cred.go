@@ -124,6 +124,11 @@ type credStore struct {
 	// git holds the git door's grants and its transport to resource
 	// servers. gitState creates it on first use under mu.
 	git *gitState
+	// stopped is set under mu once close has begun. An account made after
+	// it starts no drain loop, so no drain loop is added once close waits.
+	stopped bool
+	// drains counts the running drain loops, which close waits for.
+	drains sync.WaitGroup
 }
 
 var _ credentials = (*credStore)(nil)
@@ -167,12 +172,18 @@ func newCredentials(ctx context.Context, opts Options) (*credStore, error) {
 	return s, nil
 }
 
-// close stops every stream and drain and releases the state directory's
-// lock. It runs once, when the service's context ends or a test restarts
-// the service.
+// close stops every stream and drain, waits for the drains to end and
+// releases the state directory's lock, so no drain writes into a state
+// directory the next service may own. It runs once, when the service's
+// context ends or a test restarts the service. The caller holds none of
+// the locks a drain takes.
 func (s *credStore) close() {
 	s.unlock.Do(func() {
+		s.mu.Lock()
+		s.stopped = true
+		s.mu.Unlock()
 		s.cancel()
+		s.drains.Wait()
 		_ = s.lock.Close()
 	})
 }
@@ -210,7 +221,8 @@ type account struct {
 }
 
 // account returns the account of uid, reading it from the state directory
-// the first time.
+// the first time. An account made after close has begun starts no drain
+// loop, and its records wait in the spool for the next service.
 func (s *credStore) account(uid string) *account {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,7 +237,10 @@ func (s *credStore) account(uid string) *account {
 	a.spool = spool.NewSpool(filepath.Join(a.dir, spoolFile))
 	s.load(a)
 	s.accounts[uid] = a
-	go s.drainLoop(a)
+	if !s.stopped {
+		s.drains.Add(1)
+		go s.drainLoop(a)
+	}
 	return a
 }
 
@@ -233,7 +248,10 @@ func (s *credStore) account(uid string) *account {
 // that cannot be read leaves a not enrolled and logs why. A record whose
 // machine binding no longer holds keeps the record for status, drops the
 // key and deletes the saved sessions. The sessions load after the
-// snapshot, so adopting it leaves their pins and refusals as saved.
+// snapshot, so adopting it leaves their pins and refusals as saved. A
+// service that has begun to stop reads all of it and writes, deletes and
+// starts nothing, because the next service may already own the state
+// directory.
 func (s *credStore) load(a *account) {
 	rec, err := readRecord(filepath.Join(a.dir, recordFile))
 	if err != nil {
@@ -268,6 +286,8 @@ func (s *credStore) load(a *account) {
 // an unknown outcome: the next check-in waits until that attempt's nonce
 // has expired, because its request may still reach the server. An attempt
 // that carried no nonce can never move the counter, so it starts no wait.
+// A service that has begun to stop keeps the wait in memory and does not
+// rewrite the record, as saveSessions keeps a change it does not write.
 func (s *credStore) resumeInFlight(a *account, rec enrollment) {
 	if rec.InFlight == 0 {
 		return
@@ -278,6 +298,10 @@ func (s *credStore) resumeInFlight(a *account, rec enrollment) {
 	}
 	s.log.Warn("the last service stopped while a key check-in was in flight, so this key's next check-in waits until its nonce has expired",
 		"uid", a.uid, "counter", rec.InFlight, "until", until.UTC().Format(time.RFC3339))
+	if s.ctx.Err() != nil {
+		a.settleInMemory(until)
+		return
+	}
 	if err := a.settleAttempt(until); err != nil {
 		s.log.Error("the wait after the stopped check-in could not be saved, so it lasts only until the service restarts", "uid", a.uid, "err", err)
 	}

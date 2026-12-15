@@ -32,6 +32,7 @@ func startFaultNATS(t *testing.T, port int, storeDir string) *natsserver.Server 
 		t.Fatal(err)
 	}
 	ns.Start()
+	t.Cleanup(ns.Shutdown)
 	if !ns.ReadyForConnections(10 * time.Second) {
 		t.Fatal("nats not ready")
 	}
@@ -96,8 +97,7 @@ func TestNATSOutageMidTraffic(t *testing.T) {
 	}
 
 	// --- Recovery: same port, same JetStream store. ---
-	ns2 := startFaultNATS(t, port, storeDir)
-	t.Cleanup(ns2.Shutdown)
+	startFaultNATS(t, port, storeDir)
 
 	// Every outage-time decision must reach the tamper-evident chain: the
 	// outbox held them, the relay re-publishes, the consumer appends.

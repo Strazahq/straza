@@ -167,8 +167,8 @@ func TestBreakGlassSetPasswordRefuses(t *testing.T) {
 			name:    "a database marked dirty",
 			prepare: exec(`UPDATE schema_migrations SET dirty = 1`),
 			want: func(head int) string {
-				return "the database is marked dirty at migration " + strconv.Itoa(head) + ", because a migration was stopped or failed part way. " +
-					"Restore the backup taken before the upgrade. Or read from the migration files of this release, internal/store/migrations in its source, which migration the schema is really at, and set it by hand: UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again"
+				return "the database is marked dirty at migration " + strconv.Itoa(head) + ", so nothing changed. " +
+					"One start of strazad serve with these settings clears the mark when the tables show where the database stands. Then run the command again"
 			},
 		},
 		{

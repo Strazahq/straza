@@ -27,8 +27,8 @@ type Apps struct {
 	// UpstreamTimeout bounds a single gateway→MCP-server tools/call so a slow
 	// upstream cannot pin a gateway goroutine (default 30s).
 	UpstreamTimeout time.Duration `yaml:"upstreamTimeout"`
-	// AllowLoopbackUpstreams lets strazad dial a remote server published at
-	// a loopback address, such as 127.0.0.1, which reaches strazad's own
+	// AllowLoopbackUpstreams lets strazad dial a remote server or a REST
+	// API published at a loopback address, such as 127.0.0.1, which reaches strazad's own
 	// host. Default true under the standalone profile, where an upstream often
 	// runs on the same machine as strazad, and false under enterprise. Unspecified,
 	// link-local and cloud metadata addresses are refused whatever it says,

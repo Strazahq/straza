@@ -12,8 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -364,7 +362,7 @@ func parkedManifest(t *testing.T, runtime string) Manifest {
 		m.Straza.Runtime = RuntimeSpec{Kind: RuntimeOCI, OCI: &OCISpec{Image: "straza.test/fake-image", Sandbox: "none",
 			Env: []EnvVar{{Name: "STRAZA_MCP_HELPER", Value: "1"}}}}
 	}
-	raw, err := yaml.Marshal(m)
+	raw, err := m.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -862,14 +860,17 @@ func TestStartMissingReadsTheRowAgainUnderTheLock(t *testing.T) {
 // TestStartMissingAnnounces pins what announce changes: an announced
 // server emits straza.apps.deployed once it runs and answers its start
 // error, and a server not announced emits nothing and has its start error
-// logged with the sentence that says what to do.
+// logged with the sentence that says what to do. A stored rest document
+// that does not compile is the start that fails: its server ends failed
+// with the compile's sentence. A stored server of a runtime kind this
+// binary does not know starts degraded with its reason and no start error.
 func TestStartMissingAnnounces(t *testing.T) {
 	cases := []struct {
 		name     string
 		announce map[string]bool
 		wantEmit bool
 	}{
-		{name: "announced", announce: map[string]bool{"tagged": true, "broken": true}, wantEmit: true},
+		{name: "announced", announce: map[string]bool{"tagged": true, "broken": true, "future": true}, wantEmit: true},
 		{name: "not announced"},
 	}
 	for _, tc := range cases {
@@ -881,22 +882,45 @@ func TestStartMissingAnnounces(t *testing.T) {
 			m := New(Options{Store: st, Emit: sink.emit, Log: slog.New(slog.NewTextHandler(&logs, nil)), HealthInterval: time.Hour, AllowLoopbackUpstreams: true})
 			t.Cleanup(m.stopAll)
 			tagged := taggedRow(t, st, newTaggedUpstream(t, "one").URL)
-			// The stored manifest names a runtime this binary does not have,
-			// the one start that fails before it returns.
-			broken, err := st.Apps().Create(ctx, store.App{Name: "broken", Version: "1.0.0", RuntimeKind: RuntimeCommand, Status: StatusRunning,
-				Manifest: `{"apiVersion":"straza.dev/v1beta1","kind":"App","metadata":{"name":"broken"},"straza":{"runtime":{"kind":"bogus"}}}`})
+			// The stored document names a place in a path that no parameter
+			// fills, which the parser would have refused.
+			broken, err := st.Apps().Create(ctx, store.App{Name: "broken", Version: "1.0.0", RuntimeKind: RuntimeRest, Status: StatusRunning,
+				Manifest: `{"apiVersion":"straza.dev/v1beta1","kind":"App","metadata":{"name":"broken"},"straza":{"runtime":{"kind":"rest","rest":` +
+					`{"baseUrl":"https://api.example.com","tools":[{"name":"items_get","access":"read","description":"Gets an item.","request":{"method":"GET","path":"/items/{id}"}}]}}}}`})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The stored manifest names a runtime this binary does not have.
+			future, err := st.Apps().Create(ctx, store.App{Name: "future", Version: "1.0.0", RuntimeKind: RuntimeCommand, Status: StatusRunning,
+				Manifest: `{"apiVersion":"straza.dev/v1beta1","kind":"App","metadata":{"name":"future"},"straza":{"runtime":{"kind":"bogus"}}}`})
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			errs := m.StartMissing(ctx, []store.App{broken, tagged}, tc.announce)
+			errs := m.StartMissing(ctx, []store.App{broken, future, tagged}, tc.announce)
 			if _, emitted := sink.find("straza.apps.deployed"); emitted != tc.wantEmit {
 				t.Errorf("straza.apps.deployed emitted = %v, want %v", emitted, tc.wantEmit)
+			}
+			const compile = "the document of broken cannot be run, because the tool items_get has a place in its path with no parameter. Publish the server's document again"
+			if v, ok := m.View("broken"); !ok || v.Status != StatusFailed || v.Detail != compile {
+				t.Errorf("broken is %v %q, %q, want failed with %q", ok, v.Status, v.Detail, compile)
+			}
+			// A secret update and a health pass probe the server, and a rest
+			// runtime that did not start keeps the reason of its failed start.
+			m.SecretUpdated(ctx, broken.ID)
+			m.HealthCheck(ctx)
+			if v, ok := m.View("broken"); !ok || v.Status != StatusFailed || v.Detail != compile {
+				t.Errorf("after a secret update broken is %v %q, %q, want failed with %q", ok, v.Status, v.Detail, compile)
+			}
+			const reason = "future has the runtime kind bogus, which this version of Straza does not know. " +
+				"Upgrade Straza to the version that stored the server, or remove the server with strazactl apps remove future"
+			if v, ok := m.View("future"); !ok || v.Status != StatusDegraded || v.Detail != reason {
+				t.Errorf("future is %v %q, %q, want degraded with %q", ok, v.Status, v.Detail, reason)
 			}
 			const failed = "manager: a server changed on another replica did not start on this one. " +
 				"Its health reason says why, and a restart of this replica tries again"
 			if tc.announce != nil {
-				if err := errs["broken"]; err == nil || !strings.Contains(err.Error(), `unknown runtime kind "bogus"`) || len(errs) != 1 {
+				if err := errs["broken"]; err == nil || err.Error() != compile || len(errs) != 1 {
 					t.Errorf("answer %v, want the start error of broken only", errs)
 				}
 				if strings.Contains(logs.String(), failed) {
@@ -907,8 +931,9 @@ func TestStartMissingAnnounces(t *testing.T) {
 			if len(errs) != 0 {
 				t.Errorf("answer %v, want none for servers not announced", errs)
 			}
-			if got := logs.String(); !strings.Contains(got, failed) || !strings.Contains(got, "app=broken") {
-				t.Errorf("log lacks the start error of broken:\n%s", got)
+			got := logs.String()
+			if !strings.Contains(got, failed) || !strings.Contains(got, "app=broken") || strings.Contains(got, "app=future") {
+				t.Errorf("log lacks the start error of broken alone:\n%s", got)
 			}
 		})
 	}

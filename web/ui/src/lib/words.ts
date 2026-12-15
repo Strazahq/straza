@@ -187,12 +187,13 @@ export const CREDENTIAL_CHOICES: { kind: string; label: string; fact: string }[]
   { kind: "oauth", label: "Each person's own sign-in", fact: "each person" },
 ];
 
-// credentialSay is the one short sentence under the picked choice. provider
-// names the identity provider of a sign-in.
+// credentialSay is the one short sentence behind the help icon beside the
+// picked choice's name. provider names the identity provider of a sign-in.
 export function credentialSay(kind: string, provider: string): string {
   if (kind === "static") return "Straza stores it encrypted and adds it to every call.";
   if (kind === "token") return "Pasted once on the self-service page.";
   if (kind === "oauth") return "Each person signs in once through " + (provider || "the provider") + ".";
+  if (kind === "service_token") return "Straza gets a token at the token address and adds it to every call.";
   return "Straza's audit still names who called.";
 }
 
@@ -207,6 +208,8 @@ export const HOW_THIS_WORKS = "How this works";
 export const ENV_WAY = "an environment variable";
 export const SECRET_HINT = "Stored encrypted. Never shown again.";
 export const AGENTS_SECRET_HINT = "Stored encrypted after you publish. Only agents use it.";
+// STORED_ENCRYPTED is the pill to the right of a field that takes a secret.
+export const STORED_ENCRYPTED = "stored encrypted";
 export const STORED_NOW = { label: "Stored now", pills: ["nothing yet", "each person pastes their own"] };
 export const BASIC_NOTE = "Type the secret as the base64 of user:password.";
 export const CHANGE_ON_PAGE = "To change the choice, open the server's page.";
@@ -229,7 +232,10 @@ export const CREDENTIAL_MORE: Record<string, string> = {
   static: "Straza keeps it encrypted and adds it to every call and to its own health checks. The server sees one identity. Straza's audit keeps the person or agent. Rotation is setting it again. A different secret for one role can be set on the server's page later.",
   token: TOKEN_DESC,
 };
-export function oauthMore(provider: string, redirectURI: string): string {
+// oauthMore is the long form of a sign-in. On a REST API server the API
+// itself takes the provider's tokens.
+export function oauthMore(provider: string, redirectURI: string, runtime: string): string {
+  if (runtime === "rest") return "Each person signs in once at " + (provider || "the provider") + ", an identity provider you registered a client at, and every call carries their own token, so two people are two identities at the API. The API must accept that provider's tokens. Register " + (redirectURI || "the redirect URI") + " at the provider.";
   return "Each person signs in once through an identity provider you registered a client at, here " + (provider || "the provider") + ", and every call carries their own token, so two people are two identities at the server. This fits GitHub, GitLab and Google today. Servers that run their own sign-in with dynamic registration (Atlassian, Notion, Linear, Sentry, Stripe) are not supported yet. Use one shared secret for them. Register " + (redirectURI || "the redirect URI") + " at the provider.";
 }
 
@@ -409,13 +415,14 @@ const CHANGED: [string, string][] = [
 ];
 
 // installWords says what an install record did: the first install with its
-// runtime, or an update with the changed fields in words, deduplicated. A
+// runtime, a REST API server's in short, or an update with the changed
+// fields in words, deduplicated. A
 // list of plain nouns shares one "the". Once a phrase that brings its own
 // article joins, every item carries its own. An update with no changed
 // list at all is one strazad could not compare, which is not the same as
 // one that changed nothing.
 function installWords(d: Record<string, unknown>): string {
-  if (d.update !== true) return "published it (" + runtimeWords(String(d.runtime || "")) + ").";
+  if (d.update !== true) return "published it (" + (d.runtime === "rest" ? "a REST API Straza calls itself" : runtimeWords(String(d.runtime || ""))) + ").";
   if (!Array.isArray(d.changed)) return "published it again. Changed fields not recorded.";
   const paths = d.changed.map(String);
   if (paths.length === 0) return "published the same manifest again.";
@@ -494,6 +501,7 @@ export function kindLine(cred: Credential | null | undefined): string {
   if (kind === "static") return "One shared secret for this server. The server sees one identity. Straza's audit keeps the person or agent.";
   if (kind === "token") return "Each person's own token. People paste theirs on the Credentials tab of their self-service page.";
   if (kind === "oauth") return "Each person's own sign-in through " + ((cred && cred.oauth && cred.oauth.provider) || "the provider") + ".";
+  if (kind === "service_token") return "The server's own token, fetched with the stored secret. The server sees one identity. Straza's audit keeps the person or agent.";
   return "None. No credential is sent.";
 }
 

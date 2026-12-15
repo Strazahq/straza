@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -28,6 +29,14 @@ func TestAttestationHashes(t *testing.T) {
 			Artifact: "self", Platform: "linux/amd64", Hash: "sha256:aa11",
 		}); !errors.Is(err, ErrConflict) {
 			t.Errorf("duplicate Create = %v, want ErrConflict", err)
+		} else if msg := err.Error(); strings.Contains(msg, "UNIQUE constraint failed") || strings.Contains(msg, "SQLSTATE 23505") {
+			// A unique violation is what Postgres logs as an ERROR line, so the
+			// conflict must come from a skipped row and not from the database.
+			t.Errorf("duplicate Create raised a unique violation: %v", err)
+		}
+		// ...and writes no row.
+		if all, err := s.AttestationHashes().List(ctx); err != nil || len(all) != 1 {
+			t.Fatalf("after duplicate Create: List = %d rows, %v; want 1", len(all), err)
 		}
 		// ...but another allowed hash for the same artifact is fine (allowed-set
 		// semantics: e.g. two rolled-out straza versions during upgrade).

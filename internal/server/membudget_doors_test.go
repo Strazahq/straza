@@ -175,9 +175,9 @@ func TestMemoryBudgetFullDoors(t *testing.T) {
 			warns = append(warns, line)
 		}
 	}
-	want := fmt.Sprintf(wantFullNoLimitLog, 1)
+	want := fmt.Sprintf(wantFullNoLimitLog, 1, 0, 0, 0, 0)
 	if app.mem.goLimit != math.MaxInt64 {
-		want = fmt.Sprintf("strazad refused requests, because its memory budget for requests in flight was full: %d MiB, half of its memory limit of %d MiB. Refusals since this line was last written: 1. The callers were told to retry. Raise strazad's memory limit if this line repeats.",
+		want = fmt.Sprintf("strazad refused requests, because its memory budget for requests in flight was full: %d MiB, half of its memory limit of %d MiB. Refusals since this line was last written: 1 at the gateway, 0 at the decision route, 0 for drafts, 0 for imports and 0 for answers of servers. The callers were told to retry. Raise strazad's memory limit if this line repeats for the gateway or the decision route. A draft that is refused again is better split into smaller drafts. An answer that is dropped again needs a smaller page or a filter in the call, or a higher memory limit.",
 			app.mem.size>>20, app.mem.goLimit>>20)
 	}
 	if len(warns) != 1 || !strings.Contains(warns[0], fmt.Sprintf("msg=%q", want)) {
@@ -236,14 +236,17 @@ func (p *panicWriter) fail() {
 // TestMemoryBudgetZeroAfterEachExit pins that every way out of either door
 // leaves nothing charged: a served call, one refused for a full budget,
 // malformed JSON, a body over a limit of bytes or values, and a handler
-// that panics after its charge. Held calls are pinned by
-// TestMemoryBudgetHeldCalls.
+// that panics after its charge. A server's answer that is served, dropped
+// for a budget with no room, dropped as larger than the whole budget of 64
+// MiB, or whose agent leaves while it is written leaves nothing either.
+// Held calls are pinned by TestMemoryBudgetHeldCalls.
 func TestMemoryBudgetZeroAfterEachExit(t *testing.T) {
 	t.Parallel()
 	// The byte limit sits above the body of 100,001 values, about 150 KB.
 	const mcpLimit = 256 << 10
-	app, base := testApp(t, func(c *config.Config) { c.Server.MCPMaxBodyBytes = mcpLimit })
-	seedGatewayUser(t, app, "kim", "dev")
+	app, base := testAppPreRun(t, []func(*App){budgetSize(64 << 20)}, func(c *config.Config) { c.Server.MCPMaxBodyBytes = mcpLimit })
+	kim := seedGatewayUser(t, app, "kim", "dev")
+	installBigAPI(t, app, startBigAPI(t, 0))
 	tok, sid := gatewaySession(t, base, "kim")
 	overValues := `{"jsonrpc":"2.0","id":4,"method":"ping","params":{"pad":` + emptyListsPad(jsonlimit.MaxValues/2) + `}}`
 	rows := []struct {
@@ -315,7 +318,44 @@ func TestMemoryBudgetZeroAfterEachExit(t *testing.T) {
 			waitInFlightZero(t, app)
 		})
 	}
+	answers := []struct {
+		name, tool string
+		room       int64 // the room left beside a filler, -1 for no filler
+		w          func() http.ResponseWriter
+		want       string // in what the agent reads
+	}{
+		{"a served answer", "bigapi__fits", -1, func() http.ResponseWriter { return httptest.NewRecorder() }, `"result":`},
+		{"an answer dropped for a budget with no room", "bigapi__full", requestFloor, func() http.ResponseWriter { return httptest.NewRecorder() },
+			fmt.Sprintf(wantAnswerNoRoomMsg, "bigapi")},
+		{"an answer dropped as larger than the whole budget", "bigapi__huge", -1, func() http.ResponseWriter { return httptest.NewRecorder() },
+			fmt.Sprintf(wantAnswerOverBudgetMsg, "bigapi")},
+		{"an answer whose agent leaves while it is written", "bigapi__angle", -1, func() http.ResponseWriter { return &leftAgent{header: http.Header{}} }, ""},
+	}
+	for _, row := range answers {
+		t.Run(row.name, func(t *testing.T) {
+			var filler *memLease
+			if row.room >= 0 {
+				filler = fillBudget(t, app, row.room)
+			}
+			w := row.w()
+			callAsKim(app, w, kim.ID, sid, row.tool, 8)
+			filler.release()
+			if rec, ok := w.(*httptest.ResponseRecorder); ok && !strings.Contains(rec.Body.String(), row.want) {
+				t.Errorf("the agent read %.400s, want %q in it", rec.Body.String(), row.want)
+			}
+			waitInFlightZero(t, app)
+		})
+	}
 }
+
+// leftAgent is the ResponseWriter of an agent that left: every write fails.
+type leftAgent struct{ header http.Header }
+
+func (l *leftAgent) Header() http.Header { return l.header }
+
+func (l *leftAgent) WriteHeader(int) {}
+
+func (l *leftAgent) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
 // TestMemoryBudgetHeldCalls pins a call held for approval: while it waits
 // for a person it is charged three times its body, and it leaves nothing

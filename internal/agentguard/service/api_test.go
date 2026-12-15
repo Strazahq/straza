@@ -169,6 +169,10 @@ func (f *apiDouble) Record(c Caller, ceType string, data map[string]any) error {
 	return nil
 }
 
+func (f *apiDouble) RecordWithinCap(c Caller, ceType string, data map[string]any) error {
+	return f.Record(c, ceType, data)
+}
+
 func (f *apiDouble) Transport(Session) http.RoundTripper { return f.transport }
 
 // recorded returns the records so far.

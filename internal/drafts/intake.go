@@ -71,8 +71,9 @@ var invisibleInNames = func() map[rune]string {
 	return out
 }()
 
-// appHead is what the agent rules read of an App document: its runtime kind
-// and a remote server's address. The manifest parser reads the rest.
+// appHead is what the agent rules read of an App document: its runtime
+// kind, a remote server's address, a rest server's base address and a
+// service token's token address. The manifest parser reads the rest.
 type appHead struct {
 	Straza struct {
 		Runtime struct {
@@ -80,7 +81,15 @@ type appHead struct {
 			Remote struct {
 				URL string `yaml:"url"`
 			} `yaml:"remote"`
+			Rest struct {
+				BaseURL string `yaml:"baseUrl"`
+			} `yaml:"rest"`
 		} `yaml:"runtime"`
+		Credential struct {
+			ServiceToken struct {
+				TokenURL string `yaml:"tokenUrl"`
+			} `yaml:"serviceToken"`
+		} `yaml:"credential"`
 	} `yaml:"straza"`
 }
 
@@ -95,17 +104,22 @@ type appHead struct {
 // app.parse, with AppParse, for the App items the manifest parser refuses,
 // and draft.open-limit, with OpenLimit, on the doors that count.
 func Intake(d Draft, proposer Principal) []Finding {
+	return new(Read).Intake(d, proposer)
+}
+
+// Intake is the package's Intake, every step taking the tree and the policy
+// document of an item's text from r.
+func (r *Read) Intake(d Draft, proposer Principal) []Finding {
 	var out []Finding
 	if len(d.Items) == 0 {
-		out = append(out, refusal(codeDraftEmpty, "", "The draft holds no document.", "Add at least one App, Role, PolicySet or Removal document."))
+		out = append(out, emptyDraft())
 	}
 	size := len(d.Note)
 	for _, it := range d.Items {
 		size += len(it.Kind) + len(it.Name) + len(it.Op) + len(it.Doc)
 	}
 	if size > maxDraftBytes {
-		out = append(out, refusal(codeDraftSize, "",
-			fmt.Sprintf("The draft holds %s of documents and note, and a draft holds at most 1 MiB.", bytesWords(size)), "Split it into smaller drafts."))
+		out = append(out, sizeRefusal(size))
 	}
 	if len(d.Items) > maxDraftItems {
 		out = append(out, refusal(codeDraftSize, "",
@@ -118,14 +132,20 @@ func Intake(d Draft, proposer Principal) []Finding {
 	agent := d.Door == DoorAgent || proposer.Agent
 	seen := map[string]int{}
 	for i, it := range d.Items {
-		out = append(out, itemIntake(i+1, it, seen)...)
+		out = append(out, itemIntake(r, i+1, it, seen)...)
 		if agent {
-			out = append(out, agentItem(it, nil)...)
+			out = append(out, agentItem(r, it, nil)...)
 		}
-		out = append(out, refusedOnly(ScanSecrets(it))...)
-		out = append(out, maskedFindings(it, d.Door)...)
+		out = append(out, refusedOnly(scanSecrets(r, it))...)
+		out = append(out, maskedFindings(r, it, d.Door)...)
 	}
 	return out
+}
+
+// sizeRefusal refuses a draft of size bytes of documents and note.
+func sizeRefusal(size int) Finding {
+	return refusal(codeDraftSize, "",
+		fmt.Sprintf("The draft holds %s of documents and note, and a draft holds at most 1 MiB.", bytesWords(size)), "Split it into smaller drafts.")
 }
 
 // maskedFindings refuses an App put whose document holds what a route
@@ -133,11 +153,11 @@ func Intake(d Draft, proposer Principal) []Finding {
 // from a route and sent back would store the mask as the value. The apps
 // directory keeps no mask, so its fix says to write the value in the file
 // or to move one secret into a stored credential, and what cannot move.
-func maskedFindings(it Item, door Door) []Finding {
+func maskedFindings(r *Read, it Item, door Door) []Finding {
 	if it.Kind != KindApp || it.Op != OpPut {
 		return nil
 	}
-	at := maskedAt(it.Doc)
+	at := maskedAt(r, it.Doc)
 	if at == "" {
 		return nil
 	}
@@ -163,51 +183,53 @@ func maskedFindings(it Item, door Door) []Finding {
 // such as an env value, an argument, a description or a server block field
 // that drafts.WithoutSecrets masked, or an address inside any string that
 // maskedURL reads as masked. A document that does not decode is left to the
-// manifest parser.
-func maskedAt(doc string) string {
-	var root yaml.Node
-	if yaml.Unmarshal([]byte(doc), &root) != nil {
+// manifest parser. It reads the first document of doc, as r holds it.
+func maskedAt(r *Read, doc string) string {
+	root, err := r.first(doc)
+	if err != nil {
 		return ""
 	}
-	return maskedNode(&root, "")
+	var path []pathStep
+	if maskedNode(root, &path) {
+		return pathText(path)
+	}
+	return ""
 }
 
-// maskedNode answers the path of the first mask in n, found at path, in
-// document order: a mapping's key and value at the key's path, a list's
-// items at their index. An alias is not followed, because the text it names
-// is read where its anchor is defined.
-func maskedNode(n *yaml.Node, path string) string {
+// maskedNode reports whether n holds a mask, and leaves path, the steps
+// that lead to n, leading to the first mask in document order: a mapping's
+// key and value at the key's path, a list's items at their index. It keeps
+// the steps and builds no path text, so a node it passes costs nothing. An
+// alias is not followed, because the text it names is read where its
+// anchor is defined.
+func maskedNode(n *yaml.Node, path *[]pathStep) bool {
 	switch n.Kind {
 	case yaml.DocumentNode:
 		for _, c := range n.Content {
-			if at := maskedNode(c, path); at != "" {
-				return at
+			if maskedNode(c, path) {
+				return true
 			}
 		}
 	case yaml.SequenceNode:
 		for i, c := range n.Content {
-			if at := maskedNode(c, fmt.Sprintf("%s[%d]", path, i)); at != "" {
-				return at
+			*path = append(*path, pathStep{index: i})
+			if maskedNode(c, path) {
+				return true
 			}
+			*path = (*path)[:len(*path)-1]
 		}
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(n.Content); i += 2 {
-			child := n.Content[i].Value
-			if path != "" {
-				child = path + "." + child
+			*path = append(*path, pathStep{key: n.Content[i].Value, index: stepKey})
+			if maskedNode(n.Content[i], path) || maskedNode(n.Content[i+1], path) {
+				return true
 			}
-			for _, c := range n.Content[i : i+2] {
-				if at := maskedNode(c, child); at != "" {
-					return at
-				}
-			}
+			*path = (*path)[:len(*path)-1]
 		}
 	case yaml.ScalarNode:
-		if n.Value == redact.Mark || n.Value == "<unparseable url>" || slices.ContainsFunc(secretURLRe.FindAllString(n.Value, -1), maskedURL) {
-			return path
-		}
+		return n.Value == redact.Mark || n.Value == "<unparseable url>" || slices.ContainsFunc(secretURLRe.FindAllString(n.Value, -1), maskedURL)
 	}
-	return ""
+	return false
 }
 
 // maskedURL reports whether address is what a route answers for an address
@@ -253,7 +275,7 @@ func OpenLimit(proposer string, open int) []Finding {
 // AppParse is the refusal of the App item named name whose manifest the
 // manifest parser refused with err, in the parser's own words.
 func AppParse(name string, err error) Finding {
-	return refusal(codeAppParse, string(KindApp)+"/"+name, err.Error(), "")
+	return refusal(codeAppParse, string(KindApp)+"/"+name, ParseProblem(err), "Correct that in the document, then send the draft again.")
 }
 
 // itemIntake answers the refusals of item n that need no live state: its
@@ -261,8 +283,9 @@ func AppParse(name string, err error) Finding {
 // removal, and the reading of its document, which must be one YAML
 // document whose kind and name read as written. seen counts the items of
 // each object read so far. The name refusal of an item ParseBundle read
-// names and carries its document's number in place of n.
-func itemIntake(n int, it Item, seen map[string]int) []Finding {
+// names and carries its document's number in place of n. Each read of the
+// document takes it from r.
+func itemIntake(r *Read, n int, it Item, seen map[string]int) []Finding {
 	switch it.Kind {
 	case KindApp, KindRole, KindPolicySet:
 	default:
@@ -304,10 +327,10 @@ func itemIntake(n int, it Item, seen map[string]int) []Finding {
 		return append(out, refusal(codeBundleOp, object,
 			fmt.Sprintf("%s has op %q, and an item's op is put, remove or off.", visible(object), it.Op), "Use put, remove or off, and send the draft again."))
 	}
-	if fs := oneDocument(n, it); len(fs) > 0 {
+	if fs := oneDocument(r, n, it); len(fs) > 0 {
 		return append(out, fs...)
 	}
-	head, err := headOf(it.Doc)
+	head, err := headOf(r, it.Doc)
 	switch {
 	case errors.Is(err, errHiddenHead):
 		return append(out, hiddenHead(n))
@@ -322,7 +345,7 @@ func itemIntake(n int, it Item, seen map[string]int) []Finding {
 		doc, fs := readRole(it.Name, it.Doc)
 		out, named = append(out, fs...), doc.Metadata.Name
 	case KindPolicySet:
-		doc, fs := readPolicy(it, it.Doc)
+		doc, fs := readPolicy(r, it, it.Doc)
 		out, named = append(out, fs...), doc.Metadata.Name
 	}
 	if named != "" && named != it.Name {
@@ -336,8 +359,9 @@ func itemIntake(n int, it Item, seen map[string]int) []Finding {
 // plain ASCII names, no command or container server, no host in another
 // alphabet, no Straza role, no Rego module and no self-approval. roleDocs
 // holds the Role documents a check already read, by name, and a Role
-// document it lacks is read here.
-func agentItem(it Item, roleDocs map[string]RoleDoc) []Finding {
+// document it lacks is read here. An App's tree and a PolicySet's policy
+// document come from r.
+func agentItem(r *Read, it Item, roleDocs map[string]RoleDoc) []Finding {
 	object := it.Object()
 	var out []Finding
 	names := []string{it.Name}
@@ -345,7 +369,7 @@ func agentItem(it Item, roleDocs map[string]RoleDoc) []Finding {
 	if it.Op != OpRemove {
 		switch it.Kind {
 		case KindApp:
-			out = append(out, agentApp(object, it.Doc)...)
+			out = append(out, agentApp(r, object, it.Doc)...)
 		case KindRole:
 			doc, read := roleDocs[it.Name]
 			if !read {
@@ -361,7 +385,7 @@ func agentItem(it Item, roleDocs map[string]RoleDoc) []Finding {
 				}
 			}
 		case KindPolicySet:
-			if doc, err := policy.Parse([]byte(it.Doc)); err == nil {
+			if doc, err := r.policy(it.Doc); err == nil {
 				out = append(out, agentPolicy(object, doc)...)
 				names = append(names, doc.Spec.Match.Roles...)
 				for _, r := range doc.Spec.Rules {
@@ -388,12 +412,16 @@ func agentItem(it Item, roleDocs map[string]RoleDoc) []Finding {
 	return out
 }
 
-// agentApp answers the agent rules of an App document: a remote server only,
-// at a host written in plain ASCII. A document that does not decode is left
-// to the manifest parser.
-func agentApp(object, doc string) []Finding {
+// agentApp answers the agent rules of an App document: a remote or rest
+// server only, each of its addresses at a host written in plain ASCII: a
+// remote server's address, a rest server's base address and a service
+// token's token address. A document that does not decode is left to the
+// manifest parser. Its first document is decoded from the tree r holds, as
+// yaml.Unmarshal decodes it.
+func agentApp(r *Read, object, doc string) []Finding {
 	var head appHead
-	if yaml.Unmarshal([]byte(doc), &head) != nil {
+	root, err := r.first(doc)
+	if err != nil || (root.Kind != 0 && root.Decode(&head) != nil) {
 		return nil
 	}
 	rt := head.Straza.Runtime
@@ -402,13 +430,18 @@ func agentApp(object, doc string) []Finding {
 			"An agent cannot propose a command or container server, because such a server runs code on the Straza host as Straza's own user, with its data directory in reach.",
 			"Propose a remote server, or ask a holder of "+MCPAdminRole+" to add this one.")}
 	}
-	host := hostOf(rt.Remote.URL)
-	if r, ok := foreignLetter(host); ok {
-		return []Finding{refusal(codeAgentASCIIHost, object,
-			fmt.Sprintf("The host %s holds a letter from another alphabet, %s, which can pass for a familiar name.", visible(host), runeWords(r)),
-			"Write the host in plain ASCII, or in its xn-- form, and propose again.")}
+	var out []Finding
+	seen := map[string]bool{}
+	for _, address := range []string{rt.Remote.URL, rt.Rest.BaseURL, head.Straza.Credential.ServiceToken.TokenURL} {
+		host := hostOf(address)
+		if r, ok := foreignLetter(host); ok && !seen[host] {
+			seen[host] = true
+			out = append(out, refusal(codeAgentASCIIHost, object,
+				fmt.Sprintf("The host %s holds a letter from another alphabet, %s, which can pass for a familiar name.", visible(host), runeWords(r)),
+				"Write the host in plain ASCII, or in its xn-- form, and propose again."))
+		}
 	}
-	return nil
+	return out
 }
 
 // agentPolicy answers the agent rules of a PolicySet document: no Rego
@@ -435,6 +468,11 @@ func strazaRoleRefusal(object, name string) Finding {
 	return refusal(codeAgentStrazaRole, object,
 		fmt.Sprintf("%s is a Straza role, which governs Straza itself, and an agent cannot propose one.", visible(name)),
 		"A person who may change roles creates it.")
+}
+
+// emptyDraft refuses a draft that holds no document.
+func emptyDraft() Finding {
+	return refusal(codeDraftEmpty, "", "The draft holds no document.", "Add at least one App, Role, PolicySet or Removal document.")
 }
 
 // sponsorRefusal refuses the draft of the agent named agent, which has no

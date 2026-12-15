@@ -39,7 +39,7 @@ func TestEnterpriseRefusesCommandServers(t *testing.T) {
 	if code := adminReq(t, "GET", base+"/version", "", nil, &v); code != http.StatusOK {
 		t.Fatalf("/version = %d", code)
 	}
-	wantRuntimes := "remote"
+	wantRuntimes := "remote,rest"
 	if manager.DockerOnPath() {
 		wantRuntimes += ",oci"
 	}

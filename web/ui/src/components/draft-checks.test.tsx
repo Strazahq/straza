@@ -94,6 +94,20 @@ describe("the checks", () => {
     expect(document.querySelector("[data-widens-covers]")).toBeNull();
   });
 
+  // A server's own secret and a role's secret saved for the other
+  // credential type are two warnings with one code, one object and so one
+  // key.
+  it("draws two warnings with one key as two rows", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const other = (sentence: string): DraftFinding => ({ code: "ready.secret-other-kind", class: "warning", object: "App/invoices", key: "k-other", sentence });
+    mount(detailWith({ verdict: { warnings: [other("The shared secret of invoices was saved for the other credential type."), other("The secret of billing on invoices was saved for the other credential type.")] } }));
+    expect([...(group("warning") as HTMLElement).querySelectorAll('[data-finding="ready.secret-other-kind"]')].map((r) => r.querySelector("span")?.textContent)).toEqual([
+      "The shared secret of invoices was saved for the other credential type.", "The secret of billing on invoices was saved for the other credential type.",
+    ]);
+    expect(errors.mock.calls.filter((c) => String(c[0]).includes("same key"))).toEqual([]);
+    errors.mockRestore();
+  });
+
   it("renders a line whose code it does not know by its class", () => {
     mount(detailWith({ verdict: { warnings: [{ code: "future.code", class: "warning", key: "k-f", sentence: "A line from a newer server." }] } }));
     expect(group("warning")?.textContent).toContain("A line from a newer server.");

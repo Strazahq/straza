@@ -1,10 +1,21 @@
-# PolicySet, v1beta1 (revision 28)
+# PolicySet, v1beta1 (revision 29)
 
 Status: **beta**. The specification began as v1alpha1, and the move to
 beta changed no wire format. Schema: `policyset.schema.json`. Examples:
 `examples/valid-*.yaml`, `examples/invalid-*.yaml`. The platform parser
 MUST agree with the schema on every example. Decision semantics are
 exercised by the decision-table fixtures in `spec/conformance/decisions/`.
+
+Revision 29 (2026-12-05): **a ticket's grant, its pending ticket and its
+denial count only in the policy set of the rule that raised it** (PEP
+semantics only; no field, document shape or decision changes, so
+documents keep parsing and deciding under every revision-28 client). A
+rule id is unique only inside one policy set, so a later call uses a
+grant, joins a pending ticket or meets a final deny only when its
+decision names a rule with the ticket's rule id in the ticket's policy
+set, and a hold's approval and denial are found the same way. Before
+this revision a rule of the same id in another policy set matched too.
+Section 2 item 8 holds the rule.
 
 Revision 28 (2026-11-25): **an approval of a file, fetch or subagent
 call binds the call, and a ticket's grant is used only under its own
@@ -595,7 +606,8 @@ An applying rule produces a **verdict**:
    120 s by default); the hook lane (local tools) answers `deny` immediately with a `retry after
    approval` reference. On both lanes one approval runs **at most one** call
    (revision 23): the held call it was raised for, or one identical retry
-   keyed `(user, session, ruleId, argvHash)` within `retryTTLSeconds` of the
+   keyed `(user, session, ruleId, argvHash)`, and since revision 29 also by
+   the rule's policy set, within `retryTTLSeconds` of the
    decision, whichever uses it first, without re-prompting the human, and
    nothing beyond that one run. The held call was already waiting when the
    approval landed, so `retryTTLSeconds` does not bound it, and a held call
@@ -646,8 +658,12 @@ An applying rule produces a **verdict**:
      raised it and the approved action, so a fresh execution session can
      cash a grant a planning session raised. Since revision 28 a later call
      uses the grant only when its decision names a rule with the grant's
-     rule id, so a ticket that one rule's approvers decided never runs a
-     call that a rule of another id gates.
+     rule id, and since revision 29 only when that rule stands in the
+     grant's policy set, so a ticket that one rule's approvers decided
+     never runs a call that a rule of another id gates, nor one that a
+     rule of the same id in another policy set gates. A pending ticket and
+     a final deny are found by the same facts: the requester, the rule in
+     its policy set and the approved action.
      `bind` selects how a later call re-matches
      the grant. `fingerprint`, the default, binds the grant to exactly this
      call's EventKey, the mutate-after-approve defense. `predicate` is

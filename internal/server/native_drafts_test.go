@@ -999,6 +999,25 @@ func TestApprovalRequestSeesTheDraftingGrant(t *testing.T) {
 	}
 }
 
+// TestDescribedSubmitMasksATokenAddressQuery pins that the record of an
+// approval_request that describes a draft_submit keeps no client secret
+// written into the query of a service_token server's token address. That
+// record is masked before any manifest check reads the document.
+func TestDescribedSubmitMasksATokenAddressQuery(t *testing.T) {
+	const typed = "typed-by-mistake-0000"
+	doc := "apiVersion: straza.dev/v1beta1\nkind: App\nmetadata:\n  name: api\nstraza:\n  runtime:\n    kind: rest\n    rest:\n      baseUrl: https://api.example.com/v1\n" +
+		"  credential:\n    kind: service_token\n    serviceToken:\n      grant: secret\n      tokenUrl: https://idp.example.com/oauth2/token?client_secret=" + typed + "\n      clientId: straza-svc\n"
+	inner, _ := json.Marshal(map[string]any{"documents": []string{doc}})
+	args, _ := json.Marshal(map[string]any{"action": map[string]any{"app": nativeAppName, "tool_name": nativeToolDraftSubmit, "toolName": nativeToolDraftSubmit, "args": json.RawMessage(inner)}, "reason": "r"})
+	out := string(maskDescribedSubmit(args))
+	if !strings.Contains(out, "documents") {
+		t.Fatalf("the described call was not read: %s", out)
+	}
+	if strings.Contains(out, typed) {
+		t.Errorf("the record keeps the client secret: %s", out)
+	}
+}
+
 // TestMaskDescribedSubmit pins what the record of an approval_request
 // keeps: a described submit is written again from what the handler reads,
 // so neither a field the handler ignores, nor a key sent twice, nor a key

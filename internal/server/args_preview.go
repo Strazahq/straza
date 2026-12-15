@@ -3,8 +3,11 @@ package server
 import (
 	"bytes"
 	"encoding/json"
-	"regexp"
+	"errors"
+	"fmt"
+	"io"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/policy"
@@ -45,14 +48,15 @@ func (a *App) mcpArgsPreview(callArgs json.RawMessage) argsPreview {
 }
 
 // commandArgsPreview builds the preview for a shell / described-command call
-// from the verbatim command text. An empty command yields no preview (nothing
+// from the verbatim command text, with the password of an address in it
+// masked where redact.URLPasswords masks it. An empty command yields no preview (nothing
 // concrete to show, e.g. a described mcp action whose args were never given).
 // Gated by the preview knob.
 func (a *App) commandArgsPreview(cmd string) argsPreview {
 	if !a.previewEnabled() || cmd == "" {
 		return argsPreview{}
 	}
-	p, tr, n := redact.Preview(cmd, redact.PreviewMaxBytes)
+	p, tr, n := redact.Preview(redact.URLPasswords(cmd), redact.PreviewMaxBytes)
 	return argsPreview{p, tr, n}
 }
 
@@ -65,13 +69,20 @@ func (a *App) commandArgsPreview(cmd string) argsPreview {
 // literal backslash-u003c text on approver phones.
 // HTML safety belongs to the console's render layer, not the stored bytes.
 // Arguments whose indent would pass maxIndentBytes are written on one line.
+// A number keeps the text it is sent as, so an integer past 2^53 keeps every
+// digit, and arguments with data after their first value show as sent.
 func renderMCPArgs(args json.RawMessage) string {
 	if len(bytes.TrimSpace(args)) == 0 {
 		return "{}"
 	}
+	dec := json.NewDecoder(bytes.NewReader(args))
+	dec.UseNumber()
 	var v any
-	if err := json.Unmarshal(args, &v); err != nil {
+	if err := dec.Decode(&v); err != nil {
 		return string(args) // not JSON; show raw, redact/neutralize still scrub it
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return string(args) // data after the first value is not JSON either
 	}
 	if v == nil {
 		return "{}"
@@ -130,23 +141,96 @@ func indentWithin(v any, depth int, left *int) bool {
 	return true
 }
 
-// shellSummaryMax bounds the one-line shell.exec approval summary.
+// shellSummaryMax bounds the one-line shell.exec approval summary, in
+// characters, its cut note included.
 const shellSummaryMax = 160
 
-var shellSummaryWS = regexp.MustCompile(`\s+`)
-
 // clampShellSummary makes a shell command safe and compact for the one-line
-// approval summary. Redact secrets, collapse whitespace to single
-// spaces, neutralize any remaining display-hostile code points, and cap at 160
-// runes with a trailing ellipsis when cut.
+// approval summary. It masks the password of an address as the preview does
+// and secrets as redact.Shown does, drops the white space at both ends,
+// writes a run of white space that holds a line break as
+// approval.SummaryLineMark and any other run as one space, and neutralizes
+// the rest. A summary over 160 characters is cut and ends with cutNote, which
+// counts the characters and the line breaks it leaves out, so the whole stays
+// within 160 characters.
 func clampShellSummary(cmd string) string {
-	s := redact.Redact(cmd)
-	s = strings.TrimSpace(shellSummaryWS.ReplaceAllString(s, " "))
-	s = redact.Neutralize(s)
-	if runes := []rune(s); len(runes) > shellSummaryMax {
-		s = string(runes[:shellSummaryMax-1]) + "…"
+	s := strings.TrimSpace(redact.Shown(redact.URLPasswords(cmd)))
+	chars, breaks := walkShellSummary(s, 0, nil)
+	keep := chars
+	if chars > shellSummaryMax {
+		// The note is reserved at its widest, with every character and line
+		// break counted, since the counts of the cut are only smaller.
+		keep = shellSummaryMax - utf8.RuneCountInString(cutNote(chars, breaks))
 	}
-	return s
+	var b strings.Builder
+	shown, shownBreaks := walkShellSummary(s, keep, &b)
+	if shown < chars {
+		b.WriteString(cutNote(chars-shown, breaks-shownBreaks))
+	}
+	return b.String()
+}
+
+// walkShellSummary walks s as the shell summary writes it, run by run: a run
+// of white space is approval.SummaryLineMark when it holds a line break and
+// one space otherwise, and a run of other characters is neutralized. With b
+// nil it counts every run. Otherwise it writes the runs that fit in limit
+// characters to b, with the first run of other characters that does not fit
+// cut to the characters left, and stops there. A run of white space is never
+// cut. It answers the characters and the line breaks it counted or wrote. A
+// line break is a line feed, a carriage return and a line feed, or a
+// carriage return alone.
+func walkShellSummary(s string, limit int, b *strings.Builder) (chars, breaks int) {
+	for i := 0; i < len(s); {
+		j, lines, space := i, 0, shellSpace(s[i])
+		for j < len(s) && shellSpace(s[j]) == space {
+			if s[j] == '\n' || s[j] == '\r' && (j+1 == len(s) || s[j+1] != '\n') {
+				lines++
+			}
+			j++
+		}
+		run := " "
+		switch {
+		case !space:
+			run = redact.Neutralize(s[i:j])
+		case lines > 0:
+			run = approval.SummaryLineMark
+		}
+		n := utf8.RuneCountInString(run)
+		if b != nil && chars+n > limit {
+			if !space {
+				for at := range run {
+					if chars == limit {
+						b.WriteString(run[:at])
+						break
+					}
+					chars++
+				}
+			}
+			return chars, breaks
+		}
+		if b != nil {
+			b.WriteString(run)
+		}
+		chars, breaks, i = chars+n, breaks+lines, j
+	}
+	return chars, breaks
+}
+
+// shellSpace reports whether c is white space in the shell summary.
+func shellSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\f' || c == '\r'
+}
+
+// cutNote ends a cut shell summary: the characters it leaves out, and the
+// line breaks when it leaves out any.
+func cutNote(chars, breaks int) string {
+	switch breaks {
+	case 0:
+		return fmt.Sprintf("… (+%d characters)", chars)
+	case 1:
+		return fmt.Sprintf("… (+%d characters, 1 more line)", chars)
+	}
+	return fmt.Sprintf("… (+%d characters, %d more lines)", chars, breaks)
 }
 
 // localToolPreview builds the preview of a held call of the five kinds whose
@@ -154,7 +238,8 @@ func clampShellSummary(cmd string) string {
 // the self-service page's one-line call reads it: a line per bound path or
 // address, the subagent type of a task, the folder of a file call that names
 // no path, or else the harness tool name. When bound says the key binds the
-// input, an empty line and the input as indented JSON follow. It is
+// input, an empty line and the input as indented JSON follow. The password
+// of an address in it is masked where redact.URLPasswords masks it. The text is then
 // redacted, neutralized and cut in the middle by redact.Preview, and marked
 // cut whenever the client sent the input shortened under its hash, since the
 // key then binds more than the text shows. Gated by the preview knob.
@@ -182,6 +267,6 @@ func (a *App) localToolPreview(ev policy.Event, in *ToolInput, bound bool) argsP
 	if text == "" {
 		return argsPreview{}
 	}
-	p, tr, n := redact.Preview(text, redact.PreviewMaxBytes)
+	p, tr, n := redact.Preview(redact.URLPasswords(text), redact.PreviewMaxBytes)
 	return argsPreview{p, tr || bound && in != nil && in.Hash != "", n}
 }

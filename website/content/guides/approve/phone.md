@@ -101,6 +101,12 @@ The console's sheet is for your own phone only. Under **For someone else** it gi
 {{< /fails >}}
 
 
+{{< fails >}}
+`strazad runs in a container and guessed the address 172.17.0.2, which a phone outside the container cannot dial. Set server.approverTLS.publicUrl (env STRAZA_APPROVER_TLS_PUBLIC_URL) to an https URL the phone reaches, publish that port, restart strazad, and mint again`
+: strazad runs in Docker, Podman or a Kubernetes pod, and the approver address is one it guessed on the container's own network, so **Create QR code** is refused. As the admin, set the address the phone reaches, as [Pair phones with this server]({{< relref "guides/operate/docker.md#pair-phones-with-this-server" >}}) shows for Docker on a fresh volume or after clearing the approver-tls folder in the data directory, and the person presses **Create QR code** again.
+{{< /fails >}}
+
+
 The QR carries everything the app needs to trust your server:
 
 - The server list, which names the dedicated approver listener when one exists.

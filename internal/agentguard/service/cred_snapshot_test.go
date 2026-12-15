@@ -786,6 +786,14 @@ func TestCredSnapshotPulse(t *testing.T) {
 	if got, _ := r.s.Session(ctx, alice, ses.Harness, false); got.ID != ses.ID || got.SnapshotID != r.srv.snapID() {
 		t.Fatalf("the window was renewed or not re-pinned: %+v", got)
 	}
+	// The check ends a moment after its snapshot is adopted, and a decide
+	// while it runs starts no other one, so the next check waits for it.
+	a := r.s.account(alice.UID)
+	waitFor(t, "the first background check to end", func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return !a.pulsing
+	})
 
 	hold := make(chan struct{})
 	r.srv.with(func() { r.srv.snapHold = hold })

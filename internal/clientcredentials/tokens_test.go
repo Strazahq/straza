@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/strazahq/straza/internal/tokengrant"
 )
 
 var bg = context.Background()
@@ -30,7 +32,7 @@ func TestTokenIsCachedAndRenewedAhead(t *testing.T) {
 		t.Fatalf("101 calls made %d fetches, want 1", n)
 	}
 
-	r.clock.add(300*time.Second - renewWindow - time.Second)
+	r.clock.add(300*time.Second - tokengrant.RenewWindow - time.Second)
 	if got, _ := r.tokens.Token(bg, sam()); got != first {
 		t.Fatalf("Token 61 s before expiry = %q, want the cached one", got)
 	}
@@ -436,7 +438,7 @@ func TestSweepDropsDeadEntries(t *testing.T) {
 		answer(w, http.StatusUnauthorized, map[string]any{"error": "invalid_client"})
 	})
 	_, _ = r.tokens.Token(bg, joe())
-	r.clock.add(301*time.Second + pauseMax + sweepEvery)
+	r.clock.add(301*time.Second + tokengrant.PauseMax + tokengrant.SweepEvery)
 	r.idp.setHandler(nil)
 	third := sam()
 	third.UserID, third.ClientID = "u-third", "third-agent"

@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
@@ -58,6 +61,7 @@ func (d serviceDecider) Decide(n Normalized) policy.Decision {
 		tl.Debug("escalate", slog.String("branch", j.Escalation), slog.Int("status", j.Status),
 			slog.String("correlation", j.Correlation))
 	}
+	var unsaved error
 	switch n.Event.Kind {
 	case policy.EventPromptSubmit:
 		// Pin the reply watermark to "now", before the model answers and
@@ -67,22 +71,42 @@ func (d serviceDecider) Decide(n Normalized) policy.Decision {
 		// fired (killed terminal), its orphaned reply comes back here and is
 		// handed over before the prompt, so the audit order stays
 		// chronological.
-		if late := pinTranscriptWatermark(d.store, n.TranscriptPath, ans.Capture.Conversations); late != "" {
+		var late string
+		if late, unsaved = pinTranscriptWatermark(d.store, n.TranscriptPath, ans.Capture.Conversations); late != "" {
 			d.capture(n, localapi.CaptureReply, late)
 		}
 		if ans.Capture.Conversations && n.Prompt != "" {
 			d.capture(n, localapi.CapturePrompt, n.Prompt)
 		}
+		// After the pin, so a governed watermark past the age limit still
+		// recovers its orphaned reply before it can be removed.
+		pruneWatermarks(d.store, time.Now())
 	case policy.EventSessionEnd, policy.EventSubagentStop:
 		// Capture points are a SET, not a single event: the root turn ends at
 		// session.end, a delegate's at subagent.stop (its reply lives in its own
 		// transcript, which no other event ever names). Both are capture/audit
 		// boundaries, not PEPs: enforcement for delegated work stays at tool.pre
 		// on the spawn tool and inside the delegate's own tool calls.
-		d.captureReply(n, ans.Capture)
+		unsaved = d.captureReply(n, ans.Capture)
+	}
+	// A prompt logs it with capture off too, since its offset file is then
+	// removed and the next recorded turn of the transcript reads as first seen.
+	if unsaved != nil && (ans.Capture.Conversations || n.Event.Kind == policy.EventPromptSubmit) {
+		// A Windows error text ends in a period, which the sentence adds.
+		cause := strings.TrimRight(unsaved.Error(), ". \t\r\n")
+		d.store.logClientError(ClientError{Kind: "capture", Harness: n.HarnessName, Event: n.NativeEvent,
+			Err: fmt.Sprintf(offsetNotSaved, cause, filepath.Dir(watermarkPath(d.store, n.TranscriptPath)))})
 	}
 	return ans.Decision
 }
+
+// offsetNotSaved is the error log's sentence for a transcript offset that a
+// prompt, or another hook with capture on, did not save after the 5 tries of
+// writeOffsetFile. Its verbs take the last error's text, without trailing
+// periods and white space, and the folder of the offset files.
+const offsetNotSaved = "could not save the transcript position for this session after 5 tries: %v. " +
+	"A reply may be missing from the recording or recorded twice. " +
+	"If this repeats, check whether another program, such as a virus scanner, holds the files in %s open"
 
 // unresolvedReason is the deny of an allow the service answered with an
 // escalation still open.
@@ -103,13 +127,15 @@ func windowOf(n Normalized) localapi.Harness {
 
 // captureReply captures a reply at a capture-point event. At session.end a
 // payload-borne reply (gemini AfterAgent `prompt_response`) wins when the
-// dialect pins it (exact, no file I/O); otherwise the asymmetric half is read
+// dialect pins it and the transcript's offset is governed, or the event
+// names no transcript (python-sdk); otherwise the asymmetric half is read
 // as the parent-transcript delta since the last capture. At subagent.stop
 // the lanes invert: the DELEGATE's own transcript delta wins (it holds the
 // whole governed output) and the payload-borne last_assistant_message (only
 // the final message) is the fallback for an absent child file (codex:
 // nullable). Best-effort by design: any failure leaves the event untouched.
-func (d serviceDecider) captureReply(n Normalized, dir policy.CaptureDirective) {
+// unsaved is the error of a transcript offset that was not saved.
+func (d serviceDecider) captureReply(n Normalized, dir policy.CaptureDirective) (unsaved error) {
 	path, payloadReply := n.TranscriptPath, n.Reply
 	delegate := n.Event.Kind == policy.EventSubagentStop
 	if delegate {
@@ -121,12 +147,12 @@ func (d serviceDecider) captureReply(n Normalized, dir policy.CaptureDirective) 
 		// agent_type, so identity alone proves nothing. Real delegate lanes
 		// always carry the type. No agent_type, no capture.
 		if n.AgentType == "" {
-			return
+			return nil
 		}
 		path, payloadReply = n.AgentTranscriptPath, n.AgentReply
 	}
 	if payloadReply == "" && path == "" {
-		return
+		return nil
 	}
 	if !dir.Conversations {
 		// The delegate's stop is its ONLY boundary (no prompt.submit ever
@@ -134,30 +160,30 @@ func (d serviceDecider) captureReply(n Normalized, dir policy.CaptureDirective) 
 		// flipping capture on later must never reach back past this stop
 		// (the subagent analog of pinTranscriptWatermark).
 		if delegate && path != "" {
-			sealTranscript(d.store, path)
+			return sealTranscript(d.store, path, false)
 		}
-		return
+		return nil
 	}
 	var reply string
 	if delegate {
 		if path != "" {
-			reply, _ = transcriptDelta(d.store, path)
+			reply, unsaved, _ = takeDelta(d.store, path)
 		}
 		if reply == "" {
 			reply = payloadReply
 		}
-	} else {
+	} else if path == "" {
 		reply = payloadReply
-		if reply == "" {
-			var err error
-			if reply, err = transcriptDelta(d.store, path); err != nil {
-				return
-			}
+	} else {
+		var err error
+		if reply, unsaved, err = replyDelta(d.store, path, payloadReply); err != nil {
+			return nil
 		}
 	}
 	if reply != "" {
 		d.capture(n, localapi.CaptureReply, reply)
 	}
+	return unsaved
 }
 
 // capture hands one turn of conversation text to the service, which applies

@@ -35,9 +35,9 @@ func sentinelCE(id, session, user, detector, severity, reason string) string {
 }
 
 // TestAuditListSentinel: sentinel verdicts published on the audit stream land
-// in the hash chain and come back through /v1/admin/audit, and the ?type= /
-// ?session= filters isolate them for the console's sentinel surface. The
-// verdicts here are fixtures for the emitter contract.
+// in the hash chain and come back through /v1/admin/audit. ?type= isolates
+// them for the console's Sentinel alerts lens, and ?session= narrows them to
+// one session. The verdicts here are fixtures for the emitter contract.
 func TestAuditListSentinel(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t)
@@ -147,8 +147,10 @@ func countType(recs []audit.Record, want string) int {
 	return n
 }
 
-// TestAuditListTypeFilterPrefix: the type filter is a prefix match, so the
-// console's coarse chips (straza.audit, straza.revocation, …) work too.
+// TestAuditListTypeFilterPrefix: the type filter is a prefix match over the
+// straza.audit types the chain holds, so the console's coarse straza.audit
+// lens works too, and a prefix that starts no record type, such as
+// straza.revocation, answers an empty page.
 func TestAuditListTypeFilterPrefix(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t)

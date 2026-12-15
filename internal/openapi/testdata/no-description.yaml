@@ -1,0 +1,11 @@
+openapi: 3.0.3
+info: {title: No Description, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /bare:
+    get:
+      operationId: getBare
+  /summary:
+    get:
+      summary: Reads the summary.
+      description: '   '

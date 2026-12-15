@@ -18,8 +18,8 @@ import (
 const (
 	wantBudgetNoLimitLine = "strazad found no memory limit, so its memory budget for requests in flight is 204 MiB, the budget of a 512 MiB pod. Set GOMEMLIMIT to raise it."
 	wantBudgetLine4GiB    = "strazad admits requests up to a memory budget of 1638 MiB in flight, half of its Go memory limit of 3276 MiB."
-	wantFullNoLimitLog    = "strazad refused requests, because its memory budget for requests in flight was full: 204 MiB, the budget of a 512 MiB pod. Refusals since this line was last written: %d. The callers were told to retry. Raise strazad's memory limit if this line repeats."
-	wantFullLog4GiB       = "strazad refused requests, because its memory budget for requests in flight was full: 1638 MiB, half of its memory limit of 3276 MiB. Refusals since this line was last written: %d. The callers were told to retry. Raise strazad's memory limit if this line repeats."
+	wantFullNoLimitLog    = "strazad refused requests, because its memory budget for requests in flight was full: 204 MiB, the budget of a 512 MiB pod. Refusals since this line was last written: %d at the gateway, %d at the decision route, %d for drafts, %d for imports and %d for answers of servers. The callers were told to retry. Raise strazad's memory limit if this line repeats. A draft that is refused again is better split into smaller drafts. An answer that is dropped again needs a smaller page or a filter in the call, or a higher memory limit."
+	wantFullLog4GiB       = "strazad refused requests, because its memory budget for requests in flight was full: 1638 MiB, half of its memory limit of 3276 MiB. Refusals since this line was last written: %d at the gateway, %d at the decision route, %d for drafts, %d for imports and %d for answers of servers. The callers were told to retry. Raise strazad's memory limit if this line repeats for the gateway or the decision route. A draft that is refused again is better split into smaller drafts. An answer that is dropped again needs a smaller page or a filter in the call, or a higher memory limit."
 )
 
 // goLimit4GiB is the Go memory limit strazad sets in a pod of 4 GiB.
@@ -263,21 +263,27 @@ func TestMemBudgetConcurrentCharges(t *testing.T) {
 // TestMemBudgetRefusalLine pins the operator's Warn line of refusals: the
 // first refusal logs it at once, later ones within the minute are counted
 // and not logged, and the first refusal a minute or more after the last line
-// logs it again with every refusal since that line. Every refusal counts
-// in straza_memory_refused_total under its door.
+// logs it again with every refusal since that line, counted for each door.
+// Every refusal counts in straza_memory_refused_total under its door.
 func TestMemBudgetRefusalLine(t *testing.T) {
 	t.Parallel()
 	steps := []struct {
-		at    time.Duration
-		door  string
-		count int // the count the line names, 0 for no line
+		at     time.Duration
+		door   string
+		counts [5]int // the counts the line names at the gateway, the decision route, for drafts, for imports and for answers, all 0 for no line
 	}{
-		{0, "gateway", 1},
-		{10 * time.Second, "decide", 0},
-		{59 * time.Second, "gateway", 0},
-		{61 * time.Second, "gateway", 3},
-		{62 * time.Second, "decide", 0},
-		{5 * time.Minute, "gateway", 2},
+		{0, "gateway", [5]int{1, 0, 0, 0, 0}},
+		{10 * time.Second, "decide", [5]int{}},
+		{30 * time.Second, "answer", [5]int{}},
+		{59 * time.Second, "gateway", [5]int{}},
+		{61 * time.Second, "gateway", [5]int{2, 1, 0, 0, 1}},
+		{62 * time.Second, "decide", [5]int{}},
+		{90 * time.Second, "drafts", [5]int{}},
+		{95 * time.Second, "import", [5]int{}},
+		{100 * time.Second, "answer", [5]int{}},
+		{5 * time.Minute, "gateway", [5]int{1, 1, 1, 1, 1}},
+		{6 * time.Minute, "import", [5]int{0, 0, 0, 1, 0}},
+		{7 * time.Minute, "answer", [5]int{0, 0, 0, 0, 1}},
 	}
 	rows := []struct {
 		name    string
@@ -304,14 +310,14 @@ func TestMemBudgetRefusalLine(t *testing.T) {
 						warns = append(warns, line)
 					}
 				}
-				switch want := fmt.Sprintf(row.line, s.count); {
-				case s.count == 0 && len(warns) != 0:
+				switch want := fmt.Sprintf(row.line, s.counts[0], s.counts[1], s.counts[2], s.counts[3], s.counts[4]); {
+				case s.counts == [5]int{} && len(warns) != 0:
 					t.Errorf("at %v: Warn lines %q, want none", s.at, warns)
-				case s.count > 0 && (len(warns) != 1 || !strings.Contains(warns[0], fmt.Sprintf("msg=%q", want))):
+				case s.counts != [5]int{} && (len(warns) != 1 || !strings.Contains(warns[0], fmt.Sprintf("msg=%q", want))):
 					t.Errorf("at %v: Warn lines %q, want one %q", s.at, warns, want)
 				}
 			}
-			for door, want := range map[string]float64{"gateway": 4, "decide": 2} {
+			for door, want := range map[string]float64{"gateway": 4, "decide": 2, "drafts": 1, "import": 2, "answer": 3} {
 				if got := memSeries(t, m, "straza_memory_refused_total", map[string]string{"door": door}); got != want {
 					t.Errorf("straza_memory_refused_total{door=%q} = %v, want %v", door, got, want)
 				}
@@ -420,6 +426,80 @@ func TestRequestCostFormula(t *testing.T) {
 				t.Errorf("heldCost = %d, want %d", got, row.held)
 			}
 		})
+	}
+}
+
+// TestAnswerCost holds the cost of a server's answer against the peaks
+// measured for a REST answer of 16 MiB of each body, with the credential
+// echo scan and without it: the live peak at GOGC=5 and the mapped peak of
+// one call in a fresh process at GOGC=100. No row is charged less than
+// either. Zero bytes cost nothing, and round numbers pin the
+// formula: 12/5 of the answer's bytes plus 18 times its printed length with
+// the scan and 9 times without.
+func TestAnswerCost(t *testing.T) {
+	t.Parallel()
+	const mib = 1 << 20
+	peaks := []struct {
+		body            string
+		answer, printed int64
+		scan            bool
+		liveMiB, mapMiB float64
+	}{
+		{"ASCII words", 16777216, 16777218, true, 96.0, 194.3},
+		{"ASCII words", 16777216, 16777218, false, 64.0, 82.0},
+		{`{"pad":"xxx"}`, 16777216, 16777222, true, 108.0, 205.0},
+		{`{"pad":"xxx"}`, 16777216, 16777222, false, 64.0, 66.5},
+		{"only <", 16777216, 100663298, true, 421.5, 982.8},
+		{"only <", 16777216, 100663298, false, 325.5, 470.5},
+		{"only 0x01", 16777216, 100663298, true, 421.5, 974.2},
+		{"only 0x01", 16777216, 100663298, false, 325.5, 409.3},
+		{"only 0xff", 16777216, 150, true, 34.6, 34.9},
+		{"only 0xff", 16777216, 150, false, 34.6, 34.8},
+		{`only \`, 16777216, 33554434, true, 176.0, 314.4},
+		{`only \`, 16777216, 33554434, false, 150.5, 150.7},
+		{`only "`, 16777216, 33554434, true, 176.0, 381.6},
+		{`only "`, 16777216, 33554434, false, 150.5, 189.4},
+		{"%41 runs", 16777216, 16777218, true, 116.0, 211.6},
+		{"%41 runs", 16777216, 16777218, false, 64.0, 80.5},
+		{"12-byte base64 runs", 16777216, 16777218, true, 117.5, 230.2},
+		{"12-byte base64 runs", 16777216, 16777218, false, 80.0, 82.6},
+		{"GitHub issues", 16676619, 18308773, true, 135.3, 230.7},
+		{"GitHub issues", 16676619, 18308773, false, 70.5, 112.0},
+		{"a+ repeated", 16777216, 16777218, true, 124.0, 221.2},
+		{"a+ repeated", 16777216, 16777218, false, 80.0, 79.7},
+		{"base64 four levels deep", 16777216, 16777218, true, 128.8, 231.8},
+		{"base64 four levels deep", 16777216, 16777218, false, 64.0, 82.8},
+	}
+	for _, row := range peaks {
+		t.Run(fmt.Sprintf("%s scan %v", row.body, row.scan), func(t *testing.T) {
+			t.Parallel()
+			cost := float64(answerCost(row.answer, row.printed, row.scan))
+			for _, peak := range []float64{row.liveMiB, row.mapMiB} {
+				if cost < peak*mib {
+					t.Errorf("answerCost = %.2f MiB, under the measured peak of %.1f MiB", cost/mib, peak)
+				}
+			}
+		})
+	}
+	formula := []struct {
+		name            string
+		answer, printed int64
+		scan            bool
+		want            int64
+	}{
+		{"nothing read, with the scan", 0, 0, true, 0},
+		{"nothing read, without the scan", 0, 0, false, 0},
+		{"answer bytes only, while it is read", 5_000, 0, false, 12_000},
+		{"answer bytes only, with the scan", 5_000, 0, true, 12_000},
+		{"one printed byte with the scan", 0, 1, true, 18},
+		{"one printed byte without the scan", 0, 1, false, 9},
+		{"both with the scan", 100_000, 120_000, true, 240_000 + 2_160_000},
+		{"both without the scan", 100_000, 120_000, false, 240_000 + 1_080_000},
+	}
+	for _, row := range formula {
+		if got := answerCost(row.answer, row.printed, row.scan); got != row.want {
+			t.Errorf("%s: answerCost(%d, %d, %v) = %d, want %d", row.name, row.answer, row.printed, row.scan, got, row.want)
+		}
 	}
 }
 
@@ -654,7 +734,7 @@ func TestMemBudgetRefusalFlush(t *testing.T) {
 				warns = append(warns, line)
 			}
 		}
-		switch want := fmt.Sprintf(wantFullNoLimitLog, s.count); {
+		switch want := fmt.Sprintf(wantFullNoLimitLog, s.count, 0, 0, 0, 0); {
 		case s.count == 0 && len(warns) != 0:
 			t.Errorf("at %v: Warn lines %q, want none", s.at, warns)
 		case s.count > 0 && (len(warns) != 1 || !strings.Contains(warns[0], fmt.Sprintf("msg=%q", want))):

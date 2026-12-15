@@ -122,7 +122,7 @@ The wizard asks one thing per step. For an application role the steps are **Kind
 ## Delete a role
 
 
-**Delete role** asks first, and the question says who loses the role and what goes with it, such as `Nobody holds it. Your identity manager's writes to this role start failing.` Its assignments and access rows are deleted with it. A live policy that names only this role is turned off with the delete, and the message after the delete names it.
+**Delete role** asks first, and the question says who loses the role and what goes with it, such as `Nobody holds it. Your identity manager's writes to this role start failing.` Its assignments, its access rows and the secrets stored for it are deleted with it. A live policy that names only this role is turned off with the delete, and the message after the delete names it.
 
 ## Next {.nostep}
 

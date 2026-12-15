@@ -28,9 +28,9 @@ import (
 // matches, which a post-fetch filter could not do past the fetched window.
 // ?user=<id or username> lands in the
 // store the same way, so a quiet user's records stay in the newest window.
-// ?type= does too when it names a record type this server writes, and any
-// other value matches a type prefix within the page, as ?session=<id> does.
-// This is the admin plane, where store reads are allowed.
+// ?type= does too, as storeType expands it over the record types this server
+// writes. ?session=<id> matches within the page read. This is the admin
+// plane, where store reads are allowed.
 func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	after := int64(0)
 	if v := r.URL.Query().Get("after"); v != "" {
@@ -52,8 +52,10 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "effect must be allow or deny")
 		return
 	}
-	filter := store.AuditFilter{Q: strings.TrimSpace(r.URL.Query().Get("q")), Effect: effect, Type: storeType(typeFilter)}
-	if userFilter != "" {
+	// A value that starts no record type matches no record, so none skips the read.
+	exact, types, none := storeType(typeFilter)
+	filter := store.AuditFilter{Q: strings.TrimSpace(r.URL.Query().Get("q")), Effect: effect, Type: exact, Types: types}
+	if userFilter != "" && !none {
 		// The value is an id or a username. Both spellings go to the store,
 		// the typed one as is and the other resolved when the user exists,
 		// so decision rows keyed by id and admin rows keyed by actor name
@@ -72,13 +74,17 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	// ambiguous and refused rather than silently reinterpreted.
 	switch r.URL.Query().Get("order") {
 	case "", "asc":
-		records, err = a.store.Audit().ListFiltered(r.Context(), filter, after, limit)
+		if !none {
+			records, err = a.store.Audit().ListFiltered(r.Context(), filter, after, limit)
+		}
 	case "desc":
 		if r.URL.Query().Get("after") != "" {
 			apiError(w, http.StatusBadRequest, "order=desc does not combine with after")
 			return
 		}
-		records, err = a.store.Audit().ListRecentFiltered(r.Context(), filter, limit)
+		if !none {
+			records, err = a.store.Audit().ListRecentFiltered(r.Context(), filter, limit)
+		}
 	default:
 		apiError(w, http.StatusBadRequest, "order must be asc or desc")
 		return
@@ -135,9 +141,6 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		// A record whose user does not resolve falls back to its actor field.
 		if username == "" {
 			username = m.actor
-		}
-		if typeFilter != "" && !strings.HasPrefix(m.ceType, typeFilter) {
-			continue
 		}
 		if sessionFilter != "" && sessionFilter != m.session {
 			continue
@@ -546,20 +549,20 @@ func namedSession(m map[string]any) string {
 }
 
 // normalizeClientCE stamps a decoded client audit event with a server-side id
-// (if absent) and binds it to the given session and the authenticated user,
-// so a client cannot forge another principal's audit trail. It removes
-// userId, actor, actorId and actorVia, which no straza client writes and
-// which the audit list and its user filter read as who a record names. Go's
-// JSON decoding into a struct matches a key that differs only by case or by
-// a Unicode fold, such as U+017F for s, and takes the last one, so every
-// such variant of those keys, of user and session and of the envelope keys
-// the server owns is removed too. The caller picks the session: the
-// uploader's, or the earlier session the record names when
+// (if absent, empty or not a string) and binds it to the given session and
+// the authenticated user, so a client cannot forge another principal's audit
+// trail. It removes userId, actor, actorId and actorVia, which no straza
+// client writes and which the audit list and its user filter read as who a
+// record names. Go's JSON decoding into a struct matches a key that differs
+// only by case or by a Unicode fold, such as U+017F for s, and takes the
+// last one, so every such variant of those keys, of user and session and of
+// the envelope keys the server owns is removed too. The caller picks the
+// session: the uploader's, or the earlier session the record names when
 // spooledSessionRefusal accepts it. Returns the outbox subject (== the
 // normalized CE type) and the CE JSON.
 func normalizeClientCE(m map[string]any, session, user string) (string, string) {
 	dropFolded(m, true, "specversion", "id", "type", "source", "time", "data")
-	if _, ok := m["id"].(string); !ok {
+	if id, ok := m["id"].(string); !ok || id == "" {
 		m["id"] = uuid.NewString()
 	}
 	ceType, _ := m["type"].(string)

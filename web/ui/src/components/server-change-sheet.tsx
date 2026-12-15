@@ -1,24 +1,33 @@
 import * as React from "react";
 import { Loader2Icon } from "lucide-react";
+import { Chip, type Tone } from "@/components/chip";
+import { HelpTip } from "@/components/help-tip";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { CAPS, ERROR, HINT } from "@/components/wizard/parts";
 import { ManifestFold } from "@/components/yaml-fold";
 import { type Dry, useDryRun } from "@/components/wizard/use-dry-run";
 import { SaveNoteLine, useDraftSave, useWorkingDraft } from "@/components/use-draft-save";
-import { type ApiError, type AppRow, type ManifestDoc, type ProviderRow, listApps, listProviders } from "@/lib/api";
-import { DRY_ACCEPTED, DRY_PENDING, DRY_UNREACHABLE, NOTHING_TO_SAVE, NOTHING_YET, NO_MANIFEST, READ_UNREACHABLE, SHEET_SUB, SHEET_TITLE, gone, pausedWords, readRefused, reading, whenWords } from "@/lib/change-words";
+import { type ApiError, type AppRow, type ManifestDoc, type ProviderRow, type SecretRow, listApps, listProviders, listSecrets } from "@/lib/api";
+import {
+  DRY_CHIP, DRY_UNREACHABLE, NOTHING_TO_SAVE, NOTHING_YET, NO_MANIFEST, READ_UNREACHABLE, SHEET_SUB, SHEET_TITLE, TOOL_CHANGED, gone, pausedWords, readRefused, reading, whenWords,
+} from "@/lib/change-words";
 import { toYAML } from "@/lib/manifest";
-import { type ChangeRow, type Connection, type CredentialEdit, type Settings, changeRows, editConnection, editCredential, editSettings, readConnection, readCredential, readSettings } from "@/lib/manifest-edit";
+import { type ChangeRow, type Connection, type CredentialEdit, type Settings, changeRows, editBaseUrl, editConnection, editCredential, editSettings, narrowed, readConnection, readCredential, readSettings } from "@/lib/manifest-edit";
 import { version } from "@/lib/public";
+import { type HeaderRow, type RestRows, type RestToolDoc, credentialHeader, editHeaders, editRestTools, headerRows, restHeaders, storedRows, tickedTools } from "@/lib/rest-model";
 import { SAVE_DRAFT, SAVE_PUBLISH, workingHolds } from "@/lib/save-words";
+import { defaultRate } from "@/lib/server-words";
 import { cn } from "@/lib/utils";
 import { ConnectionFields, connectionMisses } from "./server-change-connection";
 import { CredentialFields, credentialMisses } from "./server-change-credential";
+import { RestAddressFields, RestToolsFields, restAddressMisses, restToolsMisses } from "./server-change-rest";
 import { SettingsFields, settingsMisses } from "./server-change-settings";
 
-// ChangeWhich names the Overview card a Change sheet edits.
-export type ChangeWhich = "connection" | "credential" | "settings";
+// ChangeWhich names the Overview card a Change sheet edits, or the tools
+// of a REST API server, whose Connection sheet edits its base address and
+// its fixed headers.
+export type ChangeWhich = "connection" | "credential" | "settings" | "tools";
 
 // ChangeSheetProps is what the server page hands a Change sheet: the
 // server as listed, which card is open (null when none), the server's
@@ -47,7 +56,7 @@ export function ChangeSheet(props: ChangeSheetProps) {
   const [busy, setBusy] = React.useState(false);
   return (
     <Sheet open={!!which} onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
-      <SheetContent className="w-full gap-0 p-0 sm:max-w-[560px]" data-change-sheet={which || undefined}>
+      <SheetContent className={cn("w-full gap-0 p-0", which === "tools" ? "sm:max-w-[920px]" : "sm:max-w-[560px]")} data-change-sheet={which || undefined}>
         {which && <ChangeBody key={which} {...props} which={which} busy={busy} setBusy={setBusy} />}
       </SheetContent>
     </Sheet>
@@ -152,8 +161,20 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
   const [conn, setConn] = React.useState(() => readConnection(doc));
   const [cred, setCred] = React.useState(() => readCredential(doc));
   const [sets, setSets] = React.useState(() => readSettings(doc, tools));
+  // A REST API server's Connection sheet changes only its base address and
+  // its fixed headers, and its tools sheet the tools of its rest block.
+  // strazad answers each stored tool with its name, access, description and
+  // request.
+  const storedTools = (doc.straza?.runtime?.rest?.tools || []) as RestToolDoc[];
+  const [restRows, setRestRows] = React.useState(() => storedRows(storedTools));
+  const [baseUrl, setBaseUrl] = React.useState(() => doc.straza?.runtime?.rest?.baseUrl || "");
+  const [headers, setHeaders] = React.useState(() => headerRows(doc.straza?.runtime?.rest?.headers));
+  const [tries, setTries] = React.useState(0);
   const [runtimes, setRuntimes] = React.useState<string[] | null>(null);
   const [providers, setProviders] = React.useState<ProviderRow[] | null | undefined>(undefined);
+  // secrets are the server's stored secrets, read live as the Credential
+  // sheet opens, null until they are read or when they cannot be.
+  const [secrets, setSecrets] = React.useState<SecretRow[] | null>(null);
   const [asked, setAsked] = React.useState(false);
   const refusal = React.useRef<HTMLParagraphElement>(null);
   const body = React.useRef<HTMLDivElement>(null);
@@ -162,8 +183,9 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
     let alive = true;
     if (which === "connection") version().then((v) => { if (alive) setRuntimes(v && Array.isArray(v.runtimes) ? v.runtimes : null); }, () => undefined);
     if (which === "credential") listProviders().then((p) => { if (alive) setProviders(Array.isArray(p) ? p : null); }, () => { if (alive) setProviders(null); });
+    if (which === "credential") listSecrets(app.id).then((rows) => { if (alive) setSecrets(Array.isArray(rows) ? rows : []); }, () => undefined);
     return () => { alive = false; };
-  }, [which]);
+  }, [which, app.id]);
 
   // The fields arrive after the manifest is read, so the first text field
   // takes the focus here: a person who opened Connection to fix an address
@@ -174,28 +196,37 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
     return () => clearTimeout(t);
   }, []);
 
-  const after = which === "connection" ? editConnection(doc, conn) : which === "credential" ? editCredential(doc, cred) : editSettings(doc, sets, tools);
-  const remote = (doc.straza?.runtime?.kind || "remote") === "remote";
-  const misses = which === "connection" ? connectionMisses(doc, conn) : which === "credential" ? credentialMisses(cred) : settingsMisses(sets, tools, upstreamTimeout, remote, remoteRps);
+  const kind = doc.straza?.runtime?.kind || "remote";
+  const restAddress = which === "connection" && kind === "rest";
+  const after = which === "tools" ? editRestTools(doc, tickedTools(restRows.tools, restRows.selection))
+    : restAddress ? editHeaders(editBaseUrl(doc, baseUrl), restHeaders(headers))
+      : which === "connection" ? editConnection(doc, conn) : which === "credential" ? editCredential(doc, cred) : editSettings(doc, sets, tools);
+  const remote = defaultRate(kind);
+  const misses = which === "tools" ? restToolsMisses(restRows, app.name)
+    : restAddress ? restAddressMisses(baseUrl, headers, credentialHeader(doc))
+      : which === "connection" ? connectionMisses(doc, conn) : which === "credential" ? credentialMisses(cred, kind) : settingsMisses(sets, tools, upstreamTimeout, remote, remoteRps);
   const rows = changeRows(doc, after, upstreamTimeout, remoteRps);
   const yaml = toYAML(after);
   const dry = useDryRun(yaml, rows.length > 0 && misses.length === 0 ? "live" : "off");
   const paused = !!app.paused;
-  const paras = whenWords({ name: app.name, paused, which, before: doc, after, changed: rows.length > 0 });
+  const paras = whenWords({ name: app.name, paused, which, before: doc, after, changed: rows.length > 0, secrets });
   const held = useWorkingDraft("App/" + app.name);
-  const save = useDraftSave({ name: app.name, toast: paused ? pausedWords(app.name) : undefined, onPublished: () => { onSaved(); onClose(); } });
+  const save = useDraftSave({ name: app.name, toast: paused ? pausedWords(app.name, after.straza?.runtime?.kind || "remote") : undefined, onPublished: () => { onSaved(); onClose(); } });
   React.useEffect(() => { setBusy(save.busy !== null); }, [save.busy, setBusy]);
 
   const patchConn = (p: Partial<Connection>) => { setAsked(false); setConn((c) => ({ ...c, ...p })); };
   const patchCred = (p: Partial<CredentialEdit>) => { setAsked(false); setCred((c) => ({ ...c, ...p })); };
   const patchSets = (p: Partial<Settings>) => { setAsked(false); setSets((s) => ({ ...s, ...p })); };
+  const patchRest = React.useCallback((update: (rows: RestRows) => RestRows) => { setAsked(false); setRestRows(update); }, []);
+  const patchBase = (url: string) => { setAsked(false); setBaseUrl(url); };
+  const patchHeaders = (rows: HeaderRow[]) => { setAsked(false); setHeaders(rows); };
 
   // send keeps both buttons clickable, and a click
   // that cannot save says why at the spot that needs the fix. Both send the
   // one App put, built from the manifest the sheet read live.
   const send = (publish: boolean) => {
     if (busy) return;
-    if (misses.length) { document.getElementById(misses[0].id)?.focus(); return; }
+    if (misses.length) { setTries((n) => n + 1); document.getElementById(misses[0].id)?.focus(); return; }
     if (rows.length === 0) { setAsked(true); return; }
     if (dry.state === "refused") { refusal.current?.scrollIntoView({ block: "center" }); return; }
     const items = [{ kind: "App" as const, name: app.name, op: "put" as const, doc: yaml }];
@@ -203,18 +234,23 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
   };
 
   let fields: React.ReactNode = null;
-  if (which === "connection") fields = <ConnectionFields name={app.name} base={doc} c={conn} set={patchConn} misses={misses} runtimes={runtimes} />;
+  if (which === "tools") fields = <RestToolsFields name={app.name} stored={storedTools} rows={restRows} setRows={patchRest} misses={misses} tries={tries} />;
+  else if (restAddress) fields = <RestAddressFields url={baseUrl} set={patchBase} headers={headers} setHeaders={patchHeaders} credential={credentialHeader(doc)} misses={misses} tries={tries} />;
+  else if (which === "connection") fields = <ConnectionFields name={app.name} base={doc} c={conn} set={patchConn} misses={misses} runtimes={runtimes} />;
   else if (which === "credential") fields = <CredentialFields base={doc} c={cred} set={patchCred} misses={misses} providers={providers} />;
-  else fields = <SettingsFields name={app.name} s={sets} set={patchSets} misses={misses} tools={tools} short={short} upstreamTimeout={upstreamTimeout} remote={remote} remoteRps={remoteRps} />;
+  else fields = <SettingsFields name={app.name} s={sets} set={patchSets} misses={misses} tools={tools} short={short} upstreamTimeout={upstreamTimeout} remote={remote} remoteRps={remoteRps} exposure={kind !== "rest" || narrowed(doc)} />;
 
   return (
     <>
       <div ref={body} className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4" data-change-body>
         {fields}
         <section className="flex flex-col gap-1.5">
-          <span className={CAPS}>What changes</span>
+          <div className="flex items-center gap-2">
+            <span className={CAPS}>What changes</span>
+            <DryChip dry={dry} />
+          </div>
           <Changes rows={rows} />
-          <DryLine dry={dry} refusal={refusal} />
+          <DryLine dry={dry} refusal={refusal} boxed={restAddress} />
         </section>
         {paras.length > 0 && (
           <section className="flex flex-col gap-1.5">
@@ -247,7 +283,8 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
   );
 }
 
-// Changes is "What changes": each changed field, now and after publishing.
+// Changes is "What changes": each changed field, now and after publishing,
+// and a tool that keeps its name and changes otherwise marked beside it.
 function Changes({ rows }: { rows: ChangeRow[] }) {
   if (rows.length === 0) return <p className="m-0 rounded-md border border-dashed border-border px-3 py-2 text-caption text-muted-foreground" data-change-rows>{NOTHING_YET}</p>;
   const cell = "px-3 py-1.5 align-top break-words";
@@ -264,11 +301,14 @@ function Changes({ rows }: { rows: ChangeRow[] }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map((r) => (
-            <tr key={r[0]} className="border-b border-border last:border-0">
+          {rows.map((r, i) => (
+            // Two tools of a REST API server can share a request, so a row is keyed by its place.
+            <tr key={i} className="border-b border-border last:border-0">
               <td className={cn(cell, "text-foreground")}>{r[0]}</td>
               <td className={cn(cell, "text-muted-foreground")}>{r[1]}</td>
-              <td className={cn(cell, "text-foreground")}>{r[2]}</td>
+              <td className={cn(cell, "text-foreground")}>
+                {r[3] ? <span className="flex flex-wrap items-center gap-1.5">{r[2]}{" "}<Chip tone="accent">{TOOL_CHANGED}</Chip></span> : r[2]}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -277,17 +317,33 @@ function Changes({ rows }: { rows: ChangeRow[] }) {
   );
 }
 
-// DryLine is the server's own check of the edited manifest, as you type.
-function DryLine({ dry, refusal }: { dry: Dry; refusal: React.Ref<HTMLParagraphElement> }) {
-  if (dry.state === "ok") {
+// DRY_TONE is the tone of the chip of each state of the check.
+const DRY_TONE: Record<keyof typeof DRY_CHIP, Tone> = { pending: "plain", ok: "ok", refused: "danger", unreachable: "warn" };
+
+// DryChip is the state of the server's own check of the edited manifest,
+// as you type, beside "What changes": checking, accepted, refused, or not
+// checked with why behind its help. It is nothing before the check runs.
+function DryChip({ dry }: { dry: Dry }) {
+  if (dry.state === "idle") return null;
+  return (
+    <span role="status" className="flex items-center gap-1.5" data-dry-chip={dry.state}>
+      <Chip tone={DRY_TONE[dry.state]}>{DRY_CHIP[dry.state]}</Chip>
+      {dry.state === "unreachable" && <HelpTip label={DRY_CHIP.unreachable} text={DRY_UNREACHABLE} />}
+    </span>
+  );
+}
+
+// DryLine is the server's sentence under "What changes" when its check
+// refuses the edited manifest. boxed draws it in a refused box, whose chip
+// is the one beside "What changes".
+function DryLine({ dry, refusal, boxed }: { dry: Dry; refusal: React.Ref<HTMLParagraphElement>; boxed: boolean }) {
+  if (dry.state !== "refused") return null;
+  if (boxed) {
     return (
-      <p role="status" className={cn(HINT, "m-0")} data-dry-run="ok">
-        <span className="text-ok">{DRY_ACCEPTED}</span>
+      <p ref={refusal} role="status" className="m-0 flex flex-wrap items-center gap-2 rounded-md border border-danger/40 bg-danger-bg px-3 py-2.5 text-dense text-foreground" data-dry-run="refused">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{dry.text}</span>
       </p>
     );
   }
-  if (dry.state === "refused") return <p ref={refusal} role="status" className={cn(ERROR, "m-0")} data-dry-run="refused">{dry.text}</p>;
-  if (dry.state === "unreachable") return <p role="status" className="m-0 text-caption leading-snug text-unknown" data-dry-run="unreachable">{DRY_UNREACHABLE}</p>;
-  if (dry.state === "pending") return <p role="status" className={cn(HINT, "m-0")} data-dry-run="pending">{DRY_PENDING}</p>;
-  return null;
+  return <p ref={refusal} role="status" className={cn(ERROR, "m-0")} data-dry-run="refused">{dry.text}</p>;
 }

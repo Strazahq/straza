@@ -76,7 +76,7 @@ func TestSinkRunnerBatched(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	bus, err := events.Start(ctx, config.Config{Events: config.Events{URL: ns.ClientURL()}})
+	bus, err := events.Start(ctx, config.Config{Events: config.Events{URL: ns.ClientURL()}}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}

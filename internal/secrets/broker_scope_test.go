@@ -9,8 +9,8 @@ import (
 
 // TestBrokerAppScope pins the server's own secret: Set with no role stores
 // one app-scoped row and rotates it in place, AppSecret prefers that row
-// over every role row, and ForRoles resolves the granting role first, then
-// the smallest held role, then the app row, and nothing when none applies.
+// over every role row, and ForRole resolves the granting role's row, else
+// the app row, else nothing, and never another role's row.
 func TestBrokerAppScope(t *testing.T) {
 	ctx := context.Background()
 	st := testStore(t)
@@ -28,23 +28,35 @@ func TestBrokerAppScope(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Set(ctx, app.ID, dev.ID, "dev-token"); err != nil {
+	if _, err := broker.Set(ctx, app.ID, dev.ID, store.CredStatic, "dev-token"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Set(ctx, app.ID, ops.ID, "ops-token"); err != nil {
+	if _, err := broker.Set(ctx, app.ID, ops.ID, store.CredStatic, "ops-token"); err != nil {
 		t.Fatal(err)
 	}
 
-	// Before the app row exists the first role row serves health checks and
-	// a session holding none of the roles resolves nothing.
+	// Before the app row exists the first role row serves health checks,
+	// and a call whose granting role has no row resolves nothing.
 	if s := broker.AppSecret(app.ID); s == nil || s.Value != "dev-token" {
 		t.Errorf("app secret before the app row = %+v", s)
 	}
-	if s := broker.ForRoles(app.ID, []string{"finance"}, ""); s != nil {
-		t.Errorf("unbound role without an app row resolved %+v", s)
+	pick := func(phase string, cases []struct{ name, granting, want string }) {
+		t.Helper()
+		for _, tc := range cases {
+			t.Run(phase+": "+tc.name, func(t *testing.T) {
+				if got := forStatic(broker, app.ID, tc.granting); got != tc.want {
+					t.Errorf("ForRole(%q) = %q, want %q", tc.granting, got, tc.want)
+				}
+			})
+		}
 	}
+	pick("no app row", []struct{ name, granting, want string }{
+		{"the granting role's row", "ops", "ops-token"},
+		{"a granting role without a row answers nil, not another role's row", "finance", ""},
+		{"an empty role answers nil, not the first role row by name", "", ""},
+	})
 
-	appRow, err := broker.Set(ctx, app.ID, "", "server-token")
+	appRow, err := broker.Set(ctx, app.ID, "", store.CredStatic, "server-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,32 +64,18 @@ func TestBrokerAppScope(t *testing.T) {
 		t.Fatalf("app row = %+v, want scope app owned by the app", appRow)
 	}
 
-	cases := []struct {
-		name     string
-		roles    []string
-		granting string
-		want     string
-	}{
-		{name: "granting role wins over the smaller held role", roles: []string{"dev", "ops"}, granting: "ops", want: "ops-token"},
-		{name: "no granting role falls to the smallest held role", roles: []string{"ops", "dev"}, granting: "", want: "dev-token"},
-		{name: "granting role without its own row falls to the held rows", roles: []string{"ops"}, granting: "finance", want: "ops-token"},
-		{name: "no held role row falls to the app row", roles: []string{"finance"}, granting: "finance", want: "server-token"},
-		{name: "no roles at all falls to the app row", roles: nil, granting: "", want: "server-token"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			s := broker.ForRoles(app.ID, tc.roles, tc.granting)
-			if s == nil || s.Value != tc.want {
-				t.Errorf("ForRoles = %+v, want %q", s, tc.want)
-			}
-		})
-	}
+	pick("with the app row", []struct{ name, granting, want string }{
+		{"the granting role's row, though another sorts first", "ops", "ops-token"},
+		{"the granting role's row", "dev", "dev-token"},
+		{"a granting role without a row answers the app row, not another role's row", "finance", "server-token"},
+		{"an empty role answers the app row", "", "server-token"},
+	})
 	if s := broker.AppSecret(app.ID); s == nil || s.Value != "server-token" || s.ID != appRow.ID {
 		t.Errorf("app secret = %+v, want the app row", s)
 	}
 
 	// Rotation of the app row is in place.
-	if _, err := broker.Set(ctx, app.ID, "", "server-token-2"); err != nil {
+	if _, err := broker.Set(ctx, app.ID, "", store.CredStatic, "server-token-2"); err != nil {
 		t.Fatal(err)
 	}
 	if s := broker.AppSecret(app.ID); s == nil || s.Value != "server-token-2" {
@@ -87,7 +85,7 @@ func TestBrokerAppScope(t *testing.T) {
 	if err != nil || len(creds) != 3 {
 		t.Fatalf("credential rows = %d err=%v, want 3 (two roles, one app row)", len(creds), err)
 	}
-	if s := broker.ForRoles("nonexistent-app", nil, ""); s != nil {
+	if s, _ := broker.ForRole("nonexistent-app", "", store.CredStatic); s != nil {
 		t.Errorf("unknown app resolved %+v", s)
 	}
 
@@ -121,13 +119,7 @@ func TestBrokerAppScope(t *testing.T) {
 	if _, err := broker.Remove(ctx, app.ID, dev.ID); err != nil {
 		t.Fatal(err)
 	}
-	if s := broker.ForRoles(app.ID, []string{"dev"}, "dev"); s != nil {
+	if s, _ := broker.ForRole(app.ID, "dev", store.CredStatic); s != nil {
 		t.Errorf("dev resolved a secret after its row was removed: %+v", s)
-	}
-	if err := broker.RemoveAll(ctx, app.ID); err != nil {
-		t.Fatal(err)
-	}
-	if statics, _ := broker.Statics(ctx, app.ID); len(statics) != 0 {
-		t.Errorf("statics after RemoveAll = %+v, want none", statics)
 	}
 }

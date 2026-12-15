@@ -1,0 +1,38 @@
+openapi: 3.0.3
+info: {title: Body Types, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /both:
+    post:
+      operationId: postBoth
+      description: Takes JSON or XML.
+      requestBody:
+        content:
+          application/xml:
+            schema: {type: object, properties: {id: {type: string}}}
+          application/json:
+            schema: {type: object, properties: {id: {type: string}}}
+  /image:
+    post:
+      operationId: postImage
+      description: Takes a picture.
+      requestBody:
+        content:
+          image/png:
+            schema: {type: string, format: binary}
+  /plain:
+    post:
+      operationId: postPlain
+      description: Takes plain text.
+      requestBody:
+        content:
+          text/plain:
+            schema: {type: string}
+  /raw:
+    put:
+      operationId: putRaw
+      description: Takes raw bytes.
+      requestBody:
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}

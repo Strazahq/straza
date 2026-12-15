@@ -2,6 +2,8 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -258,6 +260,158 @@ func TestCredUnwrittenCountMovesOnce(t *testing.T) {
 			a.unwritten.mu.Unlock()
 			if ledger+held != workers*each || (row.readOnly && ledger != 0) || (!row.readOnly && held != 0) {
 				t.Fatalf("the ledger holds %d and memory %d, want %d in all", ledger, held, workers*each)
+			}
+		})
+	}
+}
+
+// spoolFullLine is the service log's line when a revoked window's denials
+// fill the spool.
+const spoolFullLine = "spool: full at its limit of 32 MiB while the session is revoked. The denials that follow are counted and reported to strazad as lost, and they are not recorded"
+
+// logged counts the lines of r's service log whose message is msg.
+func logged(r *credRig, msg string) int {
+	n := 0
+	for _, m := range r.logs.messages() {
+		if m == msg {
+			n++
+		}
+	}
+	return n
+}
+
+// TestCredCapRefusalsCountedApart pins how the service counts a record the
+// spool refused at its cap. It counts it apart from a record it could not
+// write, a drain moves both counts into the loss ledger, each as its own
+// kind, and the service log gets one line for each fill. A fill starts at
+// the first refusal after the spool last took a record, capped or not, and
+// a failed write does not end it. strazad gets the count in
+// unwrittenRecords with its own sentence, and a loss with no failed write
+// closes by pointing at the log line.
+func TestCredCapRefusalsCountedApart(t *testing.T) {
+	rows := []struct {
+		name                string
+		steps               string // r refused at the cap, t taken, c taken within the cap, w refused by the folder
+		lines, full, failed int
+	}{
+		{"one refusal at the cap", "r", 1, 1, 0},
+		{"three refusals in one fill", "rrr", 1, 3, 0},
+		{"a record taken between two fills", "rrtrr", 2, 4, 0},
+		{"a record taken within the cap between two fills", "rcr", 2, 2, 0},
+		{"a failed write inside a fill", "rwr", 1, 2, 1},
+		{"a failed write alone", "w", 0, 0, 1},
+		{"records taken only", "tc", 0, 0, 0},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			if strings.Contains(row.steps, "w") && (runtime.GOOS != "linux" && runtime.GOOS != "darwin" || os.Getuid() == 0) {
+				t.Skip("a read-only mode stops writes into a folder only on Linux and macOS, and not for root")
+			}
+			r := newCredRig(t)
+			a := r.s.account(alice.UID)
+			if err := os.MkdirAll(a.dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			// A sparse parked file as large as the spool's cap. alice is not
+			// enrolled yet, so no drain reads it.
+			filler := filepath.Join(a.dir, "audit-pending-filler.jsonl")
+			fill := func() {
+				f, err := os.Create(filler) // #nosec G304 -- a test's own file
+				if err == nil {
+					err = f.Truncate(32 << 20)
+					_ = f.Close()
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			fill()
+			rec := map[string]any{"session": "s", "effect": "deny", "ruleId": "revoked", "command": "ls"}
+			for i, step := range row.steps {
+				r.clock.Advance(time.Second)
+				var err error
+				switch step {
+				case 'r':
+					if err = r.s.RecordWithinCap(alice, "straza.audit.tool", rec); !errors.Is(err, spool.ErrFull) {
+						t.Fatalf("step %d: the spool at its cap answered %v, want ErrFull", i+1, err)
+					}
+				case 't':
+					err = r.s.Record(alice, "straza.audit.tool", rec)
+				case 'c':
+					if err = os.Remove(filler); err == nil {
+						err = r.s.RecordWithinCap(alice, "straza.audit.tool", rec)
+						fill()
+					}
+				case 'w':
+					if err = os.Chmod(a.dir, 0o500); err != nil {
+						t.Fatal(err)
+					}
+					err = r.s.Record(alice, "straza.audit.tool", rec)
+					if cerr := os.Chmod(a.dir, 0o700); cerr != nil { // #nosec G302 -- a test's own folder
+						t.Fatal(cerr)
+					}
+					if err == nil || errors.Is(err, spool.ErrFull) {
+						t.Fatalf("step %d: a folder that refuses writes answered %v, want a failed write", i+1, err)
+					}
+					err = nil
+				}
+				if step != 'r' && err != nil {
+					t.Fatalf("step %d: %v", i+1, err)
+				}
+			}
+			if got := logged(r, spoolFullLine); got != row.lines {
+				t.Fatalf("the service log holds %d lines of a full spool, want %d", got, row.lines)
+			}
+			if err := os.Remove(filler); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "both counts in the loss ledger", func() bool {
+				a.kickDrain()
+				st := spool.Dropped(a.dir)
+				return st.Full == row.full && st.Unwritten == row.full+row.failed
+			})
+			a.unwritten.mu.Lock()
+			held, heldFull := a.unwritten.n, a.unwritten.full
+			a.unwritten.mu.Unlock()
+			if held != 0 || heldFull != 0 {
+				t.Fatalf("memory still holds %d unwritten and %d refused at the cap after the move", held, heldFull)
+			}
+			if got := r.s.Status(alice).Spool.Dropped; got != row.full+row.failed {
+				t.Fatalf("status dropped = %d, want %d", got, row.full+row.failed)
+			}
+			if row.full+row.failed == 0 {
+				return
+			}
+			r.enroll(alice)
+			if _, err := r.start(alice, "w1"); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, "the loss record taken", func() bool {
+				a.kickDrain()
+				st := r.s.Status(alice).Spool
+				return st.Dropped == 0 && st.Pending == 0 && st.LastError == ""
+			})
+			losses, _ := lossUploads(r)
+			if len(losses) != 1 {
+				t.Fatalf("strazad took %d loss records, want 1", len(losses))
+			}
+			calls := fmt.Sprintf("%d tool calls", row.full)
+			if row.full == 1 {
+				calls = "1 tool call"
+			}
+			closing := ` That audit is lost. Look for the gap in this user's other records. The Straza service log on that machine has a line with "spool: full" for the time the spool filled.`
+			if row.failed > 0 {
+				closing = " That audit is lost. Look for the gap in this user's other records, and check the Straza service log on that machine for failed uploads."
+			}
+			for _, data := range losses {
+				reason, _ := data["reason"].(string)
+				if data["unwrittenRecords"] != float64(row.full+row.failed) || data["droppedRecords"] != float64(row.full+row.failed) || data["refusedCalls"] != float64(0) {
+					t.Errorf("loss record %v, want %d unwritten records and nothing else", data, row.full+row.failed)
+				}
+				full := " Its spool on this machine was full, so it kept no record of " + calls + " that it denied while the session was revoked. None of those calls ran."
+				if row.full > 0 && !strings.Contains(reason, full) || row.full == 0 && strings.Contains(reason, "was full") || !strings.HasSuffix(reason, closing) {
+					t.Errorf("reason %q, want the %d records refused at the cap named and the closing %q", reason, row.full, closing)
+				}
 			}
 		})
 	}

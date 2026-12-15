@@ -123,6 +123,16 @@ describe("the requests queue", () => {
   });
   afterEach(() => { vi.useRealTimers(); });
 
+  // A record stored before the server escaped every hidden character can
+  // hold one raw in its summary, and the row shows it as its escape.
+  it("shows a raw line separator in a stored command as its escape on the row", async () => {
+    held.summary = "shell.exec: echo a rm -rf ~/src";
+    mount();
+    const line = await screen.findByRole("button", { name: "Open echo a\\u2028rm -rf ~/src for joe-java-developer-agent" });
+    expect(line.textContent).toContain("echo a\\u2028rm -rf ~/src");
+    expect(line.textContent).not.toContain(" ");
+  });
+
   it("counts every waiting request once, whether it is held in place or a standing approval", async () => {
     const { container } = mount();
     await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
@@ -528,6 +538,15 @@ describe("the requests queue below the sm breakpoint", () => {
   afterEach(() => { vi.mocked(window.matchMedia).mockRestore(); });
 
   const cardOf = (name: string) => screen.getByRole("button", { name: "Open " + name });
+
+  it("shows a raw line separator in a stored command as its escape on the card", async () => {
+    held.summary = "shell.exec: echo a rm -rf ~/src";
+    mount();
+    const card = await screen.findByRole("button", { name: "Open echo a\\u2028rm -rf ~/src for joe-java-developer-agent" });
+    const callLine = card.querySelector("[data-card-call]") as HTMLElement;
+    expect(callLine.textContent).toBe("echo a\\u2028rm -rf ~/src");
+    expect(callLine.getAttribute("title")).toBe("echo a\\u2028rm -rf ~/src");
+  });
 
   it("draws each request as a card, not a table row, and keeps the filter and the count", async () => {
     const { container } = mount();

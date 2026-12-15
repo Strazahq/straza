@@ -265,12 +265,12 @@ type connectRequest struct {
 // and a larger paste is a mistake worth refusing in words.
 const tokenMaxBytes = 8192
 
-// handleConnectStart connects the acting user to one app. On a token-kind
-// app the body carries the pasted token, tested once against the server
-// and sealed under the user's id; on an oauth-kind app it answers a person
-// with the provider authorization URL for the Credentials tab and that
-// tab's address for a terminal, and refuses an agent and an admin API token
-// with 403 and one connection.refused record. POST /v1/connect/{app}.
+// handleConnectStart connects the acting user to one app. On a token-kind app
+// the body carries the pasted token, tested once against an MCP server but not
+// a REST API, and sealed under the user's id; on an oauth-kind app it answers
+// a person with the provider authorization URL for the Credentials tab and
+// that tab's address for a terminal, and refuses an agent and an admin API
+// token with 403 and one connection.refused record. POST /v1/connect/{app}.
 func (a *App) handleConnectStart(w http.ResponseWriter, r *http.Request, c connectCaller) {
 	row, view, err := a.callerApp(r)
 	if err != nil {
@@ -355,9 +355,9 @@ func agentSignInRefusal(caller store.User, server, provider string) string {
 		caller.Username, provider, server, ways)
 }
 
-// connectToken stores a pasted token for the acting user after one probe
-// against the server. The value is sealed at once and never echoed; the
-// answer carries its fingerprint. One identity record per set names the
+// connectToken stores a pasted token for the acting user, probed once on an MCP
+// server and not on a REST API. The value is sealed at once and never echoed;
+// the answer carries its fingerprint. One identity record per set names the
 // actor, the subject, the app, the fingerprint and the probe outcome.
 func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App, c connectCaller, req connectRequest) {
 	token := strings.TrimSpace(req.Token)
@@ -367,6 +367,9 @@ func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App
 		return
 	case len(token) > tokenMaxBytes:
 		apiError(w, http.StatusBadRequest, fmt.Sprintf("the token is longer than %d bytes, which no known server issues. Check the paste", tokenMaxBytes))
+		return
+	case !manager.HeaderSafe(token):
+		apiError(w, http.StatusBadRequest, "the token holds a line break or another character that an HTTP header cannot carry, so it was not stored. Paste it again as one line, exactly as it was issued to you")
 		return
 	}
 	var expires *time.Time
@@ -392,7 +395,8 @@ func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App
 	}
 	probeCtx, cancel := context.WithTimeout(r.Context(), a.upstreamTimeout(row.Name))
 	defer cancel()
-	if err := a.manager.ProbeWith(probeCtx, row.Name, &manager.Secret{ID: "probe", Value: token}); err != nil {
+	tested, err := a.manager.ProbeWith(probeCtx, row.Name, &manager.Secret{ID: "probe", Value: token})
+	if err != nil {
 		// A refused address is not the token's fault, so its sentence, which
 		// names the administrator's next step, answers alone.
 		msg := fmt.Sprintf("the MCP server %s refused the token or did not answer (%v). Check the token and try again", row.Name, err)
@@ -418,7 +422,7 @@ func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App
 	fp := secrets.Fingerprint(token)
 	data := c.stamp(map[string]any{
 		"action": "token.connect", "user": target.ID, "app": row.Name,
-		"credentialId": cred.ID, "fingerprint": fp, "probe": "ok",
+		"credentialId": cred.ID, "fingerprint": fp, "probe": probeWord(tested),
 	})
 	if expires != nil {
 		data["expiresAt"] = expires.Format(time.RFC3339)
@@ -427,7 +431,7 @@ func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App
 	a.emitEvent(r, "straza.apps.updated", map[string]any{"change": "grant", "app": row.Name})
 	out := map[string]any{
 		"app": row.Name, "user": target.Username, "kind": store.CredToken,
-		"fingerprint": fp, "allow_agents": meta.AllowAgents,
+		"fingerprint": fp, "allow_agents": meta.AllowAgents, "probe": probeWord(tested),
 	}
 	if expires != nil {
 		out["expires_at"] = expires.Format(time.RFC3339)

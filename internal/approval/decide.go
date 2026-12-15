@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/strazahq/straza/internal/policy"
@@ -115,6 +116,7 @@ func (s *Service) decide(ctx context.Context, id, verdict, deciderUserID, channe
 		return Record{}, ErrExpired
 	}
 	if err := s.refuseDecider(ctx, rec, deciderUserID); err != nil {
+		s.auditDecideRefused(ctx, rec, verdict, deciderUserID, channel, err)
 		return Record{}, err
 	}
 	if deciderUserID == rec.UserID && deviceID == "" && !s.cfg.UnsignedOwnDecisions {
@@ -123,10 +125,12 @@ func (s *Service) decide(ctx context.Context, id, verdict, deciderUserID, channe
 		// Only the signed lane carries proof the agent cannot produce, a
 		// signature from an enrolled device key, so an unsigned decision on
 		// one's own request is refused on every lane.
+		s.auditDecideRefused(ctx, rec, verdict, deciderUserID, channel, ErrUnsignedOwnDecision)
 		return Record{}, ErrUnsignedOwnDecision
 	}
 	name, err := s.deciderName(ctx, rec, deciderUserID)
 	if err != nil {
+		s.auditDecideRefused(ctx, rec, verdict, deciderUserID, channel, err)
 		return Record{}, err
 	}
 
@@ -209,10 +213,7 @@ func validateReason(reason string) error {
 		return ErrBadReason
 	}
 	for _, r := range reason {
-		if r < 0x20 && r != '\n' && r != '\t' {
-			return ErrBadReason
-		}
-		if r == 0x7f {
+		if unicode.IsControl(r) && r != '\n' && r != '\t' {
 			return ErrBadReason
 		}
 		switch r {
@@ -253,6 +254,77 @@ func (s *Service) refuseDecider(ctx context.Context, rec Record, deciderUserID s
 		return ErrNHIDecider
 	}
 	return nil
+}
+
+// decideRefusedReason answers the reason of the decide-refused record that
+// the refusal err writes, and "" for an error that writes none.
+func decideRefusedReason(err error) string {
+	switch {
+	case errors.Is(err, ErrSelfApproval):
+		return "own request"
+	case errors.Is(err, ErrNotApprover):
+		return "not an approver for this rule"
+	case errors.Is(err, ErrNotRequester):
+		return "not the requester"
+	case errors.Is(err, ErrUnsignedOwnDecision):
+		return "own decision without a signature"
+	}
+	return ""
+}
+
+// decideRefusal is the value of Service.refusedDecides, which is keyed by
+// the person: the request and the reason of the record last written.
+type decideRefusal struct{ approvalID, reason string }
+
+// auditDecideRefused writes the straza.audit.approval decide-refused record
+// of the refusal of triedBy's verdict on the pending rec on channel. Only a
+// refusal that decideRefusedReason names writes, and only for a person. A
+// user who cannot be read writes none, and that is logged. Each
+// replica marks, per person, the request and reason it last recorded, and
+// marks before the write, so refusals that arrive together write one record
+// and the same person, request and reason write none again. A failed write
+// puts the previous mark back unless another refusal moved it since, so the
+// next refusal writes the record.
+func (s *Service) auditDecideRefused(ctx context.Context, rec Record, verdict, triedBy, channel string, refusal error) {
+	reason := decideRefusedReason(refusal)
+	if reason == "" {
+		return
+	}
+	if errors.Is(refusal, ErrSelfApproval) || errors.Is(refusal, ErrNotRequester) {
+		// refuseDecider answers these two before it asks whether the
+		// decider is a person, and the other two only after. The refusal
+		// stands whether the caller waits or not, so the read gets the
+		// bound of the record's insert and not the caller's context.
+		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordInsertTimeout)
+		nhi, err := s.isNHI(rctx, triedBy)
+		cancel()
+		if err != nil {
+			s.log.Error("approval: a refused decision left no record, because the user who tried it could not be read",
+				"approval", rec.ID, "user", triedBy, "reason", reason, "err", err)
+			return
+		}
+		if nhi {
+			return
+		}
+	}
+	mark := decideRefusal{approvalID: rec.ID, reason: reason}
+	prev, seen := s.refusedDecides.Swap(triedBy, mark)
+	if seen && prev == mark {
+		return
+	}
+	rec.Channel = channel
+	rec.DecidedBy, rec.DecidedReason, rec.DecidedDeviceID = "", "", ""
+	err := s.writePhase(ctx, "decide-refused", rec, map[string]string{"triedBy": triedBy, "verdict": verdict, "reason": reason})
+	if err == nil {
+		return
+	}
+	if seen {
+		s.refusedDecides.CompareAndSwap(triedBy, mark, prev)
+	} else {
+		s.refusedDecides.CompareAndDelete(triedBy, mark)
+	}
+	s.log.Error("approval: the record of a refused decision could not be written after one retry, so the next refusal of this person on this request writes it",
+		"approval", rec.ID, "user", triedBy, "reason", reason, "err", err)
 }
 
 // deciderName answers the name the record keeps for a caller who passed

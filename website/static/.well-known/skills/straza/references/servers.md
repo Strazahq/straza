@@ -34,7 +34,7 @@ server:                       # the server's registry record, kept verbatim; onl
   version: "0"
 straza:
   runtime:
-    kind: remote              # exactly one of remote, command, oci, with its block and no other
+    kind: remote              # exactly one of remote, command, oci, rest, with its block and no other
     remote: {url: http://demo-tools:3001/mcp}
   credential:
     kind: static              # none (default), static, token or oauth; see section 3
@@ -49,6 +49,7 @@ straza:
 | `remote` | `remote: {url, auth}` | Streamable HTTP to a server you run, health by MCP ping. `auth` defaults to `inject`, and `passthrough` is reserved and means no injection today. |
 | `command` | `command: {exec, args, env, workdir}` | A child process over stdio, restarted with backoff. |
 | `oci` | `oci: {image, sandbox, env}` | A container over stdio, with `sandbox` `default` or `none`. Refused at start where no container backend exists. |
+| `rest` | `rest: {baseUrl, headers, tools}` | A REST API that Straza calls itself, one HTTP request below `baseUrl` for each call of a tool the manifest lists. No process, no MCP session and no health ping. Takes the credential kind `none`, `static`, `token`, `oauth` or `service_token`, and an `inject` block only with `as: header`. Only a `rest` server takes `service_token`, which has no `inject` block and sends its token as `Authorization: Bearer`. |
 
 Validate it before it goes in the draft. The check runs offline and answers `github.yaml: app OK`:
 
@@ -77,7 +78,7 @@ The secret never enters a manifest, a chat, a `!` command or a file the agent wr
 | `token` | each person, with their own pasted token | each person connects once |
 | `oauth` | each person, through their own sign-in at a provider | each person signs in once |
 
-The `inject` block is required for every kind except `none`. `inject.as: header` is valid only for `remote`, and `inject.as: env` only for `command` and `oci`. `template` must contain `{{secret}}`. A call with no usable secret for the caller is denied before anything leaves the gateway.
+The `inject` block is required for every kind except `none`. `inject.as: header` is valid only for `remote` and `rest`, and `inject.as: env` only for `command` and `oci`. `template` must contain `{{secret}}`. A call with no usable secret for the caller is denied before anything leaves the gateway.
 
 For a static secret, the person runs the command in their own terminal, and it asks for the value at a hidden prompt, so the secret never lands in a command line that shell history keeps:
 
@@ -88,13 +89,13 @@ strazactl apps secret set scout-tools --role scout-tools-readers
 
 The second form stores an override that only that role uses. A script fills `STRAZA_SECRET_VALUE` from a secret manager instead, and the command then reads it without a prompt. `--value` also exists, but it puts the secret in the process arguments, so do not suggest it.
 
-A per-person token, `kind: token`, is valid on a `remote` server only. Each person connects from their own terminal, and the prompt hides the input:
+A per-person token, `kind: token`, is valid on a `remote` or a `rest` server. Each person connects from their own terminal, and the prompt hides the input:
 
 ```sh
 straza connect github
 ```
 
-The server tests the token once and keeps a sealed copy. The person can also paste it on the Credentials tab of the self-service page at `/self-service/credentials`, and `--expires YYYY-MM-DD` records when it stops working. The manifest's `agents` field says what an agent with no token of its own runs on: nothing (`own`, the default), its sponsor's connection once the sponsor turned on **My agents may use this** on the Credentials tab (`sponsor`), or the server's shared static secret (`shared`). The person switches it in a browser, and an organization that wants it on by default switches it for users from a script with `strazactl connect <server> --user <name> --allow-agents`, on a token that holds `apps:write`. A sponsor sets a token for an agent they sponsor in the sponsored-agent rows of the same tab. strazad refuses a change to another user's connection from a session started on a machine, because an agent running as that person can use it. `examples/app-github-token.yaml` is the shape.
+The server tests the token once, except for a REST API server, which takes it untested, and keeps an encrypted copy. The person can also paste it on the Credentials tab of the self-service page at `/self-service/credentials`, and `--expires YYYY-MM-DD` records when it stops working. The manifest's `agents` field says what an agent with no token of its own runs on: nothing (`own`, the default), its sponsor's connection once the sponsor turned on **My agents may use this** on the Credentials tab (`sponsor`), or the server's shared static secret (`shared`). The person switches it in a browser, and an organization that wants it on by default switches it for users from a script with `strazactl connect <server> --user <name> --allow-agents`, on a token that holds `apps:write`. A sponsor sets a token for an agent they sponsor in the sponsored-agent rows of the same tab. strazad refuses a change to another user's connection from a session started on a machine, because an agent running as that person can use it. `examples/app-github-token.yaml` is the shape.
 
 An oauth server needs its provider in the server configuration first, under `oauth.providers.<name>` with `clientId`, `clientSecretFile`, `authUrl`, `tokenUrl` and `scopes`, and strazad reads it at start, so the change needs a restart. The manifest then names that provider in `oauth: {provider, scopes}`. Each person runs `straza connect <server>`, which prints their credentials page; they sign in there in a browser. `agents: client_credentials` gives each agent a token of its own client at the provider instead.
 
@@ -346,4 +347,4 @@ A new session sees the tools as `github__<tool>`, and a running session picks th
 
 ## The console does the same
 
-The console's MCP servers page runs a four-step wizard: Server, Credential, Review, Check. It ends with a button that creates a role for the new server, and the role editor asks which tools the role reaches and what happens on each call, which writes the same `-access` set as section 5. On a server that pins its objects, the editor also asks which of them the role covers.
+The console's MCP servers page runs a four-step wizard: Server, Credential, Review, Check. A REST API server adds a Tools step after Server, where the admin ticks the operations of its OpenAPI file that become tools. The wizard ends with a button that creates a role for the new server, and the role editor asks which tools the role reaches and what happens on each call, which writes the same `-access` set as section 5. On a server that pins its objects, the editor also asks which of them the role covers.

@@ -37,7 +37,7 @@ This skill is a map. Read the rules, pick the job, open the one reference file i
 
 ## Reads, checks and changes
 
-When `strazactl` is on your PATH, you run the commands that work on a file offline and need no server, and you never search the machine for a copy of it: `strazactl policy validate -f <file>`, `strazactl spec validate <policyset|app|event> -f <file>` and `strazactl apps import <server.json>`, which turns a registry entry into a manifest and uploads nothing. Of the `straza` client, `straza status`, `straza doctor` and `straza version` only report, so run them yourself.
+When `strazactl` is on your PATH, you run the commands that work on a file offline and need no server, and you never search the machine for a copy of it: `strazactl policy validate -f <file>`, `strazactl spec validate <policyset|app|event|role> -f <file>` and `strazactl apps import <server.json>`, which turns a registry entry into a manifest and uploads nothing. Of the `straza` client, `straza status`, `straza doctor` and `straza version` only report, so run them yourself.
 
 Every `strazactl` command that reads or changes Straza reaches the server on an admin API token in `STRAZA_API_TOKEN`, with the server in `STRAZA_SERVER` or `--server`. A person mints the token in the console under Settings, API tokens, with a scope and an expiry. Whoever holds the token acts with its scope until it expires or is revoked, so the person keeps it in a terminal of their own, never in a shell profile, a file you can read or a terminal you share.
 

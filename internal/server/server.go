@@ -38,7 +38,7 @@ import (
 	"github.com/strazahq/straza/internal/wire"
 )
 
-// Pinger is the health probe seam shared by store and bus.
+// Pinger is the health probe seam shared by store, bus, relay and chain.
 type Pinger interface {
 	Ping(ctx context.Context) error
 }
@@ -78,7 +78,7 @@ type App struct {
 	approverRefused sync.Map
 	audit           *auditSpool
 	metrics         *metrics.Set
-	mem             *memBudget        // memory budget of requests in flight at /mcp and /v1/decide
+	mem             *memBudget        // memory budget of requests in flight at /mcp, /v1/decide, the drafts routes and /v1/admin/apps/import/openapi
 	classifier      policy.Classifier // mode: classify backend (the embedded heuristic)
 	approval        *approval.Service // mode: approve workflow; always constructed (console channel #0)
 	relay           *spine.Relay
@@ -239,7 +239,7 @@ func (a *App) routeTable() []route {
 	serverAdmin := a.requireServerAdmin
 	return append([]route{
 		{"GET", "/healthz", handleHealthz},
-		{"GET", "/readyz", handleReadyz(a.log, map[string]Pinger{"store": a.store, "bus": a.bus})},
+		{"GET", "/readyz", handleReadyz(a.log, map[string]Pinger{"store": a.store, "bus": a.bus, "relay": a.relay, "chain": a.auditCons})},
 		{"GET", "/version", a.handleVersion},
 		{"GET", "/.well-known/straza/jwks.json", a.handleJWKS},
 		{"GET", "/.well-known/straza/snapshot-keys.json", a.handleSnapshotKeys},
@@ -365,6 +365,7 @@ func (a *App) routeTable() []route {
 		{"DELETE", "/v1/admin/bindings/{id}", serverAdmin(a.handleBindingDelete)},
 		// Literal segment, so it wins over the {id} wildcard above.
 		{"POST", "/v1/admin/apps/import", admin(a.handleAppsImport)},
+		{"POST", "/v1/admin/apps/import/openapi", admin(a.handleAppsImportOpenAPI)},
 		{"GET", "/v1/admin/oauth/providers", admin(a.handleOAuthProviders)},
 		{"GET", "/v1/admin/access/grant-only", admin(a.handleAccessGrantOnly)},
 
@@ -496,7 +497,7 @@ func (a *App) routes() http.Handler {
 			Via: "client-assertion", User: username, UserID: userID, Reason: reason,
 		})
 	}
-	iss.OnLogin = func(userID, username string) {
+	iss.OnLogin = func(userID, username string, r *http.Request) {
 		if username != BreakGlassUsername {
 			return
 		}
@@ -505,6 +506,11 @@ func (a *App) routes() http.Handler {
 		a.log.Warn("BREAK-GLASS LOGIN: the emergency admin authenticated", "user", username)
 		a.emitEventCtx(context.Background(), "straza.identity.updated", map[string]any{
 			"id": userID, "action": "breakglass.login",
+		})
+		// The chained alarm (spec/events rev 86), written when the password
+		// is accepted, so a code never redeemed still leaves it.
+		a.emitAuthnLogin(r, "success", authnFields{
+			Via: "password", User: username, UserID: userID,
 		})
 	}
 	// Failed password submits enter the chain (spec/events rev 21): the

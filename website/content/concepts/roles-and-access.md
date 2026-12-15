@@ -78,7 +78,7 @@ An application role has at most one access row, so it reaches one server. A role
 Policy selects sessions by application role only. The check of a policy set refuses any other kind of role there, and for a business or approver role its message names the fix. A rule that asks a person names approver roles or straza-admin.
 
 
-Deleting a role ends every assignment of it and removes its access row. It also turns off each live policy set that matched that role alone, because such a set would match nobody. Straza refuses the delete while a live policy set names the role as an approver. It never deletes a role whose name starts with straza-, so to take such a role from a holder, remove the assignment.
+Deleting a role ends every assignment of it and removes its access row and every secret stored for it. It also turns off each live policy set that matched that role alone, because such a set would match nobody. Straza refuses the delete while a live policy set names the role as an approver. It never deletes a role whose name starts with straza-, so to take such a role from a holder, remove the assignment.
 {{< /details >}}
 
 {{< next "concepts/objects.md" >}}

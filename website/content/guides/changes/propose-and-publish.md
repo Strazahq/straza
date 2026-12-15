@@ -203,7 +203,7 @@ The drafts verbs exit 0 when the documents can be published as they stand, 1 whe
 A warning never blocks a publish. A refused line does, and it says what to fix. Correct the document and send it again: `strazactl drafts update <id> -f <file>` replaces the draft's documents with a new revision, and in the console you save the change again from its editor.
 
 {{< fails >}}
-`Role dev does not read as a Role document: line 5: field description not found in type metadata. Compare it with strazactl roles export dev and send the draft again.`
+`Role dev does not read as a Role document: line 5: field description not found in metadata. Compare it with strazactl roles export dev and send the draft again.`
 : The document does not match the shape the server stores. Start from `strazactl roles export dev`, change the field where the export has it, here `spec.description`, and send the draft again.
 {{< /fails >}}
 

@@ -62,7 +62,7 @@ func exported(t *testing.T, p appPayload) string {
 	if err := json.Unmarshal(p.Manifest, &mf); err != nil {
 		t.Fatalf("the list manifest of %s does not decode: %v", p.Name, err)
 	}
-	out, err := yaml.Marshal(mf)
+	out, err := mf.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func withEnvMask(t *testing.T, doc, name string) string {
 	}
 	c := mf.Straza.Runtime.Command
 	c.Env = append([]manager.EnvVar{{Name: name, Value: redact.Mark}}, c.Env...)
-	out, err := yaml.Marshal(mf)
+	out, err := mf.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -349,7 +349,7 @@ func TestServerAdminCannotTestAGuess(t *testing.T) {
 				mf.Straza.Runtime.Command.Env[i].Value = value
 			}
 		}
-		out, err := yaml.Marshal(mf)
+		out, err := mf.YAML()
 		if err != nil {
 			t.Fatal(err)
 		}

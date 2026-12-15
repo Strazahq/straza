@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -422,6 +424,143 @@ func TestEnterpriseBootstrapAdminRecord(t *testing.T) {
 				if v, ok := rec[key]; ok {
 					t.Errorf("record %s = %v, want no actor on a sign-in's grant", key, v)
 				}
+			}
+		})
+	}
+}
+
+// TestBootstrapAdminNameHints pins the two Warn lines that say why
+// oidc.bootstrapAdmin did not make a person the first admin, both written
+// only while no admin exists. A sign-in that is accepted under a name that
+// differs from the setting only by case logs one line that names both. A
+// sign-in refused as not provisioned while the setting is set logs one line
+// that names the setting.
+// An exact match, another name, an empty setting and a refusal while an
+// admin exists log neither, and no line changes the answer, the grant or the
+// record of the refused sign-in.
+func TestBootstrapAdminNameHints(t *testing.T) {
+	t.Parallel()
+	caseLine := fmt.Sprintf("the sign-in name %q differs from oidc.bootstrapAdmin %q only by case, and Straza compares names exactly, so this person was not made the first admin. "+
+		"Set oidc.bootstrapAdmin to the name as the identity provider sends it and restart strazad.", "kim", "Kim")
+	hintLine := fmt.Sprintf("this sign-in was refused while no admin exists and oidc.bootstrapAdmin is %q. "+
+		"If this person is meant to be the first admin, the name the identity provider sends as preferred_username must equal the setting exactly, also by case. "+
+		"Correct the setting and restart strazad.", "Kim")
+	idpApp, idpBase := testApp(t)
+	seedIdentity(t, idpApp) // kim exists at the IdP only
+	checkin := func(base, idToken string) int {
+		code, _ := postJSON(t, base+"/v1/checkin", map[string]any{
+			"id_token":    idToken,
+			"harness":     map[string]string{"name": "console", "version": "dev"},
+			"attestation": map[string]any{"managed": false, "hashes": map[string]string{}},
+		})
+		return code
+	}
+	enroll := func(base, idToken string) int {
+		code, _ := postJSON(t, base+"/v1/enroll", map[string]any{"id_token": idToken, "client_kind": "human"})
+		return code
+	}
+	adminExists := func(t *testing.T, app *App) {
+		ctx := context.Background()
+		role, err := app.store.Roles().GetByName(ctx, AdminRole)
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, err := app.store.Users().Create(ctx, store.User{Username: "real-admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := app.store.Roles().Assign(ctx, store.RoleAssignment{
+			SubjectKind: store.SubjectUser, SubjectID: other.ID, RoleID: role.ID,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cases := []struct {
+		name      string
+		bootstrap string // oidc.bootstrapAdmin
+		jit       bool
+		setup     func(t *testing.T, app *App)
+		lane      func(base, idToken string) int
+		wantCode  int
+		wantGrant bool // kim holds straza-admin afterwards
+		caseLines int
+		hintLines int
+		refusals  int // login records with the reason "login not accepted"
+	}{
+		{name: "a name that differs by case with JIT on", bootstrap: "Kim", jit: true,
+			lane: checkin, wantCode: http.StatusOK, caseLines: 1},
+		{name: "a name that differs by case while an admin exists logs no line", bootstrap: "Kim", jit: true, setup: adminExists,
+			lane: checkin, wantCode: http.StatusOK},
+		{name: "a name that differs by case with JIT off", bootstrap: "Kim",
+			lane: checkin, wantCode: http.StatusUnauthorized, hintLines: 1, refusals: 1},
+		{name: "a name that differs by case with JIT off at enroll", bootstrap: "Kim",
+			lane: enroll, wantCode: http.StatusUnauthorized, hintLines: 1},
+		{name: "an exact match with JIT off logs neither line", bootstrap: "kim",
+			lane: checkin, wantCode: http.StatusOK, wantGrant: true},
+		{name: "an exact match with JIT on logs neither line", bootstrap: "kim", jit: true,
+			lane: checkin, wantCode: http.StatusOK, wantGrant: true},
+		{name: "another name with JIT on logs neither line", bootstrap: "ada", jit: true,
+			lane: checkin, wantCode: http.StatusOK},
+		{name: "a refused sign-in while an admin exists logs no hint", bootstrap: "Kim", setup: adminExists,
+			lane: checkin, wantCode: http.StatusUnauthorized, refusals: 1},
+		{name: "a refused sign-in with the setting empty logs no hint",
+			lane: checkin, wantCode: http.StatusUnauthorized, refusals: 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			logs := &syncBuffer{}
+			platform, base := testAppPreRun(t, []func(*App){func(a *App) { a.log = slog.New(slog.NewJSONHandler(logs, nil)) }}, func(cfg *config.Config) {
+				cfg.Profile = config.ProfileEnterprise
+				cfg.OIDC.Issuer = idpBase
+				cfg.OIDC.ClientID = "straza"
+				cfg.OIDC.JITProvision = tc.jit
+				cfg.OIDC.BootstrapAdmin = tc.bootstrap
+			})
+			if tc.setup != nil {
+				tc.setup(t, platform)
+			}
+			if code := tc.lane(base, loginDeviceFlow(t, idpBase, "kim", "hunter2!")); code != tc.wantCode {
+				t.Fatalf("sign-in = %d, want %d", code, tc.wantCode)
+			}
+
+			granted := false
+			if kim, err := platform.store.Users().GetByUsername(ctx, "kim"); err == nil {
+				role, err := platform.store.Roles().GetByName(ctx, AdminRole)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, as := range mustAssignments(t, platform) {
+					granted = granted || (as.RoleID == role.ID && as.SubjectID == kim.ID)
+				}
+			}
+			if granted != tc.wantGrant {
+				t.Errorf("kim holds straza-admin = %v, want %v", granted, tc.wantGrant)
+			}
+			warns := func(msg string) int {
+				n := 0
+				for _, line := range strings.Split(logs.String(), "\n") {
+					var rec struct{ Level, Msg string }
+					if json.Unmarshal([]byte(line), &rec) == nil && rec.Level == "WARN" && rec.Msg == msg {
+						n++
+					}
+				}
+				return n
+			}
+			if n := warns(caseLine); n != tc.caseLines {
+				t.Errorf("Warn lines on the letter case = %d, want %d. Log:\n%s", n, tc.caseLines, logs)
+			}
+			if n := warns(hintLine); n != tc.hintLines {
+				t.Errorf("Warn lines on the refused sign-in = %d, want %d. Log:\n%s", n, tc.hintLines, logs)
+			}
+			notAccepted := func(d map[string]any) bool { return d["reason"] == "login not accepted" }
+			deadline := time.Now().Add(10 * time.Second)
+			for countAuthn(t, platform, notAccepted) < tc.refusals && time.Now().Before(deadline) {
+				time.Sleep(30 * time.Millisecond)
+			}
+			time.Sleep(200 * time.Millisecond)
+			if n := countAuthn(t, platform, notAccepted); n != tc.refusals {
+				t.Errorf("login records with the reason \"login not accepted\" = %d, want %d", n, tc.refusals)
 			}
 		})
 	}

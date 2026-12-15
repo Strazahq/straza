@@ -1,0 +1,33 @@
+openapi: 3.0.3
+info: {title: Deep Body, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /ten:
+    post:
+      operationId: postTen
+      description: Takes a body ten levels deep.
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/D2'}
+  /eleven:
+    post:
+      operationId: postEleven
+      description: Takes a body eleven levels deep.
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/D1'}
+components:
+  schemas:
+    D1: {type: object, properties: {a: {$ref: '#/components/schemas/D2'}}}
+    D2: {type: object, properties: {a: {$ref: '#/components/schemas/D3'}}}
+    D3: {type: object, properties: {a: {$ref: '#/components/schemas/D4'}}}
+    D4: {type: object, properties: {a: {$ref: '#/components/schemas/D5'}}}
+    D5: {type: object, properties: {a: {$ref: '#/components/schemas/D6'}}}
+    D6: {type: object, properties: {a: {$ref: '#/components/schemas/D7'}}}
+    D7: {type: object, properties: {a: {$ref: '#/components/schemas/D8'}}}
+    D8: {type: object, properties: {a: {$ref: '#/components/schemas/D9'}}}
+    D9: {type: object, properties: {a: {$ref: '#/components/schemas/D10'}}}
+    D10: {type: object, properties: {a: {$ref: '#/components/schemas/D11'}}}
+    D11: {type: string}

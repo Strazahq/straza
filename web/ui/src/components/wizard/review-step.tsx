@@ -1,27 +1,35 @@
 import * as React from "react";
-import { Chip } from "@/components/chip";
+import { Chip, Pill } from "@/components/chip";
 import { KindTile } from "@/components/kind-icon";
+import { HeaderList } from "@/components/rest/fixed-headers";
 import { ManifestFold } from "@/components/yaml-fold";
 import { type ManifestDoc, getConfig } from "@/lib/api";
 import { type Form, buildManifest, injectFor } from "@/lib/manifest";
+import type { RestRuntime } from "@/lib/rest-model";
+import { HEADERS_LABEL } from "@/lib/rest-words";
+import { CLIENT_ID, GRANTS, GRANT_LABEL, RUNS_REST, SERVICE_TOKEN, TOKEN_SCOPES, TOKEN_URL, accessCount, toolCount } from "@/lib/rest-wizard-words";
 import {
   ACCEPTED, CREDENTIAL_FACT, MANIFEST_PENDING, MANIFEST_UNREACHABLE, NOBODY_UNTIL_ROLE, REFUSED, RUNS, SERVER_CARD, SERVER_FACT,
   TOOLS_ALL, WHAT_WILL_HAPPEN, limitsDefault,
 } from "@/lib/save-words";
 import { exposeWords, rpsWords, timeoutWords } from "@/lib/server-words";
-import { AGENT_ROWS } from "@/lib/words";
+import { AGENT_ROWS, NONE } from "@/lib/words";
 import { cn } from "@/lib/utils";
 import { CAPS, HINT, Landed, type Problem, ProblemBlock, ReviewFacts, type Row } from "./parts";
 import type { Dry } from "./use-dry-run";
 
-type Props = { f: Form; yaml: string; dry: Dry; rows: Row[]; ran: boolean; problem: Problem | null };
+// rest is the runtime block of a REST API server, with its fixed headers
+// and its ticked tools.
+type Props = { f: Form; yaml: string; dry: Dry; rows: Row[]; ran: boolean; problem: Problem | null; rest?: RestRuntime };
 
 const MONO = "font-mono text-caption [overflow-wrap:anywhere]";
 const BANNER = "flex flex-wrap items-center gap-2 rounded-md border px-3 py-2.5 text-dense text-foreground";
 
 // secretFate says what happens to the secret, one sentence per credential.
+// The client secret or private key of a server's own token is stored as
+// one shared secret is.
 function secretFate(f: Form): string {
-  if (f.cred === "static") return "Stored encrypted after publishing. Never shown again.";
+  if (f.cred === "static" || f.cred === "service_token") return "Stored encrypted after publishing. Never shown again.";
   if (f.cred === "token") {
     return f.agents === "shared"
       ? "The shared secret for agents is stored encrypted after publishing. Each person pastes their own token on the Credentials tab of their self-service page."
@@ -54,12 +62,24 @@ function Verdict({ dry }: { dry: Dry }) {
 }
 
 // runsFact says where the server runs, then the address, the command with
-// its arguments, or the image, as the manifest writes it.
+// its arguments, the image, or the base address, as the manifest writes it.
 function runsFact(f: Form, doc: ManifestDoc): React.ReactNode {
   const rt = doc.straza?.runtime || {};
+  if (f.runtime === "rest") return <>{RUNS_REST} <span className={MONO}>{rt.rest?.baseUrl || ""}</span></>;
   const lead = (RUNS as Record<string, string>)[f.runtime] || "";
   const where = f.runtime === "remote" ? rt.remote?.url : f.runtime === "command" ? [rt.command?.exec || "", ...(rt.command?.args || [])].join(" ") : rt.oci?.image;
   return <>{lead} <span className={MONO}>{where || ""}</span></>;
+}
+
+// toolPills counts the ticked tools of a REST API server, then those of
+// each access that has one.
+function toolPills(rest: RestRuntime): React.ReactNode {
+  const tools = rest.rest.tools;
+  const pills = [toolCount(tools.length), ...["read", "write", "destructive"].flatMap((a) => {
+    const n = tools.filter((t) => t.access === a).length;
+    return n ? [accessCount(n, a)] : [];
+  })];
+  return <span className="flex flex-wrap gap-1.5">{pills.map((p) => <Pill key={p} data-tools-fact>{p}</Pill>)}</span>;
 }
 
 // credentialFact says whose credential the server sees and where it
@@ -71,6 +91,7 @@ function credentialFact(f: Form): React.ReactNode {
   if (f.cred === "static") lead = inject.as === "env" ? <>{CREDENTIAL_FACT.staticEnv} {mono(inject.name)}</> : <>{CREDENTIAL_FACT.staticHeader} {mono(inject.name)} {CREDENTIAL_FACT.header}</>;
   if (f.cred === "token") lead = <>{CREDENTIAL_FACT.token} {mono(inject.name)} {CREDENTIAL_FACT.header}</>;
   if (f.cred === "oauth") lead = <>{CREDENTIAL_FACT.oauth} {mono(f.provider)}</>;
+  if (f.cred === "service_token") lead = SERVICE_TOKEN.label;
   return (
     <>
       {lead}
@@ -80,12 +101,26 @@ function credentialFact(f: Form): React.ReactNode {
   );
 }
 
+// tokenFacts are the facts of a server's own token as the manifest writes
+// them: the token address, the proof as a pill, the client id, and the
+// scopes or the pill none.
+function tokenFacts(doc: ManifestDoc): [string, React.ReactNode][] {
+  const t = doc.straza?.credential?.serviceToken || {};
+  const scopes = (t.scopes || []).join(" ");
+  return [
+    [TOKEN_URL.label, <span key="url" className={MONO}>{t.tokenUrl || ""}</span>],
+    [GRANT_LABEL, <Pill key="grant">{GRANTS[t.grant || ""]?.pill || t.grant || ""}</Pill>],
+    [CLIENT_ID.label, <span key="client" className={MONO}>{t.clientId || ""}</span>],
+    [TOKEN_SCOPES.label, scopes ? <span key="scopes" className={MONO}>{scopes}</span> : <Pill key="scopes">{NONE}</Pill>],
+  ];
+}
+
 // ReviewStep shows what will be created and what will happen before the
 // one commit: the server's facts in words on the left, the server's verdict
 // and the numbered rows of Save and publish on the right, and the manifest
 // under a closed fold. rows are numbered until they run, then show the
 // state each landed in.
-export function ReviewStep({ f, yaml, dry, rows, ran, problem }: Props) {
+export function ReviewStep({ f, yaml, dry, rows, ran, problem, rest }: Props) {
   // seconds is the server-wide time per call and remoteRps the rate limit
   // a remote server without its own gets, both read once as the step opens.
   // A session that may not read the config, or a read that fails, leaves
@@ -101,18 +136,20 @@ export function ReviewStep({ f, yaml, dry, rows, ran, problem }: Props) {
     return () => { alive = false; };
   }, []);
 
-  const doc = buildManifest(f);
+  const doc = buildManifest(f, rest);
   const exposed = doc.straza?.exposure?.tools || [];
   const limits = doc.straza?.limits;
-  const rate = rpsWords(limits?.rps, (doc.straza?.runtime?.kind || "remote") === "remote", remoteRps);
+  const rate = rpsWords(limits?.rps, doc.straza?.runtime?.kind || "remote", remoteRps);
   const agents = f.cred === "token" || f.cred === "oauth" ? (AGENT_ROWS[f.cred] || []).find((r) => r.value === f.agents) : undefined;
   const facts: [string, React.ReactNode][] = [
     [SERVER_FACT.name, <span key="name" className={MONO}>{f.name.trim()}</span>],
     ...(f.desc.trim() ? [[SERVER_FACT.description, f.desc.trim()] as [string, React.ReactNode]] : []),
     [SERVER_FACT.runs, runsFact(f, doc)],
+    ...(rest ? [[HEADERS_LABEL, <HeaderList key="headers" headers={rest.rest.headers} />] as [string, React.ReactNode]] : []),
     [SERVER_FACT.credential, credentialFact(f)],
+    ...(f.cred === "service_token" ? tokenFacts(doc) : []),
     ...(agents ? [[SERVER_FACT.agents, agents.name] as [string, React.ReactNode]] : []),
-    [SERVER_FACT.tools, exposed.some((t) => t !== "*") ? exposeWords(exposed) : TOOLS_ALL],
+    [SERVER_FACT.tools, rest ? toolPills(rest) :exposed.some((t) => t !== "*") ? exposeWords(exposed) : TOOLS_ALL],
     [SERVER_FACT.limits, limits && (limits.rps || limits.timeoutSeconds) ? timeoutWords(limits.timeoutSeconds, seconds) + " " + rate : limitsDefault(seconds, rate)],
   ];
 

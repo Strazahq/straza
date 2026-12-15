@@ -3,6 +3,7 @@ import { ChevronRightIcon } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { FetchError, RefusedError } from "@/components/error-state";
+import { HelpTip } from "@/components/help-tip";
 import { didNotRun } from "@/lib/server-words";
 import { cn } from "@/lib/utils";
 import type { HealthRead } from "@/lib/words";
@@ -13,10 +14,53 @@ import type { HealthRead } from "@/lib/words";
 export const CAPS = "text-caption font-semibold uppercase tracking-[.06em] text-muted-foreground";
 export const HINT = "text-caption leading-snug text-muted-foreground";
 export const ERROR = "text-caption leading-snug text-danger";
-// LAB is a field label in sentence case, and FILL a grid of fields that
-// keeps one field at the width of a column.
+// LAB is a field label in sentence case.
 export const LAB = "text-dense font-semibold text-foreground";
-export const FILL = "grid gap-3 grid-cols-[repeat(auto-fill,minmax(260px,1fr))]";
+
+// Data is the data-* attributes a caller hands through to a row.
+type Data = { [key: `data-${string}`]: string | number | boolean | undefined };
+type FormRowProps = Data & {
+  // id is the field's id, which the label names and the error's id ends
+  // with -say after. A row without one holds a picker or a fact.
+  id?: string;
+  label: string;
+  // pills stand beside the label, such as optional.
+  pills?: React.ReactNode;
+  // tip is the field's hint, behind the help icon beside the label.
+  tip?: string;
+  // aside stands right of the field, such as stored encrypted beside a
+  // secret, so the field keeps the width of every other field.
+  aside?: React.ReactNode;
+  error?: string;
+  children: React.ReactNode;
+};
+
+// FormRow is one row of a ruled form: the label with its pills and its
+// help icon, the field, and what is wrong with the field in red under it.
+// Where the row's own box is 640 px wide or wider, the label takes a
+// column of 200 px and the field stands beside it, at most 560 px wide,
+// with aside in a column of its own right of it. In a narrower box, such
+// as a sheet, the label stands above the field, aside stands beside the
+// label, and the field takes the full width. Rows stack with a rule under
+// each but the last.
+export function FormRow({ id, label, pills, tip, aside, error, children, ...data }: FormRowProps) {
+  return (
+    <div className="@container border-b border-border py-2 last:border-b-0" data-form-row={label} {...data}>
+      <div className={cn("grid gap-x-3 gap-y-1", aside ? "grid-cols-[auto_minmax(0,1fr)] @min-[640px]:grid-cols-[200px_minmax(0,560px)_auto]" : "@min-[640px]:grid-cols-[200px_minmax(0,1fr)]")}>
+        <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 @min-[640px]:min-h-9">
+          {id ? <label htmlFor={id} className={LAB}>{label}</label> : <span className={LAB}>{label}</span>}
+          {pills}
+          {tip && <HelpTip label={label} text={tip} />}
+        </div>
+        <div className={cn("flex min-h-9 min-w-0 flex-col justify-center gap-1 @min-[640px]:max-w-[560px]", aside && "col-span-2 @min-[640px]:col-span-1")}>
+          {children}
+          {error && <p id={id + "-say"} className={ERROR}>{error}</p>}
+        </div>
+        {aside && <div className="col-start-2 row-start-1 flex items-center @min-[640px]:col-start-3" data-form-aside>{aside}</div>}
+      </div>
+    </div>
+  );
+}
 
 type FieldProps = { id: string; label: string; error?: string; hint?: React.ReactNode; children: React.ReactNode };
 
@@ -136,7 +180,10 @@ export function RowGroup({ label, value, onPick, children }: Omit<GroupProps, "c
 type RowProps = {
   value: string;
   label: string;
-  // fact is the pill at the row's right.
+  // tip is the help icon beside the label.
+  tip?: React.ReactNode;
+  // fact is the pills at the row's right. A help icon among them carries
+  // the class relative, so it sits above the radio's click area.
   fact?: React.ReactNode;
   // line is the one sentence under the label, which the radio is
   // described by: why the row is off, or the hint of a picked small row.
@@ -148,30 +195,40 @@ type RowProps = {
   children?: React.ReactNode;
 };
 
-// RadioRow is one row of a RowGroup: a radio dot, the label, the fact at
-// the right, the line under it, and the picked row's fields under that.
-// The fields sit outside the radio, so they stay inputs of their own for
-// assistive technology.
-export function RadioRow({ value, label, fact, line, on, off, small, children }: RowProps) {
+// RadioRow is one row of a RowGroup: a radio dot, the label with its help
+// icon, the fact at the right, the line under it, and the picked row's
+// fields under that. The radio holds the dot and the label, and its click
+// area spans the whole line, so a click on the fact picks the row too.
+// Only the help icons sit above that area, outside the radio, so they open
+// without picking the row. The fields sit outside the radio, so they stay
+// inputs of their own for assistive technology.
+export function RadioRow({ value, label, tip, fact, line, on, off, small, children }: RowProps) {
   const lineId = React.useId();
   return (
     <div className={cn("flex flex-col border-t border-border first:border-t-0", on && "shadow-[inset_3px_0_0_var(--accent)]")} data-row={value}>
-      <RadioGroupPrimitive.Item
-        value={value}
-        aria-label={label}
-        aria-disabled={off || undefined}
-        aria-describedby={line ? lineId : undefined}
+      <div
         className={cn(
-          "flex w-full items-center gap-2.5 text-left text-dense text-foreground outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset",
+          "relative flex w-full items-center gap-2.5 text-dense text-foreground",
           small ? "min-h-9 px-3 py-[7px]" : "min-h-11 px-3.5 py-2.5",
           on ? "bg-accent-bg" : !off && "hover:bg-card",
-          off ? "cursor-not-allowed" : "cursor-pointer",
         )}
       >
-        <span aria-hidden="true" className={cn("relative size-3.5 shrink-0 rounded-full border-[1.5px]", on ? "border-link after:absolute after:inset-[2.5px] after:rounded-full after:bg-link" : "border-muted-foreground", off && "border-dashed")} />
-        <span className={cn("min-w-0 flex-1", small && !on ? "font-normal" : "font-semibold", off && "text-muted-foreground")}>{label}</span>
-        {fact && <span className="ml-auto inline-flex shrink-0">{fact}</span>}
-      </RadioGroupPrimitive.Item>
+        <RadioGroupPrimitive.Item
+          value={value}
+          aria-label={label}
+          aria-disabled={off || undefined}
+          aria-describedby={line ? lineId : undefined}
+          className={cn(
+            "flex min-w-0 items-center gap-2.5 text-left outline-none after:absolute after:inset-0 focus-visible:after:ring-[3px] focus-visible:after:ring-ring/50 focus-visible:after:ring-inset",
+            off ? "cursor-not-allowed" : "cursor-pointer",
+          )}
+        >
+          <span aria-hidden="true" className={cn("relative size-3.5 shrink-0 rounded-full border-[1.5px]", on ? "border-link after:absolute after:inset-[2.5px] after:rounded-full after:bg-link" : "border-muted-foreground", off && "border-dashed")} />
+          <span className={cn("min-w-0", small && !on ? "font-normal" : "font-semibold", off && "text-muted-foreground")}>{label}</span>
+        </RadioGroupPrimitive.Item>
+        {tip && <span className="relative flex">{tip}</span>}
+        {fact && <span className="ml-auto inline-flex shrink-0 items-center gap-1.5">{fact}</span>}
+      </div>
       {line && <p id={lineId} className={cn("m-0 -mt-1 pr-3.5 pb-2.5 text-caption leading-snug text-muted-foreground", small ? "pl-9" : "pl-[38px]")}>{line}</p>}
       {children && <div className="grid gap-3.5 border-t border-border pt-3 pr-3.5 pb-4 pl-3.5 sm:pl-[38px] [&>*]:min-w-0" data-row-fields>{children}</div>}
     </div>

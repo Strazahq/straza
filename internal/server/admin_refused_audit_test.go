@@ -20,7 +20,8 @@ import (
 // exactly one WARN line, "admin change refused", and exactly one
 // admin.refused record. The record names the caller in the actor fields,
 // the route pattern, the status, the reason the caller was answered word for
-// word, and the id the route names as target. That holds for a refusal in
+// word, and as target the id the route names, or the server's name the
+// install route read from the manifest. That holds for a refusal in
 // each admin wrapper, in a handler, and on a connect write an admin API
 // token makes. A refused read, a request that is not authenticated, and a
 // refusal that already writes its own record leave no admin.refused record
@@ -102,11 +103,11 @@ func TestAdminRefusedChangeLogsAndRecordsOnce(t *testing.T) {
 	}{
 		{
 			name: "an admin API token whose scope lacks the area", bearer: auditor, method: http.MethodPost, path: "/v1/admin/users", body: `{}`,
-			code: http.StatusForbidden, says: "token lacks scope identity:write", refused: byAuditor("POST /v1/admin/users", ""),
+			code: http.StatusForbidden, says: "this admin API token lacks the scope identity:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope identity:write.", refused: byAuditor("POST /v1/admin/users", ""),
 		},
 		{
 			name: "a delegated admin whose role lacks the area", bearer: deeTok, method: http.MethodPost, path: "/v1/admin/sessions/s-probe/revoke",
-			code: http.StatusForbidden, says: "session lacks scope sessions:write", refused: byDee("POST /v1/admin/sessions/{id}/revoke", "s-probe"),
+			code: http.StatusForbidden, says: "your admin roles lack the scope sessions:write, which this route needs. Ask an administrator for a role that grants it.", refused: byDee("POST /v1/admin/sessions/{id}/revoke", "s-probe"),
 		},
 		{
 			name: "a delegated admin on a full-admin route", bearer: deeTok, method: http.MethodPost, path: "/v1/admin/signing-keys/client-assertion/rotate",
@@ -120,7 +121,7 @@ func TestAdminRefusedChangeLogsAndRecordsOnce(t *testing.T) {
 		{
 			name: "a server admin's change of its server's git address", bearer: erinTok, method: http.MethodPost, path: "/v1/admin/apps",
 			body: echoManifest(up.URL) + gitBlocks("https://git.example.com", "https://github.com", "{fetch: git_fetch, push: git_push}"),
-			code: http.StatusForbidden, says: gitAddressRefusal, refused: byErin("POST /v1/admin/apps", ""),
+			code: http.StatusForbidden, says: gitAddressRefusal, refused: byErin("POST /v1/admin/apps", "echoapp"),
 		},
 		{
 			name: "a coding harness session", bearer: coding, method: http.MethodPost, path: "/v1/admin/users", body: `{}`,
@@ -151,7 +152,7 @@ func TestAdminRefusedChangeLogsAndRecordsOnce(t *testing.T) {
 		},
 		{
 			name: "a refused read", bearer: auditor, method: http.MethodGet, path: "/v1/admin/users",
-			code: http.StatusForbidden, says: "token lacks scope identity:read",
+			code: http.StatusForbidden, says: "this admin API token lacks the scope identity:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope identity:read.",
 		},
 		{
 			name: "the enroll-token route, which records its own refusal", bearer: session, method: http.MethodPost, path: "/v1/admin/approvers/enroll-token", body: `{}`,

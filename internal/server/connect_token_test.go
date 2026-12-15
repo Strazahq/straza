@@ -3,8 +3,11 @@ package server
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -125,7 +128,7 @@ func TestConnectTokenLane(t *testing.T) {
 		map[string]any{"token": aliceToken, "expires_at": future.Format(time.RFC3339)}, &pasted); code != http.StatusOK {
 		t.Fatalf("paste = %d %v", code, pasted)
 	}
-	if pasted["fingerprint"] != secrets.Fingerprint(aliceToken) || pasted["kind"] != "token" || pasted["user"] != "alice" {
+	if pasted["fingerprint"] != secrets.Fingerprint(aliceToken) || pasted["kind"] != "token" || pasted["user"] != "alice" || pasted["probe"] != "ok" {
 		t.Errorf("paste answer = %v", pasted)
 	}
 	if !up.sawAuth("Bearer " + aliceToken) {
@@ -254,6 +257,73 @@ func TestConnectTokenLane(t *testing.T) {
 	}
 	if removes := grantRemoveEvents(t, app, alice.ID); len(removes) != 1 || removes[0]["kind"] != "token" {
 		t.Errorf("apps.grant.remove for alice = %v, want one token row", removes)
+	}
+}
+
+// TestConnectTokenOnARestServer pins a paste on a rest server of the kind
+// token: it answers 200 with probe none and the fingerprint, leaves exactly
+// one token.connect record with probe none and one grant change, and sends
+// no request to the API, because an API has no request that is safe to send
+// as a test. A paste with a line feed inside answers 400 with the sentence
+// that says why, and stores no row and leaves no record, on a rest and on a
+// remote server.
+func TestConnectTokenOnARestServer(t *testing.T) {
+	t.Parallel()
+	app, base, _ := testAppCounting(t)
+	ctx := context.Background()
+	var hits atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		_, _ = io.WriteString(w, "[]")
+	}))
+	t.Cleanup(api.Close)
+	alice := seedGatewayUser(t, app, "alice", "dev")
+	mf, err := managerParse(t, restDoc("tickets", api.URL, petList, petTok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rest, err := app.manager.Install(ctx, mf, store.AppSourceAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catReach(t, app, "dev", rest, `["*"]`)
+	catWaitRunning(t, app, "tickets")
+	remote := installTokenApp(t, app, startGatewayUpstream(t), "tokapp", "own")
+	aliceTok := sessionToken(t, base, "alice")
+
+	const lineFeed = "the token holds a line break or another character that an HTTP header cannot carry, so it was not stored. " +
+		"Paste it again as one line, exactly as it was issued to you"
+	for _, server := range []store.App{rest, remote} {
+		var out map[string]any
+		if code := adminReq(t, http.MethodPost, base+"/v1/connect/"+server.Name, aliceTok, map[string]any{"token": "tok-alice\nsecond-line"}, &out); code != http.StatusBadRequest || out["error"] != lineFeed {
+			t.Errorf("%s: a paste with a line feed = %d %v, want 400 %q", server.Name, code, out, lineFeed)
+		}
+		if _, ok, err := app.broker.UserRowFor(ctx, server.ID, alice.ID); err != nil || ok {
+			t.Errorf("%s: a row is stored after the refused paste: %v %v", server.Name, ok, err)
+		}
+	}
+	if got := identityActions(t, app, "token.connect"); len(got) != 0 {
+		t.Errorf("token.connect records after the refused pastes = %v, want none", got)
+	}
+
+	const aliceToken = "tok-alice-rest-NEVER-LEAK"
+	since := outboxSince(t, app)
+	var pasted map[string]any
+	if code := adminReq(t, http.MethodPost, base+"/v1/connect/tickets", aliceTok, map[string]any{"token": aliceToken}, &pasted); code != http.StatusOK ||
+		pasted["probe"] != "none" || pasted["fingerprint"] != secrets.Fingerprint(aliceToken) || pasted["kind"] != "token" || pasted["user"] != "alice" {
+		t.Fatalf("a paste on the rest server = %d %v, want 200 with probe none and the fingerprint", code, pasted)
+	}
+	connects := identityActions(t, app, "token.connect")
+	if len(connects) != 1 || connects[0]["probe"] != "none" || connects[0]["user"] != alice.ID || connects[0]["app"] != "tickets" ||
+		connects[0]["fingerprint"] != secrets.Fingerprint(aliceToken) || connects[0]["credentialId"] == nil {
+		t.Errorf("token.connect records = %v, want exactly one with probe none", connects)
+	}
+	grants := since("straza.apps.updated", func(d map[string]any) bool { return d["change"] == "grant" && d["app"] == "tickets" })
+	if len(grants) != 1 {
+		t.Errorf("grant changes of tickets = %v, want exactly one", grants)
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("the API got %d requests, want 0", n)
 	}
 }
 

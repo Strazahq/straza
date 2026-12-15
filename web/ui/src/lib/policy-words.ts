@@ -214,6 +214,9 @@ export const OFF_KEEPS = "It stays stored.";
 export const OFF_HELP = "Sessions holding the roles follow within about 30 seconds. A call that waits for approval right now keeps waiting.";
 export const TURN_OFF = "Turn off";
 export const offToast = (name: string) => name + " is off.";
+// offEditClosedToast is the turn-off's line when the saved edit failed the
+// checks, so the set went off with its published text.
+export const offEditClosedToast = (name: string) => name + " is off with its published text. Its saved edit failed the checks and stays under Drafts, in Discarded.";
 export const deleteTitle = (name: string) => "Delete " + name + "?";
 export const DELETE_BODY = "This cannot be undone.";
 export const DELETE = "Delete";

@@ -22,8 +22,11 @@ export function useDryRun(yaml: string, mode: "live" | "once" | "off"): Dry {
   const seq = React.useRef(0);
   React.useEffect(() => {
     const n = ++seq.current;
+    // A verdict that is already forgotten stays the same object, so a
+    // change of the manifest with the dry run off, such as a tick on Tools,
+    // renders the wizard once.
     if (mode === "off") {
-      setDry({ state: "idle" });
+      setDry((d) => (d.state === "idle" ? d : { state: "idle" }));
       return undefined;
     }
     setDry({ state: "pending" });

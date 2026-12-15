@@ -104,6 +104,13 @@ func (a *App) handleDraftRebase(w http.ResponseWriter, r *http.Request, c draftC
 		return
 	}
 	d = draftOf(row, m.rows, authors)
+	// The merged draft's intake and check are charged against the memory
+	// budget until the answer is written.
+	lease, ok := a.chargeCheck(w, r, d)
+	if !ok {
+		return
+	}
+	defer lease.release()
 	refused, waived := c.readerWaived(world, d, intakeOf(d, c.author))
 	if len(refused) > 0 {
 		refuseIntake(w, refused)
@@ -301,7 +308,7 @@ func itemDocOf(kind drafts.Kind, doc string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := yaml.Marshal(mf)
+	out, err := mf.YAML()
 	return string(out), err
 }
 

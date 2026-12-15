@@ -254,8 +254,9 @@ func subjectOf(u Holder, roles []string) policy.Subject {
 // parseSets parses every set of policies by name, taking the set of known
 // whose text in live is the same instead of parsing it again. A set that
 // does not parse is left out, and the first error by set name is answered
-// with the sets that do.
-func parseSets(policies, live map[string]Policy, known map[string]policy.Document) (map[string]policy.Document, error) {
+// with the sets that do. Each text is parsed once for r, so a draft's own
+// set is parsed once for the check that reads it again.
+func parseSets(r *Read, policies, live map[string]Policy, known map[string]policy.Document) (map[string]policy.Document, error) {
 	names := make([]string, 0, len(policies))
 	for name := range policies {
 		names = append(names, name)
@@ -268,7 +269,7 @@ func parseSets(policies, live map[string]Policy, known map[string]policy.Documen
 			docs[name] = doc
 			continue
 		}
-		doc, err := policy.Parse([]byte(policies[name].Text))
+		doc, err := r.policy(policies[name].Text)
 		if err != nil {
 			if first == nil {
 				first = err

@@ -32,6 +32,40 @@ straza:
 %s`, name, description, name, addr, extra)
 }
 
+// restDoc is the App document of a rest server at base whose tools are the
+// lines tools under runtime.rest.tools, with the straza blocks extra after
+// the runtime, which may be empty.
+func restDoc(name, base, tools, extra string) string {
+	return fmt.Sprintf(`apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: %s
+server:
+  name: example.com/%s
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: %s
+      tools:
+%s%s`, name, name, base, tools, extra)
+}
+
+// The parts of the rest server petstore's documents: its base address, two
+// tools, the service_token credential and a static one.
+const (
+	petBase    = "https://api.petstore.example/v2"
+	petList    = "        - {name: list_pets, access: read, description: List the pets., request: {method: GET, path: /pets}}\n"
+	petAdd     = "        - {name: add_pet, access: write, description: Add a pet., request: {method: POST, path: /pets}}\n"
+	petToken   = "  credential:\n    kind: service_token\n    serviceToken: {grant: secret, tokenUrl: 'https://login.petstore.example/oauth/token', clientId: c1, scopes: [pets]}\n"
+	petStatic  = "  credential:\n    kind: static\n    inject: {as: header, name: Authorization, template: \"Bearer {{secret}}\"}\n"
+	restChange = "changing the address or the tools of a REST API server needs the scope apps:write or the role straza-global-mcp-admin, " +
+		"because the server's credential and every caller's token are sent to that address, and every tool is a request Straza makes with one of them. Ask a holder of straza-global-mcp-admin to make that change."
+	tokenChange = "changing credential.kind to or from service_token, or a field under credential.serviceToken, needs the scope apps:write or the role straza-global-mcp-admin, " +
+		"because Straza sends the server's secret, or an assertion signed with it, to the token address. Ask a holder of straza-global-mcp-admin to make that change."
+)
+
 // appFactsOf is the facts of the App document doc, with its manifest as the
 // store keeps it.
 func appFactsOf(t *testing.T, doc string) drafts.App {
@@ -144,6 +178,41 @@ func TestStandingRefusal(t *testing.T) {
 	forge.ID, forge.AdminRole, forge.RolePrefix = "a3", "mcp-admin-forge", "forge-"
 	w.Apps["forge"] = forge
 	gwen := administering(personCaller("gwen"), map[string]string{"a3": "forge"})
+	// The rest server petstore gets its own token at its token address,
+	// notes sends a static secret, and erinRest is erin administering both.
+	for id, doc := range map[string]string{"a4": restDoc("petstore", petBase, petList, petToken), "a5": restDoc("notes", "https://api.notes.example", petList, petStatic)} {
+		rest := appFactsOf(t, doc)
+		rest.ID, rest.AdminRole, rest.RolePrefix = id, "mcp-admin-"+rest.Name, rest.Name+"-"
+		w.Apps[rest.Name] = rest
+	}
+	erinRest := administering(personCaller("erin"), map[string]string{"a4": "petstore", "a5": "notes"})
+	pet := func(base, tools, extra string) drafts.Item {
+		return drafts.Item{Kind: drafts.KindApp, Name: "petstore", Op: drafts.OpPut, Doc: restDoc("petstore", base, tools, extra)}
+	}
+	token := func(old, repl string) drafts.Item {
+		return pet(petBase, petList, strings.Replace(petToken, old, repl, 1))
+	}
+	restRows := []struct {
+		name string
+		item drafts.Item
+		want string
+	}{
+		{"adds a tool to a REST API server", pet(petBase, petList+petAdd, petToken), restChange},
+		{"changes the path of a tool of a REST API server", pet(petBase, strings.Replace(petList, "/pets", "/animals", 1), petToken), restChange},
+		{"changes the base address of a REST API server", pet("https://api2.petstore.example/v2", petList, petToken), restChange},
+		{"changes the token address of a REST API server", token("/oauth/token", "/oauth2/token"), tokenChange},
+		{"changes the grant of a REST API server's token", token("grant: secret", "grant: assertion"), tokenChange},
+		{"changes the client id of a REST API server's token", token("clientId: c1", "clientId: c2"), tokenChange},
+		{"changes the scopes of a REST API server's token", token("scopes: [pets]", "scopes: [pets, stores]"), tokenChange},
+		{"switches a REST API server from a static secret to a service token",
+			drafts.Item{Kind: drafts.KindApp, Name: "notes", Op: drafts.OpPut, Doc: restDoc("notes", "https://api.notes.example", petList, petToken)}, tokenChange},
+		{"switches a REST API server from a service token to a static secret", pet(petBase, petList, petStatic), tokenChange},
+		{"changes the exposure of a REST API server", pet(petBase, petList, petToken+"  exposure:\n    tools: [list_pets]\n"), ""},
+		{"changes the header name of a REST API server's static secret", drafts.Item{Kind: drafts.KindApp, Name: "notes", Op: drafts.OpPut,
+			Doc: restDoc("notes", "https://api.notes.example", petList, strings.Replace(petStatic, "name: Authorization", "name: X-Notes-Key", 1))}, ""},
+		{"registers a new REST API server", drafts.Item{Kind: drafts.KindApp, Name: "graph", Op: drafts.OpPut, Doc: restDoc("graph", "https://graph.example.com/v1.0", petList, petToken)},
+			"registering a new server needs the scope apps:write or the role straza-global-mcp-admin. You administer 2 servers and may change those."},
+	}
 	ida := personCaller("ida", "identity:write")
 	maxi := personCaller("max", "apps:read", "apps:write")
 	both := personCaller("both", "identity:write", "apps:write")
@@ -264,6 +333,24 @@ func TestStandingRefusal(t *testing.T) {
 		}
 		if got := tc.c.standingRefusal(d, live, in, needs); got != tc.want {
 			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+	// The server admin erin is refused every change of restRows that names
+	// a sentence, and the global MCP admin and root pass every row.
+	for _, row := range restRows {
+		d := drafts.Draft{ID: "41", Items: []drafts.Item{row.item}}
+		facts := appFactsOf(t, row.item.Doc)
+		facts.AdminRole, facts.RolePrefix = store.AppAdminRoleName(row.item.Name), store.OwnedRolePrefix(row.item.Name)
+		in := drafts.CheckInput{Apps: map[string]drafts.App{row.item.Name: facts}}
+		needs := []drafts.Need{{Object: row.item.Object(), Standing: needApps}}
+		for who, c := range map[string]draftCaller{"erin": erinRest, "max": maxi, "root": rootCaller("kim")} {
+			want := ""
+			if who == "erin" && row.want != "" {
+				want = d41 + row.want
+			}
+			if got := c.standingRefusal(d, w, in, needs); got != want {
+				t.Errorf("%s %s:\n got %q\nwant %q", who, row.name, got, want)
+			}
 		}
 	}
 }

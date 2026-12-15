@@ -41,7 +41,7 @@ func TestCheckinGitUpstreams(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := app.broker.Set(ctx, row.ID, "", "app-tok"); err != nil {
+		if _, err := app.broker.Set(ctx, row.ID, "", store.CredStatic, "app-tok"); err != nil {
 			t.Fatal(err)
 		}
 		app.manager.SecretUpdated(ctx, row.ID)

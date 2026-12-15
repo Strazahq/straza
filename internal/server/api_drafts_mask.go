@@ -56,7 +56,7 @@ func maskedManifest(doc string) string {
 		rt.Remote.URL = maskURL(rt.Remote.URL)
 	}
 	maskServerBlock("", mf.Server)
-	out, err := yaml.Marshal(mf)
+	out, err := mf.YAML()
 	if err != nil {
 		return ""
 	}
@@ -206,22 +206,36 @@ func maskedValue(v string) bool {
 }
 
 // scalarAt is one scalar of a document: its node, its path as intake names
-// a place, its place as keptMasks matches one, and whether it is a
-// mapping key.
+// a place, its place as keptMasks matches one, whether it is a mapping
+// key, and the rest tool it stands under, nil outside one.
 type scalarAt struct {
 	node        *yaml.Node
 	path, place string
 	key         bool
+	tool        *restTool
+}
+
+// restTool is one item of a rest server's tools as scalarsOf reads it: its
+// place, its name, the method and the path of its request as written, and
+// whether a scalar that names it carries a tag (tagged).
+type restTool struct {
+	place, name string
+	request     [2]string
+	tagged      bool
 }
 
 // scalarsOf lists the scalars of the document under n in document order,
 // each with its path, mapping keys joined by dots and list items by index,
 // and its place: the same path, except that an item of an env or header
-// list is under the entry's name and an argument under the argument before
-// it, so an entry added before a value or an argument put in front of a
-// flag leaves the value at its place. A list's items take the key of the
-// list. An alias is not followed, because the text it names is read where
-// its anchor is defined.
+// list is under the entry's name, a rest server's tool under its name and
+// the method and the path of its request, and an argument under the
+// argument before it, so an entry added before a value, a tool removed or
+// moved, or an argument put in front of a flag leaves the value at its
+// place, and no mask stands for the value of another tool or request. An
+// item named through a tag keeps its index, since the parser may read
+// another name there. A list's items take the key of the list, and every
+// scalar under a mapping of a rest server's tools carries that tool. An
+// alias is not followed, because its text is read where its anchor is.
 func scalarsOf(n *yaml.Node, path, place, key string) []scalarAt {
 	var out []scalarAt
 	switch n.Kind {
@@ -245,15 +259,35 @@ func scalarsOf(n *yaml.Node, path, place, key string) []scalarAt {
 		kind := listKinds[key]
 		for i, c := range n.Content {
 			itemPlace := fmt.Sprintf("%s[%d]", place, i)
+			var tool *restTool
 			switch {
 			case (kind == "env" || kind == "header") && c.Kind == yaml.MappingNode:
-				if name := fieldOf(c, "name"); name != "" {
+				if name := fieldOf(c, "name"); name != "" && !taggedIn(c, "name") {
 					itemPlace = place + "[" + name + "]"
 				}
+			case path == "straza.runtime.rest.tools" && c.Kind == yaml.MappingNode:
+				request := &yaml.Node{}
+				for j := 0; j+1 < len(c.Content); j += 2 {
+					if c.Content[j].Value == "request" && c.Content[j+1].Kind == yaml.MappingNode {
+						request = c.Content[j+1]
+					}
+				}
+				tool = &restTool{name: fieldOf(c, "name"), request: [2]string{fieldOf(request, "method"), fieldOf(request, "path")},
+					tagged: taggedIn(c, "name", "request") || taggedIn(request, "method", "path")}
+				if tool.name != "" && !tool.tagged {
+					itemPlace = fmt.Sprintf("%s[%q %q %q]", place, tool.name, tool.request[0], tool.request[1])
+				}
+				tool.place = itemPlace
 			case kind == "arg" && i > 0 && n.Content[i-1].Kind == yaml.ScalarNode:
 				itemPlace = place + "[after " + n.Content[i-1].Value + "]"
 			}
-			out = append(out, scalarsOf(c, fmt.Sprintf("%s[%d]", path, i), itemPlace, key)...)
+			items := scalarsOf(c, fmt.Sprintf("%s[%d]", path, i), itemPlace, key)
+			for j := range items {
+				if items[j].tool == nil {
+					items[j].tool = tool
+				}
+			}
+			out = append(out, items...)
 		}
 	case yaml.ScalarNode:
 		out = append(out, scalarAt{node: n, path: path, place: place})
@@ -269,6 +303,20 @@ var listKinds = map[string]string{
 	"env": "env", "environmentVariables": "env",
 	"headers": "header",
 	"args":    "arg", "packageArguments": "arg", "runtimeArguments": "arg",
+}
+
+// taggedIn reports whether a key of the mapping n, or the value under one
+// of keys, carries an explicit tag other than !!str, such as !!binary,
+// which the manifest parser decodes, so it may read another key or value
+// there than the text.
+func taggedIn(n *yaml.Node, keys ...string) bool {
+	explicit := func(s *yaml.Node) bool { return s.Style&yaml.TaggedStyle != 0 && s.Tag != "!!str" }
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		if k := n.Content[i]; explicit(k) || (slices.Contains(keys, k.Value) && explicit(n.Content[i+1])) {
+			return true
+		}
+	}
+	return false
 }
 
 // fieldOf answers the text of the scalar under key in the mapping n, or "".
@@ -302,7 +350,7 @@ func livePlaces(live string) map[string]*livePlace {
 	if err != nil {
 		return nil
 	}
-	plain, err := yaml.Marshal(mf)
+	plain, err := mf.YAML()
 	if err != nil {
 		return nil
 	}
@@ -366,44 +414,64 @@ func holdsAnchor(doc string) bool {
 
 // keptMasks answers doc, an App document, with every mask in it replaced
 // by the value that live, the server's stored manifest, holds at the same
-// place, when live as every route answers it, or as the stamp keeps it,
-// masks a value at every such place with the same mask: the mask then
-// stands for the stored value, and a document read from a route and sent
-// back changes nothing there. Beside the text it answers the path of the
-// document's first mask, as intake names it. It answers "" and the path of
-// the first mask that does not fit when live is no manifest, holds no such
-// mask at that place, which is a changed or a new place, when the place
-// holds two values in either document, or when the mask is a mapping key,
-// and "" with the first mask's path when the document holds an anchor, an
-// alias or a merge key, which could copy a restored value to another place
-// (anchored). A document with no mask comes back as it is, byte for byte,
-// and one that does not read as YAML is left to the manifest parser.
-func keptMasks(doc, live string) (restored, at string) {
+// place, or at that of the stored tool a renamed rest tool stands for
+// (renamedTools), when live as every route answers it, or as the stamp
+// keeps it, masks a value at every such place with the same mask: the
+// mask then stands for the stored value, and a document read from a route
+// and sent back changes nothing there. Beside the text it answers the path
+// of the document's first mask, as intake names it. It answers "", the
+// path of the first mask that does not fit and why (maskCause) when live
+// is no manifest, holds no such mask at that place, when the place holds
+// two values in either document, when the mask is a mapping key, or when
+// the routes would answer its value otherwise once doc is published, and
+// "" with the first mask's path when doc holds an anchor, an alias or a
+// merge key (anchored). A document with no mask comes back as it is, byte
+// for byte, and one that does not read as YAML is left to the parser.
+func keptMasks(doc, live string) (restored, at string, why maskCause) {
 	var root yaml.Node
 	if yaml.Unmarshal([]byte(doc), &root) != nil {
-		return doc, ""
+		return doc, "", maskUnkept
 	}
 	var masks []scalarAt
-	places := map[string]int{}
+	places, drafted := map[string]int{}, map[*restTool]bool{}
 	for _, s := range scalarsOf(&root, "", "", "") {
 		if !s.key {
 			places[s.place]++
+		}
+		if s.tool != nil {
+			drafted[s.tool] = true
 		}
 		if maskedValue(s.node.Value) {
 			masks = append(masks, s)
 		}
 	}
 	if len(masks) == 0 {
-		return doc, ""
+		return doc, "", maskUnkept
 	}
 	if anchored(&root) {
-		return "", masks[0].path
+		return "", masks[0].path, maskUnkept
 	}
 	kept := livePlaces(live)
+	renamed := renamedTools(masks, kept, drafted, live)
 	for _, m := range masks {
 		lp := kept[m.place]
-		if m.key || lp == nil || lp.n != 1 || places[m.place] != 1 || !lp.masks(m.node.Value) {
-			return "", m.path
+		// A mask of a renamed tool reads the stored tool's place, and every
+		// check below and shownOnceStored read it under the draft's place.
+		if to := renamed[m.tool]; lp == nil && to != nil {
+			lp = kept[to.place+strings.TrimPrefix(m.place, m.tool.place)]
+			kept[m.place] = lp
+		}
+		switch {
+		case m.key:
+			return "", m.path, maskUnkept
+		case lp != nil && (lp.n != 1 || places[m.place] != 1):
+			return "", m.path, maskTwice
+		case lp == nil && strings.HasPrefix(m.path, "straza.runtime.rest.tools["):
+			return "", m.path, maskNoTool
+		case lp != nil && !lp.masks(m.node.Value) && (lp.masked != lp.plain || lp.stamped != lp.plain):
+			return "", m.path, maskOther
+		case lp == nil || !lp.masks(m.node.Value):
+			return "", m.path, maskUnkept
 		}
 		m.node.Value = lp.plain
 		if lp.tag != "!!str" {
@@ -412,9 +480,115 @@ func keptMasks(doc, live string) (restored, at string) {
 	}
 	out, err := yaml.Marshal(&root)
 	if err != nil {
-		return "", masks[0].path
+		return "", masks[0].path, maskUnkept
 	}
-	return string(out), masks[0].path
+	if at := shownOnceStored(string(out), masks, kept); at != "" {
+		return "", at, maskShown
+	}
+	return string(out), masks[0].path, maskUnkept
+}
+
+// renamedTools answers, for each rest tool of a draft that holds one of
+// masks, the stored tool it is a rename of: the one tool of live, the
+// stored manifest, that sends the same method and path, when no tool of
+// live has its name as the routes answer it, and no other tool of the
+// draft, drafted, sends that method and path. A name the routes hide is
+// never compared in clear, so a right and a wrong guess of it read alike.
+// A tool renamed alone thus keeps its masked values in the same request,
+// and a name traded, a request changed, a request two tools send on
+// either side, or a copy under a new name keeps none. It answers nil when
+// kept, the places of live, is nil and when a tool of the draft is named
+// through a tag, and reads live again only when a mask under a tool stands
+// at a place kept does not hold.
+func renamedTools(masks []scalarAt, kept map[string]*livePlace, drafted map[*restTool]bool, live string) map[*restTool]*restTool {
+	if kept == nil || !slices.ContainsFunc(masks, func(m scalarAt) bool { return m.tool != nil && kept[m.place] == nil }) {
+		return nil
+	}
+	sent := map[[2]string]int{}
+	for t := range drafted {
+		if t.tagged {
+			return nil
+		}
+		sent[t.request]++
+	}
+	names, sending, seen := map[string]bool{}, map[[2]string][]*restTool{}, map[*restTool]bool{}
+	for _, s := range scalarsOf(parsed(maskedManifest(live)), "", "", "") {
+		if t := s.tool; t != nil && !seen[t] {
+			seen[t] = true
+			names[t.name] = true
+			sending[t.request] = append(sending[t.request], t)
+		}
+	}
+	out := map[*restTool]*restTool{}
+	for _, m := range masks {
+		if t := m.tool; t != nil && t.name != "" && !names[t.name] && len(sending[t.request]) == 1 && sent[t.request] == 1 {
+			out[t] = sending[t.request][0]
+		}
+	}
+	return out
+}
+
+// maskCause is why keptMasks keeps no mask of a document, which names the
+// sentence of its refusal.
+type maskCause uint8
+
+// The causes: a mask that stands at no place where the stored manifest,
+// as the routes answer it, holds a mask, which counts a mapping key, a mask
+// at a place either document writes twice, a mask under a rest tool that
+// no stored tool of the same name, method and path holds, a mask other
+// than the one the routes answer at a place where they mask the stored
+// value, and a mask whose stored value the routes would answer otherwise
+// once the document is published (shownOnceStored).
+const (
+	maskUnkept maskCause = iota
+	maskTwice
+	maskNoTool
+	maskOther
+	maskShown
+)
+
+// because answers the end of a refused mask's sentence: why a mask that
+// keptMasks keeps for the cause c does not fit.
+func (c maskCause) because() string {
+	switch c {
+	case maskTwice:
+		return "and that place is written twice in the draft or in the stored manifest, so Straza cannot tell which stored value the mask stands for."
+	case maskOther:
+		return "and the mask written there is not the one Straza answers for the stored value, so publishing it would store the mask in place of the value."
+	case maskNoTool:
+		return "and no stored tool of the same name, method and path holds a masked value there, so publishing it would store the mask in place of the value."
+	case maskShown:
+		return "and this draft changes what marks it as a secret, so publishing it would show more of the stored value than today."
+	}
+	return "and the stored manifest as Straza answers it holds no mask there, so publishing it would store the mask in place of the value."
+}
+
+// shownOnceStored answers the path of the first mask of masks whose value,
+// restored into doc, the routes would answer otherwise than they mask it
+// at that place of the live manifest, whose places kept holds, once doc is
+// published, or "". What marks a value as a secret can stand beside its
+// place, such as the wire name of a rest tool's parameter, and a value
+// masked in part, such as an address with its query hidden, would show the
+// rest, so the manifest read from doc is masked as every route masks it,
+// and each restored place must read there exactly as it reads today, or
+// as the mark alone, which shows nothing of the value. A document the
+// manifest parser refuses is never published, and is left to the parser.
+func shownOnceStored(doc string, masks []scalarAt, kept map[string]*livePlace) string {
+	mf, err := manager.Parse([]byte(doc))
+	if err != nil {
+		return ""
+	}
+	stored, err := mf.JSON()
+	if err != nil {
+		return ""
+	}
+	after := livePlaces(stored)
+	for _, m := range masks {
+		if lp, next := kept[m.place], after[m.place]; lp.masked != lp.plain && (next == nil || next.masked != lp.masked && next.masked != redact.Mark) {
+			return m.path
+		}
+	}
+	return ""
 }
 
 // masks reports whether v is the mask the live place carries for its

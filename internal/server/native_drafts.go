@@ -234,7 +234,20 @@ func (a *App) judgeDraftSubmit(ctx context.Context, args json.RawMessage, claims
 		return nil, plainRefusal(draftSubmitShape)
 	}
 	author := doorAuthor(claims, e)
-	items, bundle := drafts.ParseBundle(in.Documents)
+	// A draft too large, or whose YAML passes a limit, is refused before
+	// any parse, and every step after it reads the texts from rd. From the
+	// read on, the draft's cost is charged against the memory budget until
+	// the gateway answers the call, or, with no gateway lease, until this
+	// judgement ends, and a draft that does not fit is refused.
+	rd, beforeParse, lease, busy := a.readDraftTexts(ctx, in.Documents, nil, noteOf(in.Note, ""), nil)
+	defer lease.release()
+	if busy != "" {
+		return nil, plainRefusal(busy)
+	}
+	if len(beforeParse) > 0 {
+		return nil, notSaved(beforeParse)
+	}
+	items, bundle := rd.ParseBundle(in.Documents)
 	d := drafts.Draft{Revision: 1, State: drafts.StateOpen, Door: drafts.DoorAgent, Note: noteOf(in.Note, ""),
 		Authors: []drafts.Principal{author}, Items: items}
 	var own store.DraftRow
@@ -249,7 +262,7 @@ func (a *App) judgeDraftSubmit(ctx context.Context, args json.RawMessage, claims
 		}
 		d.Note = noteOf(in.Note, own.Note)
 	}
-	fs := bodyIntake(d, author, bundle)
+	fs := bodyIntake(rd, d, author, bundle)
 	if !drafts.Waivable(fs) {
 		return nil, notSaved(certainFirst(fs))
 	}

@@ -1,0 +1,25 @@
+openapi: 3.0.3
+info: {title: Multipart, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /files:
+    get:
+      operationId: listFiles
+      description: Lists files.
+    post:
+      operationId: uploadFile
+      description: Uploads a file.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: {type: string, format: binary}
+    put:
+      operationId: putFile
+      description: Replaces a file with raw bytes.
+      requestBody:
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}

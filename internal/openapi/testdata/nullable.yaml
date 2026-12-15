@@ -1,0 +1,17 @@
+openapi: 3.0.3
+info: {title: Nullable, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /items:
+    post:
+      operationId: createItem
+      description: Creates an item.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string, nullable: true}
+                kind: {type: string, enum: [a, b], nullable: true}
+                count: {type: integer, nullable: false}

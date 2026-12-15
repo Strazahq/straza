@@ -20,7 +20,7 @@ beta) and `snapshot/` is a descriptive record of a format that has not changed s
 |---|---|---|
 | Agent Governance Hook Profile | `hook-profile/` | The canonical hook event every harness dialect normalizes into (Claude Code, Codex CLI, Gemini/Antigravity; mapping tables in `mappings/`), the tool taxonomy, decision semantics (allow/deny/reason/obligations), and the Tier-1/Tier-2 conformance levels. |
 | PolicySet | `policyset/` | The declarative YAML policy document and its normative evaluation semantics: deny-overrides combining, profile defaults, `require:` predicates, `serverCheck`, pattern matching (glob/regex/argv, `${workspace}`), monotonic Rego escape hatch. |
-| App Manifest | `app-manifest/` | The `App` document: a verbatim MCP-registry `server.json` under `server:` plus `straza:` deployment extensions (runtime, credential injection, exposure, limits, objects, and the `git` block that maps a git host's upstream URL to the server's git tools and the base URL its git grants name), and the deterministic registry-import rules. |
+| App Manifest | `app-manifest/` | The `App` document: a verbatim MCP-registry `server.json` under `server:` plus `straza:` deployment extensions (runtime, including the `rest` kind that turns an HTTP API's operations into tools, credential injection and the server's own token, exposure, limits, objects, and the `git` block that maps a git host's upstream URL to the server's git tools and the base URL its git grants name), and the deterministic registry-import rules. |
 | Canonical Objects | `objects/` | The version-control face of configuration objects: the `Role` document that `GET /v1/admin/roles/{id}/export` serves, and the bundle a draft reads, a YAML stream of App, Role, PolicySet and Removal documents that a person publishes as one change. |
 | Events | `events/` | The CloudEvents 1.0 envelope profile: subject taxonomy (`straza.audit.* / policy.* / revocation.* / apps.* / identity.*`), payload schemas, and the tamper-evident hash-chain audit record format. |
 | SCIM Profile | `scim-profile/` | The strict SCIM 2.0 subset an IdM speaks to Straza: supported resources, ops and filters; Groups render exported roles and take membership writes; `active:false` ⇒ revocation semantics; the one credential that opens it (an admin API token carrying the scim grants). |
@@ -48,8 +48,8 @@ fixtures + version bump in one PR, and the release notes name it.
 
 ## Validating documents
 
-`strazactl spec validate <policyset|app|event> -f <file>` checks any
-document against the embedded validators, which are tested to agree with
+`strazactl spec validate <policyset|app|event|role> -f <file>` checks any
+document against the embedded validators. All but `role` are tested to agree with
 the JSON Schemas on the whole example corpus. Third-party implementations
 can use the schemas directly; the example corpora double as accept/reject
 test suites.

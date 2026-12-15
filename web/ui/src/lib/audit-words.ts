@@ -19,7 +19,7 @@ export const LENSES: { key: string; label: string; prefixes?: string[]; note?: s
   { key: SENTINEL_TYPE, label: "Sentinel alerts", prefixes: [SENTINEL_TYPE], note: "What the sentinel, Straza's audit watcher, flagged on a session. It only alerts and never revokes." },
   { key: "straza.audit", label: "Calls and admin changes", prefixes: ["straza.audit"], note: "Calls, approvals, recordings, sentinel alerts and admin changes." },
   { key: "straza.revocation", label: "Revocations", prefixes: ["straza.revocation"] },
-  { key: "straza.identity", label: "Identity", prefixes: ["straza.identity"] },
+  { key: "straza.audit.identity", label: "Identity", prefixes: ["straza.audit.identity"] },
   { key: "straza.apps", label: "MCP servers", prefixes: ["straza.apps"], note: "Records of a server being published, changed, started and stopped." },
   { key: "straza.policy", label: "Policy", prefixes: ["straza.policy"] },
 ];
@@ -150,6 +150,7 @@ export function approvalWhat(d: Record<string, unknown>, r: AuditRow): string {
   let s = [who ? who + "'s" : "", subject].filter(Boolean).join(" ");
   if (d.phase === "request") s += " needs approval";
   else if (d.phase === "consumed") s += " · ticket used by session " + id8(d.consumedBy || "");
+  else if (d.phase === "decide-refused") s += " · " + (d.verdict === "denied" ? "denial" : "approval") + " by " + (d.triedBy === d.user ? who : id8(d.triedBy || "")) + " refused";
   else if (d.state === "approved") s += " approved by " + decider;
   else if (d.state === "denied") s += " denied by " + decider;
   else if (d.state === "expired") s += " expired, nobody decided in time";
@@ -186,12 +187,17 @@ export const errorClassWord = (c: string) => c.replace(/_/g, " ");
 
 // CALL_FACT labels the record sheet's rows of a call's end, and the row of
 // an allow record that names its call's end.
-export const CALL_FACT = { outcome: "Outcome", duration: "Duration", error: "Error", call: "Call", end: "Call end" };
+export const CALL_FACT = { outcome: "Outcome", httpStatus: "HTTP status", duration: "Duration", error: "Error", call: "Call", end: "Call end" };
+
+// httpPill is the HTTP status of the answer that ended a call, as the pill at
+// the end of the Outcome cell says it.
+export const httpPill = (status: string) => "HTTP " + status;
 
 // CallEnd is what the record of how a gateway call ended says: the
-// outcome, the wait in words, the error class, and the CloudEvents id of
-// the allow record of the same call, each "" when the record carries none.
-export type CallEnd = { outcome: string; duration: string; errorClass: string; call: string };
+// outcome, the HTTP status of the answer that ended it, the wait in words,
+// the error class, and the CloudEvents id of the allow record of the same
+// call, each "" when the record carries none.
+export type CallEnd = { outcome: string; httpStatus: string; duration: string; errorClass: string; call: string };
 
 // callOutcomeOf reads the record of how a gateway call ended, and answers
 // null for any other record: a decision, the deny record of a withheld
@@ -201,8 +207,10 @@ export function callOutcomeOf(ce: CE | null): CallEnd | null {
   const d = (ce && ce.data) || {};
   if (!ce || ce.type !== "straza.audit.mcp" || typeof d.outcome !== "string" || !d.outcome) return null;
   const ms = d.durationMs;
+  const status = d.httpStatus;
   return {
     outcome: d.outcome,
+    httpStatus: typeof status === "number" && Number.isFinite(status) ? String(status) : "",
     duration: typeof ms === "number" && Number.isFinite(ms) ? callDuration(ms) : "",
     errorClass: typeof d.errorClass === "string" ? d.errorClass : "",
     call: typeof d.call === "string" ? d.call : "",
@@ -232,10 +240,12 @@ export type Row = {
   commandCut: boolean;
   what: string;
   reason: string;
-  // outcome, duration and errorClass are how a gateway call ended, the wait
-  // in words and the error class as recorded, on the record of a call's end,
-  // and "" on any other record.
+  // outcome, httpStatus, duration and errorClass are how a gateway call
+  // ended, the HTTP status of its answer, the wait in words and the error
+  // class as recorded, on the record of a call's end, and "" on any other
+  // record.
   outcome: string;
+  httpStatus: string;
   duration: string;
   errorClass: string;
   // call is the id of the allow record a call's end names, "" on any other
@@ -277,13 +287,14 @@ export function ceRow(r: AuditRow): Row {
     about: r.about || "",
     type: ce && ce.type ? ce.type : "?",
     time: (ce && ce.time) || "",
-    effect: String(approval ? d.state || "" : d.effect || ""),
+    effect: String(approval ? (d.phase === "decide-refused" ? "refused" : d.state || "") : d.effect || ""),
     tool: String(d.tool || ""),
     command: !approval && typeof d.command === "string" ? d.command : "",
     commandCut: d.commandTruncated === true || (typeof d.command === "string" && cutOf(d.command) !== null),
     what: approval ? approvalWhat(d, r) : ceWhat(ce),
-    reason: String(approval ? d.decidedReason || "" : d.reason || (d.effect && d.ruleId ? "policy rule " + String(d.ruleId) : "")),
+    reason: String(approval ? d.decidedReason || d.reason || "" : d.reason || (d.effect && d.ruleId ? "policy rule " + String(d.ruleId) : "")),
     outcome: end ? end.outcome : "",
+    httpStatus: end ? end.httpStatus : "",
     duration: end ? end.duration : "",
     errorClass: end ? end.errorClass : "",
     call: end ? end.call : "",
@@ -298,13 +309,14 @@ export function ceRow(r: AuditRow): Row {
 }
 
 // foldKey is what two adjacent rows must share to fold: type, what, user,
-// effect and reason, the outcome, wait and error class of a call's end, and
-// for a record that is not a call its data too, so two changes to different
-// fields of one user stay two rows. A call keeps the shorter key, so
-// repeated reads still fold, and a gateway read adds what it served, so
-// reads of different servers or views stay apart while counts may differ.
+// effect and reason, the outcome, HTTP status, wait and error class of a
+// call's end, and for a record that is not a call its data too, so two
+// changes to different fields of one user stay two rows. A call keeps the
+// shorter key, so repeated reads still fold, and a gateway read adds what
+// it served, so reads of different servers or views stay apart while
+// counts may differ.
 const foldKey = (r: Row) =>
-  JSON.stringify([r.type, r.what, r.user, r.effect, r.reason, r.outcome, r.duration, r.errorClass, CALL_TYPES.includes(r.type) ? servedOf(r) : parseCE(r.raw)?.data ?? null]);
+  JSON.stringify([r.type, r.what, r.user, r.effect, r.reason, r.outcome, r.httpStatus, r.duration, r.errorClass, CALL_TYPES.includes(r.type) ? servedOf(r) : parseCE(r.raw)?.data ?? null]);
 
 // SERVED_FROM names the field of what a gateway read served: the server of
 // a tool or view list, and the view of a view read.
@@ -365,6 +377,10 @@ const str = (v: unknown) => (typeof v === "string" ? v : "");
 // REFUSALS are the admin records of a change strazad refused.
 const REFUSALS = ["scim.refused", "admin.refused", "enroll-token.refused"];
 
+// emergencySignIn says a record is the accepted password of the break-glass
+// account, the one sign-in that succeeds with a password.
+const emergencySignIn = (r: Row) => r.type === "straza.audit.authn" && r.data.action === "login" && r.data.via === "password" && r.data.outcome === "success";
+
 // quiet says a record decided nothing and nothing in it went wrong, such as
 // a prompt, an admin change or a sign-in. Its row sits back in the muted
 // tone, so a decision is the brightest thing in the table. A sign-in or a
@@ -376,7 +392,7 @@ export function quiet(r: Row): boolean {
   if (r.outcome) return r.outcome === "ok";
   const action = str(r.data.action);
   switch (r.type) {
-    case "straza.audit.authn": return !((action === "login" || action === "proof") && r.data.outcome === "failure");
+    case "straza.audit.authn": return !((action === "login" || action === "proof") && r.data.outcome === "failure") && !emergencySignIn(r);
     case "straza.audit.admin": return !REFUSALS.includes(action);
     case "straza.audit.identity": return action !== "user.killed" && action !== "device.key.reused";
     case "straza.audit.tool": return r.data.event !== "audit.dropped";
@@ -482,7 +498,7 @@ export function shownReason(r: Row): string {
 // effectWords is the Outcome cell: the decision's word, an approval's
 // state, or a sentinel's severity.
 export function effectTone(effect: string): "ok" | "warn" | "danger" | "plain" {
-  if (effect === "deny" || effect === "denied") return "danger";
+  if (effect === "deny" || effect === "denied" || effect === "refused") return "danger";
   if (effect === "allow" || effect === "approved") return "ok";
   if (effect === "expired" || effect === "approve" || effect === "confirm" || effect === "pending") return "warn";
   return "plain";
@@ -647,7 +663,7 @@ const ACTION_LABEL: Record<string, string> = {
   "enroll-token.refused": "Refused enrolling an approver phone or browser for someone",
   "scim.refused": "Refused an identity manager's SCIM write",
   "admin.refused": "Refused an admin change",
-  "approver.revoke": "Revoked an approver phone or browser with its user",
+  "approver.revoke": "Revoked an approver phone or browser",
   "revocation.session": "Revoked a session", "revocation.sessions": "Revoked sessions", "revocation.user": "Revoked a user's access",
   "revocation.device": "Revoked a machine", "revocation.lift": "Lifted a user's lock",
   "device.revoke": "Revoked a user's machine",
@@ -708,6 +724,7 @@ const EVENT_LABEL: Record<string, string> = { "resources.read": "view read", "re
 export function rowLabel(r: Row): string {
   const event = str(r.data.event), outcome = str(r.data.outcome);
   if ((r.type === "straza.audit.mcp" || r.type === "straza.audit.tool") && Object.hasOwn(EVENT_LABEL, event)) return EVENT_LABEL[event];
+  if (emergencySignIn(r)) return ACTION_LABEL["breakglass.login"];
   if (r.type === "straza.audit.authn" && r.data.action === "login") return Object.hasOwn(LOGIN_LABEL, outcome) ? LOGIN_LABEL[outcome] : "Sign-in";
   if (r.type === "straza.audit.admin" && r.data.action === "apps.install" && r.data.update === true) return "Updated an MCP server";
   return CALL_TYPES.includes(r.type) ? r.what || shortType(r.type) : actionLabel(r.what || shortType(r.type));

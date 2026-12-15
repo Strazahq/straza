@@ -20,7 +20,7 @@ strazactl audit tail [flags]
 ```
       --app string    filter to the records whose data.app is this MCP server
       --limit int     max records the server returns (default 50)
-      --type string   filter to one CloudEvent type, for example straza.audit.mcp
+      --type string   filter to one CloudEvent type or a prefix of one, for example straza.audit.mcp
       --user string   filter to one user (id or username)
 ```
 

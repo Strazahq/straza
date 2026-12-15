@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/authn"
+	"github.com/strazahq/straza/internal/tokengrant"
 )
 
 var errNoKeyForTest = authn.ErrNoAssertionKey
@@ -134,7 +135,7 @@ func TestRefusalSentences(t *testing.T) {
 			_, _ = w.Write([]byte("access_token=tok&token_type=bearer"))
 		},
 			want: "keycloak answered the token request with something other than the JSON of RFC 6749, so the call is refused. Check oauth.providers.keycloak.tokenUrl in strazad's config, then call again."},
-		{name: "an answer over the size cap", handler: ok(map[string]any{"access_token": strings.Repeat("a", maxAnswer), "token_type": "Bearer", "expires_in": 300}),
+		{name: "an answer over the size cap", handler: ok(map[string]any{"access_token": strings.Repeat("a", tokengrant.MaxAnswer), "token_type": "Bearer", "expires_in": 300}),
 			want: "keycloak answered the token request with more than 64 KB, which no token answer needs, so the call is refused. Check oauth.providers.keycloak.tokenUrl in strazad's config, then call again."},
 	}
 	for _, tc := range cases {
@@ -189,8 +190,8 @@ func TestProviderThatDoesNotAnswer(t *testing.T) {
 	if took := time.Since(start); took > 2*time.Second {
 		t.Fatalf("the refusal took %v, the limit did not hold", took)
 	}
-	if fetchLimit != 3*time.Second {
-		t.Fatalf("fetchLimit = %v, want the three seconds the sentence names", fetchLimit)
+	if tokengrant.FetchLimit != 3*time.Second {
+		t.Fatalf("FetchLimit = %v, want the three seconds the sentence names", tokengrant.FetchLimit)
 	}
 }
 
@@ -393,7 +394,7 @@ func TestAbsurdLifetimeIsCapped(t *testing.T) {
 			t.Fatalf("Token = %q, %v, want the cached first token", got, err)
 		}
 	}
-	r.clock.add(maxLifetime)
+	r.clock.add(tokengrant.MaxLifetime)
 	if got, err := r.tokens.Token(bg, sam()); err != nil || got != "tok-2" {
 		t.Fatalf("Token a day later = %q, %v, want a fresh token", got, err)
 	}

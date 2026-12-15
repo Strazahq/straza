@@ -714,7 +714,7 @@ func TestContactStanding(t *testing.T) {
 // TestContactItemRefusals pins what a contact refuses before it dials: a
 // body that is not a contact, an object that is not a server, a server
 // the draft does not put, a server that runs on this host, and a draft
-// that is not open.
+// that is not open, each in a raw body that escapes no character.
 func TestContactItemRefusals(t *testing.T) {
 	t.Parallel()
 	f := newContactFixture(t)
@@ -733,8 +733,10 @@ func TestContactItemRefusals(t *testing.T) {
 		sentence string
 	}{
 		{"a body that is not JSON", id, "{", http.StatusBadRequest, "The request body is not a contact: unexpected EOF. Send object as JSON, such as App/github."},
-		{"an object that is not a server", id, map[string]string{"object": "Role/dev"}, http.StatusBadRequest, contactObjectRefusal},
-		{"an object with no name", id, map[string]string{"object": "App/"}, http.StatusBadRequest, contactObjectRefusal},
+		{"an object that is not a server", id, map[string]string{"object": "Role/dev"}, http.StatusBadRequest,
+			"object must name a server of the draft as App/NAME, such as App/github."},
+		{"an object with no name", id, map[string]string{"object": "App/"}, http.StatusBadRequest,
+			"object must name a server of the draft as App/NAME, such as App/github."},
 		{"a server the draft does not hold", id, map[string]string{"object": "App/github"}, http.StatusNotFound, "Draft " + id + " holds no server github."},
 		{"a removal", mixed, map[string]string{"object": "App/jira"}, http.StatusNotFound, "Draft " + mixed + " holds no server jira."},
 		{"a command", mixed, map[string]string{"object": "App/runner"}, http.StatusConflict,
@@ -751,6 +753,11 @@ func TestContactItemRefusals(t *testing.T) {
 			code, raw := f.contact(t, tc.id, f.root, tc.body)
 			if code != tc.code || errorOf(t, raw) != tc.sentence {
 				t.Errorf("%d %s\nwant %d %q", code, raw, tc.code, tc.sentence)
+			}
+			// A curl user reads the raw body, so no sentence holds a
+			// character Go's JSON encoder escapes.
+			if bytes.Contains(raw, []byte(`\u00`)) {
+				t.Errorf("the answer escapes a character: %s", raw)
 			}
 		})
 	}

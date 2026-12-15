@@ -77,9 +77,18 @@ const bodyReadTimeout = 30 * time.Second
 // megabytes. net/http answers a larger header with 431 itself.
 const maxHeaderBytes = 64 << 10
 
+// http2WriteByteTimeout closes an HTTP/2 connection on which no byte could
+// be written for that long while data waited. A stream's write deadline
+// cannot end a write that a client stalls by reading nothing behind a large
+// flow-control window, because the reset waits behind the stuck frame, and
+// the handler would hold its answer's charge for as long as the client
+// likes. An idle stream has nothing waiting, so it stays open.
+const http2WriteByteTimeout = 30 * time.Second
+
 // newHTTPServer answers a server for h with the timeouts and the header
 // limit that the main and the approver listener share. It sets no
-// WriteTimeout, because streams and long polls outlive any bound.
+// WriteTimeout, because streams and long polls outlive any bound, and
+// bounds a stalled HTTP/2 connection with http2WriteByteTimeout.
 func (a *App) newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{
 		Handler:           h,
@@ -88,6 +97,7 @@ func (a *App) newHTTPServer(h http.Handler) *http.Server {
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    maxHeaderBytes,
 		ErrorLog:          slog.NewLogLogger(a.log.Handler(), slog.LevelWarn),
+		HTTP2:             &http.HTTP2Config{WriteByteTimeout: http2WriteByteTimeout},
 	}
 }
 

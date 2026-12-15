@@ -3,6 +3,7 @@ package server
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,39 +20,69 @@ import (
 // the QR would scan fine and dial nothing on any phone. An operator who
 // CONFIGURED a loopback publicUrl stays mintable: that is the deliberate
 // tunnel lane (ssh tunnel + adb reverse), where the phone really does dial
-// 127.0.0.1.
+// 127.0.0.1. A derived address of strazad in a container is refused too,
+// because it names the container's own network, while a configured one and
+// the ingress tier stay mintable. It swaps runsInContainer, so it does not
+// run in parallel.
 func TestPhoneEnrollGuardMessage(t *testing.T) {
-	t.Parallel()
+	const (
+		loopback = "strazad found no network address to advertise, so this QR would name %s, a loopback address a phone cannot dial. " +
+			"Set server.approverTLS.publicUrl (env STRAZA_APPROVER_TLS_PUBLIC_URL) to the https URL the phone should dial, restart strazad, and mint again"
+		inContainer = "strazad runs in a container and guessed the address %s, which a phone outside the container cannot dial. " +
+			"Set server.approverTLS.publicUrl (env STRAZA_APPROVER_TLS_PUBLIC_URL) to an https URL the phone reaches, publish that port, restart strazad, and mint again"
+	)
 	cases := []struct {
 		name        string
 		listen, url string
-		derived     bool
-		wantRefusal bool
+		// ingress is server.approverPublicUrl, the ingress tier.
+		ingress   string
+		derived   bool
+		container bool
+		want      string
 	}{
-		{"derived loopback on LAN exposure", "0.0.0.0:8443", "https://127.0.0.1:8443", true, true},
-		{"derived localhost on empty-host bind", ":8443", "https://localhost:8443", true, true},
-		{"configured loopback is the tunnel lane", "0.0.0.0:8443", "https://127.0.0.1:8443", false, false},
-		{"derived loopback on loopback bind", "127.0.0.1:8443", "https://127.0.0.1:8443", true, false},
-		{"derived dialable address", "0.0.0.0:8443", "https://192.168.1.42:8443", true, false},
-		{"no dedicated listener", "", "", true, false},
+		{"derived loopback on LAN exposure", "0.0.0.0:8443", "https://127.0.0.1:8443", "", true, false,
+			fmt.Sprintf(loopback, "https://127.0.0.1:8443")},
+		{"derived localhost on empty-host bind", ":8443", "https://localhost:8443", "", true, false,
+			fmt.Sprintf(loopback, "https://localhost:8443")},
+		{"derived loopback in a container keeps the loopback sentence", "0.0.0.0:8443", "https://127.0.0.1:8443", "", true, true,
+			fmt.Sprintf(loopback, "https://127.0.0.1:8443")},
+		{"configured loopback is the tunnel lane", "0.0.0.0:8443", "https://127.0.0.1:8443", "", false, false, ""},
+		{"derived loopback on loopback bind", "127.0.0.1:8443", "https://127.0.0.1:8443", "", true, false, ""},
+		{"derived dialable address", "0.0.0.0:8443", "https://192.168.1.42:8443", "", true, false, ""},
+		{"derived address in a container", ":8443", "https://172.17.0.4:8443", "", true, true,
+			fmt.Sprintf(inContainer, "172.17.0.4")},
+		{"configured address in a container", ":8443", "https://172.17.0.4:8443", "", false, true, ""},
+		{"ingress tier in a container", ":8443", "", "https://approve.example.com", true, true, ""},
+		{"no dedicated listener", "", "", "", true, false, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			was := runsInContainer
+			runsInContainer = func() bool { return tc.container }
+			t.Cleanup(func() { runsInContainer = was })
 			app := &App{cfg: config.Config{}, approverURLDerived: tc.derived}
 			app.cfg.Server.PublicURL = "http://localhost:8420"
+			app.cfg.Server.ApproverPublicURL = tc.ingress
 			if tc.listen != "" {
 				app.cfg.Server.ApproverTLS = config.ApproverTLS{
 					Listen: tc.listen, CertFile: "c", KeyFile: "k", PublicURL: tc.url,
 				}
 			}
-			msg := app.phoneEnrollGuardMessage()
-			if got := msg != ""; got != tc.wantRefusal {
-				t.Fatalf("guard = %q, want refusal=%v", msg, tc.wantRefusal)
-			}
-			if tc.wantRefusal && !strings.Contains(msg, "STRAZA_APPROVER_TLS_PUBLIC_URL") {
-				t.Errorf("refusal %q does not name the env var to set", msg)
+			if msg := app.phoneEnrollGuardMessage(); msg != tc.want {
+				t.Errorf("guard = %q, want %q", msg, tc.want)
 			}
 		})
+	}
+}
+
+// TestInContainerKubernetes pins that a pod counts as a container: the
+// kubelet sets KUBERNETES_SERVICE_HOST in every pod. The two marker files
+// cannot be laid down by a test, and a test host may hold one, so no row
+// asserts the answer outside a container.
+func TestInContainerKubernetes(t *testing.T) {
+	t.Setenv("KUBERNETES_SERVICE_HOST", "10.96.0.1")
+	if !inContainer() {
+		t.Error("inContainer() = false with KUBERNETES_SERVICE_HOST set, want true")
 	}
 }
 

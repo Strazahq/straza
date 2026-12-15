@@ -17,21 +17,26 @@ import (
 // and manager (manager.SecretSource), and each server's listing credential
 // for the object lists. It caches credential rows (ciphertext) in memory.
 // Refresh runs on the control plane (boot, secret set, connect) so
-// ForRoles/ForUser/AppSecret never read the database on a request path.
+// ForRole/ForUser/AppSecret never read the database on a request path.
 // Decryption happens per resolution, keeping plaintext lifetimes short.
 type Broker struct {
 	store    store.Store
 	provider Provider
 
+	// reload holds one Refresh at a time over its read and its swap, so a
+	// reload that read older rows cannot install them after a newer one.
+	reload sync.Mutex
+
 	mu      sync.RWMutex
-	byApp   map[string][]cached               // app id → role statics (sorted by role name)
-	appRow  map[string]cached                 // app id → the app-scoped static (the server's own secret)
+	byApp   map[string][]cached               // app id → role rows (sorted by role name)
+	appRow  map[string]cached                 // app id → the app-scoped row (the server's own secret)
 	listing map[string]cached                 // app id → the listing credential, answered by ListingSecret alone
 	grants  map[string]map[string]cachedGrant // app id → user id → the user's own row
 }
 
 type cached struct {
 	id       string
+	kind     string // what the row was stored for: store.CredStatic or store.CredServiceToken
 	roleName string
 	payload  []byte // ciphertext
 }
@@ -51,8 +56,63 @@ func NewBroker(st store.Store, provider Provider) *Broker {
 		grants: map[string]map[string]cachedGrant{}}
 }
 
+// reloadTimeout bounds the reload after a write, which runs on after the
+// request that made the write has ended.
+const reloadTimeout = 30 * time.Second
+
 // Refresh reloads every app's credential rows into memory (control plane).
+// Reloads run one at a time, so the state installed last is the one read
+// last.
 func (b *Broker) Refresh(ctx context.Context) error {
+	b.reload.Lock()
+	defer b.reload.Unlock()
+	return b.load(ctx)
+}
+
+// reloadAfterWrite reloads the cache after a write of the row of scope and
+// owner on appID has landed in the store. The write stands whatever
+// happens to the request, so the reload runs on after the request ends,
+// bounded by reloadTimeout. When the reload fails, what the write touched
+// answers no secret before another reload can start, and its calls are
+// refused until a later reload succeeds, never with the value the write
+// replaced or removed. A person's row stays present with no secret, and
+// the server's, roles' and listing rows the write touched leave the cache.
+// The rest of the server's rows are still answered.
+func (b *Broker) reloadAfterWrite(ctx context.Context, appID, scope, owner string) error {
+	b.reload.Lock()
+	defer b.reload.Unlock()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reloadTimeout)
+	defer cancel()
+	err := b.load(ctx)
+	if err != nil {
+		b.mu.Lock()
+		switch scope {
+		case store.CredScopeUser:
+			// The person's row stays present and unusable, with no payload
+			// and no agents opt-in, so a caller refuses rather than falling
+			// back to another row while the store may hold this one.
+			if b.grants[appID] == nil {
+				b.grants[appID] = map[string]cachedGrant{}
+			}
+			g := b.grants[appID][owner]
+			g.payload, g.allowAgents = nil, false
+			b.grants[appID][owner] = g
+		case store.CredScopeListing:
+			delete(b.listing, appID)
+		default:
+			// The server's row or a role's row. Both go, because a role
+			// whose row is forgotten would fall back to the server's row.
+			delete(b.appRow, appID)
+			delete(b.byApp, appID)
+		}
+		b.mu.Unlock()
+	}
+	return err
+}
+
+// load reads every app's credential rows and installs them. The caller
+// holds reload.
+func (b *Broker) load(ctx context.Context) error {
 	roles, err := b.store.Roles().List(ctx)
 	if err != nil {
 		return fmt.Errorf("secrets: refresh roles: %w", err)
@@ -78,16 +138,16 @@ func (b *Broker) Refresh(ctx context.Context) error {
 		var cs []cached
 		for _, c := range creds {
 			switch {
-			case c.Scope == store.CredScopeApp && c.Kind == store.CredStatic:
-				nextApp[app.ID] = cached{id: c.ID, payload: c.EncPayload}
+			case c.Scope == store.CredScopeApp && isSharedKind(c.Kind):
+				nextApp[app.ID] = cached{id: c.ID, kind: c.Kind, payload: c.EncPayload}
 			case c.Scope == store.CredScopeListing && c.Kind == store.CredStatic:
-				nextListing[app.ID] = cached{id: c.ID, payload: c.EncPayload}
-			case c.Scope == store.CredScopeRole && c.Kind == store.CredStatic:
+				nextListing[app.ID] = cached{id: c.ID, kind: c.Kind, payload: c.EncPayload}
+			case c.Scope == store.CredScopeRole && isSharedKind(c.Kind):
 				name, ok := roleName[c.OwnerID]
 				if !ok {
 					continue // orphaned owner; unreachable is safer than guessing
 				}
-				cs = append(cs, cached{id: c.ID, roleName: name, payload: c.EncPayload})
+				cs = append(cs, cached{id: c.ID, kind: c.Kind, roleName: name, payload: c.EncPayload})
 			case c.Scope == store.CredScopeUser && isUserKind(c.Kind):
 				var meta GrantMeta
 				if err := json.Unmarshal([]byte(c.OAuthMeta), &meta); err != nil {
@@ -121,49 +181,56 @@ func (b *Broker) Refresh(ctx context.Context) error {
 
 // AppSecret returns the app-level credential used for inventory and health:
 // the server's own (app-scoped) secret when one is stored, else the first
-// role row in role-name order, else nil. In-memory only (request-path safe).
+// role row in role-name order, else nil. Its callers send the secret as it
+// is, so it answers nil when the picked row was stored for service_token,
+// which is only ever traded at the token address. In-memory only
+// (request-path safe).
 func (b *Broker) AppSecret(appID string) *manager.Secret {
 	b.mu.RLock()
 	app, hasApp := b.appRow[appID]
 	cs := b.byApp[appID]
 	b.mu.RUnlock()
-	if hasApp {
-		return b.decrypt(app)
+	row := app
+	if !hasApp {
+		if len(cs) == 0 {
+			return nil
+		}
+		row = cs[0]
 	}
-	if len(cs) == 0 {
+	if row.kind != store.CredStatic {
 		return nil
 	}
-	return b.decrypt(cs[0])
+	return b.decrypt(row)
 }
 
-// ForRoles resolves the credential for a session holding the given role
-// names: the row of grantingRole (the role whose access row admitted the
-// call) when it has one, else the held role with the lexicographically
-// smallest name that has one, else the server's own secret, else nil.
-// In-memory only.
-func (b *Broker) ForRoles(appID string, roleNames []string, grantingRole string) *manager.Secret {
-	held := make(map[string]bool, len(roleNames))
-	for _, r := range roleNames {
-		held[r] = true
-	}
+// ForRole resolves the credential of a call that role let through, on a
+// server whose credential kind is kind: the row of role when it has one,
+// else the server's own row. Another role's row is never answered, even one
+// the caller holds, because that role did not admit the call. An empty role
+// takes the server's own row. When the picked row was stored for another
+// kind it answers nil and the row's scope, store.CredScopeRole or
+// store.CredScopeApp, and a role's row of another kind does not fall
+// through to the server's row. No row, or a row that cannot be opened,
+// answers nil and "". In-memory only.
+func (b *Broker) ForRole(appID, role, kind string) (*manager.Secret, string) {
 	b.mu.RLock()
 	cs := b.byApp[appID]
 	app, hasApp := b.appRow[appID]
 	b.mu.RUnlock()
+	row, scope, found := app, store.CredScopeApp, hasApp
 	for _, c := range cs {
-		if c.roleName == grantingRole {
-			return b.decrypt(c)
+		if c.roleName == role {
+			row, scope, found = c, store.CredScopeRole, true
+			break
 		}
 	}
-	for _, c := range cs { // sorted by role name
-		if held[c.roleName] {
-			return b.decrypt(c)
-		}
+	if !found {
+		return nil, ""
 	}
-	if hasApp {
-		return b.decrypt(app)
+	if row.kind != kind {
+		return nil, scope
 	}
-	return nil
+	return b.decrypt(row), ""
 }
 
 func (b *Broker) decrypt(c cached) *manager.Secret {
@@ -176,44 +243,34 @@ func (b *Broker) decrypt(c cached) *manager.Secret {
 	return &manager.Secret{ID: c.id, Value: string(plain)}
 }
 
-// Set seals and upserts a static secret for an app (control plane), then
-// refreshes the cache. An empty roleID stores the server's own secret (one
-// app-scoped row owned by the app); a role id stores that role's override.
-func (b *Broker) Set(ctx context.Context, appID, roleID, value string) (store.Credential, error) {
+// Set seals and writes a secret of an app (control plane) as a row of
+// kind, store.CredStatic or store.CredServiceToken, then refreshes the
+// cache. An empty roleID stores the server's own secret (one app-scoped row
+// owned by the app); a role id stores that role's override. The row of that
+// scope and owner is replaced in place, whatever kind it held. Any other
+// kind is refused and nothing is written.
+func (b *Broker) Set(ctx context.Context, appID, roleID, kind, value string) (store.Credential, error) {
+	if !isSharedKind(kind) {
+		return store.Credential{}, fmt.Errorf("secrets: a server's or a role's secret is stored as %s or %s, not %q",
+			store.CredStatic, store.CredServiceToken, kind)
+	}
 	scope, owner := staticScope(appID, roleID)
-	return b.upsertStatic(ctx, appID, scope, owner, value)
+	return b.put(ctx, store.Credential{AppID: appID, Scope: scope, OwnerID: owner, Kind: kind}, []byte(value))
 }
 
-// upsertStatic seals value and rotates the static row of scope and owner
-// on appID in place, or creates it, then refreshes the cache.
-func (b *Broker) upsertStatic(ctx context.Context, appID, scope, owner, value string) (store.Credential, error) {
-	sealed, err := b.provider.Seal([]byte(value))
+// put seals plain into c, writes c as the one row of its owner in one
+// statement, then refreshes the cache.
+func (b *Broker) put(ctx context.Context, c store.Credential, plain []byte) (store.Credential, error) {
+	sealed, err := b.provider.Seal(plain)
 	if err != nil {
 		return store.Credential{}, err
 	}
-	existing, err := b.store.Credentials().ListByApp(ctx, appID)
+	c.EncPayload = sealed
+	row, err := b.store.Credentials().Put(ctx, c)
 	if err != nil {
 		return store.Credential{}, err
 	}
-	var row store.Credential
-	for _, c := range existing {
-		if c.Scope == scope && c.OwnerID == owner && c.Kind == store.CredStatic {
-			c.EncPayload = sealed
-			row, err = b.store.Credentials().Update(ctx, c)
-			if err != nil {
-				return store.Credential{}, err
-			}
-			return row, b.Refresh(ctx)
-		}
-	}
-	row, err = b.store.Credentials().Create(ctx, store.Credential{
-		AppID: appID, Scope: scope, OwnerID: owner,
-		Kind: store.CredStatic, EncPayload: sealed,
-	})
-	if err != nil {
-		return store.Credential{}, err
-	}
-	return row, b.Refresh(ctx)
+	return row, b.reloadAfterWrite(ctx, c.AppID, c.Scope, c.OwnerID)
 }
 
 // staticScope maps the optional role id of a static secret onto the row's
@@ -223,6 +280,13 @@ func staticScope(appID, roleID string) (scope, owner string) {
 		return store.CredScopeApp, appID
 	}
 	return store.CredScopeRole, roleID
+}
+
+// isSharedKind reports whether a credential kind is that of a server's or
+// a role's row: a static secret, sent as it is, or a service_token secret,
+// traded at the token address.
+func isSharedKind(kind string) bool {
+	return kind == store.CredStatic || kind == store.CredServiceToken
 }
 
 // isUserKind reports whether a credential kind is a user's own row: an
@@ -268,19 +332,11 @@ func (b *Broker) ForUser(appID, userID string) manager.UserCredential {
 // plane: the connect token lane), then refreshes the cache. The meta
 // carries the expiry the user typed, who set the row and the agents opt-in.
 func (b *Broker) SetToken(ctx context.Context, appID, userID, value string, meta GrantMeta) (store.Credential, error) {
-	sealed, err := b.provider.Seal([]byte(value))
-	if err != nil {
-		return store.Credential{}, err
-	}
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
 		return store.Credential{}, err
 	}
-	row, err := b.upsertUserRow(ctx, appID, userID, store.CredToken, sealed, string(metaJSON), time.Now().UTC())
-	if err != nil {
-		return store.Credential{}, err
-	}
-	return row, b.Refresh(ctx)
+	return b.put(ctx, userRow(appID, userID, store.CredToken, metaJSON), []byte(value))
 }
 
 // SetAllowAgents records the owner's opt-in on their own row for an app,
@@ -311,7 +367,7 @@ func (b *Broker) SetAllowAgents(ctx context.Context, appID, userID string, allow
 		if err != nil {
 			return store.Credential{}, err
 		}
-		return row, b.Refresh(ctx)
+		return row, b.reloadAfterWrite(ctx, appID, store.CredScopeUser, userID)
 	}
 	return store.Credential{}, store.ErrNotFound
 }
@@ -359,11 +415,7 @@ func (b *Broker) UserRowFor(ctx context.Context, appID, userID string) (UserRow,
 // SetGrant seals and upserts one user's OAuth grant for an app (control
 // plane: connect callback and refresh worker), then refreshes the cache.
 func (b *Broker) SetGrant(ctx context.Context, appID, userID string, g Grant, meta GrantMeta) (store.Credential, error) {
-	plain, err := json.Marshal(g) // #nosec G117 -- serialized only to be sealed on the next line
-	if err != nil {
-		return store.Credential{}, err
-	}
-	sealed, err := b.provider.Seal(plain)
+	plain, err := json.Marshal(g) // #nosec G117 -- serialized only to be sealed by put below
 	if err != nil {
 		return store.Credential{}, err
 	}
@@ -371,41 +423,14 @@ func (b *Broker) SetGrant(ctx context.Context, appID, userID string, g Grant, me
 	if err != nil {
 		return store.Credential{}, err
 	}
-	now := time.Now().UTC()
-	row, err := b.upsertUserRow(ctx, appID, userID, store.CredOAuth, sealed, string(metaJSON), now)
-	if err != nil {
-		return store.Credential{}, err
-	}
-	return row, b.Refresh(ctx)
+	return b.put(ctx, userRow(appID, userID, store.CredOAuth, metaJSON), plain)
 }
 
-// upsertUserRow writes one user's own row on an app. A user holds one row
-// per app whatever its kind: a row of the same kind rotates in place, and a
-// row of the other kind (the app's manifest changed kind) is deleted before
-// the new one is created, since the store never rewrites a row's kind.
-func (b *Broker) upsertUserRow(ctx context.Context, appID, userID, kind string, sealed []byte, metaJSON string, now time.Time) (store.Credential, error) {
-	existing, err := b.store.Credentials().ListByApp(ctx, appID)
-	if err != nil {
-		return store.Credential{}, err
-	}
-	for _, c := range existing {
-		if c.Scope != store.CredScopeUser || c.OwnerID != userID || !isUserKind(c.Kind) {
-			continue
-		}
-		if c.Kind == kind {
-			c.EncPayload = sealed
-			c.OAuthMeta = metaJSON
-			c.RotatedAt = &now
-			return b.store.Credentials().Update(ctx, c)
-		}
-		if err := b.store.Credentials().Delete(ctx, c.ID); err != nil {
-			return store.Credential{}, err
-		}
-	}
-	return b.store.Credentials().Create(ctx, store.Credential{
-		AppID: appID, Scope: store.CredScopeUser, OwnerID: userID,
-		Kind: kind, EncPayload: sealed, OAuthMeta: metaJSON,
-	})
+// userRow is one user's own row on an app, of kind with metaJSON. A user
+// holds one row per app whatever its kind, so put replaces a row of the
+// other kind (the app's manifest changed kind) in place.
+func userRow(appID, userID, kind string, metaJSON []byte) store.Credential {
+	return store.Credential{AppID: appID, Scope: store.CredScopeUser, OwnerID: userID, Kind: kind, OAuthMeta: string(metaJSON)}
 }
 
 // DeleteGrant removes one user's own row for an app (disconnect), OAuth
@@ -421,7 +446,7 @@ func (b *Broker) DeleteGrant(ctx context.Context, appID, userID string) error {
 			if err := b.store.Credentials().Delete(ctx, c.ID); err != nil {
 				return err
 			}
-			return b.Refresh(ctx)
+			return b.reloadAfterWrite(ctx, appID, store.CredScopeUser, userID)
 		}
 	}
 	return nil

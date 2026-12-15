@@ -73,10 +73,10 @@ func submitEmergencyLogin(t *testing.T, base, username, password string) string 
 
 // TestEnterpriseBreakGlassDoor pins the enterprise emergency sign-in: the
 // break-glass admin signs in on the server's own page, the ID token opens
-// an admin console session through checkin, the alarm and the login event
-// land exactly once each, a wrong password and every other account are
-// refused with a failure event that fabricates no identity, and the page
-// says who it is for.
+// an admin console session through checkin, the alarm and the login events
+// of the password and of the ID token land exactly once each, a wrong
+// password and every other account are refused with a failure event that
+// fabricates no identity, and the page says who it is for.
 func TestEnterpriseBreakGlassDoor(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t, func(cfg *config.Config) {
@@ -116,7 +116,7 @@ func TestEnterpriseBreakGlassDoor(t *testing.T) {
 			t.Fatalf("break-glass checkin carries no admin grants: %v", checkin)
 		}
 		success := waitAuthn(t, app, "break-glass login success", func(d map[string]any) bool {
-			return d["action"] == "login" && d["outcome"] == "success" && d["userId"] == bg.ID
+			return d["action"] == "login" && d["outcome"] == "success" && d["userId"] == bg.ID && d["via"] == "id-token"
 		})
 		if success["via"] != "id-token" || success["user"] != BreakGlassUsername {
 			t.Errorf("success payload = %v", success)
@@ -131,10 +131,12 @@ func TestEnterpriseBreakGlassDoor(t *testing.T) {
 		if alarm := lastIdentityAction(t, app, "breakglass.login"); alarm["id"] != bg.ID {
 			t.Errorf("alarm names %v, want the break-glass row %s", alarm["id"], bg.ID)
 		}
-		if n := countAuthn(t, app, func(d map[string]any) bool {
-			return d["outcome"] == "success" && d["userId"] == bg.ID
-		}); n != 1 {
-			t.Errorf("break-glass success events = %d, want exactly 1", n)
+		for _, via := range []string{"password", "id-token"} {
+			if n := countAuthn(t, app, func(d map[string]any) bool {
+				return d["outcome"] == "success" && d["userId"] == bg.ID && d["via"] == via
+			}); n != 1 {
+				t.Errorf("break-glass success events via %s = %d, want exactly 1", via, n)
+			}
 		}
 	})
 

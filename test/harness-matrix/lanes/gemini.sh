@@ -94,9 +94,13 @@ gemini_case() {
 # run on every box, MODE or not.
 gemini_run() {
   local c=$1 extra=$2; shift 2
+  # Gemini CLI strips every variable off its allowlist from a hook's
+  # environment when GITHUB_SHA is set or SURFACE is Github, as on a GitHub
+  # runner, and the lane hands its recorder SENTINEL_OUT and SENTINEL_EXEC
+  # through the environment, so both variables are unset for gemini.
   # shellcheck disable=SC2086 -- $extra is deliberately word-split; its only
   # values are single flags chosen by this file.
-  timeout 120 env -C "$G/$c/work" \
+  timeout 120 env -u GITHUB_SHA -u SURFACE -C "$G/$c/work" \
     HOME="$G/$c/home" STRAZA_HOME="$G/$c/home/.straza" \
     GEMINI_API_KEY="$GEMINI_FAKE_KEY" SENTINEL_OUT="$G/$c/records.jsonl" "$@" \
     "$GEMINI" -p 'say hi' $extra </dev/null >"$G/$c/stdout" 2>"$G/$c/stderr" || true
@@ -108,7 +112,7 @@ gemini_run_etc() {
   local c=$1 extra=$2; shift 2
   # shellcheck disable=SC2086 -- see gemini_run
   overlay_exec "$G/$c/stdout" "$G/$c/stderr" 120 \
-    -C "$G/$c/work" \
+    -u GITHUB_SHA -u SURFACE -C "$G/$c/work" \
     HOME="$G/$c/home" STRAZA_HOME="$G/$c/home/.straza" \
     GEMINI_API_KEY="$GEMINI_FAKE_KEY" SENTINEL_OUT="$G/$c/records.jsonl" "$@" \
     "$GEMINI" -p 'say hi' $extra

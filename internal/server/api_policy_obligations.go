@@ -17,15 +17,22 @@ import (
 // governing and are named once at boot. Admin plane: a control-plane read,
 // never a request path.
 
-// obligationsGate answers the request with a 400 listing every violation
-// and reports whether the caller may proceed. Validate and activate share
-// it, beside roleGates, so the two surfaces can never disagree.
+// obligationsGate answers the request with a 400 in obligationsRefusal's
+// words and reports whether the caller may proceed. Validate and activate
+// share it, beside roleGates, so the two surfaces can never disagree.
 func (a *App) obligationsGate(w http.ResponseWriter, doc policy.Document) bool {
-	if viol := drafts.ObligationViolations(doc); len(viol) > 0 {
-		apiError(w, http.StatusBadRequest, strings.Join(viol, "; "))
+	if refusal := obligationsRefusal(doc); refusal != "" {
+		apiError(w, http.StatusBadRequest, refusal)
 		return false
 	}
 	return true
+}
+
+// obligationsRefusal lists every obligations violation of doc as the one
+// sentence obligationsGate and policyBlockers answer, and "" when there is
+// none.
+func obligationsRefusal(doc policy.Document) string {
+	return strings.Join(drafts.ObligationViolations(doc), "; ")
 }
 
 // legacyObligations lists, per ACTIVE set, the violations today's gate would

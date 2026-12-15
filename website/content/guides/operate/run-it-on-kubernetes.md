@@ -136,7 +136,7 @@ helm install straza deploy/helm/straza \
 ```
 {{< /command >}}
 
-{{< see >}}The release status `deployed`, followed by the chart's notes. They name the release `straza-straza`, the image `ghcr.io/strazahq/straza:2.4.0` or your own tag, the profile `standalone`, one replica, the public address `http://127.0.0.1:18420`, embedded per-pod events and a per-pod SQLite store.{{< /see >}}
+{{< see >}}The release status `deployed`, followed by the chart's notes. They name the release `straza-straza`, the image `ghcr.io/strazahq/straza:2.5.0` or your own tag, the profile `standalone`, one replica, the public address `http://127.0.0.1:18420`, embedded per-pod events and a per-pod SQLite store.{{< /see >}}
 
 Each value has a reason:
 
@@ -216,7 +216,7 @@ curl -s http://127.0.0.1:18420/readyz
 The first answer is one line of JSON. Its `version` is the one in the image, and its `profile` is `standalone`. Its `approver` block describes a second listener that the standalone profile mints for phone approval at the pod's own IP. The chart publishes no port for it, so nothing outside the cluster reaches it, and this tutorial does not use it. The second answer says the pod is ready:
 
 ```text
-{"status":"ok","components":{"bus":"ok","store":"ok"}}
+{"status":"ok","components":{"bus":"ok","chain":"ok","relay":"ok","store":"ok"}}
 ```
 
 ## Sign in

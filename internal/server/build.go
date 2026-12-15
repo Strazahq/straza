@@ -147,7 +147,7 @@ func build(ctx context.Context, cfg config.Config, log *slog.Logger, st store.St
 	// request, and a change after that read arrives as an event.
 	a.buildConvergence(log, a.bus)
 	if err := a.convCons.Subscribe(ctx); err != nil {
-		return fail(fmt.Errorf("config apply at boot: %w, so strazad did not start. Check that its database is reachable, then start it again", err))
+		return fail(fmt.Errorf("config apply at boot: %w, so strazad did not start. Check that NATS and its database are reachable, then start it again", err))
 	}
 	if err := a.buildAppsWatcher(cfg, log); err != nil {
 		return fail(err)
@@ -161,8 +161,13 @@ func build(ctx context.Context, cfg config.Config, log *slog.Logger, st store.St
 	return a, nil
 }
 
-// buildStore migrates the already-opened store and files its audit records.
+// buildStore waits for a Postgres database that does not answer yet, then
+// migrates the already-opened store and files its audit records.
 func (a *App) buildStore(ctx context.Context, cfg config.Config, log *slog.Logger, st store.Store) error {
+	if err := store.WaitForDatabase(ctx, cfg, st, log); err != nil {
+		return err
+	}
+	store.SetLogger(st, log)
 	if err := st.Migrate(ctx); err != nil {
 		return err
 	}
@@ -197,6 +202,7 @@ func (a *App) buildIdentity(ctx context.Context, cfg config.Config, log *slog.Lo
 		}
 		external.BootstrapUsername, external.ProtectedUsername = cfg.OIDC.BootstrapAdmin, BreakGlassUsername
 		external.Relinked = a.signInRelinked
+		external.Created = a.signInCreated
 		a.external = external
 		log.Info("external OIDC configured", "issuer", cfg.OIDC.Issuer, "discoveryUrl", cfg.OIDC.DiscoveryURL,
 			"jit", cfg.OIDC.JITProvision, "bootstrapAdmin", cfg.OIDC.BootstrapAdmin != "")
@@ -225,7 +231,7 @@ func (a *App) buildStandaloneAdmin(ctx context.Context, cfg config.Config) error
 
 // buildBus starts the event bus.
 func (a *App) buildBus(ctx context.Context, cfg config.Config, log *slog.Logger) error {
-	bus, err := events.Start(ctx, cfg)
+	bus, err := events.Start(ctx, cfg, log)
 	if err != nil {
 		return err
 	}

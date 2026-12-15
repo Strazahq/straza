@@ -95,6 +95,23 @@ describe("ceRow", () => {
     expect(r.reason).toBe("reviewed the target, fine");
   });
 
+  it("reads a refused approve or deny as refused, with who tried, what they tried and why", () => {
+    const refused = (data: Record<string, unknown>) => ceRow(rec(4206, {
+      type: "straza.audit.approval", time: "2026-12-05T10:31:45Z",
+      data: { phase: "decide-refused", summary: "mcp.call midpoint:assign_role", state: "pending", rule: "iga-writes", user: USER_ID, ...data },
+    }, { username: "joe-java-developer-agent" }));
+    const own = refused({ triedBy: USER_ID, verdict: "approved", reason: "own request" });
+    expect(own.what).toBe("joe-java-developer-agent's assign role in midpoint · approval by joe-java-developer-agent refused (policy rule iga-writes)");
+    expect(own.effect).toBe("refused");
+    expect(effectTone(own.effect)).toBe("danger");
+    expect(effectWord(own.effect)).toBe("refused");
+    expect(own.reason).toBe("own request");
+    expect(quiet(own)).toBe(false);
+    const other = refused({ triedBy: "0198b2c1-9999-7f00-8e12-3c4d5e6f7a80", verdict: "denied", reason: "not an approver for this rule" });
+    expect(other.what).toBe("joe-java-developer-agent's assign role in midpoint · denial by 0198b2c1… refused (policy rule iga-writes)");
+    expect(other.reason).toBe("not an approver for this rule");
+  });
+
   it("reads a capture record as the reference row and never the captured text", () => {
     const r = ceRow(prompt);
     expect(r.what).toBe("content 412 B · masked · 8f43c1a09b2e…");
@@ -228,6 +245,7 @@ describe("effectTone and the lens", () => {
   it("paints a refusal red, an allowance green, a wait amber and everything else plain", () => {
     expect(effectTone("deny")).toBe("danger");
     expect(effectTone("denied")).toBe("danger");
+    expect(effectTone("refused")).toBe("danger");
     expect(effectTone("allow")).toBe("ok");
     expect(effectTone("approved")).toBe("ok");
     expect(effectTone("approve")).toBe("warn");
@@ -242,6 +260,8 @@ describe("effectTone and the lens", () => {
     expect(typeMatches("straza.audit.prompt", "decisions")).toBe(false);
     expect(typeMatches("straza.audit.prompt", "capture")).toBe(true);
     expect(typeMatches("straza.audit.admin", "all")).toBe(true);
+    expect(typeMatches("straza.audit.identity", "straza.audit.identity")).toBe(true);
+    expect(typeMatches("straza.audit.admin", "straza.audit.identity")).toBe(false);
   });
 });
 
@@ -381,7 +401,7 @@ describe("actionLabel", () => {
     ["scim.refused", "Refused an identity manager's SCIM write"],
     ["admin.refused", "Refused an admin change"],
     ["approver.enroll", "Enrolled an approver phone or browser"],
-    ["approver.revoke", "Revoked an approver phone or browser with its user"],
+    ["approver.revoke", "Revoked an approver phone or browser"],
     ["device.revoke", "Revoked a user's machine"],
     ["sessions.revoke", "Revoked a session"],
     ["nhi-key.set", "Registered an AI agent's key"],
@@ -440,17 +460,21 @@ describe("a gateway record of how a call ended", () => {
     ["an ok call", ended(5001, { outcome: "ok", durationMs: 212 }), { what: "billing-api.get_invoice", outcome: "ok", duration: "212 ms", errorClass: "", effect: "", reason: "" }],
     ["a call that timed out", ended(5002, { outcome: "timeout", durationMs: 30000 }), { what: "billing-api.get_invoice", outcome: "timeout", duration: "30.0 s", errorClass: "", effect: "", reason: "" }],
     ["a failed call with its error class", ended(5003, { outcome: "error", durationMs: 48, errorClass: "credential_rejected" }), { what: "billing-api.get_invoice", outcome: "error", duration: "48 ms", errorClass: "credential_rejected", effect: "", reason: "" }],
+    ["a REST API call with the status the API answered", ended(5007, { outcome: "tool_error", durationMs: 51, httpStatus: 404 }), { what: "billing-api.get_invoice", outcome: "tool_error", httpStatus: "404", duration: "51 ms", effect: "", reason: "" }],
     ["a withheld reply of the old shape, as before", withheld, { what: "billing-api.get_invoice · {\"invoice\":\"INV-20431\"}", outcome: "", duration: "", errorClass: "", effect: "deny", reason: WITHHELD_REASON }],
-    ["a sign-in's outcome, which is not a call's end", rec(5004, { type: "straza.audit.authn", time: "2026-11-29T10:00:02Z", data: { action: "login", outcome: "failure", reason: "bad password" } }), { outcome: "", duration: "", errorClass: "", reason: "bad password" }],
+    ["a sign-in's outcome, which is not a call's end", rec(5004, { type: "straza.audit.authn", time: "2026-11-29T10:00:02Z", data: { action: "login", outcome: "failure", reason: "bad password" } }), { outcome: "", httpStatus: "", duration: "", errorClass: "", reason: "bad password" }],
     ["an object listing's outcome, which is not a call's end", rec(5005, { type: "straza.audit.admin", time: "2026-11-29T10:00:03Z", data: { action: "apps.objects.list", outcome: "ok", count: 4 } }), { outcome: "", duration: "", errorClass: "" }],
   ])("reads %s", (_, r, want) => {
     expect(ceRow(r)).toMatchObject(want);
   });
 
   it.each([
-    ["an ok call", ended(5001, { outcome: "ok", durationMs: 212 }), { outcome: "ok", duration: "212 ms", errorClass: "", call: ALLOW_ID }],
-    ["a failed call with its error class", ended(5003, { outcome: "error", durationMs: 48, errorClass: "rate_limited" }), { outcome: "error", duration: "48 ms", errorClass: "rate_limited", call: ALLOW_ID }],
-    ["a record that carries no duration", ended(5006, { outcome: "unknown", errorClass: "no_answer" }), { outcome: "unknown", duration: "", errorClass: "no_answer", call: ALLOW_ID }],
+    ["an ok call", ended(5001, { outcome: "ok", durationMs: 212 }), { outcome: "ok", httpStatus: "", duration: "212 ms", errorClass: "", call: ALLOW_ID }],
+    ["a failed call with its error class", ended(5003, { outcome: "error", durationMs: 48, errorClass: "rate_limited" }), { outcome: "error", httpStatus: "", duration: "48 ms", errorClass: "rate_limited", call: ALLOW_ID }],
+    ["a record that carries no duration", ended(5006, { outcome: "unknown", errorClass: "no_answer" }), { outcome: "unknown", httpStatus: "", duration: "", errorClass: "no_answer", call: ALLOW_ID }],
+    ["a REST API call the API answered", ended(5007, { outcome: "ok", durationMs: 96, httpStatus: 200 }), { outcome: "ok", httpStatus: "200", duration: "96 ms", errorClass: "", call: ALLOW_ID }],
+    ["a REST API call the API rate limited", ended(5008, { outcome: "error", durationMs: 184, errorClass: "rate_limited", httpStatus: 429 }), { outcome: "error", httpStatus: "429", duration: "184 ms", errorClass: "rate_limited", call: ALLOW_ID }],
+    ["a status that is not a number", ended(5010, { outcome: "ok", durationMs: 96, httpStatus: "200" }), { outcome: "ok", httpStatus: "", duration: "96 ms", errorClass: "", call: ALLOW_ID }],
     ["a withheld reply of the old shape", withheld, null],
     ["a decision", mcp, null],
     ["a sign-in's outcome", rec(5004, { type: "straza.audit.authn", data: { action: "login", outcome: "failure" } }), null],
@@ -641,6 +665,7 @@ const at = (type: string, data: Record<string, unknown>, extra: Partial<AuditRow
 
 const LOGIN_OK = at(AUTHN, { action: "login", outcome: "success", user: "sam-sre-agent", userId: USER_ID, via: "id-token" }, { username: "sam-sre-agent" });
 const LOGIN_FAILED = at(AUTHN, { action: "login", outcome: "failure", reason: "session token rejected", via: "session-token" });
+const EMERGENCY = at(AUTHN, { action: "login", outcome: "success", user: "break-glass", userId: USER_ID, via: "password", sourceIp: "203.0.113.7" });
 const LOGIN_BARE = at(AUTHN, { action: "login", via: "id-token" });
 const PROOF_OK = at(AUTHN, { action: "proof", outcome: "success", userId: USER_ID });
 const PROOF_FAILED = at(AUTHN, { action: "proof", outcome: "failure", reason: "the DPoP proof was replayed", userId: USER_ID });
@@ -671,6 +696,7 @@ describe("the type, label and outcome of a record that decided nothing", () => {
   it.each<[string, Row, string]>([
     ["a sign-in that worked", LOGIN_OK, "Signed in"],
     ["a sign-in that failed", LOGIN_FAILED, "Sign-in failed"],
+    ["an emergency sign-in", EMERGENCY, "Signed in with emergency access"],
     ["a sign-in with no outcome", LOGIN_BARE, "Sign-in"],
     ["a session's end", sessionEnd("idle-closed"), "Session ended"],
     ["a session proof", PROOF_FAILED, "Session proof"],
@@ -734,6 +760,7 @@ describe("the type, label and outcome of a record that decided nothing", () => {
     ["an object listing that failed, which the design leaves muted", byServer({ action: "apps.objects.list", outcome: "failed" }), true],
     ["a call's end that went ok", endOf("ok"), true],
     ["a sign-in that failed", LOGIN_FAILED, false],
+    ["an emergency sign-in", EMERGENCY, false],
     ["a session proof that failed", PROOF_FAILED, false],
     ["a refused SCIM write", byServer({ action: "scim.refused", actor: "midpoint" }, { username: "midpoint" }), false],
     ["a refused admin change", adminAt({ action: "admin.refused" }), false],

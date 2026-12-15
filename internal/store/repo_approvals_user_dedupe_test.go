@@ -17,7 +17,7 @@ func TestFindOpenTicketByUser(t *testing.T) {
 		ctx := context.Background()
 		now := time.Now().UTC().Truncate(time.Microsecond)
 
-		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "r-1", "sha256:deploy"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "", "r-1", "sha256:deploy"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("empty lookup = %v, want ErrNotFound", err)
 		}
 
@@ -49,7 +49,7 @@ func TestFindOpenTicketByUser(t *testing.T) {
 			ArgvHash: "sha256:deploy", Class: "ticket", State: "pending"})
 
 		// A FRESH session asks: it finds the earlier session's ticket.
-		got, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "r-1", "sha256:deploy")
+		got, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "", "r-1", "sha256:deploy")
 		if err != nil {
 			t.Fatalf("FindOpenTicketByUser: %v", err)
 		}
@@ -59,13 +59,13 @@ func TestFindOpenTicketByUser(t *testing.T) {
 		}
 
 		// Resolved states never match, even for the exact tuple.
-		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "r-1", "sha256:deploy2"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "", "r-1", "sha256:deploy2"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("approved ticket matched a pending lookup: %v", err)
 		}
-		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "r-1", "sha256:deploy3"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "", "r-1", "sha256:deploy3"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("denied ticket matched a pending lookup: %v", err)
 		}
-		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "r-1", "sha256:deploy4"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "", "r-1", "sha256:deploy4"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("expired ticket matched a pending lookup: %v", err)
 		}
 
@@ -73,7 +73,7 @@ func TestFindOpenTicketByUser(t *testing.T) {
 		// session-scoped: FindPendingByKey owns them).
 		mk(Approval{SessionID: "s-hold-only", UserID: "u-hold", RuleID: "r-9",
 			ArgvHash: "sha256:hold-only", State: "pending"})
-		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-hold", "r-9", "sha256:hold-only"); !errors.Is(err, ErrNotFound) {
+		if _, err := s.Approvals().FindOpenTicketByUser(ctx, "u-hold", "", "r-9", "sha256:hold-only"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("hold row matched a ticket lookup: %v", err)
 		}
 
@@ -86,7 +86,7 @@ func TestFindOpenTicketByUser(t *testing.T) {
 		}
 		newest := mk(Approval{SessionID: "third-sess", UserID: "u-kim", RuleID: "r-1",
 			ArgvHash: "sha256:deploy", Class: "ticket", State: "pending"})
-		got, err = s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "r-1", "sha256:deploy")
+		got, err = s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "", "r-1", "sha256:deploy")
 		if err != nil || got.ID != newest.ID {
 			t.Fatalf("newest lookup = %s, %v, want %s", got.ID, err, newest.ID)
 		}
@@ -155,7 +155,7 @@ func TestPendingTicketUserUniqueIndex(t *testing.T) {
 		}
 
 		// Resolving the winner frees the tuple: the call can be ticketed again.
-		open, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "r-1", "sha256:deploy")
+		open, err := s.Approvals().FindOpenTicketByUser(ctx, "u-kim", "", "r-1", "sha256:deploy")
 		if err != nil {
 			t.Fatalf("FindOpenTicketByUser: %v", err)
 		}

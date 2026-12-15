@@ -12,6 +12,7 @@ import (
 
 	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/lestrrat-go/jwx/v3/jwt"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
@@ -31,6 +32,7 @@ type ccProvider struct {
 	mu      sync.Mutex
 	clients []string
 	down    bool
+	delay   time.Duration // how long the provider takes to answer
 }
 
 func startCCProvider(t *testing.T) *ccProvider {
@@ -39,8 +41,13 @@ func startCCProvider(t *testing.T) *ccProvider {
 	p.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		p.mu.Lock()
-		down := p.down
+		down, delay := p.down, p.delay
 		p.mu.Unlock()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-time.After(delay):
+		}
 		if down {
 			http.Error(w, "down", http.StatusServiceUnavailable)
 			return
@@ -285,6 +292,74 @@ func TestGatewayClientCredentialsLane(t *testing.T) {
 		if s := fmt.Sprint(events); strings.Contains(s, leak) {
 			t.Errorf("an audit record carries %q", leak)
 		}
+	}
+}
+
+// TestGatewayClientCredentialsShareTheCallTime pins that the fetch of an
+// agent's client token counts against the call's time: the provider takes
+// 2 seconds, the server 2 seconds and the call's time is 3 seconds, so the
+// call ends at about 3 seconds with the sentence of a call whose time ran
+// out, which names the call's whole time.
+func TestGatewayClientCredentialsShareTheCallTime(t *testing.T) {
+	t.Parallel()
+	idp := startCCProvider(t)
+	idp.delay = 2 * time.Second
+	app, base := testApp(t, withCCProvider(idp))
+	idp.keys = func() []byte {
+		doc, err := app.assertionKeys.JWKS(time.Now())
+		if err != nil {
+			t.Errorf("JWKS: %v", err)
+		}
+		return doc
+	}
+	ctx := context.Background()
+	key, err := app.assertionKeys.Stage(ctx, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.assertionKeys.Promote(ctx, time.Now().Add(2*authn.KeyReloadInterval), key.KID); err != nil {
+		t.Fatal(err)
+	}
+	srv := mcp.NewServer(&mcp.Implementation{Name: "slow-upstream", Version: "1.0.0"}, nil)
+	mcp.AddTool(srv, &mcp.Tool{Name: "echo", Description: "echo, slowly"},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+			select {
+			case <-ctx.Done():
+			case <-time.After(2 * time.Second):
+			}
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "late"}}}, nil, nil
+		})
+	up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+	t.Cleanup(up.Close)
+	seedGatewayUser(t, app, "alice", "dev")
+	seedAgent(t, app, "sam", "", "dev")
+	mf, err := managerParse(t, strings.TrimRight(ccManifest(up.URL), "\n")+"\n  limits: {timeoutSeconds: 3}\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.manager.CheckProvider(mf); err != nil {
+		t.Fatal(err)
+	}
+	row, err := app.manager.Install(ctx, mf, store.AppSourceAPI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	catReach(t, app, "dev", row, `["*"]`)
+	catWaitRunning(t, app, "echoapp")
+	catRecompile(t, app)
+
+	samTok := agentSessionToken(t, app, base, "sam")
+	start := time.Now()
+	_, res, raw := mcpCall(t, base, samTok, "tools/call", map[string]any{"name": "echoapp__echo", "arguments": map[string]any{}})
+	took := time.Since(start)
+	rpcErr, _ := res["error"].(map[string]any)
+	const want = "Straza: the MCP server echoapp did not answer the call within 3s, so the call may have taken effect, and Straza does not send it again. " +
+		"Check whether it took effect before you try it once more."
+	if took < 2800*time.Millisecond || took > 3900*time.Millisecond || rpcErr == nil || rpcErr["message"] != want {
+		t.Fatalf("the call ended after %v with %s\nwant about 3s with %q", took, raw, want)
+	}
+	if got := idp.asked(); got != "sam" {
+		t.Errorf("the provider was asked for %q, want sam once", got)
 	}
 }
 

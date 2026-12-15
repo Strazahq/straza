@@ -112,6 +112,8 @@ const one = (selector: string) => document.querySelector(selector) as HTMLElemen
 const fact = (label: string) => one('[data-fact="' + label + '"]');
 const foot = () => within(one("[data-slot=dialog-footer]"));
 const press = (verdict: Verdict) => userEvent.click(foot().getByRole("button", { name: verdict === "approve" ? APPROVE : DENY }));
+// JSON_TEXT is the text of the JSON block, which a command in the card takes.
+const JSON_TEXT = ["font-mono", "text-caption", "leading-relaxed", "text-foreground"];
 
 describe("the request dialog", () => {
   beforeEach(() => {
@@ -156,13 +158,13 @@ describe("the request dialog", () => {
     expect(title.querySelector("[data-phase]")).toBe(null);
   });
 
-  it.each([
-    ["a tool on a server", () => hold],
-    ["a command from the hook", () => onHook],
-  ])("sets %s at title size in the mono face, the captions at caption size and the sentences at body size", (_what, pick) => {
+  it.each<[string, () => ApprovalRow, string[]]>([
+    ["a tool on a server at title size", () => hold, ["font-mono", "text-title", "font-semibold"]],
+    ["a command from the hook in the text of the JSON block", () => onHook, JSON_TEXT],
+  ])("sets %s in the mono face, the captions at caption size and the sentences at body size", (_what, pick, classes) => {
     mount(pick());
     const tool = one("[data-card-tool]");
-    for (const cls of ["font-mono", "text-title", "font-semibold"]) expect(tool.className).toContain(cls);
+    for (const cls of classes) expect(tool.className).toContain(cls);
     const captions = [...document.querySelectorAll("[data-outcomes] .uppercase")] as HTMLElement[];
     expect(captions.map((c) => c.textContent)).toEqual([IF_APPROVE, IF_DENY]);
     for (const caption of captions) expect(caption.className).toContain("text-caption");
@@ -270,6 +272,62 @@ describe("the request dialog", () => {
     mount({ ...hold, argsPreview: undefined });
     expect(one("[data-params-none]").textContent).toBe(PARAMS_NONE);
     expect(screen.queryByText(SHOW_JSON)).toBe(null);
+  });
+
+  // A command's summary joins its lines and is cut at 160 characters, so the
+  // card shows the command from the preview, every line of it, unfolded, in
+  // the text of the JSON block. LONG is a command of one line past 160
+  // characters, and its summary the server's cut of it, which drops the
+  // tail. A record stored before the server escaped every hidden character
+  // can hold one raw, and the card escapes it as the parameters are.
+  const TAIL = "&& sh /tmp/run-the-tail.sh --really";
+  const LONG = "curl -sS 'https://build.example.com/api/v2/artifacts?project=billing&branch=main' " + "--header 'Accept: application/json' ".repeat(3) + TAIL;
+  it.each<[string, () => ApprovalRow, string, string[]]>([
+    ["a command of three lines", () => ({ ...onHook, summary: "shell.exec: echo cleanup: ↵ rm -rf ~/src ↵ echo done", argsPreview: "echo cleanup:\nrm -rf ~/src\necho done" }), "echo cleanup:\nrm -rf ~/src\necho done", JSON_TEXT],
+    ["a command longer than 160 characters", () => ({ ...onHook, summary: "shell.exec: " + LONG.slice(0, 130) + "… (+" + (LONG.length - 130) + " characters)", argsPreview: LONG }), LONG, JSON_TEXT],
+    ["a command cut in the middle", () => ({ ...onHook, argsPreview: "echo start\n...[3000 bytes elided]...\necho end", argsTruncated: true, argsBytes: 5048 }), "echo start\n...[3000 bytes elided]...\necho end", JSON_TEXT],
+    ["a decided command", () => ({ ...gone, summary: "shell.exec: cd /w ↵ make", argsPreview: "cd /w\nmake" }), "cd /w\nmake", JSON_TEXT],
+    ["a command an approval_request ticket asked for through the gateway", () => ({ ...ticket, lane: "gateway", summary: "shell.exec: make ↵ make release", argsPreview: "make\nmake release" }), "make\nmake release", JSON_TEXT],
+    ["a stored command with a raw line separator", () => ({ ...onHook, summary: "shell.exec: echo a rm -rf ~/src", argsPreview: "echo a rm -rf ~/src" }), "echo a\\u2028rm -rf ~/src", JSON_TEXT],
+    ["a command with no preview and a raw line separator in its summary", () => ({ ...onHook, summary: "shell.exec: echo a rm -rf ~/src", argsPreview: undefined }), "echo a\\u2028rm -rf ~/src", ["text-title"]],
+    ["a tool with a raw direction override in its summary", () => ({ ...hold, summary: "mcp.call demo-tools:get‮sum" }), "get\\u202Esum", ["text-title"]],
+    ["a stored command with a raw tag character", () => ({ ...onHook, argsPreview: "echo a\u{E0001}" }), "echo a\\uDB40\\uDC01", JSON_TEXT],
+    ["a command with no preview, as its summary", () => ({ ...onHook, summary: "shell.exec: cd /w ↵ make", argsPreview: undefined }), "cd /w ↵ make", ["text-title"]],
+    ["a tool, by its name and not its parameters", () => hold, "get-sum", ["text-title"]],
+  ])("shows %s in the call card, outside any fold", (_what, pick, shown, classes) => {
+    mount(pick(), false);
+    const card = one("[data-card-tool]");
+    expect(card.textContent).toBe(shown);
+    for (const cls of classes) expect(card.className).toContain(cls);
+    if (classes === JSON_TEXT) {
+      for (const cls of ["whitespace-pre-wrap", "break-all"]) expect(card.className).toContain(cls);
+      expect(card.className).not.toContain("text-title");
+      for (const cls of JSON_TEXT) expect(one("[data-args]").className).toContain(cls);
+    }
+    expect(card.closest("details")).toBe(null);
+    expect(card.closest(".sr-only")).toBe(null);
+  });
+
+  // An integer past 2^53 reads as the number the agent sent, in a list of
+  // objects too, and the JSON block keeps the stored text.
+  it("shows an integer past 2^53 with its digits, as a number, in the table and the JSON block", () => {
+    const preview = '{\n  "channel_id": 1234567890123456789,\n  "to": [\n    {\n      "id": 1234567890123456800\n    }\n  ]\n}';
+    mount({ ...hold, argsPreview: preview });
+    expect(within(one("[data-param='channel_id']")).getByText("1234567890123456789")).toBeTruthy();
+    expect(within(one("[data-param='to']")).getByText('{"id":1234567890123456800}')).toBeTruthy();
+    expect(one("[data-args]").textContent).toBe(preview);
+  });
+
+  it("shows the second line of a command of three lines on a line of its own, and the tail of a long command", () => {
+    const view = mount({ ...onHook, summary: "shell.exec: echo cleanup: ↵ rm -rf ~/src ↵ echo done", argsPreview: "echo cleanup:\nrm -rf ~/src\necho done" });
+    expect(one("[data-card-tool]").textContent!.split("\n")).toEqual(["echo cleanup:", "rm -rf ~/src", "echo done"]);
+    view.unmount();
+    const summary = "shell.exec: " + LONG.slice(0, 130) + "… (+" + (LONG.length - 130) + " characters)";
+    expect(summary.length).toBeLessThanOrEqual(160 + "shell.exec: ".length);
+    expect(summary).not.toContain(TAIL);
+    mount({ ...onHook, summary, argsPreview: LONG });
+    expect(LONG.length).toBeGreaterThan(160);
+    expect(one("[data-card-tool]").textContent!.endsWith(TAIL)).toBe(true);
   });
 
   it.each([

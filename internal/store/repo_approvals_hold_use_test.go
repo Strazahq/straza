@@ -48,7 +48,7 @@ func TestFindConsumableHold(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Insert: %v", err)
 				}
-				got, err := s.Approvals().FindConsumableHold(ctx, key.UserID, key.SessionID, key.RuleID, key.ArgvHash, now)
+				got, err := s.Approvals().FindConsumableHold(ctx, key.UserID, key.SessionID, key.SetName, key.RuleID, key.ArgvHash, now)
 				switch {
 				case tc.want && (err != nil || got.ID != in.ID):
 					t.Fatalf("FindConsumableHold = %s, %v, want the row %s", got.ID, err, in.ID)

@@ -122,14 +122,15 @@ function ruleDoor(ce: ReturnType<typeof parseCE>): PolicyDoor | null {
   return d.tool === "other" ? { lane: "harness", tools: [name] } : null;
 }
 
-// endFacts are the rows of a call's end: the outcome as its chip, the wait
-// as a pill, the error class as a tag, and last the row that names the
-// call's other record. A row whose value the record does not carry is left
-// out.
+// endFacts are the rows of a call's end: the outcome as its chip, the HTTP
+// status of the answer and the wait as pills, the error class as a
+// tag, and last the row that names the call's other record. A row whose
+// value the record does not carry is left out.
 function endFacts(end: CallEnd | null, other: [string, React.ReactNode]): [string, React.ReactNode][] {
   if (!end) return [];
   const rows: [string, React.ReactNode][] = [
     [CALL_FACT.outcome, <Chip tone={callOutcomeTone(end.outcome)} data-call-outcome={end.outcome}>{callOutcomeWord(end.outcome)}</Chip>],
+    [CALL_FACT.httpStatus, end.httpStatus && <Pill data-http-status>{end.httpStatus}</Pill>],
     [CALL_FACT.duration, end.duration && <Pill data-duration>{end.duration}</Pill>],
     [CALL_FACT.error, end.errorClass && <Tag data-error-class>{errorClassWord(end.errorClass)}</Tag>],
     other,

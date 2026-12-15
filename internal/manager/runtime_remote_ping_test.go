@@ -320,7 +320,16 @@ func TestRemoteRuntimePingPassBounds(t *testing.T) {
 		wantEvictions int
 	}{
 		{"a tool call runs on the session the pass evicts", func(t *testing.T, r *RemoteRuntime, up *methodUpstream) (*Secret, func()) {
-			if err := r.Ping(context.Background(), app); err != nil {
+			// The warm ping only sets the session up. On a loaded runner its
+			// handshake can miss the short ConnectTimeout this test sets, so
+			// it gets three tries; the bounds under test come after it.
+			var err error
+			for range 3 {
+				if err = r.Ping(context.Background(), app); err == nil {
+					break
+				}
+			}
+			if err != nil {
 				t.Fatalf("warm ping: %v", err)
 			}
 			if _, err := r.Call(context.Background(), CallInput{Tool: "echo", Secret: caller}); err != nil {

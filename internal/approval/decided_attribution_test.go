@@ -215,6 +215,13 @@ func TestDecideReasonValidation(t *testing.T) {
 		"alm-mark":     "ok\u061cok",
 		"zwsp":         "in\u200bvisible gap",
 		"zwnbsp-bom":   "\ufeffpasted from a doc",
+		// The C1 controls U+0080..U+009F are control characters too. NEL can
+		// break a line and CSI can start a terminal sequence where a reason
+		// is read raw.
+		"c1-pad": "a\u0080b",
+		"c1-nel": "approved\u0085forged second line",
+		"c1-csi": "ok\u009b31mred",
+		"c1-apc": "a\u009fb",
 	} {
 		sig := signDecisionReason(t, priv, rec.ID, "deny", challenge, ts, bad)
 		if _, err := h.svc.DecideSigned(ctx, SignedDecision{
@@ -231,6 +238,11 @@ func TestDecideReasonValidation(t *testing.T) {
 	for name, good := range map[string]string{
 		"zwj-emoji":    "approved for the family plan \U0001F468\u200d\U0001F469\u200d\U0001F467",
 		"zwnj-persian": "تأیید می\u200cشود",
+		// The C1 check reads characters, not bytes. The no-break space right
+		// after the C1 block stays legal, and so does a Slovak letter whose
+		// UTF-8 form holds a byte in 0x80..0x9F, as č holds 0x8D.
+		"nbsp-after-c1": "a\u00a0b",
+		"slovak":        "schválené, čakám na zmenu",
 	} {
 		grec, gch := raiseForDecide(t, h, requester.ID, approver.ID, deviceID, "s-"+name)
 		gsig := signDecisionReason(t, priv, grec.ID, "deny", gch, ts, good)
@@ -238,7 +250,7 @@ func TestDecideReasonValidation(t *testing.T) {
 			RequestID: grec.ID, Verdict: "deny", Challenge: gch, SignatureB64: gsig, TS: ts,
 			DeviceID: deviceID, DeciderUserID: approver.ID, Reason: good,
 		}); err != nil {
-			t.Errorf("%s = %v, want nil (ZWJ/ZWNJ stay legal)", name, err)
+			t.Errorf("%s = %v, want nil", name, err)
 		}
 	}
 

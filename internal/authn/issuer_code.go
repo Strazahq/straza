@@ -126,7 +126,7 @@ func (i *Issuer) handleAuthorizeSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 	i.mu.Unlock()
 	if i.OnLogin != nil {
-		i.OnLogin(u.ID, u.Username)
+		i.OnLogin(u.ID, u.Username, r)
 	}
 	redirectTo(w, r, req, url.Values{"code": {code}})
 }

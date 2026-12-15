@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/manager"
@@ -145,7 +144,7 @@ func TestM3Demo(t *testing.T) {
 		t.Fatalf("spec example drifted: url = %s", mf.Straza.Runtime.Remote.URL)
 	}
 	mf.Straza.Runtime.Remote.URL = gh.URL // the only change: hermetic upstream
-	manifestYAML, err := yaml.Marshal(mf)
+	manifestYAML, err := mf.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -161,7 +160,7 @@ func TestM3Demo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := app.broker.Set(ctx, appRow.ID, devRole.ID, ghToken); err != nil {
+	if _, err := app.broker.Set(ctx, appRow.ID, devRole.ID, store.CredStatic, ghToken); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.store.ToolBindings().Create(ctx, store.ToolBinding{

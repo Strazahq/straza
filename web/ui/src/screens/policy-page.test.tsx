@@ -12,6 +12,7 @@ import {
 } from "@/lib/api";
 import { checkDraft, createDraft, listDrafts, publishDraft } from "@/lib/drafts-api";
 import { take } from "@/lib/handoff";
+import { notify } from "@/lib/notify";
 import { ASKED_FOR, GROUP_MACHINES, HARNESS_HINT, MACHINE_SERVER_HINT, NOT_SEEN, SERVER_NAME } from "@/lib/harness-words";
 import { navigate, setLeaveGuard } from "@/lib/router";
 import { SAVE_PUBLISH } from "@/lib/save-words";
@@ -565,6 +566,19 @@ describe("turning a policy off and on, and deleting one", () => {
     expect(dialog.textContent).toContain(OFF_KEEPS);
     await userEvent.click(within(dialog).getByRole("button", { name: TURN_OFF }));
     await waitFor(() => expect(vi.mocked(deactivatePolicy)).toHaveBeenCalledWith("dev-guardrails"));
+  });
+
+  it("says so when the turn off closed a saved edit that failed the checks", async () => {
+    const warn = vi.spyOn(notify, "warn");
+    vi.mocked(deactivatePolicy).mockResolvedValue({ unappliedEdit: "7" });
+    mount();
+    await waitFor(() => expect(rows("deny").length).toBe(2));
+    await openMore();
+    await userEvent.click(await screen.findByRole("menuitem", { name: MENU.off }));
+    const dialog = await screen.findByRole("alertdialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: TURN_OFF }));
+    await waitFor(() => expect(warn).toHaveBeenCalledWith("dev-guardrails is off with its published text. Its saved edit failed the checks and stays under Drafts, in Discarded."));
+    warn.mockRestore();
   });
 
   it("keeps the confirm open and quotes the server when a turn off is refused", async () => {

@@ -141,6 +141,78 @@ func TestUpstreamTimeoutPerApp(t *testing.T) {
 	callHang(t, base, tok, "slowapp", 10*time.Second)
 }
 
+// TestUpstreamTimeoutOfAReadTool pins the answer to a call of a tool marked
+// as one that only reads and that ran out of time: a rest server's tool
+// whose document says access: read may be called once more, and a remote
+// server's tool that sets readOnlyHint itself gets the answer of a call
+// that may have run.
+func TestUpstreamTimeoutOfAReadTool(t *testing.T) {
+	t.Parallel()
+	rows := []struct {
+		name   string
+		deploy func(t *testing.T, app *App)
+		want   string
+	}{
+		{"a rest server's read tool", func(t *testing.T, app *App) {
+			api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/peek" {
+					<-r.Context().Done()
+				}
+			}))
+			t.Cleanup(api.Close)
+			mf, err := managerParse(t, fmt.Sprintf(`apiVersion: straza.dev/v1beta1
+kind: App
+metadata: {name: readapp}
+server: {name: straza.test/readapp, version: "1.0.0"}
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: %q
+      tools:
+        - {name: peek, access: read, description: Read slowly., request: {method: GET, path: /peek}}
+  limits: {timeoutSeconds: 1}
+`, api.URL))
+			if err != nil {
+				t.Fatal(err)
+			}
+			row, err := app.manager.Install(context.Background(), mf, store.AppSourceAPI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			catReach(t, app, "dev", row, `["*"]`)
+			catActivate(t, app, "readapp-allow", "apiVersion: straza.dev/v1beta1\nkind: PolicySet\nmetadata: {name: readapp-allow}\n"+
+				"spec:\n  match: {roles: [dev]}\n  rules:\n    - id: readapp-allow-all\n      tools: [mcp.call]\n      apps: [readapp]\n      effect: allow\n")
+			catWaitRunning(t, app, "readapp")
+		}, "Straza: the MCP server readapp did not answer within 1s. The tool peek only reads, so you can call it once more."},
+		{"a remote server's tool marked read only", func(t *testing.T, app *App) {
+			srv := mcp.NewServer(&mcp.Implementation{Name: "slow-read", Version: "1.0.0"}, nil)
+			mcp.AddTool(srv, &mcp.Tool{Name: "peek", Description: "read until cancelled", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
+				func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+					<-ctx.Done()
+					return nil, nil, ctx.Err()
+				})
+			up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
+			t.Cleanup(up.Close)
+			deploySlowApp(t, app, "readapp", up.URL, 1)
+		}, "Straza: the MCP server readapp did not answer the call within 1s, so the call may have taken effect, and Straza does not send it again. " +
+			"Check whether it took effect before you try it once more."},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			app, base := testApp(t)
+			seedGatewayUser(t, app, "kim", "dev")
+			row.deploy(t, app)
+			_, body, raw := mcpCall(t, base, sessionToken(t, base, "kim"), "tools/call", map[string]any{"name": "readapp__peek"})
+			errObj, _ := body["error"].(map[string]any)
+			if msg, _ := errObj["message"].(string); msg != row.want {
+				t.Fatalf("answer = %s, want the error %q", raw, row.want)
+			}
+		})
+	}
+}
+
 // TestUpstreamTimeoutGlobalFallback: with no per-app limit, the server-wide
 // apps.upstreamTimeout bounds the call.
 func TestUpstreamTimeoutGlobalFallback(t *testing.T) {

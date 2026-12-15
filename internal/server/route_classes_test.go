@@ -93,6 +93,7 @@ var writingRouteClasses = map[string]routeClass{
 	"POST /v1/admin/apps/{id}/objects/credential":                immediateOperation,
 	"DELETE /v1/admin/apps/{id}/objects/credential":              immediateOperation,
 	"POST /v1/admin/apps/import":                                 immediateOperation,
+	"POST /v1/admin/apps/import/openapi":                         immediateOperation,
 	"POST /v1/admin/policies/validate":                           immediateOperation,
 	"POST /v1/admin/policies/simulate":                           immediateOperation,
 }

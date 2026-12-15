@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info: {title: Validator Refusal, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /search:
+    get:
+      operationId: search
+      description: Searches with a body on GET.
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {q: {type: string}}}
+  /status:
+    get:
+      operationId: status
+      description: Reads the status.

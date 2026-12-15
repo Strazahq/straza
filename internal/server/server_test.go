@@ -388,6 +388,19 @@ func TestAppBoot(t *testing.T) {
 	}
 	done := make(chan error, 1)
 	go func() { done <- app.Run(ctx) }()
+	// The stop is a cleanup, so a check below that fails does not leave
+	// strazad writing into dir while the folder is removed.
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("Run: %v", err)
+			}
+		case <-time.After(15 * time.Second):
+			t.Error("graceful shutdown timed out")
+		}
+	})
 
 	base := "http://" + app.Addr()
 	for _, ep := range []string{"/healthz", "/readyz", "/version"} {
@@ -413,16 +426,6 @@ func TestAppBoot(t *testing.T) {
 	_ = resp.Body.Close()
 	if v.Profile != config.ProfileStandalone || v.Version == "" {
 		t.Errorf("unexpected version payload: %+v", v)
-	}
-
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatalf("Run: %v", err)
-		}
-	case <-time.After(15 * time.Second):
-		t.Fatal("graceful shutdown timed out")
 	}
 }
 

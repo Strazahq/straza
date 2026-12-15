@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -90,7 +88,7 @@ func (f *fakeSecrets) AppSecret(appID string) *Secret {
 	return f.byApp[appID]
 }
 
-func (f *fakeSecrets) ForRoles(appID string, _ []string, _ string) *Secret { return f.AppSecret(appID) }
+func (f *fakeSecrets) ForRole(appID, _, _ string) (*Secret, string) { return f.AppSecret(appID), "" }
 
 func (f *fakeSecrets) ForUser(appID, _ string) UserCredential {
 	s := f.AppSecret(appID)
@@ -130,7 +128,7 @@ func TestSecretUpdatedStartsPendingOCIApp(t *testing.T) {
 			Credential: &CredentialSpec{Kind: CredentialStatic, Inject: &InjectSpec{As: InjectEnv, Name: "GITHUB_TOKEN"}},
 		},
 	}
-	raw, err := yaml.Marshal(m)
+	raw, err := m.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}

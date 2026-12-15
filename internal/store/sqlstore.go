@@ -6,14 +6,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
-	"github.com/golang-migrate/migrate/v4"
-	"github.com/golang-migrate/migrate/v4/database"
-	"github.com/golang-migrate/migrate/v4/source/iofs"
 	"github.com/google/uuid"
 )
 
@@ -31,8 +30,11 @@ type sqlStore struct {
 	d             dialect
 	migrations    fs.FS  // the embedded migrations, or a test's own steps
 	migrationsDir string // subdir of migrations
-	migrateDriver func(*sql.DB) (database.Driver, error)
-	migrateName   string
+	log           *slog.Logger
+	// migrating lets one migration run at a time on this store, so that
+	// a run on Postgres waits for the advisory lock, and logs that it does,
+	// only when another process holds it.
+	migrating sync.Mutex
 }
 
 var placeholderRe = regexp.MustCompile(`\$(\d+)`)
@@ -123,14 +125,18 @@ func now() time.Time {
 	return time.Now().UTC().Truncate(time.Microsecond)
 }
 
-// tArg encodes a time for the dialect: RFC3339Nano text in sqlite, native
-// TIMESTAMPTZ in postgres. The sqlite text drops trailing zeros, so it is not
-// fixed width and does not sort as time: "10:00:00Z" sorts after
-// "10:00:00.5Z". Only the approval use window compares through timeAfter so
-// far, and the store's other time predicates still compare the text.
+// tArg encodes a time for the dialect: RFC3339 text in sqlite, native
+// TIMESTAMPTZ in postgres. The sqlite text is UTC with all nine fraction
+// digits, as in "10:00:00.120000000Z", so it is fixed width and sorts as
+// time. A row an older strazad wrote keeps its RFC3339Nano text, which
+// drops trailing zeros, so inside one second it can sort after a later
+// row: "10:00:00Z" sorts after "10:00:00.500000000Z". The approval expiry
+// and use window, the purge of spent proofs, the due and claim times of
+// objects and the lease expiry compare through timeAfter, and the store's
+// other time predicates compare the text.
 func (s *sqlStore) tArg(t time.Time) any {
 	if s.d == dialectSQLite {
-		return t.UTC().Format(time.RFC3339Nano)
+		return t.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
 	return t.UTC()
 }
@@ -204,114 +210,85 @@ func (s *sqlStore) Close() error {
 	return s.db.Close()
 }
 
-func (s *sqlStore) migrator() (*migrate.Migrate, error) {
-	src, err := iofs.New(s.migrations, s.migrationsDir)
+// Migrate applies all pending embedded migrations, each in a transaction of
+// its own with its version row, and logs each at Info. A mark that an older
+// release left is settled from the tables first, or refused. It refuses a
+// database older than the first embedded migration, which no step here
+// upgrades, and a database ahead of the newest embedded migration, each
+// with the migration and the next step. A step that fails is rolled back.
+// On SQLite a run that applies no step checks the foreign keys once and
+// refuses a row that points to no row. ctx bounds the wait for another
+// process's migration on Postgres, and a stop request ends the run after
+// the step that runs.
+func (s *sqlStore) Migrate(ctx context.Context) error {
+	s.migrating.Lock()
+	defer s.migrating.Unlock()
+	steps, err := s.steps()
 	if err != nil {
-		return nil, fmt.Errorf("store: load embedded migrations: %w", err)
+		return err
 	}
-	drv, err := s.migrateDriver(s.db)
+	r, err := s.beginMigration(ctx, steps)
 	if err != nil {
-		return nil, fmt.Errorf("store: init migration driver: %w", err)
+		return err
 	}
-	m, err := migrate.NewWithInstance("iofs", src, s.migrateName, drv)
-	if err != nil {
-		return nil, fmt.Errorf("store: init migrator: %w", err)
-	}
-	return m, nil
+	return r.end(ctx, r.migrate(ctx))
 }
 
-// Migrate applies all pending embedded migrations. It refuses a database
-// older than the first embedded migration, which no step here upgrades, a
-// database marked dirty and a database ahead of the newest embedded
-// migration, each with the migration and the next step.
-func (s *sqlStore) Migrate(_ context.Context) error {
-	first, head, err := s.migrationRange()
-	if err != nil {
-		return err
+// migrate is the run of Migrate on the connection r holds.
+func (r *migrationRun) migrate(ctx context.Context) error {
+	first, head := r.steps[0].version, r.steps[len(r.steps)-1].version
+	work := context.WithoutCancel(ctx)
+	st, err := r.s.readVersion(work, r.conn, r.schema)
+	var unreadable *versionTableError
+	switch {
+	case errors.As(err, &unreadable):
+		return unreadable.refusal(true)
+	case err != nil:
+		return fmt.Errorf("store: read the migration version: %w", err)
 	}
-	m, err := s.migrator()
-	if err != nil {
-		return err
-	}
-	if cur, dirty, err := m.Version(); err == nil {
-		switch {
-		case dirty:
-			return dirtyRefusal(cur)
-		case cur < first:
-			return belowFirstRefusal(cur, first)
-		case cur > head:
-			return fmt.Errorf("the database is at migration %d, and this strazad knows migrations up to %d, so it did not start. "+
-				"Start a strazad release that has migration %d. Or, to go back to this release, "+
-				"first move the database down to migration %d with that newer release: strazad migrate --to moves it one migration per run",
-				cur, head, cur, head)
+	if st.dirty {
+		if st, err = r.settle(work, st, true); err != nil {
+			return err
 		}
 	}
-	return s.withMigrationFKs(func() error {
-		if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-			return fmt.Errorf("store: migrate up: %w", err)
-		}
-		return nil
-	})
+	switch {
+	case st.applied && st.version < first:
+		return belowFirstRefusal(st.version, first)
+	case st.applied && st.version > head:
+		return fmt.Errorf("the database is at migration %d, and this strazad knows migrations up to %d, so it did not start. "+
+			"Start a strazad release that has migration %d. Or, to go back to this release, "+
+			"first move the database down to migration %d with that newer release: strazad migrate --to moves it one migration per run",
+			st.version, head, st.version, head)
+	}
+	after, err := r.up(ctx, st, head)
+	if err != nil || after != st || r.s.d != dialectSQLite {
+		return err
+	}
+	return r.foreignKeysAtStart(work)
 }
 
 // migrateDown reverts all migrations. Test-harness only; deliberately not on
 // the Store interface.
 func (s *sqlStore) migrateDown() error {
-	m, err := s.migrator()
+	s.migrating.Lock()
+	defer s.migrating.Unlock()
+	ctx := context.Background()
+	steps, err := s.steps()
 	if err != nil {
 		return err
 	}
-	return s.withMigrationFKs(func() error {
-		if err := m.Down(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-			return fmt.Errorf("store: migrate down: %w", err)
-		}
-		return nil
-	})
-}
-
-// withMigrationFKs runs a migration batch the way the sqlite manual
-// prescribes for schema changes that rebuild a table (lang_altertable.html,
-// "making other kinds of table schema changes": foreign_keys OFF, rebuild
-// inside a transaction, foreign_key_check, foreign_keys ON). Why it lives
-// here and not in the migration files: the pragma is a no-op inside a
-// transaction and golang-migrate wraps every sqlite migration in one, while
-// with enforcement ON a DROP TABLE of a parent such as roles performs an
-// implicit DELETE that cascades through every child. The sqlite pool holds
-// exactly one connection (SetMaxOpenConns(1)), so the pragma lands on the
-// connection the migrator uses; the read-back below refuses to run if it did
-// not. Enforcement is restored whatever the batch did, and a batch that
-// leaves a dangling reference fails loudly here (fail closed) instead of
-// surfacing later as a silent-miss read. Postgres constraints are
-// transactional and need none of this.
-func (s *sqlStore) withMigrationFKs(fn func() error) error {
-	if s.d != dialectSQLite {
-		return fn()
-	}
-	if _, err := s.db.Exec("PRAGMA foreign_keys = OFF"); err != nil {
-		return fmt.Errorf("store: migrate: foreign_keys off: %w", err)
-	}
-	var on int
-	if err := s.db.QueryRow("PRAGMA foreign_keys").Scan(&on); err != nil || on != 0 {
-		return fmt.Errorf("store: migrate: foreign-key enforcement still on (%d, %v); refusing to rebuild under cascade", on, err)
-	}
-	runErr := fn()
-	if _, err := s.db.Exec("PRAGMA foreign_keys = ON"); err != nil {
-		return errors.Join(runErr, fmt.Errorf("store: migrate: foreign_keys on: %w", err))
-	}
-	if runErr != nil {
-		return runErr
-	}
-	rows, err := s.db.Query("PRAGMA foreign_key_check")
+	r, err := s.beginMigration(ctx, steps)
 	if err != nil {
-		return fmt.Errorf("store: migrate: foreign_key_check: %w", err)
+		return err
 	}
-	defer func() { _ = rows.Close() }()
-	if rows.Next() {
-		var table, rowid, parent, fkid any
-		_ = rows.Scan(&table, &rowid, &parent, &fkid)
-		return fmt.Errorf("store: migrate: referential integrity broken after migration (table %v row %v -> %v); refusing to serve", table, rowid, parent)
+	st, err := s.readVersion(ctx, r.conn, r.schema)
+	for err == nil && st.applied && !st.dirty {
+		st, err = r.down(ctx, st)
 	}
-	return rows.Err()
+	if err == nil && st.dirty {
+		err = fmt.Errorf("store: the database is marked dirty at migration %d", st.version)
+	}
+	return r.end(ctx, err)
 }
 
 // Repo accessors: every repo is a view over the same sqlStore.

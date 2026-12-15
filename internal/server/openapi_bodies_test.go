@@ -24,6 +24,7 @@ import (
 var unpairedBodies = map[string]string{
 	"POST /v1/admin/apps":                   "the body is an app.yaml manifest that manager.Parse reads, so its fields are the manifest's and no JSON request is decoded",
 	"POST /v1/admin/apps/import":            "the body is an MCP registry server.json that manager.Import converts, so its fields are the registry's and not this route's",
+	"POST /v1/admin/apps/import/openapi":    "the body is an OpenAPI file in JSON or YAML that openapi.Read reads, so its fields are the OpenAPI specification's and not this route's",
 	"PUT /v1/admin/policies":                "the body is one PolicySet document in YAML that policy.ParseAll reads, so its fields are the PolicySet schema's",
 	"POST /v1/admin/policies/validate":      "the body is PolicySet YAML that policy.Parse reads, so its fields are the PolicySet schema's",
 	"POST /v1/admin/approvers/enroll-token": "the route answers 403 to every caller and reads the body leniently, only to name a user in the refusal's record",

@@ -152,7 +152,7 @@ func TestPinTranscriptWatermark(t *testing.T) {
 		}
 		pinTranscriptWatermark(store, path, false) // prompt arrives; capture still off
 		appendTranscript(t, path, assistantLine("ungoverned"))
-		if late := pinTranscriptWatermark(store, path, true); late != "" { // next prompt; capture now on
+		if late, _ := pinTranscriptWatermark(store, path, true); late != "" { // next prompt; capture now on
 			t.Errorf("flip-on recovered pre-capture text: %.120q", late)
 		}
 		appendTranscript(t, path, assistantLine("governed"))
@@ -186,7 +186,7 @@ func TestPinTranscriptWatermark(t *testing.T) {
 		if got, _ := transcriptDelta(store, path); got != "captured" {
 			t.Fatalf("setup delta = %q", got)
 		}
-		if late := pinTranscriptWatermark(store, path, true); late != "" { // nothing written since session.end
+		if late, _ := pinTranscriptWatermark(store, path, true); late != "" { // nothing written since session.end
 			t.Errorf("re-pin recovered text that was already captured: %q", late)
 		}
 		appendTranscript(t, path, assistantLine("next"))
@@ -214,7 +214,7 @@ func TestMissedStopRecovery(t *testing.T) {
 		pinTranscriptWatermark(store, path, true) // governed prompt
 		appendTranscript(t, path, assistantLine("orphaned reply"))
 		// Stop never fires (terminal killed). Session resumes:
-		if late := pinTranscriptWatermark(store, path, true); late != "orphaned reply" {
+		if late, _ := pinTranscriptWatermark(store, path, true); late != "orphaned reply" {
 			t.Errorf("late reply = %q, want %q", late, "orphaned reply")
 		}
 		// And it is not captured twice.
@@ -232,7 +232,7 @@ func TestMissedStopRecovery(t *testing.T) {
 			t.Fatalf("setup delta = %q", got)
 		}
 		appendTranscript(t, path, `{"type":"user","message":{"content":"next ask"}}`+"\n")
-		if late := pinTranscriptWatermark(store, path, true); late != "" {
+		if late, _ := pinTranscriptWatermark(store, path, true); late != "" {
 			t.Errorf("recovered %q after a clean Stop", late)
 		}
 	})
@@ -242,7 +242,7 @@ func TestMissedStopRecovery(t *testing.T) {
 		pinTranscriptWatermark(store, path, false) // capture OFF at this prompt
 		appendTranscript(t, path, assistantLine("forbidden"))
 		// Capture flips on before the next prompt:
-		if late := pinTranscriptWatermark(store, path, true); late != "" {
+		if late, _ := pinTranscriptWatermark(store, path, true); late != "" {
 			t.Errorf("privacy boundary crossed: recovered %q", late)
 		}
 	})
@@ -252,7 +252,7 @@ func TestMissedStopRecovery(t *testing.T) {
 		pinTranscriptWatermark(store, path, true)
 		appendTranscript(t, path, assistantLine("was governed"))
 		// Stop missed AND capture flipped off before the next prompt:
-		if late := pinTranscriptWatermark(store, path, false); late != "" {
+		if late, _ := pinTranscriptWatermark(store, path, false); late != "" {
 			t.Errorf("captured %q while the directive says off", late)
 		}
 	})
@@ -348,14 +348,10 @@ func TestTranscriptDeltaCodexRollout(t *testing.T) {
 // never carries the prompt. The service applies the mode and records both.
 func TestCaptureFlowPolicyGated(t *testing.T) {
 	transcript := filepath.Join(t.TempDir(), "t.jsonl")
-	if err := os.WriteFile(transcript,
-		[]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"the key is AKIAIOSFODNN7EXAMPLE"}]}}`+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	window := localapi.Harness{Name: "claude-code", Version: "2.1", Session: "w1"}
 	prompt := Normalized{Event: policy.Event{Kind: policy.EventPromptSubmit},
 		HarnessName: "claude-code", HarnessVersion: "2.1", SessionID: "w1",
-		Prompt: "use AKIAIOSFODNN7EXAMPLE for the deploy"}
+		Prompt: "use AKIAIOSFODNN7EXAMPLE for the deploy", TranscriptPath: transcript}
 	end := Normalized{Event: policy.Event{Kind: policy.EventSessionEnd},
 		HarnessName: "claude-code", HarnessVersion: "2.1", SessionID: "w1", TranscriptPath: transcript}
 
@@ -368,6 +364,11 @@ func TestCaptureFlowPolicyGated(t *testing.T) {
 	}
 	if got := svc.decided(); len(got) != 1 || got[0].Harness != window || got[0].Event.Kind != policy.EventPromptSubmit {
 		t.Fatalf("prompt.submit decide request = %+v", got)
+	}
+	// The model answers after the prompt pinned the transcript.
+	if err := os.WriteFile(transcript,
+		[]byte(`{"type":"assistant","message":{"content":[{"type":"text","text":"the key is AKIAIOSFODNN7EXAMPLE"}]}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	d.Decide(end)
 	caps := svc.captured()

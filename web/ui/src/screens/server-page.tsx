@@ -30,6 +30,7 @@ import {
 } from "@/lib/server-words";
 import { navigate } from "@/lib/router";
 import { routeByKey } from "@/lib/routes";
+import { CHANGE_PATH_REST, ENABLE_REST, NO_TOOLS_REST, ONLY_GLOBAL_REST, PAUSE_REST, addressAndToolsHeld, runtimeOf } from "@/lib/runtime-words";
 import { REMOVE_OPEN, SAVE_DRAFT, removeTitle, removedToast } from "@/lib/save-words";
 import { TAB_ROLES, TOOLS_TAB_LINE } from "@/lib/server-roles-words";
 import { adminAreas } from "@/lib/session";
@@ -54,7 +55,9 @@ const CAPS = "text-caption font-semibold uppercase tracking-[.06em] text-muted-f
 const CODE = "rounded-md bg-muted px-1 font-mono text-caption text-foreground";
 
 
-type LastCall = { kind: "none" } | { kind: "unread" } | { kind: "closed" } | { kind: "call"; user: string; tool: string; t: string; verdict: string };
+// LastCall is reading until the audit read answers, since the page opens
+// without it.
+type LastCall = { kind: "none" } | { kind: "reading" } | { kind: "unread" } | { kind: "closed" } | { kind: "call"; user: string; tool: string; t: string; verdict: string };
 type Data = { app: AppRow; tools: ToolRow[]; bindings: BindingRow[]; bindingsRead: boolean; roles: RoleRow[]; last: LastCall; toolsRead: boolean };
 type State = { kind: "loading" } | { kind: "missing" } | { kind: "locked"; message: string } | { kind: "error"; message: string } | { kind: "ready"; data: Data; problem: string | null; lastRead: Date };
 type Problem = { subject: string; unreachable: boolean; sentence: string };
@@ -96,6 +99,7 @@ function lastCallOf(rows: { ce: string; username?: string }[], name: string): La
 
 function lastCallWords(last: LastCall): string {
   if (last.kind === "call") return "Last call: " + last.user + " called " + last.tool + " " + relTimeText(last.t) + ", " + last.verdict + ".";
+  if (last.kind === "reading") return "Reading the audit trail.";
   if (last.kind === "unread") return LAST_CALL_UNREAD;
   if (last.kind === "closed") return LAST_CALL_NOT_READABLE;
   return "Last call: none recorded.";
@@ -131,8 +135,10 @@ function Banner({ app, reach, roles, last, reachReadable }: { app: AppRow; reach
 // the catalog preview per reaching role, how a call would run.
 // ToolsTab answers who can call each exposed tool. Which tools are exposed
 // is a manifest setting, so the tab carries the same door as the Settings
-// card, onChange, and none for a server the console cannot change.
-function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, globalAdmin, onChange }: { app: AppRow; tools: ToolRow[]; bindings: BindingRow[]; roles: RoleRow[]; reachReadable: boolean; policyReadable: boolean; globalAdmin: boolean; onChange: (() => void) | null }) {
+// card, onChange, and none for a server the console cannot change. A REST
+// API server's door opens its Change tools sheet, and held is the line
+// that stands in its place for a person who may not change its tools.
+function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, globalAdmin, onChange, held }: { app: AppRow; tools: ToolRow[]; bindings: BindingRow[]; roles: RoleRow[]; reachReadable: boolean; policyReadable: boolean; globalAdmin: boolean; onChange: (() => void) | null; held: string }) {
   // No previews are asked for when the Policy column is not readable: the
   // preview is a read of the whole apps area, refused as the tool list was.
   const reach = policyReadable ? bindings.filter((b) => b.app === app.name).map((b) => b.role).filter((r, i, xs) => xs.indexOf(r) === i).sort() : [];
@@ -182,12 +188,20 @@ function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, 
     return folded.map((f) => ({ word: f.word, sets: f.sets, roles: folded.length > 1 ? f.roles : [] }));
   };
   const offered = app.offered?.length;
-  const exposedWords = offered === undefined ? "" : offered === names.length ? "Every tool the server lists is exposed." : names.length + " of the " + offered + " tools the server lists are exposed.";
+  // A REST API server's tools are its document: no exposure line, the
+  // access mark and the request of each tool in two more columns, and what
+  // each does from the document, since the tools list refuses a server's
+  // own admin. A tool the document does not hold says the list's words.
+  const rest = runtimeOf(app) === "rest";
+  const restTools = app.manifest?.straza?.runtime?.rest?.tools || [];
+  const docOf = (tool: string) => restTools.find((t) => t.name === tool);
+  const exposedWords = offered === undefined || rest ? "" : offered === names.length ? "Every tool the server lists is exposed." : names.length + " of the " + offered + " tools the server lists are exposed.";
   return (
     <div>
       {(exposedWords || onChange || !globalAdmin) && (
         <div className="mb-3 flex flex-wrap items-center gap-2" data-tools-head>
           <p className="min-w-0 flex-1 text-caption text-muted-foreground">{exposedWords}</p>
+          {held && <span className="text-caption text-muted-foreground" data-held-door>{held}</span>}
           {!globalAdmin && <span className="text-caption text-muted-foreground" data-roles-door>{TOOLS_TAB_LINE}</span>}
           {onChange && <Button variant="outline" size="sm" onClick={onChange}>Change tools</Button>}
         </div>
@@ -196,27 +210,33 @@ function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, 
         <Table data-server-tools>
           <TableHeader>
             <TableRow className="hover:bg-transparent">
-              <TableHead className="w-[20%]">Tool</TableHead>
+              <TableHead className={rest ? "w-[17%]" : "w-[20%]"}>Tool</TableHead>
               <TableHead>What it does</TableHead>
-              <TableHead className="w-[18%]">Reached by</TableHead>
-              <TableHead className="w-[24%]"><span className="inline-flex items-center gap-1">Policy<HelpTip label="Policy" text={POLICY_HELP} /></span></TableHead>
+              {rest && <TableHead className="w-[96px]">Access</TableHead>}
+              {rest && <TableHead className="w-[20%]">Request</TableHead>}
+              <TableHead className={rest ? "w-[19%]" : "w-[18%]"}>Reached by</TableHead>
+              <TableHead className={rest ? "w-[124px]" : "w-[24%]"}><span className="inline-flex items-center gap-1">Policy<HelpTip label="Policy" text={POLICY_HELP} /></span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {names.length === 0 && (
               <TableRow>
-                <TableCell colSpan={4} className="whitespace-normal text-muted-foreground">
-                  {noToolWords(status, app.detail, app.url)}
+                <TableCell colSpan={rest ? 6 : 4} className="whitespace-normal text-muted-foreground">
+                  {rest ? NO_TOOLS_REST : noToolWords(status, app.detail, app.url)}
                 </TableCell>
               </TableRow>
             )}
             {names.map((t) => {
               const rs = reachedBy(bindings, app.name, t.name);
               const how = howItRuns(t.name);
+              const doc = rest ? docOf(t.name) : undefined;
+              const request = doc?.request ? [doc.request.method || "", doc.request.path || ""].filter(Boolean).join(" ") : "";
               return (
                 <TableRow key={t.name} className="text-dense">
                   <TableCell className="align-top font-mono text-foreground">{t.name}</TableCell>
-                  <TableCell className="whitespace-normal align-top text-text-2">{t.description}</TableCell>
+                  <TableCell className="whitespace-normal align-top text-text-2">{doc ? doc.description : t.description}</TableCell>
+                  {rest && <TableCell className="align-top">{doc?.access && <Pill data-access={doc.access}>{doc.access}</Pill>}</TableCell>}
+                  {rest && <TableCell className="whitespace-normal align-top">{request && <Tag className="max-w-full whitespace-normal [overflow-wrap:anywhere]" data-request>{request}</Tag>}</TableCell>}
                   <TableCell className="align-top">{!reachReadable ? <span className="text-muted-foreground">not readable</span> : rs.length ? <span className="flex flex-wrap gap-y-1" data-reached-by>{rs.map((r) => <RoleKindTag key={r} name={r} role={roles.find((x) => x.name === r)} />)}</span> : <Pill>no role</Pill>}</TableCell>
                   <TableCell className="whitespace-normal align-top text-text-2">
                     {typeof how === "string" ? how : (
@@ -252,6 +272,8 @@ function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, 
 // the Change buttons for a stored manifest they can edit, with the file
 // that proposes drafts for a server a file names, and the install command
 // for a row that carries none, whose Overview has no Change button either.
+// A REST API server's path is its Tools tab and its Change buttons, named
+// only while it has a stored manifest those can edit.
 function ManifestTab({ app }: { app: AppRow }) {
   const yaml = app.manifest ? manifestYAML(app.manifest) : null;
   const file = app.file ? fileParts(app.file) : null;
@@ -267,12 +289,14 @@ function ManifestTab({ app }: { app: AppRow }) {
           {NO_MANIFEST_LINE}
         </p>
       )}
-      {file && yaml ? (
-        <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{"Change it on Overview, or edit " + file.base + (file.dir ? " in " + file.dir : "") + " to propose a draft."}</p>
+      {runtimeOf(app) === "rest" ? (
+        yaml ? <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{CHANGE_PATH_REST}</p> : null
+      ) : file && yaml ? (
+        <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{"Change it on Overview. An edit of " + file.base + (file.dir ? " in " + file.dir : "") + " proposes a draft."}</p>
       ) : yaml ? (
         <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{"To change it, use the Change buttons on Overview. "}<code className={CODE}>{"strazactl apps install -f " + app.name + ".yaml"}</code>{" does the same from a file you keep."}</p>
       ) : (
-        <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{"To change it, edit the file you installed and run "}<code className={CODE}>{"strazactl apps install -f " + app.name + ".yaml"}</code>{"."}</p>
+        <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{"To change it, edit its file and run "}<code className={CODE}>{"strazactl apps install -f " + app.name + ".yaml"}</code>{"."}</p>
       )}
     </section>
   );
@@ -319,6 +343,10 @@ export function ServerPage({ id, tab }: Props) {
   const [upstreamTimeout, setUpstreamTimeout] = React.useState<number | null>(null);
   const [remoteRps, setRemoteRps] = React.useState<number | null>(null);
   const [, tick] = React.useState(0);
+  // audits counts the audit reads started, so an answer fills Last call
+  // only while no later load has started its own. A load whose lists fail
+  // starts none and leaves the earlier read to fill it.
+  const audits = React.useRef(0);
   const current: Tab = (TABS as readonly string[]).includes(tab || "") ? (tab as Tab) : "overview";
 
   const load = React.useCallback(async () => {
@@ -339,15 +367,22 @@ export function ServerPage({ id, tab }: Props) {
       ]);
       const app = apps.find((a) => a.id === id);
       if (!app) { setState(await missingState(id)); return; }
-      let last: LastCall = { kind: "unread" };
-      try {
-        last = lastCallOf(await listAudit("q=" + encodeURIComponent(app.name) + "&order=desc&limit=100"), app.name);
-      } catch (e) {
-        // The banner says the chain was not read, or not readable by this
-        // account when the audit area refused it.
-        if ((e as ApiError).status === 403) last = { kind: "closed" };
-      }
-      setState({ kind: "ready", data: { app, tools, bindings, bindingsRead, roles, last, toolsRead }, problem: null, lastRead: new Date() });
+      // The page opens on the four lists. The audit read can take seconds
+      // on a large trail, so Last call says it is reading, or keeps the one
+      // the page shows of this server until the new read answers.
+      setState((s) => ({
+        kind: "ready", problem: null, lastRead: new Date(),
+        data: { app, tools, bindings, bindingsRead, roles, toolsRead, last: s.kind === "ready" && s.data.app.id === app.id ? s.data.last : { kind: "reading" } },
+      }));
+      const mine = ++audits.current;
+      // The banner says the chain was not read, or not readable by this
+      // account when the audit area refused it.
+      const fill = (last: LastCall) => {
+        if (audits.current === mine) setState((s) => (s.kind === "ready" && s.data.app.id === app.id ? { ...s, data: { ...s.data, last } } : s));
+      };
+      void listAudit("q=" + encodeURIComponent(app.name) + "&order=desc&limit=100").then((rows) => lastCallOf(rows, app.name)).then(
+        fill, (e) => fill((e as ApiError).status === 403 ? { kind: "closed" } : { kind: "unread" }),
+      );
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 401) return;
@@ -431,7 +466,7 @@ export function ServerPage({ id, tab }: Props) {
   });
   const enable = () => act("enable", "Enable", async (app) => {
     await enableApp(app.id);
-    notify.ok(app.name + " is enabled. Straza starts it and checks it now.");
+    notify.ok(app.name + " is enabled. " + (runtimeOf(app) === "rest" ? ENABLE_REST : "Straza starts it and checks it now."));
     await load();
   });
   // Remove server publishes an App removal through the drafts, so the
@@ -468,7 +503,7 @@ export function ServerPage({ id, tab }: Props) {
       <>
         <PageHead label={id} crumbs={[{ label: route.label, to: "servers" }]} title="Not found" description="" />
         <EmptyState icon={ServerOffIcon} title="No server has this id." action={<Button variant="outline" onClick={() => navigate("servers")}>Open MCP servers</Button>}>
-          {"It was removed, or the link is old."}
+          {"It was removed or the link is old."}
         </EmptyState>
       </>
     );
@@ -496,6 +531,11 @@ export function ServerPage({ id, tab }: Props) {
   // Removal stays with an apps grant, because it also deletes the office:
   // a server admin pauses their server and never removes it.
   const canRemove = globalAdmin;
+  // A REST API server's Tools tab opens its Change tools sheet, which only
+  // a global admin may use. Every other kind's opens the Settings sheet.
+  const kind = runtimeOf(app);
+  const toolsHeld = !!app.manifest && addressAndToolsHeld(kind, globalAdmin);
+  const changeTools = !app.manifest || toolsHeld ? null : () => setSheet(kind === "rest" ? "tools" : "settings");
   const ownedRoles = state.data.roles.filter((r) => r.server === app.name);
   const pinned = app.manifest?.straza?.objects;
   const shown = current === "objects" && !pinned ? "overview" : current;
@@ -563,8 +603,8 @@ export function ServerPage({ id, tab }: Props) {
               <TabsTrigger value="manifest">Manifest</TabsTrigger>
             </TabsList>
           </div>
-          <TabsContent value="overview"><SetupCard app={app} read={objects} toolCount={names.length} onPublished={() => void load()} /><ServerOverview app={app} upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} onInspectAccess={() => navigate("servers", [id, "tools"], true)} onTest={canTest ? () => setTestOpen(true) : undefined} onChange={setSheet} onRefused={(err) => refuse("Secret", err)} /></TabsContent>
-          <TabsContent value="tools"><ToolsTab app={app} tools={tools} bindings={bindings} roles={state.data.roles} reachReadable={state.data.bindingsRead} policyReadable={state.data.bindingsRead && state.data.toolsRead} globalAdmin={globalAdmin} onChange={!app.manifest ? null : () => setSheet("settings")} /></TabsContent>
+          <TabsContent value="overview"><SetupCard app={app} read={objects} toolCount={names.length} onPublished={() => void load()} /><ServerOverview app={app} upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} onInspectAccess={() => navigate("servers", [id, "tools"], true)} onTest={canTest ? () => setTestOpen(true) : undefined} globalAdmin={globalAdmin} onChange={setSheet} onRefused={(err) => refuse("Secret", err)} /></TabsContent>
+          <TabsContent value="tools"><ToolsTab app={app} tools={tools} bindings={bindings} roles={state.data.roles} reachReadable={state.data.bindingsRead} policyReadable={state.data.bindingsRead && state.data.toolsRead} globalAdmin={globalAdmin} onChange={changeTools} held={toolsHeld ? ONLY_GLOBAL_REST : ""} /></TabsContent>
           {pinned && <TabsContent value="objects"><React.Suspense fallback={null}><ServerObjects app={app} roles={state.data.roles} /></React.Suspense></TabsContent>}
           <TabsContent value="roles"><ServerRolesTab app={app} roles={ownedRoles} tools={tools} bindings={state.data.bindingsRead ? bindings : null} globalAdmin={globalAdmin} onChanged={() => void load()} /></TabsContent>
           <TabsContent value="activity"><ServerActivity app={app} /></TabsContent>
@@ -585,7 +625,7 @@ export function ServerPage({ id, tab }: Props) {
         <AlertDialogContent className="sm:max-w-[560px]">
           <AlertDialogHeader>
             <AlertDialogTitle>{"Pause " + app.name + "?"}</AlertDialogTitle>
-            <AlertDialogDescription>Its tools leave every session's list and calls are denied until you enable it. Straza stops its process. A remote server keeps running on its own host.</AlertDialogDescription>
+            <AlertDialogDescription>{runtimeOf(app) === "rest" ? PAUSE_REST : "Its tools leave every session's list and calls are denied until you enable it. Straza stops its process. A remote server keeps running on its own host."}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>

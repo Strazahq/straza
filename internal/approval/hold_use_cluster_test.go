@@ -100,7 +100,7 @@ func TestHeldCallRunsWhenItWakesLate(t *testing.T) {
 					t.Fatalf("held call = %v, %v, want it to run on the approval it waited for", won, err)
 				}
 				for _, s := range []*Service{holder, decider} {
-					if _, ok, err := s.ConsumeHold(ctx, c.nova.ID, "s-1", "r-1", "sha256:k1"); ok || err != nil {
+					if _, ok, err := s.ConsumeHold(ctx, c.nova.ID, "s-1", "guardrails", "r-1", "sha256:k1"); ok || err != nil {
 						t.Fatalf("retry after the held call = %v, %v, want no second run", ok, err)
 					}
 				}
@@ -177,7 +177,7 @@ func TestConsumeHeldRefusesOtherRecords(t *testing.T) {
 			if !tc.grantLeft {
 				return
 			}
-			if _, ok, err := h.svc.ConsumeGrant(ctx, nova.ID, "r-1", "sha256:k1", "s-2"); !ok || err != nil {
+			if _, ok, err := h.svc.ConsumeGrant(ctx, nova.ID, "guardrails", "r-1", "sha256:k1", "s-2"); !ok || err != nil {
 				t.Fatalf("ticket grant after the refused held call = %v, %v, want it still usable", ok, err)
 			}
 		})
@@ -224,7 +224,7 @@ func TestUseOutlivesTheCaller(t *testing.T) {
 		use  func(ctx context.Context, s *Service, rec Record, userID string) (bool, error)
 	}{
 		{"a retry", func(ctx context.Context, s *Service, _ Record, userID string) (bool, error) {
-			_, ok, err := s.ConsumeHold(ctx, userID, "s-1", "r-1", "sha256:k1")
+			_, ok, err := s.ConsumeHold(ctx, userID, "s-1", "guardrails", "r-1", "sha256:k1")
 			return ok, err
 		}},
 		{"the held call", func(ctx context.Context, s *Service, rec Record, _ string) (bool, error) {

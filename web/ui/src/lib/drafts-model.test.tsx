@@ -19,6 +19,7 @@ import {
   manifestOf,
   pickKey,
   publishBody,
+  punyBase,
   punyURL,
   remoteApp,
   roleOf,
@@ -261,6 +262,9 @@ describe("the documents of the items", () => {
   it("reads a host in its punycode form and leaves a text that is no address as it is", () => {
     expect(punyURL("https://bücher.example/mcp")).toBe("https://xn--bcher-kva.example/mcp");
     expect(punyURL("not an address")).toBe("not an address");
+    expect(punyBase("https://api.bücher.example")).toBe("https://api.xn--bcher-kva.example");
+    expect(punyBase("https://api.bücher.example/")).toBe("https://api.xn--bcher-kva.example/");
+    expect(punyBase("https://api.bücher.example/v2")).toBe("https://api.xn--bcher-kva.example/v2");
     expect(hostOf("https://bücher.example:8443/mcp", "x")).toBe("xn--bcher-kva.example:8443");
     expect(hostOf("http://", "github")).toBe("github");
   });
@@ -281,6 +285,33 @@ describe("the documents of the items", () => {
     expect(appFacts(manifestOf(OLD_TOOLS) || {}, 20).at(-1)).toEqual(["Rate limit", "Not limited."]);
     expect(remoteApp(GITHUB_APP)).toBe(true);
     expect(remoteApp(demoTools(5).replace("kind: remote", "kind: command"))).toBe(false);
+  });
+
+  // A REST API server's card names its base address where a remote
+  // server's names its address. Its exposure shows only when its document
+  // narrows it, as on its Overview.
+  it("reads a REST API server's document in its long words, with its base address, the rate it gets and no exposure", () => {
+    const rest = { straza: { runtime: { kind: "rest", rest: { baseUrl: "https://api.invoicely.example/v2", tools: [] } }, exposure: { tools: ["*"] } } };
+    expect(appFacts(rest, 20)).toEqual([
+      ["Transport", "A REST API Straza calls itself, with one request for each tool"],
+      ["Base address", "https://api.invoicely.example/v2"],
+      ["Type", "None"],
+      ["Rate limit", "20 calls per second, per session, the default."],
+    ]);
+    expect(appFacts(rest, null).at(-1)).toEqual(["Rate limit", "The default for a REST API server."]);
+    expect(appFacts({ ...rest, straza: { ...rest.straza, limits: { rps: 5 } } }, 20).at(-1)).toEqual(["Rate limit", "5 calls per second, per session."]);
+  });
+
+  const EXPOSED: [string, string[] | undefined, string | null][] = [
+    ["every tool", ["*"], null],
+    ["no exposure block", undefined, null],
+    ["an empty list", [], null],
+    ["two tools", ["invoices_list", "invoice_send"], "Only invoices_list, invoice_send."],
+    ["a pattern", ["invoices_*"], "Only invoices_*."],
+  ];
+  it.each(EXPOSED)("shows the exposure of a REST API server whose document exposes %s only when it narrows it", (_case, tools, words) => {
+    const rest = { straza: { runtime: { kind: "rest", rest: { baseUrl: "https://api.invoicely.example/v2", tools: [] } }, ...(tools ? { exposure: { tools } } : {}) } };
+    expect(Object.fromEntries(appFacts(rest, 20))["Tools exposed"] ?? null).toBe(words);
   });
 
   it("reads a changed App as the Now and After rows of the change sheets", () => {

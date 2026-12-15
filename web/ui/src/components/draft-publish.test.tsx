@@ -485,6 +485,24 @@ describe("the publish dialog", () => {
     expect(notify.ok).not.toHaveBeenCalled();
   });
 
+  // A server's own secret and a role's secret saved for the other
+  // credential type are two warnings with one code, one object and so one
+  // key.
+  it("lists two warnings with one key as two rows", () => {
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    const other = (sentence: string): DraftFinding => ({ code: "ready.secret-other-kind", class: "warning", object: "App/invoices", key: "k-other", sentence });
+    const warnings = [other("The shared secret of invoices was saved for the other credential type."), other("The secret of billing on invoices was saved for the other credential type.")];
+    render(
+      <TooltipProvider>
+        <DraftPublish draft={DETAIL.draft} verdict={{ ...VERDICT, risks: [], warnings }} open onOpenChange={vi.fn()} onPublished={vi.fn()} warnings />
+      </TooltipProvider>,
+    );
+    const warned = dialog().querySelector("[data-warnings]") as HTMLElement;
+    expect([...warned.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Warnings", ...warnings.map((f) => f.sentence)]);
+    expect(errors.mock.calls.filter((c) => String(c[0]).includes("same key"))).toEqual([]);
+    errors.mockRestore();
+  });
+
   it("keeps its own title, no warnings and its own toast by default", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     vi.mocked(notify.ok).mockClear();

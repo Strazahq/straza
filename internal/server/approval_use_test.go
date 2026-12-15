@@ -45,18 +45,18 @@ func approvalUses(t *testing.T, app *App, id string) []map[string]any {
 // faultStore fixture of api_identity_outage_test.go to the use step: the
 // lookup of an approval to use faults under "approval-lookup", and the
 // atomic use write under "approval-use".
-func (a faultApprovals) FindConsumableHold(ctx context.Context, userID, sessionID, ruleID, argvHash string, now time.Time) (store.Approval, error) {
+func (a faultApprovals) FindConsumableHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time) (store.Approval, error) {
 	if err := a.f.fault("approval-lookup"); err != nil {
 		return store.Approval{}, err
 	}
-	return a.ApprovalRepo.FindConsumableHold(ctx, userID, sessionID, ruleID, argvHash, now)
+	return a.ApprovalRepo.FindConsumableHold(ctx, userID, sessionID, setName, ruleID, argvHash, now)
 }
 
-func (a faultApprovals) FindConsumableGrant(ctx context.Context, userID, ruleID, argvHash string, now time.Time) (store.Approval, error) {
+func (a faultApprovals) FindConsumableGrant(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time) (store.Approval, error) {
 	if err := a.f.fault("approval-lookup"); err != nil {
 		return store.Approval{}, err
 	}
-	return a.ApprovalRepo.FindConsumableGrant(ctx, userID, ruleID, argvHash, now)
+	return a.ApprovalRepo.FindConsumableGrant(ctx, userID, setName, ruleID, argvHash, now)
 }
 
 func (a faultApprovals) MarkConsumed(ctx context.Context, id, consumedBy string, now, asOf time.Time) (bool, error) {
@@ -275,9 +275,9 @@ func TestApprovalUseStoreDown(t *testing.T) {
 					ev, d := events[lane], hold
 					if class == "ticket" {
 						d = ticketDecision()
-						seedTicketGrant(t, app, requester.ID, d.RuleID, ev)
+						seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, ev)
 					} else {
-						seedHoldApproval(t, app, requester.ID, d.RuleID, ev)
+						seedHoldApproval(t, app, requester.ID, d.SetName, d.RuleID, ev)
 					}
 					fs.arm(fault, errors.New("db down"))
 					var reason string
@@ -305,14 +305,14 @@ func TestApprovalUseStoreDown(t *testing.T) {
 	}
 }
 
-// seedHoldApproval inserts an approved hold for (sess-1, ruleID, the v2 key
-// of ev) with a use window a minute long, as a decision leaves it.
-func seedHoldApproval(t *testing.T, app *App, userID, ruleID string, ev policy.Event) {
+// seedHoldApproval inserts an approved hold for (sess-1, setName, ruleID,
+// the v2 key of ev) with a use window a minute long, as a decision leaves it.
+func seedHoldApproval(t *testing.T, app *App, userID, setName, ruleID string, ev policy.Event) {
 	t.Helper()
 	now := time.Now().UTC()
 	deadline := now.Add(time.Minute)
 	if _, err := app.store.Approvals().Insert(context.Background(), store.Approval{
-		SessionID: "sess-1", UserID: userID, Username: "kim", RuleID: ruleID, ArgvHash: v2Key(t, ev),
+		SessionID: "sess-1", UserID: userID, Username: "kim", RuleID: ruleID, SetName: setName, ArgvHash: v2Key(t, ev),
 		Lane: "hook", Class: "hold", State: "approved", DecidedBy: "u-appr", DecidedByName: "Ada Approver",
 		TimeoutSeconds: 90, RetryTTLSeconds: 60, CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute),
 		DecidedAt: &now, GrantExpiresAt: &deadline,

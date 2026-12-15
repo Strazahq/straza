@@ -2,11 +2,14 @@ package spine
 
 import (
 	"context"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/events"
@@ -16,6 +19,15 @@ import (
 // same shape TestSinkRunnerBatched uses), for runner tests that need real
 // redelivery semantics rather than a mocked consumer.
 func startSpineBus(t *testing.T) (*events.Bus, context.Context) {
+	t.Helper()
+	bus, _, ctx := startSpineBusJS(t)
+	return bus, ctx
+}
+
+// startSpineBusJS is startSpineBus with a JetStream handle on a connection
+// of its own, for tests that delete a stream or a consumer under a running
+// consumer, as an operator's nats command does.
+func startSpineBusJS(t *testing.T) (*events.Bus, jetstream.JetStream, context.Context) {
 	t.Helper()
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1,
@@ -32,12 +44,21 @@ func startSpineBus(t *testing.T) (*events.Bus, context.Context) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	bus, err := events.Start(ctx, config.Config{Events: config.Events{URL: ns.ClientURL()}})
+	bus, err := events.Start(ctx, config.Config{Events: config.Events{URL: ns.ClientURL()}}, slog.New(slog.DiscardHandler))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(bus.Close)
-	return bus, ctx
+	nc, err := nats.Connect(ns.ClientURL())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(nc.Close)
+	js, err := jetstream.New(nc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return bus, js, ctx
 }
 
 // fakeSinkMetrics records the observer calls the runner makes.

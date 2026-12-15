@@ -20,9 +20,11 @@ import (
 // handlePolicyValidate parses PolicySet YAML and answers ok + a structural
 // summary, or 400 with the parser's message verbatim.
 func (a *App) handlePolicyValidate(w http.ResponseWriter, r *http.Request) {
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxPolicyBody))
-	if err != nil {
-		apiError(w, http.StatusBadRequest, "could not read body")
+	raw, ok := readPolicyBody(w, r)
+	if !ok {
+		return
+	}
+	if yamlRefused(w, http.StatusBadRequest, string(raw)) {
 		return
 	}
 	doc, err := policy.Parse(raw)
@@ -86,14 +88,24 @@ func (a *App) handlePolicyValidate(w http.ResponseWriter, r *http.Request) {
 }
 
 // compileGate reports whether doc compiles on its own, as validate and
-// activate both check, and refuses it otherwise with 400 in the compiler's
-// words, such as a Rego module that calls a refused built-in.
+// activate both check, and refuses it otherwise with 400 in compileRefusal's
+// words.
 func compileGate(w http.ResponseWriter, doc policy.Document) bool {
-	if _, err := policy.NewEngine([]policy.Document{doc}, policy.EffectAllow); err != nil {
-		apiError(w, http.StatusBadRequest, err.Error())
+	if refusal := compileRefusal(doc); refusal != "" {
+		apiError(w, http.StatusBadRequest, refusal)
 		return false
 	}
 	return true
+}
+
+// compileRefusal is the compiler's sentence for doc, such as a Rego module
+// that calls a refused built-in, which compileGate and policyBlockers
+// answer, and "" when doc compiles on its own.
+func compileRefusal(doc policy.Document) string {
+	if _, err := policy.NewEngine([]policy.Document{doc}, policy.EffectAllow); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // hasAccess reports whether any of the roles holds a binding on app whose
@@ -138,6 +150,9 @@ func (a *App) handlePolicySimulate(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		apiError(w, http.StatusBadRequest, "malformed request")
+		return
+	}
+	if req.Draft != "" && yamlRefused(w, http.StatusBadRequest, req.Draft) {
 		return
 	}
 	if req.Event.Kind == "" {

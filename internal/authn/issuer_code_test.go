@@ -246,7 +246,7 @@ func TestAuthorizeRefusesUntrustedClientOrRedirect(t *testing.T) {
 			f := newIssuerFixture(t)
 			var judged int
 			f.issuer.OnLoginFailed = func(string, string, *http.Request) { judged++ }
-			f.issuer.OnLogin = func(string, string) { judged++ }
+			f.issuer.OnLogin = func(string, string, *http.Request) { judged++ }
 			_, challenge := pkce(t)
 			params := authzParams(challenge)
 			tc.mutate(params)
@@ -425,7 +425,7 @@ func TestAuthorizeErrorsRedirectOnceTrusted(t *testing.T) {
 			f := newIssuerFixture(t)
 			var judged int
 			f.issuer.OnLoginFailed = func(string, string, *http.Request) { judged++ }
-			f.issuer.OnLogin = func(string, string) { judged++ }
+			f.issuer.OnLogin = func(string, string, *http.Request) { judged++ }
 			_, challenge := pkce(t)
 			params := authzParams(challenge)
 			tc.mutate(params)
@@ -487,7 +487,7 @@ func TestAuthorizePasswordSubmit(t *testing.T) {
 			var fired []string
 			var logins []string
 			f.issuer.OnLoginFailed = func(username, _ string, _ *http.Request) { fired = append(fired, username) }
-			f.issuer.OnLogin = func(_, username string) { logins = append(logins, username) }
+			f.issuer.OnLogin = func(_, username string, _ *http.Request) { logins = append(logins, username) }
 			_, challenge := pkce(t)
 			params := authzParams(challenge)
 

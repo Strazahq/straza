@@ -1,0 +1,15 @@
+openapi: 3.0.3
+info: {title: XML Body, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      description: Lists orders.
+    post:
+      operationId: addOrder
+      description: Adds an order.
+      requestBody:
+        content:
+          application/xml:
+            schema: {type: object, properties: {id: {type: string}}}

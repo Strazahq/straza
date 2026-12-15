@@ -161,8 +161,8 @@ func (p *publishTx) dropPause(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = p.tx.ExecContext(ctx, p.r.s.q(`UPDATE settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = $2`),
-		string(b), pausedKey)
+	_, err = p.tx.ExecContext(ctx, p.r.s.q(`UPDATE settings SET value = $1, updated_at = $2 WHERE key = $3`),
+		string(b), p.r.s.tArg(p.at), pausedKey)
 	return p.r.s.mapErr(err)
 }
 
@@ -322,12 +322,16 @@ func (p *publishTx) removeRole(ctx context.Context, i int) error {
 // endRole reads the role's direct memberships and deletes its row, whose
 // foreign keys end those memberships, its edges, its access row and its
 // pack bindings. The row was locked when it was read, so no membership
-// lands between the read and the delete.
+// lands between the read and the delete. The role's stored secrets name it
+// by id with no foreign key, so they are deleted here.
 func (p *publishTx) endRole(ctx context.Context, role Role, ref ObjectRef) ([]RoleAssignment, error) {
 	ended, err := roleRepo{p.r.s}.txAssignments(ctx, p.tx, `SELECT `+assignmentCols+` FROM role_assignments
 		WHERE role_id = $1 ORDER BY created_at`, role.ID)
 	if err != nil {
 		return nil, err
+	}
+	if _, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM credentials WHERE scope = $1 AND owner_id = $2`), CredScopeRole, role.ID); err != nil {
+		return nil, p.r.s.mapErr(err)
 	}
 	res, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM roles WHERE id = $1`), role.ID)
 	return ended, p.affectOne(res, err, ref)
@@ -501,8 +505,8 @@ func (p *publishTx) insertRecords(ctx context.Context) (int, error) {
 			if e.ID == "" {
 				e.ID = newID()
 			}
-			// The extra nanosecond makes RFC3339Nano write all nine digits,
-			// so sqlite's text order is the time order, as in InsertBatch.
+			// tArg writes all nine digits whatever the extra nanosecond, so
+			// sqlite's text order is the time order, as in InsertBatch.
 			created := base.Add(time.Duration(i)*time.Microsecond + time.Nanosecond)
 			n := 4 * (i - at)
 			values = append(values, fmt.Sprintf("($%d, $%d, $%d, FALSE, 0, $%d)", n+1, n+2, n+3, n+4))

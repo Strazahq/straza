@@ -8,9 +8,9 @@ import (
 )
 
 // TestRPS pins the rate the gateway applies to each server, per session: a
-// remote server whose manifest sets no limits.rps, or sets 0, gets 20 a
-// second, a manifest value above 0 wins whether it is lower or higher, and a
-// server on any other runtime, or one that is not installed, stays
+// remote or rest server whose manifest sets no limits.rps, or sets 0, gets
+// 20 a second, a manifest value above 0 wins whether it is lower or higher,
+// and a server on any other runtime, or one that is not installed, stays
 // unlimited. Parse keeps the manifest as written, so the default never lands
 // in the stored document.
 func TestRPS(t *testing.T) {
@@ -19,6 +19,7 @@ func TestRPS(t *testing.T) {
 		remote  = "kind: remote\n    remote: {url: \"https://mcp.example.com/mcp\"}"
 		command = "kind: command\n    command: {exec: npx, args: [\"-y\", \"files-mcp\"]}"
 		oci     = "kind: oci\n    oci: {image: \"ghcr.io/example/mcp:1\"}"
+		rest    = "kind: rest\n    rest: {baseUrl: \"https://api.example.com\", tools: [{name: items_get, access: read, description: Gets items., request: {method: GET, path: /items}}]}"
 	)
 	cases := []struct {
 		name    string
@@ -36,6 +37,9 @@ func TestRPS(t *testing.T) {
 		{"command with 0", command, "\n  limits: {rps: 0}", 0},
 		{"command with 5", command, "\n  limits: {rps: 5}", 5},
 		{"oci with none", oci, "", 0},
+		{"rest with none", rest, "", 20},
+		{"rest with 0", rest, "\n  limits: {rps: 0}", 20},
+		{"rest with 5", rest, "\n  limits: {rps: 5}", 5},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

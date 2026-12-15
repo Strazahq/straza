@@ -106,8 +106,12 @@ export const actionName = (label: string, row: string) => label + ", " + row;
 
 export const pasteTitle = (app: string, set: boolean, who: string) =>
   (set ? "Replace the token from " : "Paste a token from ") + app + (who ? " for " + who : "");
-export const sealedLine = (app: string) =>
-  "Straza tests it against " + app + " once, then keeps only a sealed copy. Nothing shows it again.";
+// sealedLine is the line under the paste sheet's title. A REST API server
+// takes the token without a test.
+export const sealedLine = (app: string, runtime: string) =>
+  runtime === "rest"
+    ? "Not tested, because a test request could change data at " + app + ". Kept encrypted, never shown again."
+    : "Straza tests it against " + app + " once, then keeps only an encrypted copy. Nothing shows it again.";
 export const TOKEN_LABEL = "Token";
 export const tokenHint = (app: string) => "The one " + app + " gave you.";
 export const EXPIRY_LABEL = "Stops working on, optional";
@@ -156,8 +160,10 @@ export const EMPTY_FILTER = "No row for this choice.";
 
 // ---- what a press answers ----
 
-export const tokenSaved = (app: string, who: string) =>
-  "Token saved. " + (who ? who + " calls " + app + " as itself." : "Your agents call " + app + " as you.");
+// tokenSaved is the toast of a stored token. tested is false when strazad
+// stored it without a test.
+export const tokenSaved = (app: string, who: string, tested: boolean) =>
+  (tested ? "Token saved. " : "Token saved, not tested. ") + (who ? who + " calls " + app + " as itself." : "Your agents call " + app + " as you.");
 export const TOKEN_REMOVED = "Token removed.";
 export const LEFTOVER_GONE = "Removed.";
 export const DISCONNECTED = "Disconnected.";

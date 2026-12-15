@@ -223,6 +223,13 @@ func (a *App) handleDraftRevert(w http.ResponseWriter, r *http.Request, c draftC
 	}
 	d := drafts.Draft{Revision: 1, State: drafts.StateOpen, Door: c.door, Note: noteOf(body.Note, ""), Authors: []drafts.Principal{c.author},
 		Items: itemsOf(rows), Reverts: id}
+	// The undo's intake and check are charged against the memory budget
+	// until the answer is written.
+	lease, ok := a.chargeCheck(w, r, d)
+	if !ok {
+		return
+	}
+	defer lease.release()
 	table, err := a.cutWorld(r.Context())
 	if err != nil {
 		a.fail(w, r, http.StatusServiceUnavailable, worldReadRefusal(err), err)

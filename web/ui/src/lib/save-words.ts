@@ -68,7 +68,8 @@ export const liveNow = (name: string) => name + " is live.";
 
 // Add MCP server.
 export const ADD_SERVER_TITLE = "Add MCP server";
-export const SERVER_STEPS = ["Server", "Credential", "Review", "Check"];
+// SERVER_STEP is the label of each step by its key.
+export const SERVER_STEP: Record<string, string> = { server: "Server", tools: "Tools", credential: "Credential", review: "Review", check: "Check" };
 export const SERVER_CARD = "The server";
 export const SERVER_FACT = { name: "Name", description: "Description", runs: "Runs", credential: "Credential", agents: "Agents", tools: "Tools", limits: "Limits" };
 // RUNS leads the Runs fact. The address, the command or the image follows in mono.
@@ -109,7 +110,6 @@ export const liveAndRead = (name: string, tools: number) => name + " is live. St
 export const WHAT_NEXT = "What next";
 export const NEXT_TILE = {
   role: { title: "Give access to it", line: (tools: number) => "Make an application role that reaches some or all of its " + (tools === 1 ? "1 tool" : tools + " tools") + "." },
-  policy: { title: "Write a policy for it", line: "Make calls to its tools need approval, deny them or record them." },
   open: { title: (name: string) => "Open " + name, line: "" },
 };
 

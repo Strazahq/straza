@@ -229,9 +229,9 @@ func kimDenials(t *testing.T, app *App, kim store.User, session string, want int
 
 // TestReplicaServesOnlyTheTokensRoles pins the cache rule across replicas:
 // a replica serves a cached subject only to a token whose rol claim hashes
-// that subject's roles. kim's session is cached on a and on b, an
-// administrator removes dev on b, and kim's refresh lands on b, which mints
-// a token without dev. a has not heard the change yet and still holds the
+// that subject's roles. kim's session is cached on a and on b, dev is
+// removed and only b hears it, and kim's refresh lands on b, which mints a
+// token without dev. a has not heard the change and still holds the
 // subject from before, so each reader of the cache on a answers that token
 // with the check-in-again 401 and writes no record, a refresh that lands on
 // b again changes nothing on a, and once a heard the change and a refresh
@@ -253,9 +253,15 @@ func TestReplicaServesOnlyTheTokensRoles(t *testing.T) {
 	if err != nil || len(asg) != 1 {
 		t.Fatalf("kim's assignments = %v %v, want one", asg, err)
 	}
-	if code := adminReq(t, http.MethodDelete, w.baseB+"/v1/admin/assignments/"+asg[0].ID, loginDeviceFlow(t, w.baseB, "boss", "hunter2!"), nil, nil); code != http.StatusOK {
-		t.Fatalf("unassign on b = %d", code)
+	// The removal goes to the shared store with no outbox row, and its event
+	// reaches b's converge consumer only, as from a third replica. The admin
+	// route would write an outbox row, which a's relay can publish on a's own
+	// NATS within one tick, so a would hear the change.
+	if err := w.a.store.Roles().Unassign(ctx, asg[0].ID); err != nil {
+		t.Fatal(err)
 	}
+	w.b.convCons.Handle(ctx, "straza.identity.updated",
+		replicaEvent{"straza.identity.updated", map[string]any{"id": w.kim.ID}}.payload(t, "strazad/c"))
 	tok = checkInAgain(t, w.baseB, tok)
 
 	errorOf := func(body map[string]any) string { s, _ := body["error"].(string); return s }

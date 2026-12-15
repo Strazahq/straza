@@ -61,8 +61,9 @@ type flakyOutboxStore struct {
 
 func (s flakyOutboxStore) Outbox() store.OutboxRepo { return s.outbox }
 
-// TestApprovalRecordsRetryOnce pins that an approval phase record and a
-// Slack tap's login failure are written on a context the caller's end does
+// TestApprovalRecordsRetryOnce pins that an approval phase record, the
+// record of a refused decision and a Slack tap's login failure are written
+// on a context the caller's end does
 // not cancel, tried once more when the insert fails, never written twice
 // after an insert that committed but lost its answer, and, when lost after
 // the retry, logged once at Error and passed to OnRecordLost once.
@@ -93,6 +94,9 @@ func TestApprovalRecordsRetryOnce(t *testing.T) {
 		{"a Slack tap's refusal", func(ctx context.Context, svc *Service) {
 			sc := &slackChannel{st: svc.st, svc: svc, log: svc.log}
 			sc.auditRefusal(ctx, store.User{ID: "u-1", Username: "kim"}, "a-1", "user is disabled")
+		}},
+		{"a refused decision", func(ctx context.Context, svc *Service) {
+			svc.auditDecideRefused(ctx, Record{ID: "a-1", UserID: "u-1", State: StatePending}, "approved", "u-2", "console", ErrNotApprover)
 		}},
 	}
 	for _, w := range writers {

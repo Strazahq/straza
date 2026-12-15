@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: Straza platform API
-  version: 0.195.0
+  version: 0.204.0
   description: >
     Control-plane API of strazad. This document is the source of
     truth for the /v1 wire surface AND the unauthenticated infra and discovery
@@ -26,10 +26,11 @@ info:
     and buffer open.
     Since 0.165.0 a route under /v1/admin answers 400 to a request body
     that carries a field the route does not take, and the answer names the
-    field, so a misspelled field is never read as a default. Two routes
+    field, so a misspelled field is never read as a default. Three routes
     there read their bodies as before: POST /v1/admin/approvers/enroll-token,
-    which refuses every caller, and POST /v1/admin/apps/import, whose body
-    is another registry's document. The routes outside /v1/admin keep
+    which refuses every caller, POST /v1/admin/apps/import, whose body
+    is another registry's document, and POST /v1/admin/apps/import/openapi,
+    whose body is an OpenAPI file. The routes outside /v1/admin keep
     reading a body from a newer client.
 
 tags:
@@ -85,7 +86,7 @@ paths:
     get:
       operationId: readyz
       tags: ["Health and discovery"]
-      summary: Readiness probe, pings store and bus (3 s bound)
+      summary: Readiness probe, pings store and bus (3 s bound) and checks the audit relay and the audit chain
       responses:
         "200":
           description: All components ok
@@ -93,7 +94,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/ReadyStatus" }
         "503":
-          description: "One or more components did not answer their ping. Same body, with unavailable for each of them. Since 0.185.0 the body names no cause, and strazad's log does."
+          description: "One or more components are unavailable. `store` and `bus` are unavailable when they did not answer their ping. `relay` is unavailable when the audit relay has failed for 30 seconds without getting a record through. `chain` is unavailable when the audit consumer has failed for 30 seconds without writing a record to the chain. Same body, with unavailable for each of them. Since 0.185.0 the body names no cause, and strazad's log does."
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ReadyStatus" }
@@ -625,9 +626,7 @@ paths:
             The most records in one page, 1 to 1000, 100 when omitted. A page
             also ends with the record that takes its record text to 16 MiB,
             so it can hold fewer. Only an empty page means that no record
-            follows the after-cursor, unless type names no record type this
-            server writes. Such a type is matched within the page read, so a
-            page can be empty while matches follow.
+            follows the after-cursor.
           schema: { type: integer }
         - name: q
           in: query
@@ -646,10 +645,9 @@ paths:
         - name: type
           in: query
           description:
-            Narrow to records of one type, for example straza.audit.admin. A
-            record type this server writes is applied before the limit, so a
-            page is a page of matches. Any other value is matched as a prefix
-            within the page read.
+            Narrow to records of one type, for example straza.audit.admin. The
+            value is a record type or a prefix of one, such as straza.audit.
+            It is applied before the limit, so a page is a page of matches.
           schema: { type: string }
       responses:
         "400": { description: effect was neither allow nor deny }
@@ -766,7 +764,10 @@ paths:
         With dryRun=1 the body is validated and nothing installs: the
         answer is what the manifest declares (name,
         runtime, credential kind, exposed tools), the same parser strazactl
-        spec validate runs.
+        spec validate runs. Since 0.199.0 a dry run refuses a body holding
+        two documents as the install does, with 422 and the intake's
+        sentence and fix, where it answered what the first document
+        declared.
       security: [{ adminBearer: [] }]
       parameters:
         - { name: dryRun, in: query, schema: { type: string, enum: ["1"] }, description: "Validate only, install nothing (0.86.0)." }
@@ -785,8 +786,8 @@ paths:
                 type: object
                 properties:
                   name: { type: string }
-                  runtime: { type: string, enum: [command, remote, oci] }
-                  credential: { type: string, enum: [none, static, oauth, token] }
+                  runtime: { type: string, enum: [command, remote, oci, rest] }
+                  credential: { type: string, enum: [none, static, oauth, token, service_token] }
                   tools: { type: array, items: { type: string }, description: "The manifest's exposure globs" }
         "201":
           description: Server installed or changed; a paused server answers its stored row, stopped with paused true (0.98.0)
@@ -799,7 +800,13 @@ paths:
             0.123.0 a server a file in the watched apps directory defined
             was refused here too.
           content: { application/json: { schema: { type: object, properties: { error: { type: string } } } } }
-        "422": { $ref: "#/components/responses/Error" }
+        "422":
+          description: >
+            The manifest was refused and nothing was stored, and the error
+            says why. Since 0.199.0 a manifest the parser refuses answers
+            the first problem and the count of the others, such as "(and
+            1,999 more)", where it answered one line for each problem.
+          content: { application/json: { schema: { type: object, properties: { error: { type: string } } } } }
         "503": { $ref: "#/components/responses/DirectBusy" }
   /v1/admin/apps/import:
     post:
@@ -827,8 +834,63 @@ paths:
                 properties:
                   manifest: { type: string, description: "app.yaml text" }
                   name: { type: string }
-                  runtime: { type: string, enum: [command, remote, oci] }
+                  runtime: { type: string, enum: [command, remote, oci, rest] }
         "422": { $ref: "#/components/responses/Error" }
+  /v1/admin/apps/import/openapi:
+    post:
+      operationId: importOpenAPI
+      tags: ["Apps, tools and bindings"]
+      summary: Read an OpenAPI file into the tools of a REST API server without installing anything
+      description: >
+        Reads one OpenAPI 3 or Swagger 2 file and answers every operation
+        it holds, as a tool of a REST API server or as an operation left
+        out with the reason. It selects no tool, builds no manifest, stores
+        nothing and writes no audit record. The console picks the tools from
+        the answer. Since 0.200.0.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - name: name
+          in: query
+          required: false
+          description: The server name. Without it the name comes from the file's title.
+          schema: { type: string }
+      requestBody:
+        description: "The OpenAPI file itself, in JSON or YAML, at most 1 MiB. The route reads it the same way whatever the content type."
+        required: true
+        content:
+          application/yaml:
+            schema: { type: string }
+          application/json:
+            schema: { type: object, description: "An OpenAPI file" }
+      responses:
+        "200":
+          description: What the file holds
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/OpenAPIImport" }
+        "413":
+          $ref: "#/components/responses/Error"
+          description: >
+            The body is larger than 1 MiB, or than a lower
+            server.maxBodyBytes, so strazad read no more than 1 MiB of it,
+            and none of it when its Content-Length says it is larger. The
+            error names the limit and says to convert the file on the
+            operator's machine with strazactl apps import --openapi.
+        "422":
+          $ref: "#/components/responses/Error"
+          description: >
+            The name parameter is not a valid server name, which is refused
+            before the body is read, or the file is not an OpenAPI file,
+            cannot be parsed, or holds more values or deeper nesting than
+            the route reads. The error says which.
+        "429":
+          $ref: "#/components/responses/Error"
+          description: >
+            strazad's memory budget for requests in flight had no room for
+            the file, so it was not read. The answer carries Retry-After 2,
+            and the error says to try again in a few seconds, or, for a file
+            that needs more than the whole budget, to convert it on the
+            operator's machine.
   /v1/admin/apps/{id}:
     delete:
       operationId: removeApp
@@ -1099,11 +1161,14 @@ paths:
       summary: Store a static secret for an MCP server, the server's own secret or one role's override (value never echoed; stored encrypted)
       description: >
         Without role the secret is the server's own (scope app): used for
-        health checks and for every call whose roles hold no override. With
-        role it is that role's override, preferred for calls the role's
-        access row admitted. Refused with 400 when the manifest declares no
+        health checks and for every call whose granting role holds no
+        override. With role it is that role's override, used for the calls
+        that role's access row admitted. A command or oci server runs every
+        call on one secret, its own or else the first role override by name.
+        Refused with 400 when the manifest declares no
         credential or uses each caller's own sign-in (kind none or oauth), or
-        when the role is a business, approver or Straza role; an
+        when the role is a business, approver or Straza role, or an
+        application role with no access row on this server; an
         unknown role answers 404 with the command that creates it. The
         response carries a fingerprint (the first four hex characters of the
         SHA-256 of the value), never the value.
@@ -1594,8 +1659,9 @@ paths:
                         description: >
                           Since 0.180.0. The rate limit, in tools/call
                           requests a second for each session, that the
-                          gateway applies to a remote server whose manifest
-                          sets no limits.rps or sets 0.
+                          gateway applies to a remote server, and since
+                          0.198.0 to a rest server, whose manifest sets no
+                          limits.rps or sets 0.
                   capture:
                     type: object
                     description: >
@@ -2213,9 +2279,12 @@ paths:
         redeemed only when both are the same user. A state another user
         started is refused before the provider is asked, and one
         straza.identity.updated record with the action oauth.connect.refused
-        names both users. A state is not consumed, so it stays valid for its
-        10 minutes, and every use needs its starter's session and a fresh
-        provider code.
+        names both users. The refusal also writes one straza.audit.admin
+        record with the action admin.refused, whose actor is the signed-in
+        user, whose target is the MCP server the state names and whose
+        reason is the state names another user. A state is not consumed, so
+        it stays valid for its 10 minutes, and every use needs its starter's
+        session and a fresh provider code.
         The session is judged on every request as on the admin API: a user
         who is disabled, deleted or locked, a revoked session and a revoked
         device are refused with 403 or 401 and one straza.audit.authn login
@@ -2262,7 +2331,10 @@ paths:
         On a token-kind server the body carries the pasted token (0.96.0): the
         server tests it once against the upstream, seals it under the acting
         user's id and answers with its fingerprint; the value is never
-        returned by any read. On an oauth-kind server a bare POST answers the
+        returned by any read. Since 0.203.0 a token for a server of the
+        runtime rest is stored without a test, because a REST API has no
+        request that is safe to send as one, and the answer's probe reads
+        none. On an oauth-kind server a bare POST answers the
         provider authorization URL for the browser of the Credentials tab and,
         since 0.113.0, that tab's address for a terminal to print, and a body with
         token or user is refused in words. An agent or a service that starts a
@@ -2333,12 +2405,13 @@ paths:
                   expires_at: { type: string, format: date-time }
                   set_by: { type: string, description: "token kind only, the acting user's username when it was not the owner. Since 0.155.0 a row an admin API token set reads as the token's name followed by (admin API token)." }
                   allow_agents: { type: boolean, description: token kind only, the owner's opt-in kept across a re-paste }
+                  probe: { type: string, enum: [ok, none], description: "token kind only (0.203.0). ok when the server tested the token before it stored it, none when it stored it without a test" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/ProofRefused" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
-        "502": { description: The upstream refused the token or did not answer; nothing was stored }
+        "502": { description: "The upstream refused the token or did not answer; nothing was stored. A token for a REST API server is not tested, so this answer then says only that the server is not running." }
         "503": { $ref: "#/components/responses/ServiceUnavailable" }
     patch:
       operationId: connectAgents
@@ -2887,7 +2960,7 @@ paths:
     put:
       operationId: applyPolicy
       tags: ["PolicySets"]
-      summary: Upsert a PolicySet from YAML (validated; a new set stays draft, edits to a live set stay unpublished until it is activated)
+      summary: Upsert a PolicySet from YAML that parses (a new set stays draft, edits to a live set stay unpublished until it is activated)
       description: >
         A name the server does not have is stored as a set that is off,
         which governs nothing, and answers 201. A new text of a set that is
@@ -2915,12 +2988,28 @@ paths:
           description: Updated
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/PolicySet" }
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PolicySet" }
+                  - type: object
+                    properties:
+                      blockers:
+                        type: array
+                        items: { type: string }
+                        description: "What turning this set on would refuse in the saved text, in the words of that refusal. Left out when it would refuse nothing. The text is saved either way."
         "201":
           description: Created
           content:
             application/json:
-              schema: { $ref: "#/components/schemas/PolicySet" }
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/PolicySet" }
+                  - type: object
+                    properties:
+                      blockers:
+                        type: array
+                        items: { type: string }
+                        description: "What turning this set on would refuse in the saved text, in the words of that refusal. Left out when it would refuse nothing. The text is saved either way."
         "400": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/DirectConflict" }
         "503": { $ref: "#/components/responses/DirectBusy" }
@@ -3060,11 +3149,14 @@ paths:
                             The stable class of the advisory, which consoles
                             key tone and placement on, never the prose. One
                             of require-unsatisfiable, approve-unrouted,
-                            bind-reserved, capture-verbatim and
-                            events-never-fire, the last
+                            bind-reserved, capture-verbatim,
+                            events-never-fire,
                             for a rule whose event set cannot fire because
                             it excludes tool.pre on an mcp.call rule or no
-                            mapped harness emits any of its events.
+                            mapped harness emits any of its events, and
+                            binding-not-read, for a rule for shell.exec
+                            that sets approve.binding to tool, which only an
+                            mcp.call reads (0.196.0).
                         severity: { type: string, description: "only warn today" }
                         rule: { type: string, description: "offending rule id; absent for set-level advisories" }
                         text: { type: string, description: "the plain sentence, identical to its warnings entry" }
@@ -3130,7 +3222,9 @@ paths:
         not the stored status, decides which sets are in force. With a saved
         edit open, status active publishes that draft as it is, and status
         draft stores the set off with the saved edit's text and closes the
-        saved edit (0.120.0). A saved edit made on a text that another
+        saved edit (0.120.0). Since 0.197.0 a saved edit that does not pass
+        the checks of turn-on is closed without being applied, and the set
+        goes off with its published text. A saved edit made on a text that another
         publish has replaced since answers 409. A set already in the asked
         state with no saved edit answers 200 with the running snapshot and
         writes nothing: no record, no new snapshot and no activation check
@@ -3178,6 +3272,13 @@ paths:
                   changed:
                     type: boolean
                     description: "True when this call published a new snapshot. False when the set was already in the asked state and nothing was written, and snapshot is then the one already running."
+                  unappliedEdit:
+                    type: string
+                    description: "The id of the saved edit that a turn-off closed without applying it, because the edit does not pass the checks of turn-on. The set is then off with its published text. Left out otherwise."
+                  blockers:
+                    type: array
+                    items: { type: string }
+                    description: "With unappliedEdit, what the checks refused in that edit."
         "400": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/DirectConflict" }
@@ -3885,9 +3986,9 @@ paths:
     delete:
       operationId: deleteRole
       tags: ["Roles, assignments and knowledge packs"]
-      summary: Delete a role and cascade its assignments and access rows, 409 when a policy set, the product or a server still names it
+      summary: Delete a role and cascade its assignments, access rows and stored secrets, 409 when a policy set, the product or a server still names it
       description: >
-        Delete a role (cascades assignments and access rows). 409 when an ACTIVE
+        Delete a role (cascades assignments, access rows and stored secrets). 409 when an ACTIVE
         policy set names the role in approve.roles: the body names every (set,
         rule) and the fix; drafts do not block (0.74.0). A product role, one
         whose name begins with straza-, answers 409 as well and can never be
@@ -4650,6 +4751,16 @@ paths:
         401. A session a coding harness checked in reads 403, as does a
         person outside the record's deciders or a requester deciding their
         own request, whether the record is pending or resolved.
+        A session a coding harness checked in writes one straza.audit.authn
+        login failure with the reason `a coding harness cannot decide a
+        request` and the approvalId of the path when it has the form of an
+        approval id. A person whom the rule of
+        the decision refuses on a pending record writes one
+        straza.audit.approval record with the phase decide-refused, and the
+        record stays pending. A replica writes no second record while the same
+        person repeats that refusal on the same record for the same reason, and
+        a refusal on another record or for another reason writes again
+        (spec/events revision 86).
       security: [{ userBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/id" }]
       requestBody:
@@ -4689,6 +4800,16 @@ paths:
         401. A session a coding harness checked in reads 403, as does a
         person outside the record's deciders or a requester deciding their
         own request, whether the record is pending or resolved.
+        A session a coding harness checked in writes one straza.audit.authn
+        login failure with the reason `a coding harness cannot decide a
+        request` and the approvalId of the path when it has the form of an
+        approval id. A person whom the rule of
+        the decision refuses on a pending record writes one
+        straza.audit.approval record with the phase decide-refused, and the
+        record stays pending. A replica writes no second record while the same
+        person repeats that refusal on the same record for the same reason, and
+        a refusal on another record or for another reason writes again
+        (spec/events revision 86).
       security: [{ userBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/id" }]
       requestBody:
@@ -5036,7 +5157,10 @@ paths:
         its next request on and its push routes go inert. The removal writes
         the straza.identity.updated record a device writes when it retires
         itself through DELETE /v1/approver/enrollment: action
-        approver-device-revoked with device, user and via self. An id that
+        approver-device-revoked with device, user and via self. It also
+        writes one straza.audit.admin record with the action approver.revoke
+        and the reason removed by the person, whose actor is the caller.
+        An id that
         names no device of the caller answers 404, and another person's
         device answers the same status and the same body, so the answer
         never tells whether the id exists. A second removal of the same id
@@ -5134,6 +5258,7 @@ paths:
       operationId: revokeApproverDevice
       tags: ["Approvals"]
       summary: Revoke (delete) an enrolled approver device, so its use=approver token then fails immediately (row-backed)
+      description: "A removal writes one straza.audit.admin record with the action approver.revoke and the reason removed by an admin, beside its straza.identity.updated event. The record names the device's owner when strazad could read the device and its owner before the removal (spec/events revision 86)."
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/id" }]
       responses:
@@ -5338,7 +5463,13 @@ paths:
         self-approval, or the user is no longer a person because an administrator or
         the identity manager retyped it as an AI agent or a service account, in which
         case the error sentence names the user and how to set its type back. Token and
-        key stay valid. The 400 (bad verdict / malformed
+        key stay valid. That sentence's 403 writes one straza.audit.authn login
+        failure with the request's approvalId. The 403 of a person whom the
+        rule of the decision refuses on a pending record writes one
+        straza.audit.approval record with the phase decide-refused. A replica
+        writes no second record while the same person repeats that refusal on
+        the same record for the same reason, and a refusal on another record
+        or for another reason writes again (spec/events revision 86). The 400 (bad verdict / malformed
         body), 404 (unknown id), 410 (expired) and the 409 final-state body are
         plain (no code).
       security: [{ approverBearer: [] }]
@@ -5490,6 +5621,9 @@ paths:
         registrations go inert, exactly as after
         DELETE /v1/admin/approvers/{id}. No request body. The audit event
         names the initiator (via=self here, via=admin on the admin lane).
+        A removal also writes one straza.audit.admin record with the action
+        approver.revoke and the reason removed by the person, whose actor is
+        the device's owner with actorVia approver-token.
         Deliberately bearer-only: the one net-new capability a stolen bearer
         gains is a visible fail-closed self-DoS, accepted because recovery is
         one re-enrollment and the quiet alternative (reading pending metadata
@@ -5990,7 +6124,7 @@ components:
         grantExpiresAt: { type: string, format: date-time, description: "The last moment the approval can be used by a later call: decidedAt + grantTTL for a ticket, decidedAt + retryTTLSeconds for a retry of a hold (revision 23). The held call that waited uses its approval when its wait ends. Omitted until approved, and on a hold approved by an older server." }
         consumedAt: { type: string, format: date-time, description: "When a call used the approval, a ticket's grant or a hold's one run. Omitted while unused." }
         consumedBy: { type: string, description: "The session that used the approval. Omitted while unused." }
-        argsPreview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
+        argsPreview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Redaction writes [REDACTED] in place of five credential shapes: AWS access key ids, GitHub tokens, bearer values, complete PEM blocks and Straza tokens. A bearer value on another line than the word bearer, or one that starts with a hyphen, stays as sent, because the mask could otherwise hide part of a command from the approver. An AWS key id that is one label of a dotted name, as in a host name, also stays as sent. In the arguments of an MCP call it also replaces every string at or below a key whose name marks a secret, such as password or apiKey, and the key stays. A number at or below a key such as password or pin is replaced too. There and in the preview of a held shell command, file, web fetch or subagent call it replaces the password in the user part of an address, and the rest of the address stays, its query included. A password that holds a character a shell acts on, such as a semicolon, a dollar sign or a quote, stays as sent, because a mask there could hide part of a command from the approver. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
         argsTruncated: { type: boolean, description: "True when argsPreview does not show the whole input. A JSON object over 2 KiB is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
         argsBytes: { type: integer, description: "The byte length of the redacted preview before truncation, the size a person could have seen at full length. Not the raw pre-redaction size and not the audit copy's size." }
         argvHashPrefix: { type: string, description: "First 12 hex of the argv_hash digest (no 'sha256:' prefix); the visible non-binding tag beside the honesty line. Present only with argsPreview." }
@@ -6218,7 +6352,7 @@ components:
         grant_expires_at: { type: string, format: date-time, description: "The last moment a later call can use the approval, for a ticket and, since revision 23, for a retry of a hold. Omitted until approved." }
         consumed_at: { type: string, format: date-time, description: "When a call used the approval. Omitted while unused." }
         consumed_by: { type: string, description: "The session that used the approval. Omitted while unused." }
-        args_preview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
+        args_preview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Redaction writes [REDACTED] in place of five credential shapes: AWS access key ids, GitHub tokens, bearer values, complete PEM blocks and Straza tokens. A bearer value on another line than the word bearer, or one that starts with a hyphen, stays as sent, because the mask could otherwise hide part of a command from the approver. An AWS key id that is one label of a dotted name, as in a host name, also stays as sent. In the arguments of an MCP call it also replaces every string at or below a key whose name marks a secret, such as password or apiKey, and the key stays. A number at or below a key such as password or pin is replaced too. There and in the preview of a held shell command, file, web fetch or subagent call it replaces the password in the user part of an address, and the rest of the address stays, its query included. A password that holds a character a shell acts on, such as a semicolon, a dollar sign or a quote, stays as sent, because a mask there could hide part of a command from the approver. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
         args_truncated: { type: boolean, description: "True when args_preview does not show the whole input. A JSON object over 2 KiB is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
         args_bytes: { type: integer, description: "The byte length of the redacted preview before truncation, the size a person could have seen at full length. Not the raw pre-redaction size and not the audit copy's size." }
         argv_hash_prefix: { type: string, description: "First 12 hex of the argv_hash digest (no 'sha256:' prefix); the visible non-binding tag beside the honesty line. Present only with args_preview." }
@@ -6356,7 +6490,7 @@ components:
         id: { type: string }
         name: { type: string }
         version: { type: string }
-        runtime: { type: string, enum: [command, remote, oci] }
+        runtime: { type: string, enum: [command, remote, oci, rest] }
         status: { type: string, enum: [pending, starting, running, degraded, stopped, failed] }
         detail: { type: string, description: "The health reason. Every address in it reads without its user information, with ?… in place of its query, #… in place of its fragment, and [REDACTED], written %5BREDACTED%5D, in place of a path part that reads as a generated secret. Each credential shape redact knows (an AWS key id, a GitHub token, a bearer token, a PEM block and a Straza token) reads [REDACTED] (0.126.0)." }
         source: { type: string, enum: [api, gitops, registry] }
@@ -6367,7 +6501,7 @@ components:
         paused: { type: boolean, description: "True when an admin disabled this MCP server and GitOps does not resurrect it; absent or false otherwise. Cleared by enable and by removal." }
         reached_by: { type: array, items: { type: string }, description: "The roles holding an access row on this server, sorted; an empty array when none. Present on listApps only." }
         manifest: { type: object, additionalProperties: true, description: "The installed manifest as a JSON object in the app.yaml shape (apiVersion, kind, metadata, server, straza), masked as every route answers a server's document. Each env value, each set value and default of the server block, strings, numbers and booleans alike, and each place the draft secret scan flags read [REDACTED]. Every address in any field names [REDACTED] as its user when it has user information, and reads ?… in place of its query and #… in place of its fragment (0.126.0). Absent when the stored manifest cannot be masked. A document sent back with a mask at the same place keeps the stored value. Present on listApps only." }
-        url: { type: string, description: "The remote runtime's address as manifest.straza.runtime.remote.url reads it, masked the same way. Absent on command and oci runtimes. Present on listApps only." }
+        url: { type: string, description: "The remote runtime's address as manifest.straza.runtime.remote.url reads it, masked the same way. Since 0.198.0 the base address of a rest runtime, as manifest.straza.runtime.rest.baseUrl reads it. Absent on command and oci runtimes. Present on listApps only." }
         file: { type: string, description: "The full path of the watched apps directory file that names this server, absent when no present file does. Present on listApps only." }
         file_differs: { type: boolean, description: "True when that file's manifest differs from the live one, or does not read. Since 0.123.0, absent when false and present on listApps only." }
         offered: { type: array, items: { type: string }, description: "Every tool the server itself lists, sorted, before the manifest's exposure list. tools stays the exposed set, so an exposure picker can offer a tool the manifest leaves out. Absent while the server has no live instance and until its first inventory probe. Present on listApps only." }
@@ -6376,14 +6510,14 @@ components:
         may_change: { type: boolean, description: "Whether the caller may change this server. True under an apps scope, else true on the servers whose admin role the session holds. Display only, because the server re-derives authority per request. Present on listApps only (0.104.0 as mayChange, under this name since 0.127.0)." }
         may_cover_every: { type: boolean, description: "Whether the caller may make a role this server owns cover every object of the server's pinned type, the objects the server lists later included. True under an apps scope, else the value of the setting admin.serverAdminsCoverEvery. Display only, because the draft check's standing rule decides. Present on listApps only. Added in 0.142.0." }
     AppSecret:
-      description: One stored static secret of an MCP server, never its value. scope app is the server's own secret (role empty); scope role is that role's override.
+      description: One stored secret of an MCP server, never its value. scope app is the server's own secret (role empty); scope role is that role's override.
       type: object
       properties:
         id: { type: string }
         app: { type: string }
         scope: { type: string, enum: [app, role] }
         role: { type: string }
-        kind: { type: string, enum: [static] }
+        kind: { type: string, enum: [static, service_token], description: "What the secret was stored for: sent as it is, or used to get the server's own token." }
         fingerprint: { type: string, description: "The first four hex characters of the SHA-256 of the value" }
         set_at: { type: string, format: date-time, description: "When the value was last set (listing only)" }
     ObjectsBlock:
@@ -6511,6 +6645,39 @@ components:
         app_id: { type: string }
         name: { type: string }
         description: { type: string, description: Upstream tool description (absent when the server publishes none) }
+        access: { type: string, enum: [read, write, destructive], description: "Set for a tool of a REST API server: what the server's document says the tool does. The admin who published the server set it, and Straza refuses read on PUT, PATCH and DELETE. Absent for a tool of any other server kind." }
+    OpenAPIImport:
+      description: What one OpenAPI file holds for a REST API server. Each operation is in tools or in left_out, sorted by path, then method, unless incomplete is true. No list is ever null.
+      type: object
+      properties:
+        name: { type: string, description: "The name parameter, else the server name the file's title gives, or empty when it gives none" }
+        title: { type: string }
+        version: { type: string }
+        base_url: { type: string, description: "The file's one server address when it is a plain https address, or empty" }
+        servers: { type: array, items: { type: string }, description: "The server addresses the file names at its top, at most 16 and none longer than 2,048 bytes" }
+        credential: { type: [object, "null"], description: "The credential block of an App manifest, in the manifest's JSON form" }
+        credential_note: { type: string, description: "Why the credential is of kind none, or empty" }
+        tools: { type: array, items: { $ref: "#/components/schemas/OpenAPIImportTool" } }
+        left_out: { type: array, items: { $ref: "#/components/schemas/OpenAPIImportLeftOut" } }
+        incomplete: { type: boolean, description: "True when strazad stopped before the end of the file. It stops when the answer would pass eight times the file's size or its work 16 times it. left_out then holds the operation where it stopped, and no later operation is in tools or in left_out." }
+      required: [name, title, version, base_url, servers, credential, credential_note, tools, left_out, incomplete]
+    OpenAPIImportTool:
+      description: One operation of the file as a tool of a REST API server.
+      type: object
+      properties:
+        tool: { type: object, description: "The tool as runtime.rest.tools of an App manifest holds it, in the manifest's JSON form" }
+        tags: { type: array, items: { type: string }, description: "The operation's tags" }
+        notes: { type: array, items: { type: string, enum: [name-shortened, description-cut, pattern-dropped, deprecated, credential-parameter-dropped] }, description: "What the conversion changed, for a reviewer" }
+      required: [tool, tags, notes]
+    OpenAPIImportLeftOut:
+      description: One operation of the file that a REST API server cannot take, and why.
+      type: object
+      properties:
+        method: { type: string, description: "The method in upper case, or empty for a path whose entry holds no operation" }
+        path: { type: string }
+        reason: { type: string }
+        tags: { type: array, items: { type: string } }
+      required: [method, path, reason, tags]
     ConnectStatus:
       description: One user's connection on one caller-kind MCP server, an OAuth connection or a pasted token. Never carries token material.
       type: object
@@ -6532,8 +6699,8 @@ components:
       required: [app, runtime, kind, reached, connected]
       properties:
         app: { type: string, description: The MCP server's name }
-        runtime: { type: string, enum: [remote, command, oci], description: The server's runtime kind }
-        kind: { type: string, enum: [none, static, oauth, token], description: The server's credential kind }
+        runtime: { type: string, enum: [remote, command, oci, rest], description: The server's runtime kind }
+        kind: { type: string, enum: [none, static, oauth, token, service_token], description: The server's credential kind }
         provider: { type: string, description: The OAuth provider, oauth kind only }
         agents: { type: string, enum: [own, sponsor, shared, client_credentials], description: "What an agent with no row of its own runs on, from the app's manifest. Caller kinds only, and client_credentials (0.112.0) on the oauth kind only." }
         reached: { type: boolean, description: Whether one of the user's roles holds an access row on the server }
@@ -7372,7 +7539,7 @@ components:
         os: { type: string }
         arch: { type: string }
         profile: { type: string, enum: [standalone, enterprise] }
-        runtimes: { type: array, items: { type: string, enum: [remote, command, oci] }, description: "The MCP server runtimes this host can run: remote and command always, oci only when docker was found on PATH at boot. Old readers ignore it." }
+        runtimes: { type: array, items: { type: string, enum: [remote, rest, command, oci] }, description: "The runtimes this host can run: remote and rest always, command unless the profile refuses it, oci when docker was on PATH at start. rest is listed since 0.198.0. Old readers ignore it." }
         approver: { $ref: "#/components/schemas/ApproverVersion" }
       required: [version, commit, go, os, arch, profile]
     ApproverVersion:

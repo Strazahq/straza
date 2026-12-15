@@ -20,29 +20,42 @@ import (
 // roles freshly. Admin plane: a control-plane read of the role table, never
 // a request path.
 
-// roleGates answers the request with a 400 listing every approve-pool
-// violation, else every match.roles violation, or a 500 when the role table
-// cannot be read, and reports whether the caller may proceed. It reads the
-// roles once, and only when doc names one. Validate and activate share it
-// so the two surfaces can never disagree about what a legal pool or
-// selector is.
+// roleGates answers the request with a 400 in roleRefusal's words, or a 500
+// when the role table cannot be read, and reports whether the caller may
+// proceed. Validate and activate share it so the two surfaces can never
+// disagree about what a legal pool or selector is.
 func (a *App) roleGates(w http.ResponseWriter, r *http.Request, doc policy.Document) bool {
+	refusal, err := a.roleRefusal(r.Context(), doc)
+	if err != nil {
+		a.fail(w, r, http.StatusInternalServerError, "role lookup failed", err)
+		return false
+	}
+	if refusal != "" {
+		apiError(w, http.StatusBadRequest, refusal)
+		return false
+	}
+	return true
+}
+
+// roleRefusal lists every approve-pool violation of doc, else every
+// match.roles violation, as the one sentence roleGates and policyBlockers
+// answer, and "" when there is none. It reads the roles once, and only when
+// doc names one. The error is a failed read of the role table.
+func (a *App) roleRefusal(ctx context.Context, doc policy.Document) (string, error) {
 	var world drafts.World
 	if drafts.NamesRoles(doc) {
-		roles, err := a.readRoles(r.Context())
+		roles, err := a.readRoles(ctx)
 		if err != nil {
-			a.fail(w, r, http.StatusInternalServerError, "role lookup failed", err)
-			return false
+			return "", err
 		}
 		world.Roles = roles
 	}
 	for _, viol := range [][]string{drafts.ApprovePoolViolations(world, doc), drafts.MatchRoleViolations(world, doc)} {
 		if len(viol) > 0 {
-			apiError(w, http.StatusBadRequest, strings.Join(viol, "; "))
-			return false
+			return strings.Join(viol, "; "), nil
 		}
 	}
-	return true
+	return "", nil
 }
 
 // legacyApprovePools lists, per ACTIVE set, the violations today's gate

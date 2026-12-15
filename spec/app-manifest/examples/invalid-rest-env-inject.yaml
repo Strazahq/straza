@@ -1,0 +1,33 @@
+# INVALID: credential.inject.as env on a rest runtime. Straza makes the HTTP
+# requests of a REST API server itself and starts no process, so the
+# credential goes in a header (revision 12). The tool is Notion's get-self
+# from
+# https://raw.githubusercontent.com/makenotion/notion-mcp-server/main/scripts/notion-openapi.json
+# at commit 9a8a94cdfaaaac98fa5a7023ad76257bbd26ed3e, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: notion
+server:
+  name: example/notion
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.notion.com
+      headers:
+        - name: Notion-Version
+          value: "2025-09-03"
+      tools:
+        - name: get-self
+          access: read
+          description: Retrieve your token's bot user
+          request: {method: GET, path: /v1/users/me}
+  credential:
+    kind: static
+    inject:
+      as: env
+      name: NOTION_TOKEN

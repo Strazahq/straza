@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -11,10 +12,10 @@ import (
 	"unicode/utf8"
 
 	"github.com/spf13/cobra"
-	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/conformance"
 	"github.com/strazahq/straza/internal/ctl"
+	"github.com/strazahq/straza/internal/drafts"
 	"github.com/strazahq/straza/internal/events"
 	"github.com/strazahq/straza/internal/manager"
 	policyengine "github.com/strazahq/straza/internal/policy"
@@ -160,7 +161,7 @@ func appsCmd(client func() *ctl.Client) *cobra.Command {
 					return err
 				}
 				// Validate locally first for a fast, offline error.
-				if _, err := manager.Parse(raw); err != nil {
+				if err := checkManifest(raw); err != nil {
 					return fmt.Errorf("%s: %w", f, err)
 				}
 				info, err := client().InstallApp(cmd.Context(), raw)
@@ -271,13 +272,21 @@ func appsCmd(client func() *ctl.Client) *cobra.Command {
 
 	var (
 		name, runtime, out string
+		fromOpenAPI        openapiImport
 	)
 	importCmd := &cobra.Command{
-		Use:         "import <server.json>",
-		Short:       "Convert an MCP registry server.json into an App manifest, by the registry import rules of the app manifest specification",
+		Use:         "import [<server.json>]",
+		Short:       "Convert a registry server.json or an OpenAPI file into an App manifest, on this machine",
 		Annotations: local, // file in, YAML out: nothing is uploaded
-		Args:        cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		Args:        cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			oa, err := importSource(cmd.Flags(), args)
+			if err != nil {
+				return err
+			}
+			if oa {
+				return fromOpenAPI.run(cmd.OutOrStdout(), cmd.ErrOrStderr(), name, out)
+			}
 			raw, err := os.ReadFile(args[0]) // #nosec G304 -- user-supplied path is the feature
 			if err != nil {
 				return err
@@ -286,7 +295,7 @@ func appsCmd(client func() *ctl.Client) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			doc, err := yaml.Marshal(m)
+			doc, err := m.YAML()
 			if err != nil {
 				return err
 			}
@@ -304,6 +313,7 @@ func appsCmd(client func() *ctl.Client) *cobra.Command {
 	importCmd.Flags().StringVar(&name, "name", "", "override the derived server name")
 	importCmd.Flags().StringVar(&runtime, "runtime", "", "restrict runtime selection (command|remote|oci)")
 	importCmd.Flags().StringVarP(&out, "output", "o", "", "write the manifest to a file instead of stdout")
+	fromOpenAPI.addFlags(importCmd.Flags())
 	apps.AddCommand(importCmd)
 
 	return apps
@@ -448,9 +458,11 @@ func specCmd() *cobra.Command {
 
 	var files []string
 	validate := &cobra.Command{
-		Use:   "validate <policyset|app|event>",
+		Use:   "validate <policyset|app|event|role>",
 		Short: "Validate documents against the embedded v1beta1 spec validators",
-		Args:  cobra.ExactArgs(1),
+		Long: "Validate documents against the embedded v1beta1 spec validators.\n" +
+			"A role document is read as a draft reads it, without the checks that need the server.",
+		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			if len(files) == 0 {
 				return fmt.Errorf("at least one -f file is required")
@@ -506,18 +518,46 @@ func specCmd() *cobra.Command {
 	return spec
 }
 
-// specValidator maps a spec kind to its embedded validator. Each validator is
-// tested to agree with its JSON Schema on the spec example corpus, so this
-// doubles as the third-party implementer's tool.
+// specValidator maps a spec kind to its embedded validator. Each validator of
+// a kind that has a JSON Schema, which a Role has not, is tested to agree with
+// it on the spec example corpus, so this doubles as the third-party
+// implementer's tool.
 func specValidator(kind string) (func([]byte) error, error) {
 	switch kind {
 	case "policyset":
 		return func(raw []byte) error { _, err := policyengine.ParseAll(raw); return err }, nil
 	case "app", "app-manifest":
-		return func(raw []byte) error { _, err := manager.Parse(raw); return err }, nil
+		return checkManifest, nil
 	case "event", "events":
 		return events.Validate, nil
+	case "role":
+		return func(raw []byte) error { return refusalLines(drafts.ReadRoleDocument(string(raw))) }, nil
 	default:
-		return nil, fmt.Errorf("unknown spec kind %q: expected policyset|app|event", kind)
+		return nil, fmt.Errorf("unknown spec kind %q: expected policyset|app|event|role", kind)
 	}
+}
+
+// checkManifest reads raw, the text of one manifest file, with the manifest
+// parser, and refuses a text of more than one document with the check and
+// the words of the install route. A parse error is cut to its first
+// problem and the count of the others, as the install route cuts it.
+func checkManifest(raw []byte) error {
+	mf, err := manager.Parse(raw)
+	if err != nil {
+		return errors.New(drafts.ManifestProblem(err))
+	}
+	return refusalLines(drafts.OneManifest(mf.Metadata.Name, string(raw)))
+}
+
+// refusalLines is the refusals fs as one error, each sentence with its fix
+// on a line of its own, or nil when there are none.
+func refusalLines(fs []drafts.Finding) error {
+	if len(fs) == 0 {
+		return nil
+	}
+	lines := make([]string, len(fs))
+	for i, f := range fs {
+		lines[i] = strings.TrimSpace(f.Sentence + " " + f.Fix)
+	}
+	return errors.New(strings.Join(lines, "\n"))
 }

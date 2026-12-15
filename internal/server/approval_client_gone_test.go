@@ -163,9 +163,9 @@ func TestApprovalUseClientGone(t *testing.T) {
 				}
 				if tc.approve == ticket {
 					d.Approve = ticketDecision().Approve
-					seedTicketGrant(t, app, kim.ID, "gated", ev)
+					seedTicketGrant(t, app, kim.ID, d.SetName, d.RuleID, ev)
 				} else {
-					seedHoldApproval(t, app, kim.ID, "gated", ev)
+					seedHoldApproval(t, app, kim.ID, d.SetName, d.RuleID, ev)
 				}
 				dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 				if dec.Effect != policy.EffectDeny {
@@ -246,9 +246,9 @@ spec:
 	switch {
 	case held:
 	case strings.Contains(approve, "ticket"):
-		seedTicketGrant(t, app, claims.Subject, "gated", ev)
+		seedTicketGrant(t, app, claims.Subject, "gone", "gated", ev)
 	default:
-		seedHoldApproval(t, app, claims.Subject, "gated", ev)
+		seedHoldApproval(t, app, claims.Subject, "gone", "gated", ev)
 	}
 
 	body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echoapp__echo","arguments":{"text":"hi"}}}`

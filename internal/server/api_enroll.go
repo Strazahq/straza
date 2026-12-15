@@ -76,6 +76,7 @@ func (a *App) handleEnroll(w http.ResponseWriter, r *http.Request) {
 		// operator concern. Without this line a rejected login is
 		// undiagnosable from the server side.
 		a.log.Warn("enroll: login not accepted", "err", err)
+		a.bootstrapAdminHint(r.Context(), err)
 		apiError(w, http.StatusUnauthorized, "login not accepted: run `straza enroll` again")
 		return
 	}

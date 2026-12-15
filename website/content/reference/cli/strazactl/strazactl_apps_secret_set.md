@@ -22,6 +22,10 @@ The answer prints the secret's fingerprint, never its value, and setting it agai
 replaces the stored value. A server whose manifest leaves no use for a static secret,
 such as one that declares no credential, refuses it and names the manifest change.
 
+For a REST API server that gets its own token, the value is the client secret or the
+private key Straza gets the token with. A private key has many lines and the prompt
+reads one, so set it from its file with STRAZA_SECRET_VALUE="$(cat FILE)".
+
 With --listing the value is the listing credential: Straza lists the server's objects
 with it every 10 minutes and never sends it on a tool call. Only a remote server whose
 manifest names a credential takes one.

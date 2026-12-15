@@ -217,3 +217,16 @@ func (a *App) signInRelinked(ctx context.Context, u store.User) {
 		"changed": []string{"external_id"}, "reason": reasonSignInRelinked,
 	})
 }
+
+// originSignIn is the origin of the user.create record of a user row that
+// a sign-in created.
+const originSignIn = "sign-in"
+
+// signInCreated chains the user.create record of a user row that a sign-in
+// created, a person provisioned just in time or the first admin
+// oidc.bootstrapAdmin names. The actor is the person, with actorVia login,
+// because the person's ID token is the credential that created the row.
+func (a *App) signInCreated(ctx context.Context, u store.User) {
+	ctx = withActor(ctx, auditActor{Name: u.Username, ID: u.ID, Via: "login"})
+	a.auditUserCreate(ctx, u, originSignIn)
+}

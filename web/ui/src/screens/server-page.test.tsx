@@ -129,8 +129,15 @@ const policy = (row: HTMLElement) => {
   };
 };
 const dialog = async () => screen.findByRole("alertdialog");
+// reaching answers the servers list with roles as the reached_by of id.
+const reaching = (id: string, roles: string[]) => vi.mocked(listApps).mockImplementation(async () => apps.map((a) => (a.id === id ? { ...a, reached_by: roles } : a)) as never);
 const mount = (id: string, tab?: string) => render(<TooltipProvider><ServerPage id={id} tab={tab} /></TooltipProvider>);
-const opened = async (id: string, tab?: string) => { mount(id, tab); await screen.findByRole("heading", { level: 1 }); await waitFor(() => expect(banner()).not.toBeNull()); };
+// opened waits for the page and for the audit read that fills Last call.
+const opened = async (id: string, tab?: string) => {
+  mount(id, tab);
+  await screen.findByRole("heading", { level: 1 });
+  await waitFor(() => expect(dd(banner(), "Last call")).not.toBe("Reading the audit trail."));
+};
 
 describe("the MCP server page", () => {
   beforeEach(() => {
@@ -198,12 +205,12 @@ describe("the MCP server page", () => {
     expect(navigate).toHaveBeenCalledWith("servers", ["app-9", "overview"], true);
     expect(screen.getByRole("tab", { name: "Overview" }).getAttribute("aria-selected")).toBe("true");
     expect(screen.queryByRole("tab", { name: "Server authentication" })).toBeNull();
-    await credOf("fingerprint");
+    await credOf("a1c4…");
   });
 
   it("opens the Change sheet of the card clicked, closes it, and reloads after a save", async () => {
     await opened("app-9");
-    await credOf("fingerprint");
+    await credOf("a1c4…");
     expect(document.querySelector("[data-change-sheet]")).toBeNull();
     await userEvent.click(within(credCard()).getByRole("button", { name: "Change server authentication" }));
     const sheet = await waitFor(() => { const el = document.querySelector("[data-change-sheet]") as HTMLElement; expect(el).not.toBeNull(); return el; });
@@ -247,7 +254,7 @@ describe("the MCP server page", () => {
 
   it("renders no Change button for a row with no stored manifest, which a sheet could not edit", async () => {
     await opened("app-2");
-    await credOf("No shared secret is stored yet.");
+    await credOf("not stored");
     expect(screen.queryByRole("button", { name: /^Change/ })).toBeNull();
   });
 
@@ -255,7 +262,7 @@ describe("the MCP server page", () => {
     await opened("app-10");
     expect(document.querySelector("[data-origin-stub]")?.getAttribute("data-file")).toBe("/etc/straza/apps/midpoint-file.app.yaml");
     expect(document.querySelector("[data-file-strip]")).toBeNull();
-    await credOf("No shared secret is stored yet.");
+    await credOf("not stored");
     for (const name of ["Change connection", "Change server authentication", "Change tools and limits"]) expect(screen.getByRole("button", { name })).toBeTruthy();
     expect(head().getByRole("button", { name: "Remove server" })).toBeTruthy();
     expect(within(credCard()).getByRole("button", { name: "Set one" })).toBeTruthy();
@@ -304,6 +311,82 @@ describe("the MCP server page", () => {
     const b = (document.querySelector("[data-server-status]") as HTMLElement).textContent || "";
     expect(b).toContain("Last callnone recorded.");
     expect(listAudit).toHaveBeenCalledWith("q=scout-tools&order=desc&limit=100");
+  });
+
+  // The audit read can take seconds on a large trail, so the page opens on
+  // the four lists and Last call fills when the read answers. An answer of
+  // a read that a later load's read overtook is dropped.
+  const lastCall = () => dd(banner(), "Last call");
+  const pendingAudit = () => {
+    const answers: ((rows: Awaited<ReturnType<typeof listAudit>>) => void)[] = [];
+    vi.mocked(listAudit).mockImplementation(() => new Promise((resolve) => { answers.push(resolve); }));
+    return answers;
+  };
+  const kimRow = { seq: 21, username: "kim", ce: ce("straza.audit.mcp", 120, { app: "github-shared", user: "u-0194-kim", toolName: "a", effect: "allow" }) };
+
+  it("opens before the audit trail answers, then fills the last call", async () => {
+    const answers = pendingAudit();
+    mount("app-9");
+    await waitFor(() => expect(banner()).not.toBeNull());
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("scout-tools");
+    expect(lastCall()).toBe("Reading the audit trail.");
+    answers[0](mcpRows);
+    await waitFor(() => expect(lastCall()).toBe("joe called get-sum 5 m ago, allowed."));
+  });
+
+  it("drops a late answer of the server shown before", async () => {
+    const answers = pendingAudit();
+    const { rerender } = mount("app-9");
+    await waitFor(() => expect(lastCall()).toBe("Reading the audit trail."));
+    rerender(<TooltipProvider><ServerPage id="app-6" /></TooltipProvider>);
+    await waitFor(() => expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("github-shared"));
+    expect(lastCall()).toBe("Reading the audit trail.");
+    answers[0](mcpRows);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(lastCall()).toBe("Reading the audit trail.");
+    answers[1]([kimRow]);
+    await waitFor(() => expect(lastCall()).toBe("kim called a 2 m ago, allowed."));
+  });
+
+  it("keeps the last call shown through a reload, and drops the answer of the older load", async () => {
+    const answers = pendingAudit();
+    vi.mocked(disableApp).mockResolvedValue({ ...scout, status: "stopped", paused: true } as never);
+    mount("app-9");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    answers[0]([mcpRows[2]]);
+    await waitFor(() => expect(lastCall()).toBe("joe called get-sum 5 m ago, allowed."));
+    const pause = async () => {
+      await userEvent.click(head().getByRole("button", { name: "Pause" }));
+      await userEvent.click(within(await dialog()).getByRole("button", { name: "Pause server" }));
+    };
+    await pause();
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(lastCall()).toBe("joe called get-sum 5 m ago, allowed.");
+    await pause();
+    await waitFor(() => expect(answers).toHaveLength(3));
+    answers[2]([]);
+    await waitFor(() => expect(lastCall()).toBe("none recorded."));
+    answers[1]([mcpRows[2]]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(lastCall()).toBe("none recorded.");
+  });
+
+  // A reload whose lists fail starts no audit read, so the read of the load
+  // before it still fills Last call.
+  it("fills the last call from the earlier read when a reload's lists fail", async () => {
+    const answers = pendingAudit();
+    vi.mocked(disableApp).mockResolvedValue({ ...scout, status: "stopped", paused: true } as never);
+    mount("app-9");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(lastCall()).toBe("Reading the audit trail.");
+    vi.mocked(listApps).mockRejectedValue(apiError(500, "the apps list failed"));
+    await userEvent.click(head().getByRole("button", { name: "Pause" }));
+    await userEvent.click(within(await dialog()).getByRole("button", { name: "Pause server" }));
+    await waitFor(() => expect(document.body.textContent).toContain("the apps list failed"));
+    expect(lastCall()).toBe("Reading the audit trail.");
+    answers[0](mcpRows);
+    await waitFor(() => expect(lastCall()).toBe("joe called get-sum 5 m ago, allowed."));
+    expect(answers).toHaveLength(1);
   });
 
   // strazad omits an empty tool list, and answers a server with no live
@@ -392,14 +475,15 @@ describe("the MCP server page", () => {
 
   it("reads the credential of a static server as labeled rows with the stored fingerprint and its two doors", async () => {
     await opened("app-9");
-    const cred = await credOf("fingerprint");
-    expect(dd(cred, "Type")).toBe("One shared secretThe server sees one identity. Straza's audit keeps the person or agent.");
-    expect(dd(cred, "Sent as")).toBe("The header X-Demo-Key, carrying the secret.");
-    expect(dd(cred, "Stored here")).toContain("Set 2026-09-04 07:41:00 UTC, fingerprint a1c4…");
+    const cred = await credOf("a1c4…");
+    expect(dd(cred, "Type")).toBe("One shared secretone identity");
+    expect(within(cred).getByRole("button", { name: "Help: Type" })).toBeTruthy();
+    expect(dd(cred, "Sent as")).toBe("X-Demo-Key: <secret>");
+    expect(dd(cred, "Secret")).toContain("stored2026-09-04 07:41:00 UTCa1c4…");
     expect(within(cred).getByRole("button", { name: "Set it again" })).toBeTruthy();
     expect(within(cred).getByRole("button", { name: "Remove" })).toBeTruthy();
-    expect(dd(cred, "Per-role secrets")).toContain("None.");
-    expect(dd(cred, "Per-role secrets")).toContain("A role's own secret replaces the shared one for that role's calls.");
+    expect(cred.querySelector("[data-role-secrets] tbody")?.textContent).toBe("None");
+    expect(within(cred).getByRole("button", { name: "Help: Per-role secrets" })).toBeTruthy();
     expect(within(cred).getByRole("button", { name: "Add for a role" })).toBeTruthy();
     expect(cred.textContent).not.toContain("strazactl apps install");
   });
@@ -407,39 +491,42 @@ describe("the MCP server page", () => {
   it("offers no shared-secret door on a token server with agents sponsor", async () => {
     await opened("app-5");
     const cred = await credOf("kept per person");
-    expect(dd(cred, "Type")).toBe("Each person's own tokenPeople paste theirs on the Credentials tab of their self-service page.");
+    expect(dd(cred, "Type")).toBe("Each person's own tokeneach person");
     expect(dd(cred, "Sent as")).toBe("Authorization: Bearer <the person's token>");
-    expect(dd(cred, "Stored here")).toBe("Each person's own, kept per person.");
+    expect(dd(cred, "Secret for agents")).toBe("kept per person");
     expect(dd(cred, "Agents with nothing of their own")).toBe("Run on their sponsor's token once the sponsor allowed it.");
-    expect(dd(cred, "Per-role secrets")).toBe("Not used here. Each person's own token is the credential.");
+    expect(cred.querySelector("[data-role-secrets]")?.textContent).toBe("Per-role secretsnot used here");
     expect(within(cred).queryByRole("button", { name: /Set one|Set it again|Add for a role/ })).toBeNull();
   });
 
   it("opens the doors on a token server with agents shared", async () => {
+    reaching("app-6", ["github-shared-agents"]);
     await opened("app-6");
     const cred = await credOf("7c1e");
     expect(cred.textContent).toContain("Use this server's shared secret.");
-    expect(cred.textContent).toContain("Set 2026-09-10 09:12:00 UTC, fingerprint 7c1e…");
+    expect(dd(cred, "Secret for agents")).toContain("stored2026-09-10 09:12:00 UTC7c1e…");
     expect(within(cred).getByRole("button", { name: "Set it again" })).toBeTruthy();
     expect(within(cred).getByRole("button", { name: "Add for a role" })).toBeTruthy();
-    expect(cred.textContent).toContain("for that role's agents.");
+    await userEvent.click(within(cred).getByRole("button", { name: "Help: Per-role secrets" }));
+    expect((await screen.findByRole("tooltip")).textContent).toBe("A role's own secret replaces the shared one for that role's agents.");
   });
 
   it("reads a sign-in server and a server with no credential", async () => {
     await opened("app-7");
     let cred = await credOf("kept per person");
-    expect(dd(cred, "Type")).toBe("Each person's own sign-in");
+    expect(dd(cred, "Type")).toBe("Each person's own sign-ineach person");
     expect(dd(cred, "Provider and scopes")).toBe("keycloak, no scopes named");
-    expect(dd(cred, "Stored here")).toBe("Each person's own, kept per person.");
+    expect(dd(cred, "Secret for agents")).toBe("kept per person");
     expect(dd(cred, "Agents with nothing of their own")).toBe("Refused, because an agent cannot sign in through a browser.");
-    expect(dd(cred, "Per-role secrets")).toBe("Not used here. Each person's own sign-in is the credential.");
+    expect(cred.querySelector("[data-role-secrets]")?.textContent).toBe("Per-role secretsnot used here");
     expect(within(cred).queryByRole("button", { name: "Set one" })).toBeNull();
     document.body.innerHTML = "";
     await opened("app-8");
-    cred = await credOf("Nothing.");
-    expect(dd(cred, "Type")).toBe("NoneNo credential is sent.");
+    cred = await credOf("no credential");
+    expect(dd(cred, "Type")).toBe("Noneno credential");
+    expect(dd(cred, "Secret")).toBe("none");
     expect(dd(cred, "Sent as")).toBe("");
-    expect(dd(cred, "Per-role secrets")).toBe("");
+    expect(cred.querySelector("[data-role-secrets]")).toBeNull();
   });
 
   it("stores the shared secret again without ever showing the value, and asks for one when the box is empty", async () => {
@@ -460,7 +547,10 @@ describe("the MCP server page", () => {
     expect(screen.queryByLabelText("secret")).toBeNull();
   });
 
-  it("stores a per-role secret for an application role only", async () => {
+  // The picker offers the roles that hold an access row on this server, in
+  // the order the server row lists them, and reads no roles itself.
+  it("stores a per-role secret for a role that reaches this server only", async () => {
+    reaching("app-9", ["dev-tools", "scout-role"]);
     await opened("app-9");
     await userEvent.click(await screen.findByRole("button", { name: "Add for a role" }));
     await userEvent.click(screen.getByRole("button", { name: "Store it" }));
@@ -468,23 +558,25 @@ describe("the MCP server page", () => {
     const trigger = screen.getByRole("combobox", { name: "role for the secret" });
     await userEvent.click(trigger);
     const options = await screen.findAllByRole("option");
-    expect(options.map((o) => o.textContent)).toEqual(["scout-role", "dev-tools"]);
+    expect(options.map((o) => o.textContent)).toEqual(["dev-tools", "scout-role"]);
     await userEvent.click(screen.getByRole("option", { name: "dev-tools" }));
     await userEvent.type(await screen.findByLabelText("secret for dev-tools"), "role-value");
     await userEvent.click(screen.getByRole("button", { name: "Store it" }));
     await waitFor(() => expect(setSecret).toHaveBeenCalledWith("app-9", "role-value", "dev-tools"));
     expect(notify.ok).toHaveBeenCalledWith("The secret for dev-tools on scout-tools is stored.");
+    expect(listRoles).toHaveBeenCalledTimes(1);
   });
 
   it("removes a role's secret and the shared secret through their confirms", async () => {
+    reaching("app-9", ["dev-tools", "scout-role"]);
     secrets["app-9"].push({ id: "c2", scope: "role", role: "dev-tools", kind: "static", fingerprint: "b7e2", set_at: "2026-09-04T08:00:00Z" });
     await opened("app-9");
     const roles = await waitFor(() => { const el = document.querySelector("[data-role-secrets]") as HTMLElement; expect(el.textContent).toContain("b7e2"); return el; });
-    expect(roles.textContent).toContain("dev-tools, fingerprint b7e2…, set 2026-09-04 08:00:00 UTC");
+    expect([...roles.querySelectorAll("tbody td")].map((td) => td.textContent)).toEqual(["dev-tools", "b7e2…", "", "Remove"]);
     await userEvent.click(within(roles).getByRole("button", { name: "Remove" }));
     let d = await dialog();
     expect(d.textContent).toContain("Remove the secret for dev-tools?");
-    expect(d.textContent).toContain("Calls by dev-tools fall back to the shared secret, or run without one when none is stored.");
+    expect(d.textContent).toContain("Calls by dev-tools fall back to the shared secret.");
     await userEvent.click(within(d).getByRole("button", { name: "Remove secret" }));
     await waitFor(() => expect(removeSecret).toHaveBeenCalledWith("app-9", "dev-tools"));
     await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
@@ -492,7 +584,7 @@ describe("the MCP server page", () => {
     await userEvent.click(shared);
     d = await dialog();
     expect(d.textContent).toContain("Remove the shared secret?");
-    expect(d.textContent).toContain("Calls and health checks run with no credential, except roles with their own. A server that needs one is degraded until a secret is set again.");
+    expect(d.textContent).toContain("Calls are refused until a secret is set again. Roles with their own secret keep working.");
     await userEvent.click(within(d).getByRole("button", { name: "Remove secret" }));
     await waitFor(() => expect(removeSecret).toHaveBeenCalledWith("app-9", ""));
   });
@@ -595,7 +687,7 @@ describe("the MCP server page", () => {
     for (const want of ["name: scout-tools", "url: http://demo-tools:3001/mcp", "kind: static", "name: X-Demo-Key", 'tools:\n      - "*"']) expect(pre.textContent).toContain(want);
     document.body.innerHTML = "";
     await opened("app-2", "manifest");
-    expect(screen.getByText("No stored manifest. It is in the file you installed or in the apps directory.")).toBeTruthy();
+    expect(screen.getByText("No stored manifest. It is in the file you published it from or in the apps directory.")).toBeTruthy();
   });
 
   // Download app.yaml sits in the head on every tab, beside Test a call,
@@ -614,8 +706,8 @@ describe("the MCP server page", () => {
 
   it.each([
     { id: "app-9", why: "a server added through the API", line: "To change it, use the Change buttons on Overview. strazactl apps install -f scout-tools.yaml does the same from a file you keep.", code: "strazactl apps install -f scout-tools.yaml" },
-    { id: "app-10", why: "a server a file names", line: "Change it on Overview, or edit midpoint-file.app.yaml in /etc/straza/apps to propose a draft.", code: null },
-    { id: "app-2", why: "a row with no stored manifest", line: "To change it, edit the file you installed and run strazactl apps install -f legacy-app.yaml.", code: "strazactl apps install -f legacy-app.yaml" },
+    { id: "app-10", why: "a server a file names", line: "Change it on Overview. An edit of midpoint-file.app.yaml in /etc/straza/apps proposes a draft.", code: null },
+    { id: "app-2", why: "a row with no stored manifest", line: "To change it, edit its file and run strazactl apps install -f legacy-app.yaml.", code: "strazactl apps install -f legacy-app.yaml" },
   ])("names the way to change $why under the manifest", async ({ id, line, code }) => {
     await opened(id, "manifest");
     const p = document.querySelector("[data-change-path]") as HTMLElement;
@@ -626,7 +718,7 @@ describe("the MCP server page", () => {
   it("says when no server has the id and offers the list", async () => {
     mount("app-0");
     expect((await screen.findByText("No server has this id.")).textContent).toBe("No server has this id.");
-    expect(screen.getByText("It was removed, or the link is old.")).toBeTruthy();
+    expect(screen.getByText("It was removed or the link is old.")).toBeTruthy();
     expect(screen.getByRole("link", { name: "Back to MCP servers" }).hasAttribute("data-back-link")).toBe(true);
     await userEvent.click(screen.getByRole("button", { name: "Open MCP servers" }));
     expect(navigate).toHaveBeenCalledWith("servers");

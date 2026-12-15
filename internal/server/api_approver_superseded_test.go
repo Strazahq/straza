@@ -746,13 +746,7 @@ func TestApproverColumnMissingKeepsKeys(t *testing.T) {
 	if !ok {
 		t.Fatal("the test store cannot move its schema")
 	}
-	// A move down takes one migration per run, so 47 is reached through 51,
-	// 50, 49 and 48.
-	for _, v := range []uint{51, 50, 49, 48, 47} {
-		if got, err := mover.MigrateTo(context.Background(), v); err != nil || got != v {
-			t.Fatalf("MigrateTo(%d) = %d, %v", v, got, err)
-		}
-	}
+	moveSchemaDown(t, mover, 47)
 	routes := []struct {
 		name, method, path, bearer string
 		body                       any

@@ -100,8 +100,7 @@ func TestAuditListServerSideFilters(t *testing.T) {
 		t.Fatalf("effect=bogus = %d %s, want 400", code, body)
 	}
 
-	// q composes with the existing type filter (type stays a post-fetch
-	// narrowing of the q-matched page).
+	// q composes with the type filter, which the store applies too.
 	if got := list("&q=rm+-rf&type=straza.audit.mcp"); len(got) != 1 || countNeedle(got, "af-ce-3") != 1 {
 		t.Fatalf("q+type returned %d records, want exactly af-ce-3", len(got))
 	}

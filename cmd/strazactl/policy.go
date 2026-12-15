@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"text/tabwriter"
@@ -94,8 +95,10 @@ func policyCmd(client func() *ctl.Client) *cobra.Command {
 	apply := &cobra.Command{
 		Use:   "apply",
 		Short: "Upload PolicySet YAML: a new set is stored off, and edits to a live set wait for policy activate",
-		Long: "Uploads every PolicySet document in the -f files to the server, which validates\n" +
-			"each one. A set the server does not have yet is stored off and governs nothing.\n" +
+		Long: "Uploads every PolicySet document in the -f files to the server. A document that\n" +
+			"does not parse is refused. One that parses is saved, and what\n" +
+			"`strazactl policy activate` would refuse in it is printed, so a set can be saved\n" +
+			"half-written. A set the server does not have yet is stored off and governs nothing.\n" +
 			"For a set that is already live, the upload is stored as edits and\n" +
 			"the published version keeps deciding. `strazactl policy list` shows such a set\n" +
 			"as Live, edits not published, until `strazactl policy activate <name>` checks the\n" +
@@ -136,9 +139,13 @@ func policyCmd(client func() *ctl.Client) *cobra.Command {
 						fmt.Fprintf(cmd.OutOrStdout(), "saved edits to the live policy set %s (%s) without publishing them. "+
 							"The published version keeps deciding until you run strazactl policy activate %s, which checks the edits and publishes them.\n",
 							p.Name, p.ID, p.Name)
-						continue
+					} else {
+						fmt.Fprintf(cmd.OutOrStdout(), "applied %s (%s, %s)\n", p.Name, liveWord(p.Status), p.ID)
 					}
-					fmt.Fprintf(cmd.OutOrStdout(), "applied %s (%s, %s)\n", p.Name, liveWord(p.Status), p.ID)
+					if len(p.Blockers) > 0 {
+						fmt.Fprintf(cmd.OutOrStdout(), "%s is saved, but strazactl policy activate %s will refuse it until this is fixed:\n", p.Name, p.Name)
+						printBlockers(cmd.OutOrStdout(), p.Blockers)
+					}
 				}
 			}
 			return nil
@@ -184,6 +191,13 @@ func policyCmd(client func() *ctl.Client) *cobra.Command {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s is already off at snapshot %s, so nothing changed.\n", args[0], act.Snapshot)
 				return nil
 			}
+			if act.UnappliedEdit != "" {
+				fmt.Fprintf(cmd.OutOrStdout(), "turned %s off with its published text; new snapshot %s\n", args[0], act.Snapshot)
+				fmt.Fprintf(cmd.OutOrStdout(), "Its saved edit %v does not pass the checks, so it was closed and not applied. "+
+					"Read it with strazactl drafts show %v. The checks found:\n", act.UnappliedEdit, act.UnappliedEdit)
+				printBlockers(cmd.OutOrStdout(), act.Blockers)
+				return nil
+			}
 			fmt.Fprintf(cmd.OutOrStdout(), "turned %s off; new snapshot %s\n", args[0], act.Snapshot)
 			return nil
 		},
@@ -214,6 +228,14 @@ func policyCmd(client func() *ctl.Client) *cobra.Command {
 	policy.AddCommand(policyDiffCmd(client))
 
 	return policy
+}
+
+// printBlockers prints each sentence of blockers on its own line, as an
+// item of the list that the line before it opens.
+func printBlockers(out io.Writer, blockers []string) {
+	for _, b := range blockers {
+		fmt.Fprintf(out, "  - %s\n", b)
+	}
 }
 
 // strazaRoleViolations runs activation's approve-pool and match.roles rules

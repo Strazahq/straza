@@ -133,15 +133,15 @@ func New(auditDropped, auditLost func() float64) *Set {
 		}, []string{"route"}),
 		memoryBudget: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "straza_memory_budget_bytes",
-			Help: "Bytes of memory that requests in flight on the MCP gateway and /v1/decide may hold together: half of Go's memory limit, or 214748364 bytes, which the log writes as 204 MiB, when strazad has none.",
+			Help: "Bytes of memory that requests in flight on the MCP gateway, /v1/decide, the drafts routes and the import of an OpenAPI file may hold together: half of Go's memory limit, or 214748364 bytes, which the log writes as 204 MiB, when strazad has none.",
 		}),
 		memoryInFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "straza_memory_in_flight_bytes",
-			Help: "Bytes of memory charged now to the requests in flight on the MCP gateway and /v1/decide, by the bytes and the values of their bodies and at least 128 KiB each. A body counts twice its length while it is read, and a gateway call three times its body once it is allowed and while it waits for a person.",
+			Help: "Bytes of memory charged now to the requests in flight on the MCP gateway, /v1/decide and the drafts routes, by the bytes and the values of their bodies and at least 128 KiB each, and to the import of an OpenAPI file at 74 times its body plus about 2 MiB for JSON, and at 37 times its body plus 40 MiB for YAML. A body counts twice its length while it is read, and a gateway call three times its body once it is allowed and while it waits for a person. A server's answer to a gateway call counts while it is read, or for a server that runs as a command or in a container once it reaches its call, until it is written to the agent, by its bytes and by the length JSON prints for it.",
 		}),
 		memoryRefused: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "straza_memory_refused_total",
-			Help: "Requests refused because the memory budget for requests in flight was full, by door: gateway for the MCP gateway, decide for /v1/decide. The caller was told to retry or to send less, and no audit record was written. A Warn log line, at most once a minute, gives the refusals since the line before it.",
+			Help: "Requests refused and answers dropped because the memory budget for requests in flight was full, by door: gateway for the MCP gateway, decide for /v1/decide, drafts for the drafts routes, import for /v1/admin/apps/import/openapi, answer for a server's answer to a gateway call. The caller was told to retry or to send less. A refused request wrote no audit record, and a dropped answer wrote an outcome record with the errorClass memory_full. A Warn log line, at most once a minute, gives the refusals since the line before it.",
 		}, []string{"door"}),
 	}
 	m.dataDiskFree.Set(-1)
@@ -157,8 +157,9 @@ func (m *Set) SetMemoryBudget(v float64) { m.memoryBudget.Set(v) }
 // AddMemoryInFlight moves the straza_memory_in_flight_bytes gauge by delta.
 func (m *Set) AddMemoryInFlight(delta float64) { m.memoryInFlight.Add(delta) }
 
-// MemoryRefused counts one request refused at door, gateway or decide,
-// because the memory budget was full.
+// MemoryRefused counts one request refused at door, gateway, decide,
+// drafts or import, or one answer dropped at the door answer, because the
+// memory budget was full.
 func (m *Set) MemoryRefused(door string) { m.memoryRefused.WithLabelValues(door).Inc() }
 
 // HTTPRequest records one completed request at the edge: route is

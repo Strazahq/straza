@@ -223,6 +223,7 @@ func bootGHApp(t *testing.T, clock *ghClock, mutators ...func(*config.Config)) (
 	app.cfg.Server.PublicURL = base
 	if app.tokens, err = authn.NewTokenService(ctx, app.store.SigningKeys(), app.kek, base, 0); err != nil {
 		cancel()
+		app.close()
 		t.Fatal(err)
 	}
 	app.http.Handler = app.routes()
@@ -267,7 +268,7 @@ func newGHRig(t *testing.T, mutators ...func(*config.Config)) *ghRig {
 		t.Fatal(err)
 	}
 	r.appID = row.ID
-	if _, err := app.broker.Set(ctx, row.ID, "", "gh-app-tok"); err != nil {
+	if _, err := app.broker.Set(ctx, row.ID, "", store.CredStatic, "gh-app-tok"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.broker.SetListing(ctx, row.ID, "gh-listing-tok"); err != nil {
@@ -284,7 +285,7 @@ func newGHRig(t *testing.T, mutators ...func(*config.Config)) *ghRig {
 		}
 		r.bindings[name] = b.ID
 		if name == "gh-a-pay" || name == "gh-b-site" {
-			c, err := app.broker.Set(ctx, row.ID, ro.ID, "tok-"+name)
+			c, err := app.broker.Set(ctx, row.ID, ro.ID, store.CredStatic, "tok-"+name)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -1,8 +1,10 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -510,4 +512,60 @@ func hostPortOf(t *testing.T, raw string) string {
 		t.Fatal(err)
 	}
 	return u.Port()
+}
+
+// TestRemoteRuntimeBoundsAnswerHeaders pins the bound on the headers of a
+// remote MCP server's answer, the bound a rest server's answer has: a call
+// whose answer carries 63 KiB of headers runs, and one whose answer carries
+// 65 KiB fails, over HTTP/1.1 and over HTTP/2.
+func TestRemoteRuntimeBoundsAnswerHeaders(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		h2    bool
+		pad   int
+		fails bool
+	}{
+		{"63 KiB over HTTP/1.1", false, 63 << 10, false},
+		{"65 KiB over HTTP/1.1", false, 65 << 10, true},
+		{"63 KiB over HTTP/2", true, 63 << 10, false},
+		{"65 KiB over HTTP/2", true, 65 << 10, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := mcp.NewServer(&mcp.Implementation{Name: "padded", Version: "1.0.0"}, nil)
+			mcp.AddTool(srv, &mcp.Tool{Name: "echo", Description: "echo"},
+				func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "ok"}}}, nil, nil
+				})
+			handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+			up := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				if bytes.Contains(body, []byte(`"tools/call"`)) {
+					w.Header().Set("X-Pad", strings.Repeat("a", tc.pad))
+				}
+				handler.ServeHTTP(w, r)
+			}))
+			if tc.h2 {
+				up.EnableHTTP2 = true
+				up.StartTLS()
+			} else {
+				up.Start()
+			}
+			t.Cleanup(up.Close)
+			rt := besideRuntime("padded", RemoteSpec{URL: up.URL}, nil)
+			if tc.h2 {
+				remoteTrust(rt, up.Client().Transport.(*http.Transport).TLSClientConfig.RootCAs)
+			}
+			t.Cleanup(rt.Stop)
+			res, err := rt.Call(context.Background(), CallInput{Tool: "echo", Session: "ses-1"})
+			switch {
+			case tc.fails && err == nil:
+				t.Errorf("Call = %q, want an error", textOf(res))
+			case !tc.fails && (err != nil || textOf(res) != "ok"):
+				t.Errorf("Call = %q, %v, want ok", textOf(res), err)
+			}
+		})
+	}
 }

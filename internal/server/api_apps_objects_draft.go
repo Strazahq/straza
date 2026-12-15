@@ -6,8 +6,6 @@ import (
 	"maps"
 	"net/http"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/strazahq/straza/internal/drafts"
 	"github.com/strazahq/straza/internal/manager"
 )
@@ -60,7 +58,7 @@ func (a *App) handleAppObjectsDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mf.Straza.Objects = &merged
-	doc, err := yaml.Marshal(mf)
+	doc, err := mf.YAML()
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "Straza could not write the manifest of "+row.Name+" as a draft. Try again, and read the strazad log if it keeps failing.", err)
 		return
@@ -69,7 +67,8 @@ func (a *App) handleAppObjectsDraft(w http.ResponseWriter, r *http.Request) {
 }
 
 // openObjectsDraft stores item as a new draft of the api door by the caller,
-// as handleDraftCreate stores a draft: intake first, the open limit, then
+// as handleDraftCreate stores a draft: the charge against the memory budget
+// (chargeCheck), the read of its YAML and intake first, the open limit, then
 // the check and the records, answering 201 with the draft and its verdict.
 // The draft carries no note, because a note reads as the caller's own words.
 func (a *App) openObjectsDraft(w http.ResponseWriter, r *http.Request, item drafts.Item) {
@@ -85,7 +84,16 @@ func (a *App) openObjectsDraft(w http.ResponseWriter, r *http.Request, item draf
 	}
 	c.door = drafts.DoorAPI
 	d := drafts.Draft{Revision: 1, State: drafts.StateOpen, Door: drafts.DoorAPI, Authors: []drafts.Principal{author}, Items: []drafts.Item{item}}
-	fs := bodyIntake(d, author, nil)
+	lease, ok := a.chargeCheck(w, r, d)
+	if !ok {
+		return
+	}
+	defer lease.release()
+	rd, fs := drafts.ReadYAML(item.Doc)
+	if refuseCertain(w, fs) {
+		return
+	}
+	fs = bodyIntake(rd, d, author, nil)
 	if refuseCertain(w, fs) {
 		return
 	}

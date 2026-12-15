@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -137,11 +135,11 @@ func TestOCIDegradedWithoutDocker(t *testing.T) {
 	t.Cleanup(func() { DefaultDockerBin = old })
 	mgr, _ := testManager(t)
 	ctx := context.Background()
-	raw, err := yaml.Marshal(Manifest{
+	raw, err := Manifest{
 		APIVersion: APIVersion, Kind: "App", Metadata: Metadata{Name: "ocinodocker"},
 		Server: map[string]any{"name": "straza.test/ocinodocker", "version": "1.0.0"},
 		Straza: Extensions{Runtime: RuntimeSpec{Kind: RuntimeOCI, OCI: &OCISpec{Image: "img", Sandbox: "none"}}},
-	})
+	}.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}

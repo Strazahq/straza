@@ -153,9 +153,9 @@ func TestConversationTurns(t *testing.T) {
 // time, then the id for turns of one instant, with a limit cutting the
 // latest. Every case inserts first a turn that must read later, and gives it
 // the lower id where the times differ, so neither the insert order nor the
-// id can put the turns right. sqlite keeps a time as text without trailing
-// zeros, so in the two fraction cases the text of the earlier time is the
-// start of the text of the later one.
+// id can put the turns right. In the two fraction cases the RFC3339Nano text
+// of the earlier time, the form an older strazad stored on sqlite without
+// trailing zeros, is the start of the text of the later one.
 func TestConversationListBySessionOrder(t *testing.T) {
 	second := time.Date(2026, 3, 1, 10, 0, 0, 0, time.UTC)
 	type turn struct {

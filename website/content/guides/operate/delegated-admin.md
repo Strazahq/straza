@@ -119,7 +119,7 @@ Omar signs in at `/console/` with **Sign in**. His sidebar holds **Sessions**, *
 
 {{< cli >}}
 
-strazactl does not carry a person's roles. It runs on an admin API token, whose scope a person fixes when minting it, so omar probes his rights in the console, as its form of this step shows. A token meets the same area check: on a token that holds only `sessions:read`, `strazactl sessions list` answers. `strazactl users list` is refused with `strazactl: token lacks scope identity:read` and exits 1.
+strazactl does not carry a person's roles. It runs on an admin API token, whose scope a person fixes when minting it, so omar probes his rights in the console, as its form of this step shows. A token meets the same area check: on a token that holds only `sessions:read`, `strazactl sessions list` answers. `strazactl users list` is refused with `strazactl: this admin API token lacks the scope identity:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope identity:read.` and exits 1.
 {{< /cli >}}
 
 

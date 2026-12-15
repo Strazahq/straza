@@ -20,9 +20,10 @@ import (
 // and flagged part of an address is replaced where it stands. Every other
 // byte stays as it was, so a document with nothing to flag comes back as it
 // is. When the extent of a flagged string in the text cannot be told, the
-// answer is redact.Mark alone, because no secret may stay.
+// answer is redact.Mark alone, because no secret may stay. An address
+// equal to the token address of a service_token server keeps its path.
 func WithoutSecrets(doc string) (string, bool) {
-	s := &secretScan{doc: doc, app: true, seen: map[string]bool{}}
+	s := &secretScan{doc: doc, app: true}
 	out := doc
 	if s.document() {
 		var ok bool
@@ -30,15 +31,21 @@ func WithoutSecrets(doc string) (string, bool) {
 			return redact.Mark, true
 		}
 	}
-	out = maskLines(out)
+	out = maskLines(out, s.tokenURL)
 	return out, out != doc
 }
 
 // maskAddresses answers v with each address in it masked part by part, as
-// secretAddress masks it.
-func maskAddresses(v string) string {
+// secretAddress masks it. An address equal to token, the token address the
+// scan read, is masked as secretPasswords reads it, which leaves a token
+// address the manifest takes as written.
+func maskAddresses(v, token string) string {
 	return secretURLRe.ReplaceAllStringFunc(v, func(u string) string {
-		_, masked := secretAddress(u, secretAddresses)
+		set := secretAddresses
+		if u == token {
+			set = secretPasswords
+		}
+		_, masked := secretAddress(u, set)
 		return masked
 	})
 }
@@ -82,7 +89,7 @@ func maskNodes(doc string, flagged []*yaml.Node, whole map[*yaml.Node]bool) (str
 			var b strings.Builder
 			enc := json.NewEncoder(&b)
 			enc.SetEscapeHTML(false)
-			if enc.Encode(maskAddresses(n.Value)) != nil {
+			if enc.Encode(maskAddresses(n.Value, "")) != nil {
 				return "", false
 			}
 			with = strings.TrimSuffix(b.String(), "\n")
@@ -246,14 +253,15 @@ func plainExtent(doc string, i int, value string) (int, int, bool) {
 // MaskText answers text, which is no document, such as a line a server
 // wrote to its log, masked as WithoutSecrets masks a comment (maskLines).
 func MaskText(text string) string {
-	return maskLines(text)
+	return maskLines(text, "")
 }
 
 // maskLines answers text with every complete private key block replaced by
 // redact.Mark, and, on each line the raw reading of ScanSecrets flags, each
 // credential shape and each value after a word that names a secret replaced
-// by it, and each address masked part by part.
-func maskLines(text string) string {
+// by it, and each address masked part by part, an address equal to token as
+// maskAddresses masks it.
+func maskLines(text, token string) string {
 	text = redact.PEMBlock.ReplaceAllStringFunc(text, func(m string) string {
 		if secretKeyHeaderRe.MatchString(m) {
 			return redact.Mark
@@ -273,7 +281,7 @@ func maskLines(text string) string {
 				return m
 			})
 		}
-		line = maskAddresses(line)
+		line = maskAddresses(line, token)
 		for _, v := range secretFreeValues(line) {
 			line = strings.ReplaceAll(line, v, redact.Mark)
 		}

@@ -53,7 +53,7 @@ func TestFindLatestHoldByKey(t *testing.T) {
 					insert(tc.older)
 				}
 				in := insert(tc.edit)
-				got, err := s.Approvals().FindLatestHoldByKey(ctx, key.UserID, key.SessionID, key.RuleID, key.ArgvHash)
+				got, err := s.Approvals().FindLatestHoldByKey(ctx, key.UserID, key.SessionID, key.SetName, key.RuleID, key.ArgvHash)
 				switch {
 				case tc.want != "" && (err != nil || got.ID != in.ID || got.State != tc.want):
 					t.Fatalf("FindLatestHoldByKey = %s/%s, %v, want the row %s/%s", got.ID, got.State, err, in.ID, tc.want)

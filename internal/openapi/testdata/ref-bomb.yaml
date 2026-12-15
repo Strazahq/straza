@@ -1,0 +1,28 @@
+openapi: 3.0.3
+info: {title: Ref Bomb, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /0:
+    get: {operationId: first, description: Comes before the bomb.}
+  /a:
+    post:
+      operationId: bomb
+      description: Takes a body whose references unfold far.
+      requestBody:
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/L9'}
+  /z:
+    get: {operationId: last, description: Comes after the bomb.}
+components:
+  schemas:
+    L0: {type: string, description: A leaf.}
+    L1: {type: object, properties: {a: {$ref: '#/components/schemas/L0'}, b: {$ref: '#/components/schemas/L0'}, c: {$ref: '#/components/schemas/L0'}, d: {$ref: '#/components/schemas/L0'}, e: {$ref: '#/components/schemas/L0'}, f: {$ref: '#/components/schemas/L0'}, g: {$ref: '#/components/schemas/L0'}, h: {$ref: '#/components/schemas/L0'}}}
+    L2: {type: object, properties: {a: {$ref: '#/components/schemas/L1'}, b: {$ref: '#/components/schemas/L1'}, c: {$ref: '#/components/schemas/L1'}, d: {$ref: '#/components/schemas/L1'}, e: {$ref: '#/components/schemas/L1'}, f: {$ref: '#/components/schemas/L1'}, g: {$ref: '#/components/schemas/L1'}, h: {$ref: '#/components/schemas/L1'}}}
+    L3: {type: object, properties: {a: {$ref: '#/components/schemas/L2'}, b: {$ref: '#/components/schemas/L2'}, c: {$ref: '#/components/schemas/L2'}, d: {$ref: '#/components/schemas/L2'}, e: {$ref: '#/components/schemas/L2'}, f: {$ref: '#/components/schemas/L2'}, g: {$ref: '#/components/schemas/L2'}, h: {$ref: '#/components/schemas/L2'}}}
+    L4: {type: object, properties: {a: {$ref: '#/components/schemas/L3'}, b: {$ref: '#/components/schemas/L3'}, c: {$ref: '#/components/schemas/L3'}, d: {$ref: '#/components/schemas/L3'}, e: {$ref: '#/components/schemas/L3'}, f: {$ref: '#/components/schemas/L3'}, g: {$ref: '#/components/schemas/L3'}, h: {$ref: '#/components/schemas/L3'}}}
+    L5: {type: object, properties: {a: {$ref: '#/components/schemas/L4'}, b: {$ref: '#/components/schemas/L4'}, c: {$ref: '#/components/schemas/L4'}, d: {$ref: '#/components/schemas/L4'}, e: {$ref: '#/components/schemas/L4'}, f: {$ref: '#/components/schemas/L4'}, g: {$ref: '#/components/schemas/L4'}, h: {$ref: '#/components/schemas/L4'}}}
+    L6: {type: object, properties: {a: {$ref: '#/components/schemas/L5'}, b: {$ref: '#/components/schemas/L5'}, c: {$ref: '#/components/schemas/L5'}, d: {$ref: '#/components/schemas/L5'}, e: {$ref: '#/components/schemas/L5'}, f: {$ref: '#/components/schemas/L5'}, g: {$ref: '#/components/schemas/L5'}, h: {$ref: '#/components/schemas/L5'}}}
+    L7: {type: object, properties: {a: {$ref: '#/components/schemas/L6'}, b: {$ref: '#/components/schemas/L6'}, c: {$ref: '#/components/schemas/L6'}, d: {$ref: '#/components/schemas/L6'}, e: {$ref: '#/components/schemas/L6'}, f: {$ref: '#/components/schemas/L6'}, g: {$ref: '#/components/schemas/L6'}, h: {$ref: '#/components/schemas/L6'}}}
+    L8: {type: object, properties: {a: {$ref: '#/components/schemas/L7'}, b: {$ref: '#/components/schemas/L7'}, c: {$ref: '#/components/schemas/L7'}, d: {$ref: '#/components/schemas/L7'}, e: {$ref: '#/components/schemas/L7'}, f: {$ref: '#/components/schemas/L7'}, g: {$ref: '#/components/schemas/L7'}, h: {$ref: '#/components/schemas/L7'}}}
+    L9: {type: object, properties: {a: {$ref: '#/components/schemas/L8'}, b: {$ref: '#/components/schemas/L8'}, c: {$ref: '#/components/schemas/L8'}, d: {$ref: '#/components/schemas/L8'}, e: {$ref: '#/components/schemas/L8'}, f: {$ref: '#/components/schemas/L8'}, g: {$ref: '#/components/schemas/L8'}, h: {$ref: '#/components/schemas/L8'}}}

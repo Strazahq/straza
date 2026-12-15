@@ -95,6 +95,14 @@ The QR names one address, and the phone must be able to open it from wherever th
 - For a server reached through a tunnel or a reverse proxy on a public hostname, set that hostname.
 
 
+In Docker, Podman or a Kubernetes pod, strazad can guess only an address on the container's own network. Set `server.approverTLS.publicUrl` there before the first start, as [Pair phones with this server]({{< relref "guides/operate/docker.md#pair-phones-with-this-server" >}}) shows for Docker.
+
+{{< fails >}}
+`strazad runs in a container and guessed the address 172.17.0.2, which a phone outside the container cannot dial. Set server.approverTLS.publicUrl (env STRAZA_APPROVER_TLS_PUBLIC_URL) to an https URL the phone reaches, publish that port, restart strazad, and mint again`
+: strazad refuses to create a phone's QR code while the approver address is one it guessed in a container. Set the address as the sentence says. Behind an ingress with a public certificate, set `server.approverPublicUrl` to the ingress and `server.approverTLS.autoMint: false` instead, as the next paragraph shows.
+{{< /fails >}}
+
+
 A proxy or ingress may terminate TLS for the approver surface on its own public hostname, with a public certificate. Then set `server.approverPublicUrl` to that hostname, and leave the dedicated listener off with `server.approverTLS.autoMint: false` and no `server.approverTLS.publicUrl`. A `server.approverTLS.publicUrl`, which auto-mint fills in on its own, wins over `server.approverPublicUrl`.
 
 The QR then carries no pin, and the phone trusts the system store. The console's enroll sheet says `public certificate` under `How the phone trusts it`. Mixing the two, a public hostname with a pin that belongs to the listener behind the proxy, is refused by design. The phone would pin a key that the host it dials never presents.

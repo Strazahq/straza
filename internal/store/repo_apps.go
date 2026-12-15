@@ -234,6 +234,26 @@ func (r credentialRepo) Create(ctx context.Context, c Credential) (Credential, e
 	return c, nil
 }
 
+// Put inserts the row of c's owner or replaces it in place. The unique
+// index on app, scope and owner makes the insert and the replace one
+// statement, so two puts at once leave one row. A replaced row takes the
+// time the insert would have stored as its rotation time.
+func (r credentialRepo) Put(ctx context.Context, c Credential) (Credential, error) {
+	if c.OAuthMeta == "" {
+		c.OAuthMeta = "{}"
+	}
+	row, err := scanCredential(r.s.queryRow(ctx, `INSERT INTO credentials (id, app_id, scope, owner_id, kind, enc_payload, oauth_meta, created_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		ON CONFLICT (app_id, scope, owner_id) DO UPDATE SET kind = excluded.kind, enc_payload = excluded.enc_payload,
+			oauth_meta = excluded.oauth_meta, rotated_at = excluded.created_at
+		RETURNING `+credentialCols,
+		newID(), c.AppID, c.Scope, c.OwnerID, c.Kind, c.EncPayload, c.OAuthMeta, r.s.tArg(now())))
+	if err != nil {
+		return Credential{}, r.s.mapErr(err)
+	}
+	return row, nil
+}
+
 func (r credentialRepo) GetByID(ctx context.Context, id string) (Credential, error) {
 	return scanCredential(r.s.queryRow(ctx,
 		`SELECT `+credentialCols+` FROM credentials WHERE id = $1`, id))
@@ -276,9 +296,13 @@ func (r credentialRepo) ListByOwner(ctx context.Context, scope, ownerID string) 
 	return out, rows.Err()
 }
 
+// Update writes the payload and meta of the row with c's id and kind. A put
+// can replace a row in place with the other kind after c was read, so the
+// kind is matched too, and such a row answers ErrNotFound and is left as
+// the put wrote it.
 func (r credentialRepo) Update(ctx context.Context, c Credential) (Credential, error) {
 	err := mustAffect(r.s.exec(ctx, `UPDATE credentials SET enc_payload = $1, oauth_meta = $2, rotated_at = $3
-		WHERE id = $4`, c.EncPayload, c.OAuthMeta, r.s.tArg(now()), c.ID))
+		WHERE id = $4 AND kind = $5`, c.EncPayload, c.OAuthMeta, r.s.tArg(now()), c.ID, c.Kind))
 	if err != nil {
 		return Credential{}, err
 	}

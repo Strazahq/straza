@@ -42,6 +42,12 @@ const (
 	// checkinFailed is a service's own sentence on a 502, a check-in that
 	// strazad answered with an error after it wrote the session.
 	checkinFailed = "The server could not start this session and answered HTTP 500. Start the session again in a minute."
+	// serverDown and serverSilent are the service's own sentences on its 503
+	// and its 502 for a gateway dial it could not take to the Straza server.
+	serverDown = "The Straza background service could not reach the Straza server at https://straza.example.test " +
+		"(dial tcp: connect: connection refused). Check that this machine reaches the server, then run `straza doctor`."
+	serverSilent = "The Straza background service did not get an answer from the Straza server at https://straza.example.test " +
+		"(EOF), so the request may or may not have run there. Check that this machine reaches the server, then run `straza doctor`."
 	// gatewayForm opens the exit sentence of a failed gateway dial.
 	gatewayForm = "Straza: the gateway did not answer through the Straza background service: "
 	// missedInstructions is the line logged when the bridge connects after
@@ -224,6 +230,7 @@ func gatewayFor(t *testing.T, server string) *fakeGateway {
 type bridgeRun struct {
 	p       *mcpProxy
 	ctx     context.Context
+	cancel  context.CancelFunc // ends the run's context
 	harness mcp.Transport
 	wire    *lockedBuffer
 	dials   *atomic.Int64
@@ -246,7 +253,7 @@ func runBridge(t *testing.T, server string, wait time.Duration, tune func(*mcpPr
 	if tune != nil {
 		tune(p)
 	}
-	b := &bridgeRun{p: p, ctx: ctx, dials: countDials(p), wire: &lockedBuffer{}, done: make(chan error, 1)}
+	b := &bridgeRun{p: p, ctx: ctx, cancel: cancel, dials: countDials(p), wire: &lockedBuffer{}, done: make(chan error, 1)}
 	h2pR, h2pW := io.Pipe()
 	p2hR, p2hW := io.Pipe()
 	b.harness = &mcp.IOTransport{Reader: p2hR, Writer: h2pW}
@@ -322,7 +329,9 @@ func waitForReason(t *testing.T, p *mcpProxy) {
 	}
 }
 
-// callMessage calls name and answers the JSON-RPC error's message.
+// callMessage calls name, which the bridge refuses without sending it, and
+// answers the JSON-RPC error's message. The error carries the code -32005
+// of a call that did not run.
 func callMessage(t *testing.T, ctx context.Context, harness *mcp.ClientSession, name string) string {
 	t.Helper()
 	_, err := harness.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: map[string]any{}})
@@ -330,7 +339,19 @@ func callMessage(t *testing.T, ctx context.Context, harness *mcp.ClientSession, 
 	if !errors.As(err, &rpcErr) {
 		t.Fatalf("call %s = %v, want a JSON-RPC error", name, err)
 	}
+	if rpcErr.Code != sdkCodeRejected {
+		t.Errorf("call %s: the error's code is %d, want %d", name, rpcErr.Code, sdkCodeRejected)
+	}
 	return rpcErr.Message
+}
+
+// logLine is how a test writes one line the bridge logs: the event and the
+// message, with the mark of a line that is no error after the event.
+func logLine(event, msg string, note bool) string {
+	if note {
+		return event + " (note): " + msg
+	}
+	return event + ": " + msg
 }
 
 // callShow calls the gateway's tool through the bridge and fails unless the
@@ -457,11 +478,37 @@ func TestDialHeals(t *testing.T) {
 	}
 }
 
+// TestGatewayUnreachable pins the sentence of a failed gateway dial. A
+// handshake that ran out names the Straza server's address and the next step,
+// as the service's sentence for a server it cannot reach does. Without an
+// address, and for any other dial error, the sentence stays the dial error.
+func TestGatewayUnreachable(t *testing.T) {
+	handshake := &handshakeTimeout{limit: 15 * time.Second}
+	for _, tc := range []struct {
+		name, server string
+		err          error
+		want         string
+	}{
+		{"a handshake that ran out", "https://straza.example", handshake,
+			gatewayForm + "gateway handshake exceeded 15s with the Straza server at https://straza.example. " +
+				"Check that this machine reaches the server, then run `straza doctor`"},
+		{"a handshake that ran out, with no address", "", handshake, gatewayForm + "gateway handshake exceeded 15s"},
+		{"another dial error", "https://straza.example", errors.New(`calling "initialize": sending "initialize": Forbidden`),
+			gatewayForm + `calling "initialize": sending "initialize": Forbidden`},
+	} {
+		if got := gatewayUnreachable(tc.err, outcomeMCPWaits, tc.server).Error(); got != tc.want {
+			t.Errorf("%s:\n%s\nwant:\n%s", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestMCPProxyStartWaitsForStraza pins waiting mode: a start whose
 // connect step has not connected when the bound passes answers the
 // harness with the tools capability, no instructions and no tools. A call
-// reads why, and once Straza answers, list_changed brings the gateway's
-// tools and a call goes through. The session is started once.
+// reads why: the service's own sentence when the dial's answer carries one,
+// else go-sdk's text. Once Straza answers, list_changed brings the gateway's
+// tools and a call goes through, so a 502 too leaves the bridge waiting. The
+// session is started once.
 func TestMCPProxyStartWaitsForStraza(t *testing.T) {
 	down := func(home string) string { return notRunningSentence(home) + " " + waitsTail }
 	busyReason := func(string) string { return busy + " " + waitsTail }
@@ -473,6 +520,12 @@ func TestMCPProxyStartWaitsForStraza(t *testing.T) {
 	}
 	rejectUntil := func(code int, marked bool) func(<-chan struct{}) answer {
 		return func(release <-chan struct{}) answer { return until(release, statusAnswer(code, marked, "")) }
+	}
+	sayUntil := func(code int, marked bool, sentence string) func(<-chan struct{}) answer {
+		return func(release <-chan struct{}) answer { return until(release, statusAnswer(code, marked, sentence)) }
+	}
+	said := func(sentence string) func(string) string {
+		return func(string) string { return "Straza: " + sentence + " " + waitsTail }
 	}
 	for _, tc := range []struct {
 		name   string
@@ -503,9 +556,20 @@ func TestMCPProxyStartWaitsForStraza(t *testing.T) {
 			reason: gatewayReason(`calling "initialize": rejected by transport: sending "initialize": Too Many Requests.`), tries: 1},
 		{name: "one server, the dial is rejected (502)", server: "demo", init: rejectUntil(http.StatusBadGateway, false),
 			reason: gatewayReason(`calling "initialize": rejected by transport: sending "initialize": Bad Gateway.`), tries: 1},
+		{name: "the dial gets the service's 502 and its sentence", init: sayUntil(http.StatusBadGateway, false, serverSilent),
+			reason: said(serverSilent), tries: 1},
+		{name: "one server, the dial gets the service's 502 and its sentence", server: "demo",
+			init: sayUntil(http.StatusBadGateway, false, serverSilent), reason: said(serverSilent), tries: 1},
+		{name: "the dial gets the service's 503 and its sentence", init: sayUntil(http.StatusServiceUnavailable, true, serverDown),
+			reason: said(serverDown), tries: 1},
+		{name: "the dial gets 500 and a sentence", init: sayUntil(http.StatusInternalServerError, false, checkinFailed),
+			reason: said(checkinFailed), tries: 1},
+		{name: "the dial gets the service's 429 and its sentence", init: sayUntil(http.StatusTooManyRequests, true, busy),
+			reason: busyReason, tries: 1},
 		{name: "the dial outruns its bound", init: hang,
-			tune:   func(p *mcpProxy, _ <-chan struct{}) { p.redialTimeout = 50 * time.Millisecond },
-			reason: gatewayReason("gateway handshake exceeded 50ms."), tries: 1},
+			tune: func(p *mcpProxy, _ <-chan struct{}) { p.redialTimeout = 50 * time.Millisecond },
+			reason: gatewayReason("gateway handshake exceeded 50ms with the Straza server at https://straza.example. " +
+				"Check that this machine reaches the server, then run `straza doctor`."), tries: 1},
 		{name: "the service is out of reach for the dial", reason: down, tries: 1,
 			tune: func(p *mcpProxy, release <-chan struct{}) {
 				dead, err := os.MkdirTemp("", "straza-dead-")
@@ -614,7 +678,8 @@ func TestMCPProxyStartInsideBound(t *testing.T) {
 }
 
 // TestMCPProxyStartExits pins every failure that does not heal: the bridge
-// exits after one try with that failure's sentence.
+// exits after one try with that failure's sentence, which the client error
+// log records as an error.
 func TestMCPProxyStartExits(t *testing.T) {
 	older := func(t *testing.T) *fakeGateway { return newFakeGateway(t) }
 	for _, tc := range []struct {
@@ -690,6 +755,16 @@ func TestMCPProxyStartExits(t *testing.T) {
 			}
 			if a, i := s.startTries.Load(), s.initTries.Load(); a != 1 || i != tc.dials {
 				t.Errorf("tries = %d starts, %d dials, want 1 and %d", a, i, tc.dials)
+			}
+			// The exit's sentence is in the client error log too, as an error.
+			store, openErr := OpenStore()
+			if openErr != nil {
+				t.Fatal(openErr)
+			}
+			want := ClientError{Kind: "mcp", Harness: "claude-code", Event: "start", Err: err.Error()}
+			if errs, _ := ClientErrors(store); len(errs) != 1 || errs[0].Kind != want.Kind || errs[0].Harness != want.Harness ||
+				errs[0].Event != want.Event || errs[0].Err != want.Err || errs[0].Note {
+				t.Errorf("client error log = %+v, want one record %+v", errs, want)
 			}
 		})
 	}
@@ -849,7 +924,7 @@ func TestMCPProxyStartRunsOnce(t *testing.T) {
 				wait = 100 * time.Millisecond
 			}
 			b := runBridge(t, "", wait, func(p *mcpProxy) {
-				p.logf = func(event, msg string) {
+				p.logf = func(event, msg string, _ bool) {
 					mu.Lock()
 					defer mu.Unlock()
 					switch {
@@ -947,7 +1022,9 @@ func TestMCPProxyStartDoesNotSpin(t *testing.T) {
 
 // TestMCPProxyWaitingReasonLines pins stderr and the client error log while
 // the connect step heals: one line per change of reason, none for a repeated
-// one, nothing for the failure that ends it, and nothing on stdout.
+// one, and nothing on stdout. The log marks each waiting line as no error.
+// The failure that ends the step goes to the log as an error, and stderr gets
+// nothing for it here, because the command prints the error it ends with.
 func TestMCPProxyWaitingReasonLines(t *testing.T) {
 	home := noService(t)
 	unreachable := fmt.Errorf("%w: no socket", localapi.ErrUnreachable)
@@ -957,7 +1034,7 @@ func TestMCPProxyWaitingReasonLines(t *testing.T) {
 	p := newMCPProxy(nil)
 	p.redialBase, p.redialCap = time.Millisecond, time.Millisecond
 	var logged []string
-	p.logf = func(event, msg string) { logged = append(logged, event+": "+msg) }
+	p.logf = func(event, msg string, note bool) { logged = append(logged, logLine(event, msg, note)) }
 	n := 0
 	start := func(context.Context) (localapi.SessionAnswer, error) {
 		err := seq[n]
@@ -975,7 +1052,9 @@ func TestMCPProxyWaitingReasonLines(t *testing.T) {
 	if want := strings.Join(lines, "\n") + "\n"; stderr != want {
 		t.Errorf("stderr:\n%s\nwant:\n%s", stderr, want)
 	}
-	if want := []string{"start: " + lines[0], "start: " + lines[1], "start: " + lines[2]}; !slices.Equal(logged, want) {
+	want := []string{logLine("start", lines[0], true), logLine("start", lines[1], true), logLine("start", lines[2], true),
+		logLine("start", "Straza: "+refusedStart, false)}
+	if !slices.Equal(logged, want) {
 		t.Errorf("client error log:\n%q\nwant:\n%q", logged, want)
 	}
 	if stdout != "" {
@@ -986,7 +1065,7 @@ func TestMCPProxyWaitingReasonLines(t *testing.T) {
 // TestMCPProxyConnectedLine pins the client error log's last word on the
 // start: once the bridge connected after it printed a waiting line, one line
 // says so, and stderr gets nothing for it. A bridge that printed nothing
-// logs nothing.
+// logs nothing. Every one of these lines is marked as no error.
 func TestMCPProxyConnectedLine(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -1007,10 +1086,10 @@ func TestMCPProxyConnectedLine(t *testing.T) {
 			var mu sync.Mutex
 			var logged []string
 			b := runBridge(t, "", tc.wait, func(p *mcpProxy) {
-				p.logf = func(event, msg string) {
+				p.logf = func(event, msg string, note bool) {
 					mu.Lock()
 					defer mu.Unlock()
-					logged = append(logged, event+": "+msg)
+					logged = append(logged, logLine(event, msg, note))
 				}
 			})
 			if tc.down {
@@ -1037,9 +1116,10 @@ func TestMCPProxyConnectedLine(t *testing.T) {
 			down := notRunningSentence(s.home) + " " + waitsTail
 			var want []string
 			if tc.down {
-				want = []string{"start: " + down, "start: " + connectedLine}
+				want = []string{logLine("start", down, true), logLine("start", connectedLine, true)}
 				if tc.waiting {
-					want = []string{"start: " + down, "start: " + missedInstructions, "start: " + connectedLine}
+					want = []string{logLine("start", down, true), logLine("start", missedInstructions, true),
+						logLine("start", connectedLine, true)}
 				}
 			}
 			deadline := time.Now().Add(5 * time.Second)
@@ -1061,6 +1141,62 @@ func TestMCPProxyConnectedLine(t *testing.T) {
 			}
 			if _, stderr := stop(); stderr != wantErr {
 				t.Errorf("stderr:\n%s\nwant:\n%s", stderr, wantErr)
+			}
+		})
+	}
+}
+
+// TestMCPProxyHarnessLeftLine pins the client error log's last word on a
+// bridge whose harness closed it while it waited: one line, marked as no
+// error, says so. A harness that closes the bridge after it connected, and
+// a bridge whose own context ends while it waits, log no such line.
+func TestMCPProxyHarnessLeftLine(t *testing.T) {
+	const harnessClosed = "straza mcp ended while it waited for the Straza server, because the harness closed it."
+	for _, tc := range []struct {
+		name      string
+		connected bool // Straza answers before the harness leaves
+		ctxEnds   bool // the bridge's own context ends, and the harness stays
+		last      []string
+	}{
+		{name: "the harness closed the bridge while it waited", last: []string{logLine("start", harnessClosed, true)}},
+		{name: "the harness closed the bridge after it connected", connected: true,
+			last: []string{logLine("start", missedInstructions, true), logLine("start", connectedLine, true)}},
+		{name: "the bridge's context ended while it waited", ctxEnds: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newStartService(t, gatewayFor(t, ""))
+			stop := captureStd(t)
+			var mu sync.Mutex
+			var logged []string
+			b := runBridge(t, "", 100*time.Millisecond, func(p *mcpProxy) {
+				p.logf = func(event, msg string, note bool) {
+					mu.Lock()
+					defer mu.Unlock()
+					logged = append(logged, logLine(event, msg, note))
+				}
+			})
+			harness, changed := b.harnessSession(t)
+			waitForReason(t, b.p)
+			if tc.connected {
+				s.up(t)
+				select {
+				case <-changed:
+				case <-time.After(10 * time.Second):
+					t.Fatal("no list_changed after Straza answered")
+				}
+			}
+			if tc.ctxEnds {
+				b.cancel()
+			} else {
+				_ = harness.Close()
+			}
+			_ = b.result()
+			stop()
+			mu.Lock()
+			defer mu.Unlock()
+			want := append([]string{logLine("start", notRunningSentence(s.home)+" "+waitsTail, true)}, tc.last...)
+			if !slices.Equal(logged, want) {
+				t.Errorf("client error log:\n%q\nwant:\n%q", logged, want)
 			}
 		})
 	}
@@ -1318,7 +1454,7 @@ func TestMCPProxyAdoptInstructions(t *testing.T) {
 			p.ctx = ctx
 			var mu sync.Mutex
 			var logged []string
-			p.logf = func(event, msg string) {
+			p.logf = func(event, msg string, _ bool) {
 				mu.Lock()
 				defer mu.Unlock()
 				if event != "redial" {

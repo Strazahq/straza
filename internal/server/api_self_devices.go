@@ -71,7 +71,8 @@ func (a *App) handleSelfDevices(w http.ResponseWriter, r *http.Request, userID s
 // devices with the admin removal's effect, so the device's token is refused
 // from its next request on and its push routes go inert. It writes the
 // record a device writes when it retires itself, where user, with via self,
-// names the actor, since a person removes only their own device. An id that
+// names the actor, since a person removes only their own device, and chains
+// one approver.revoke with the person as actor and owner. An id that
 // names no device of the caller, another person's device included, answers
 // selfDeviceMissing and writes nothing, as do a second removal and a
 // removal whose row another lane deleted first.
@@ -98,5 +99,9 @@ func (a *App) handleSelfDeviceDelete(w http.ResponseWriter, r *http.Request, use
 	a.emitEvent(r, "straza.identity.updated", map[string]any{
 		"action": "approver-device-revoked", "device": id, "user": userID, "via": "self",
 	})
+	// requirePersonClient set the person as the actor, so the actor's name
+	// is the owner's.
+	act, _ := actorFrom(r.Context())
+	a.auditApproverRevoke(r.Context(), id, userID, act.Name, approverRemovedByPerson)
 	w.WriteHeader(http.StatusNoContent)
 }

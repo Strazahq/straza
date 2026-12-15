@@ -1,0 +1,37 @@
+# INVALID: the tool GetBalance carries a body on GET, and only POST, PUT,
+# PATCH and DELETE carry one (revision 12). Stripe's description puts an empty
+# form body on every GET, which a valid tool leaves out. The tool is Stripe's
+# GetBalance from
+# https://raw.githubusercontent.com/stripe/openapi/master/openapi/spec3.json
+# at commit bcfd59f49dcac84a84d63d304c62793dff6e5916, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: stripe
+server:
+  name: example/stripe
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.stripe.com
+      tools:
+        - name: GetBalance
+          access: read
+          description: |-
+            <p>Retrieves the current account balance, based on the authentication that was used to make the request.
+             For a sample request, see <a href="/docs/connect/account-balances#accounting-for-negative-balances">Accounting for negative balances</a>.</p>
+          request: {method: GET, path: /v1/balance, encoding: form}
+          body:
+            type: object
+          params:
+            expand: {in: query, name: 'expand[]', type: string, list: repeat, description: Specifies which fields in the response should be expanded.}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

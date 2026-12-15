@@ -202,14 +202,19 @@ func (r approvalRepo) WaitingBySession(ctx context.Context, sessionIDs []string,
 	return out, nil
 }
 
-func (r approvalRepo) FindPendingByKey(ctx context.Context, sessionID, ruleID, argvHash string) (Approval, error) {
+// FindPendingByKey returns the pending row of (sessionID, setName, ruleID,
+// argvHash), ErrNotFound when none. A rule id is unique only inside one
+// policy set, so every lookup by key in this file matches the set name too,
+// and a rule of the same id in another set never finds the row.
+func (r approvalRepo) FindPendingByKey(ctx context.Context, sessionID, setName, ruleID, argvHash string) (Approval, error) {
 	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
-		WHERE session_id = $1 AND rule_id = $2 AND argv_hash = $3 AND state = 'pending'`,
-		sessionID, ruleID, argvHash))
+		WHERE session_id = $1 AND rule_id = $2 AND argv_hash = $3 AND state = 'pending'
+		  AND set_name = $4`,
+		sessionID, ruleID, argvHash, setName))
 }
 
 // FindOpenTicketByUser returns the newest still-pending ticket for
-// (userID, ruleID, argvHash), the user-scoped half of the pending dedupe,
+// (userID, setName, ruleID, argvHash), the user-scoped half of the pending dedupe,
 // ErrNotFound when none. Tickets outlive the session that
 // raised them and their grants follow the requester, so a fresh session must
 // attach to the ticket an earlier session already put in front of a human
@@ -217,12 +222,12 @@ func (r approvalRepo) FindPendingByKey(ctx context.Context, sessionID, ruleID, a
 // that predates the unique index (duplicates still un-pre-cleaned) still
 // resolves deterministically to the newest row. Hold rows are excluded: holds
 // stay session-scoped (FindPendingByKey).
-func (r approvalRepo) FindOpenTicketByUser(ctx context.Context, userID, ruleID, argvHash string) (Approval, error) {
+func (r approvalRepo) FindOpenTicketByUser(ctx context.Context, userID, setName, ruleID, argvHash string) (Approval, error) {
 	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
-		WHERE user_id = $1 AND rule_id = $2 AND argv_hash = $3
+		WHERE user_id = $1 AND rule_id = $2 AND argv_hash = $3 AND set_name = $4
 		  AND class = 'ticket' AND state = 'pending'
 		ORDER BY id DESC LIMIT 1`,
-		userID, ruleID, argvHash))
+		userID, ruleID, argvHash, setName))
 }
 
 // MarkDecided flips exactly one pending row to a terminal verdict and, in the
@@ -232,7 +237,7 @@ func (r approvalRepo) FindOpenTicketByUser(ctx context.Context, userID, ruleID, 
 // via COALESCE so a nil leaves the column untouched: a pending row never
 // carries a deadline, so this is precisely "set it on approve, otherwise
 // preserve". Computing the deadline in Go (not sqlite interval math) keeps every
-// timestamp on the store's single RFC3339Nano text path. The bool reports
+// timestamp on the store's single tArg text path. The bool reports
 // whether THIS caller won the one-time cross-pod gate. reason and deviceID
 // ride the same atomic UPDATE: the decider's words and the
 // signing device must never be attachable to a row someone else already flipped.
@@ -252,27 +257,27 @@ func (r approvalRepo) MarkDecided(ctx context.Context, id, state, decidedBy, dec
 }
 
 // FindLatestTicketByKey returns the most recent ticket-class row for
-// (userID, ruleID, argvHash) regardless of state (ErrNotFound when none); the
+// (userID, setName, ruleID, argvHash) regardless of state (ErrNotFound when none); the
 // terminal deny-final lookup for the PEP: a still-in-window denial must block a
 // fresh call rather than open a new ticket. Ordered by the UUIDv7 PK DESC
 // (time-ordered), so "latest" is the newest decision on this exact call.
-func (r approvalRepo) FindLatestTicketByKey(ctx context.Context, userID, ruleID, argvHash string) (Approval, error) {
+func (r approvalRepo) FindLatestTicketByKey(ctx context.Context, userID, setName, ruleID, argvHash string) (Approval, error) {
 	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
-		WHERE user_id = $1 AND rule_id = $2 AND argv_hash = $3 AND class = 'ticket'
+		WHERE user_id = $1 AND rule_id = $2 AND argv_hash = $3 AND set_name = $4 AND class = 'ticket'
 		ORDER BY id DESC LIMIT 1`,
-		userID, ruleID, argvHash))
+		userID, ruleID, argvHash, setName))
 }
 
 // FindLatestHoldByKey returns the newest hold-class row of (userID,
-// sessionID, ruleID, argvHash) in any state, ErrNotFound when none; the
+// sessionID, setName, ruleID, argvHash) in any state, ErrNotFound when none; the
 // hold's deny-final lookup for the hook lane. It leads with user_id and
 // orders by the UUIDv7 id, so idx_approvals_user (user_id, id) serves it as
 // it serves FindLatestTicketByKey.
-func (r approvalRepo) FindLatestHoldByKey(ctx context.Context, userID, sessionID, ruleID, argvHash string) (Approval, error) {
+func (r approvalRepo) FindLatestHoldByKey(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (Approval, error) {
 	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
-		WHERE user_id = $1 AND session_id = $2 AND rule_id = $3 AND argv_hash = $4 AND class = 'hold'
+		WHERE user_id = $1 AND session_id = $2 AND rule_id = $3 AND argv_hash = $4 AND set_name = $5 AND class = 'hold'
 		ORDER BY id DESC LIMIT 1`,
-		userID, sessionID, ruleID, argvHash))
+		userID, sessionID, ruleID, argvHash, setName))
 }
 
 // MarkConsumed is the atomic single-use gate of every approval use, a ticket's
@@ -298,34 +303,34 @@ func (r approvalRepo) MarkConsumed(ctx context.Context, id, consumedBy string, n
 }
 
 // FindConsumableHold resolves the approved, unused hold of (userID,
-// sessionID, ruleID, argvHash) still inside its use window, ErrNotFound when
+// sessionID, setName, ruleID, argvHash) still inside its use window, ErrNotFound when
 // none. It leads with user_id, argv_hash and the literal approved state so
 // idx_approvals_grant_consume serves it. A hold approved by a build that set
 // no use deadline (grant_expires_at NULL) never matches, so its call asks
 // again. The use itself is the atomic MarkConsumed by id.
-func (r approvalRepo) FindConsumableHold(ctx context.Context, userID, sessionID, ruleID, argvHash string, now time.Time) (Approval, error) {
+func (r approvalRepo) FindConsumableHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time) (Approval, error) {
 	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
 		WHERE user_id = $1 AND argv_hash = $2 AND state = 'approved' AND class = 'hold'
-		  AND session_id = $3 AND rule_id = $4
-		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$5")+`
+		  AND session_id = $3 AND rule_id = $4 AND set_name = $5
+		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$6")+`
 		ORDER BY grant_expires_at LIMIT 1`,
-		userID, argvHash, sessionID, ruleID, r.s.tArg(now)))
+		userID, argvHash, sessionID, ruleID, setName, r.s.tArg(now)))
 }
 
 // FindConsumableGrant resolves the live ticket grant bound to (userID,
-// ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
+// setName, ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
 // ticket still inside its consume window. Grants follow the requester, the
-// rule and the fingerprint, not the session, so a fresh session can find one
+// rule in its policy set and the fingerprint, not the session, so a fresh session can find one
 // a planning session raised. Returns ErrNotFound when none, and ties break by
 // the soonest grant expiry (use-it-before-you-lose-it). Consumption is still
 // the atomic MarkConsumed by id, and this lookup only selects the candidate.
-func (r approvalRepo) FindConsumableGrant(ctx context.Context, userID, ruleID, argvHash string, now time.Time) (Approval, error) {
+func (r approvalRepo) FindConsumableGrant(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time) (Approval, error) {
 	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
 		WHERE user_id = $1 AND argv_hash = $2 AND class = 'ticket' AND state = 'approved'
-		  AND rule_id = $3
-		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$4")+`
+		  AND rule_id = $3 AND set_name = $4
+		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$5")+`
 		ORDER BY grant_expires_at LIMIT 1`,
-		userID, argvHash, ruleID, r.s.tArg(now)))
+		userID, argvHash, ruleID, setName, r.s.tArg(now)))
 }
 
 func (r approvalRepo) ListExpirable(ctx context.Context, at time.Time, limit int) ([]Approval, error) {

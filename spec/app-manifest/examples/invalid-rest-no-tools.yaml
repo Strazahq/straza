@@ -1,0 +1,21 @@
+# INVALID: runtime.rest.tools is empty, and a REST API server holds 1 to 200
+# tools (revision 12). The base URL is GitHub's.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: github
+server:
+  name: example/github
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.github.com
+      tools: []
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

@@ -153,6 +153,12 @@ func (a *App) countHTTPError(r *http.Request, status string) {
 // status, route, method, the authenticated actor when the admin plane
 // bound one, and the cause when there is one.
 func (a *App) logFailure(r *http.Request, status, msg string, err error, extra ...any) {
+	a.logFailureAt(r, slog.LevelError, status, msg, err, extra...)
+}
+
+// logFailureAt is logFailure at level, for a request whose end its caller
+// knows to be a failure of Straza or not.
+func (a *App) logFailureAt(r *http.Request, level slog.Level, status, msg string, err error, extra ...any) {
 	attrs := []any{"status", status, "route", routeLabel(r), "method", r.Method}
 	if act, ok := actorFrom(r.Context()); ok && act.Name != "" {
 		attrs = append(attrs, "actor", act.Name)
@@ -161,7 +167,7 @@ func (a *App) logFailure(r *http.Request, status, msg string, err error, extra .
 	if err != nil {
 		attrs = append(attrs, "cause", err)
 	}
-	a.reqlog(r.Context()).Error(msg, attrs...)
+	a.reqlog(r.Context()).Log(r.Context(), level, msg, attrs...)
 }
 
 // fail answers a 5xx through the shared {"error"} envelope plus the

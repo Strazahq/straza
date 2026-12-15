@@ -15,11 +15,11 @@ import (
 // *approval.Service satisfies it; a narrow interface keeps
 // resolveApprove testable without standing up the whole service.
 type approvalGate interface {
-	ConsumeHold(ctx context.Context, userID, sessionID, ruleID, argvHash string) (approval.Record, bool, error)
+	ConsumeHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (approval.Record, bool, error)
 	ConsumeHeld(ctx context.Context, rec approval.Record) (bool, error)
-	ConsumeGrant(ctx context.Context, userID, ruleID, argvHash, consumingSession string) (approval.Record, bool, error)
-	DeniedTicketWithinWindow(ctx context.Context, userID, ruleID, argvHash string) (approval.Record, bool, error)
-	DeniedHoldWithinWindow(ctx context.Context, userID, sessionID, ruleID, argvHash string) (approval.Record, bool, error)
+	ConsumeGrant(ctx context.Context, userID, setName, ruleID, argvHash, consumingSession string) (approval.Record, bool, error)
+	DeniedTicketWithinWindow(ctx context.Context, userID, setName, ruleID, argvHash string) (approval.Record, bool, error)
+	DeniedHoldWithinWindow(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (approval.Record, bool, error)
 	Request(ctx context.Context, in approval.RequestInput) (approval.Record, error)
 	Await(ctx context.Context, id string) (approval.Record, error)
 }
@@ -122,7 +122,7 @@ func (a *App) gateApproveWithin(ctx context.Context, gate approvalGate, claims a
 	}
 	// A retry of a call that already answered pending uses its approval here.
 	// A lookup that the store cannot answer denies before any request opens.
-	if used, ok, err := gate.ConsumeHold(ctx, claims.Subject, claims.Session, d.RuleID, key); err != nil {
+	if used, ok, err := gate.ConsumeHold(ctx, claims.Subject, claims.Session, d.SetName, d.RuleID, key); err != nil {
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: approvalStoreDownReason}
 	} else if ok {
@@ -132,7 +132,7 @@ func (a *App) gateApproveWithin(ctx context.Context, gate approvalGate, claims a
 	// A person denied this call after its hold answered pending, and the
 	// decision window is still open: refuse it as the hook lane does rather
 	// than ask the person again.
-	if denied, ok, err := gate.DeniedHoldWithinWindow(ctx, claims.Subject, claims.Session, d.RuleID, key); err != nil {
+	if denied, ok, err := gate.DeniedHoldWithinWindow(ctx, claims.Subject, claims.Session, d.SetName, d.RuleID, key); err != nil {
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: approvalStoreDownReason}
 	} else if ok {
@@ -307,7 +307,7 @@ func (a *App) cappedHoldPendingReason(rec approval.Record, secondsLeft int, name
 // one on retry.
 func (a *App) resolveTicketGateway(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, key string, justification string, prev argsPreview, words approveWords) approveOutcome {
 	// A service error on the lookup denies: uncertainty never opens a ticket.
-	if grant, ok, err := gate.ConsumeGrant(ctx, claims.Subject, d.RuleID, key, claims.Session); err != nil {
+	if grant, ok, err := gate.ConsumeGrant(ctx, claims.Subject, d.SetName, d.RuleID, key, claims.Session); err != nil {
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: approvalStoreDownReason}
 	} else if ok {
@@ -316,7 +316,7 @@ func (a *App) resolveTicketGateway(ctx context.Context, gate approvalGate, claim
 	}
 	// Terminal deny-final: the latest ticket for this call was denied and its
 	// window is still open. Stay blocked rather than re-ask the approvers.
-	if rec, ok, err := gate.DeniedTicketWithinWindow(ctx, claims.Subject, d.RuleID, key); err != nil {
+	if rec, ok, err := gate.DeniedTicketWithinWindow(ctx, claims.Subject, d.SetName, d.RuleID, key); err != nil {
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: "Straza: approval service error. Denied (fail-closed)"}
 	} else if ok {

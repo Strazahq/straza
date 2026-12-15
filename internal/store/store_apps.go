@@ -38,6 +38,11 @@ type ToolBindingRepo interface {
 // CredentialRepo stores ciphertext only.
 type CredentialRepo interface {
 	Create(ctx context.Context, c Credential) (Credential, error)
+	// Put writes the one row of c's app, scope and owner in one statement:
+	// it inserts the row, or replaces the kind, payload and meta of the
+	// row the owner holds and sets its rotation time, keeping its id and
+	// creation time. It answers the stored row.
+	Put(ctx context.Context, c Credential) (Credential, error)
 	GetByID(ctx context.Context, id string) (Credential, error)
 	ListByApp(ctx context.Context, appID string) ([]Credential, error)
 	// ListByOwner returns every row of one scope held by one owner id,

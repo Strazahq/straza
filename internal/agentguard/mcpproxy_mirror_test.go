@@ -280,7 +280,7 @@ func TestMCPProxySkipsToolsAddToolRefuses(t *testing.T) {
 	// The bridge synced once while it was built, before a test can read its
 	// log, so the skipped set is cleared to see the line the first sync logs.
 	p.mu.Lock()
-	p.logf = func(_, msg string) { mu.Lock(); logged = append(logged, msg); mu.Unlock() }
+	p.logf = func(_, msg string, _ bool) { mu.Lock(); logged = append(logged, msg); mu.Unlock() }
 	p.skipped = ""
 	p.mu.Unlock()
 	p.resync(ctx)

@@ -545,10 +545,9 @@ func (r draftRepo) ListUnchecked(ctx context.Context, limit int) ([]DraftRow, er
 func (r draftRepo) ListExpirable(ctx context.Context, at time.Time, limit int) ([]DraftRow, error) {
 	bound := r.s.tArg(at)
 	if r.s.d == dialectSQLite {
-		// sqlite keeps times as RFC3339Nano text, which drops trailing
-		// zeros, so the bound's fraction is padded to nine digits for the
-		// text comparison to follow the instants, as auditRepo.ListSince
-		// does.
+		// sqlite keeps times as text in tArg's nine-digit layout, and the
+		// bound's fraction is padded to nine digits for the text
+		// comparison to follow the instants, as auditRepo.ListSince does.
 		bound = at.UTC().Format("2006-01-02T15:04:05.000000000Z07:00")
 	}
 	return r.drafts(ctx, draftSelect+` WHERE d.state = 'open' AND d.expires_at IS NOT NULL AND d.expires_at < $1

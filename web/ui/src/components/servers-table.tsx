@@ -2,13 +2,14 @@ import * as React from "react";
 import type { ColumnDef } from "@tanstack/react-table";
 import { Input } from "@/components/ui/input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Chip, Pill, Tag } from "@/components/chip";
+import { Chip, Pill } from "@/components/chip";
 import { DataTable, plain, sortable } from "@/components/data-table";
 import { KindTile } from "@/components/kind-icon";
 import { RoleKindTag } from "@/components/role-kind";
 import { StatusBadge } from "@/components/status-badge";
 import type { AppRow, RoleRow } from "@/lib/api";
 import { isPlainClick, navigate, pathFor } from "@/lib/router";
+import { runtimeShort } from "@/lib/runtime-words";
 import { PAUSED, transportWords } from "@/lib/server-words";
 import { absTime, relTimeText } from "@/lib/words";
 
@@ -65,11 +66,18 @@ const columnsFor = (roles: RoleRow[]): ColumnDef<AppRow>[] => [
   {
     accessorKey: "runtime",
     header: sortable("Runtime"),
-    // The runtime in words can be a long phrase, so its tag is capped and
-    // cut short in the auto-sized column, whole on hover.
+    // The runtime is one short pill, with its long words on mouse over and
+    // on keyboard focus.
     cell: ({ getValue }) => {
-      const words = transportWords(String(getValue()));
-      return <Tag title={words} className="max-w-[220px]"><span className="min-w-0 truncate">{words}</span></Tag>;
+      const kind = String(getValue());
+      return (
+        <Tooltip>
+          <TooltipTrigger asChild tabIndex={0}>
+            <Pill data-runtime={kind} className="cursor-default outline-none focus-visible:ring-2 focus-visible:ring-ring/50">{runtimeShort(kind)}</Pill>
+          </TooltipTrigger>
+          <TooltipContent>{transportWords(kind)}</TooltipContent>
+        </Tooltip>
+      );
     },
   },
   {

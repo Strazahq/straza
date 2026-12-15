@@ -1,0 +1,8 @@
+openapi: 3.0.3
+info: {title: Cred None, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /status:
+    get:
+      operationId: status
+      description: Reads the status.

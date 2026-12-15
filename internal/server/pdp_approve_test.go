@@ -162,7 +162,7 @@ func TestResolveApproveHookV2KeyOnly(t *testing.T) {
 				grantExp := now.Add(time.Hour)
 				if _, err := app.store.Approvals().Insert(ctx, store.Approval{
 					SessionID: "planning-sess", UserID: requester.ID, ArgvHash: tc.key,
-					RuleID: d.RuleID, Lane: "hook", Class: "ticket", State: "approved",
+					RuleID: d.RuleID, SetName: d.SetName, Lane: "hook", Class: "ticket", State: "approved",
 					DecidedBy: approver.ID, DecidedByName: "secops",
 					CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(24 * time.Hour),
 					GrantExpiresAt: &grantExp,

@@ -40,9 +40,10 @@ func (a *App) handleOAuthProviders(w http.ResponseWriter, _ *http.Request) {
 
 // manifestFields answers the stored manifest as every route answers a
 // server's document (maskedManifest), as the JSON object of the stored
-// shape, and the remote runtime's address read from that masked manifest.
-// A row with no manifest, or one the mask cannot render, yields neither,
-// so the list never answers a manifest unmasked.
+// shape, and the remote runtime's address or the rest runtime's base
+// address read from that masked manifest. A row with no manifest, or one
+// the mask cannot render, yields neither, so the list never answers a
+// manifest unmasked.
 func manifestFields(stored string) (json.RawMessage, string) {
 	var mf manager.Manifest
 	if err := yaml.Unmarshal([]byte(maskedManifest(stored)), &mf); err != nil || mf.Kind == "" {
@@ -53,8 +54,11 @@ func manifestFields(stored string) (json.RawMessage, string) {
 		return nil, ""
 	}
 	url := ""
-	if mf.Straza.Runtime.Kind == manager.RuntimeRemote && mf.Straza.Runtime.Remote != nil {
-		url = mf.Straza.Runtime.Remote.URL
+	switch rt := mf.Straza.Runtime; {
+	case rt.Kind == manager.RuntimeRemote && rt.Remote != nil:
+		url = rt.Remote.URL
+	case rt.Kind == manager.RuntimeRest && rt.Rest != nil:
+		url = rt.Rest.BaseURL
 	}
 	return json.RawMessage(masked), url
 }
@@ -66,7 +70,7 @@ func manifestFields(stored string) (json.RawMessage, string) {
 // will store it. A mask that does not fit leaves mf as it is, and the
 // publish refuses that mask (bundle.masked).
 func keptManifest(raw []byte, mf manager.Manifest, live string) manager.Manifest {
-	restored, at := keptMasks(string(raw), live)
+	restored, at, _ := keptMasks(string(raw), live)
 	if restored == "" || at == "" {
 		return mf
 	}
@@ -90,7 +94,7 @@ func keptManifest(raw []byte, mf manager.Manifest, live string) manager.Manifest
 func serverLogMask(live string) func(string) string {
 	var values []string
 	if mf, err := manager.FromJSON(live); err == nil && mf.Kind != "" {
-		doc, _ := yaml.Marshal(mf)
+		doc, _ := mf.YAML()
 		stamp, _ := drafts.WithoutSecrets(string(doc))
 		plain, stamped := scalarsOf(parsed(string(doc)), "", "", ""), scalarsOf(parsed(stamp), "", "", "")
 		for i, s := range plain {
@@ -129,7 +133,7 @@ func (a *App) handleAppsImport(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	doc, err := yaml.Marshal(mf)
+	doc, err := mf.YAML()
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "render manifest failed", err)
 		return

@@ -5,8 +5,9 @@
 // was keeps its installed value, so a read then a write with no change
 // gives back the same document. No React here.
 import { PINNED_TYPE, TOOL_MARKS, marksMoved, pinnedWords } from "./access-object-words";
-import type { Credential, ManifestDoc } from "./api";
-import { HTTP_SENT, SENT_AS } from "./manifest";
+import type { Credential, ManifestDoc, RestToolDoc } from "./api";
+import { HTTP_SENT, SENT_AS, scopeList } from "./manifest";
+import { GRANTS } from "./rest-wizard-words";
 import { KIND_NAME, exposeWords, rpsWords, sentWords, timeoutWords, transportWords } from "./server-words";
 import { NONE, agentsLine } from "./words";
 
@@ -157,17 +158,33 @@ export function editConnection(doc: ManifestDoc, c: Connection): ManifestDoc {
 
 // CredentialEdit is the Credential card: the kind, what agents with no
 // credential of their own do, the sent-as choice with its header or
-// variable name, and the identity provider and scopes of a sign-in.
-export type CredentialEdit = { kind: string; agents: string; sent: string; headerName: string; envName: string; provider: string; scopes: string };
+// variable name, the identity provider and scopes of a sign-in, and the
+// block of a server's own token. hidden names the fields of that block
+// whose stored value the server answered masked, which read as empty.
+export type CredentialEdit = {
+  kind: string; agents: string; sent: string; headerName: string; envName: string; provider: string; scopes: string;
+  grant: string; tokenUrl: string; clientId: string; tokenScopes: string; hidden: string[];
+};
+
+// MASK is the value a route answers in place of one it keeps secret
+// (internal/redact Mark).
+const MASK = "[REDACTED]";
 
 // defaultSent is the sent-as choice a credential starts on when its block
-// says none: a bearer header on HTTP, an environment variable otherwise.
-export const defaultSent = (runtime: string) => (runtime === "remote" ? "bearer" : "env");
+// says none: a bearer header on a remote or a REST API server, an
+// environment variable otherwise.
+export const defaultSent = (runtime: string) => (runtime === "remote" || runtime === "rest" ? "bearer" : "env");
 
-// readCredential reads the Credential card's fields out of doc.
+// readCredential reads the Credential card's fields out of doc. A field of
+// a server's own token whose stored value is the mask reads as empty and
+// is named in hidden.
 export function readCredential(doc: ManifestDoc): CredentialEdit {
   const cred = doc.straza?.credential;
   const inj = cred?.inject;
+  const tok = cred?.serviceToken;
+  const stored = { tokenUrl: tok?.tokenUrl || "", clientId: tok?.clientId || "", tokenScopes: (tok?.scopes || []).join(" ") };
+  const hidden = (Object.keys(stored) as (keyof typeof stored)[]).filter((k) => stored[k] === MASK);
+  const shown = (k: keyof typeof stored) => (hidden.includes(k) ? "" : stored[k]);
   return {
     kind: cred?.kind || "none",
     agents: cred?.agents || "own",
@@ -176,6 +193,11 @@ export function readCredential(doc: ManifestDoc): CredentialEdit {
     envName: inj?.as === "env" ? inj.name || "" : "",
     provider: cred?.oauth?.provider || "",
     scopes: (cred?.oauth?.scopes || []).join(" "),
+    grant: tok?.grant || "secret",
+    tokenUrl: shown("tokenUrl"),
+    clientId: shown("clientId"),
+    tokenScopes: shown("tokenScopes"),
+    hidden,
   };
 }
 
@@ -183,7 +205,9 @@ export function readCredential(doc: ManifestDoc): CredentialEdit {
 // drops the block. The same kind keeps its installed block and changes
 // what differs. A new kind writes a fresh block in the wizard's shape. The
 // sent-as choice "keep" leaves the installed inject exactly as written,
-// and a sign-in always sends a bearer header.
+// and a sign-in always sends a bearer header. A server's own token writes
+// its block and no inject, and a field left as read keeps its stored
+// value, a mask included, so strazad sees no change where none was made.
 export function editCredential(doc: ManifestDoc, c: CredentialEdit): ManifestDoc {
   const was = readCredential(doc);
   const out = clone(doc);
@@ -198,6 +222,20 @@ export function editCredential(doc: ManifestDoc, c: CredentialEdit): ManifestDoc
   if (c.kind === "oauth" && (!keep || c.provider !== was.provider || c.scopes !== was.scopes)) {
     const scopes = scopeWords(c.scopes);
     cred.oauth = scopes.length ? { provider: c.provider, scopes } : { provider: c.provider };
+  }
+  if (c.kind === "service_token") {
+    const stored = keep && cred.serviceToken;
+    const b = stored || { grant: c.grant, tokenUrl: c.tokenUrl.trim(), clientId: c.clientId.trim() };
+    if (stored && c.grant !== was.grant) b.grant = c.grant;
+    if (stored && c.tokenUrl !== was.tokenUrl) b.tokenUrl = c.tokenUrl.trim();
+    if (stored && c.clientId !== was.clientId) b.clientId = c.clientId.trim();
+    if (!stored || c.tokenScopes !== was.tokenScopes) {
+      const scopes = scopeList(c.tokenScopes);
+      if (scopes.length) b.scopes = scopes; else delete b.scopes;
+    }
+    cred.serviceToken = b;
+    st.credential = cred;
+    return out;
   }
   const old = doc.straza?.credential?.inject;
   const untouched = keep && c.sent === was.sent && c.headerName === was.headerName && c.envName === was.envName;
@@ -219,6 +257,11 @@ export function editCredential(doc: ManifestDoc, c: CredentialEdit): ManifestDoc
 export type Settings = { desc: string; expose: "all" | "only"; picked: string[]; kept: string[]; rps: string; timeout: string };
 
 const allTools = (list: string[] | undefined) => !list || list.length === 0 || list.includes("*");
+
+// narrowed says whether a document's exposure lets through only some of
+// the server's tools. strazad filters the tools of every runtime kind by
+// it, a REST API server's included.
+export const narrowed = (doc: ManifestDoc) => !allTools(doc.straza?.exposure?.tools);
 
 const escaped = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -279,16 +322,102 @@ export function editSettings(doc: ManifestDoc, s: Settings, tools: string[]): Ma
   return out;
 }
 
-// ChangeRow is one line of "What changes": the field, its words now, and
-// its words after saving.
-export type ChangeRow = [string, string, string];
+// editBaseUrl writes the base address of a REST API server's address sheet
+// into a copy of doc, by path, and nothing else.
+export function editBaseUrl(doc: ManifestDoc, url: string): ManifestDoc {
+  const out = clone(doc);
+  const rest = out.straza?.runtime?.rest;
+  if (rest) rest.baseUrl = url.trim();
+  return out;
+}
+
+// RestToolChange is one tool of a REST API server that a change adds,
+// removes or changes: its request, and its name before and after, null for
+// a tool that is not there.
+type RestToolChange = { request: string; was: string | null; now: string | null };
+
+const requestWords = (t: RestToolDoc) => (t.request?.method || "") + " " + (t.request?.path || "");
+
+// canon writes v as JSON with the members of every object in name order,
+// so a tool written in another order is the same tool.
+const canon = (v: unknown): string =>
+  Array.isArray(v) ? "[" + v.map(canon).join(",") + "]"
+    : v && typeof v === "object" ? "{" + Object.keys(v).sort().map((k) => JSON.stringify(k) + ":" + canon((v as Record<string, unknown>)[k])).join(",") + "}"
+      : JSON.stringify(v);
+
+// restToolChanges pairs the tools of a REST API server before and after a
+// change: an after tool with a before tool of its request and its name,
+// else with one of its request. A pair that differs is changed, an after
+// tool with no pair added, and a before tool with no pair removed.
+function restToolChanges(before: ManifestDoc, after: ManifestDoc): RestToolChange[] {
+  const was = before.straza?.runtime?.rest?.tools || [];
+  const now = after.straza?.runtime?.rest?.tools || [];
+  const used = new Set<number>();
+  const pair = now.map(() => -1);
+  const match = (same: (b: RestToolDoc, t: RestToolDoc) => boolean) => now.forEach((t, i) => {
+    if (pair[i] >= 0) return;
+    const j = was.findIndex((b, k) => !used.has(k) && same(b, t));
+    if (j >= 0) { pair[i] = j; used.add(j); }
+  });
+  match((b, t) => requestWords(b) === requestWords(t) && b.name === t.name);
+  match((b, t) => requestWords(b) === requestWords(t));
+  const out: RestToolChange[] = [];
+  now.forEach((t, i) => {
+    const b = pair[i] >= 0 ? was[pair[i]] : null;
+    if (!b || canon(b) !== canon(t)) out.push({ request: requestWords(t), was: b ? b.name : null, now: t.name });
+  });
+  was.forEach((b, j) => { if (!used.has(j)) out.push({ request: requestWords(b), was: b.name, now: null }); });
+  return out;
+}
+
+// restRemoves says whether a change removes a tool of a REST API server,
+// and restNamesNew whether it adds one or renames one.
+export const restRemoves = (before: ManifestDoc, after: ManifestDoc) => restToolChanges(before, after).some((c) => c.now === null);
+export const restNamesNew = (before: ManifestDoc, after: ManifestDoc) => restToolChanges(before, after).some((c) => c.now !== null && c.now !== c.was);
+
+// restNewOut says whether a change adds or renames a tool of a REST API
+// server that the narrowed exposure of the document after it does not let
+// through: no entry names it and no pattern admits it.
+export function restNewOut(before: ManifestDoc, after: ManifestDoc): boolean {
+  const list = after.straza?.exposure?.tools || [];
+  if (!narrowed(after)) return false;
+  return restToolChanges(before, after).some((c) => c.now !== null && c.now !== c.was && !list.includes(c.now) && !coveredBy(list, c.now));
+}
+
+type Headers = NonNullable<Runtime["rest"]>["headers"];
+
+// headerWords names a REST API server's fixed headers in the document's
+// order, or none, and never a value. was holds the headers before a
+// change: a header of the same name that differs from its stored self
+// reads its name and (changed), so the word cannot pass for a header.
+function headerWords(now: Headers, was?: Headers): string {
+  const list = now || [];
+  if (list.length === 0) return NONE;
+  return list.map((h) => {
+    const old = was?.find((b) => b.name === h.name);
+    return h.name + (old && canon(old) !== canon(h) ? " (changed)" : "");
+  }).join(", ");
+}
+
+// grantWords names the proof of a server's own token as its pill says it,
+// a grant the console does not know as written, or none.
+const grantWords = (grant: string | undefined) => (grant ? GRANTS[grant]?.pill || grant : NONE);
+
+// ChangeRow is one line of "What changes": the field, its words now, its
+// words after saving, and changed for a tool that keeps its name and
+// changes otherwise, which the sheet marks beside the name.
+export type ChangeRow = [field: string, now: string, after: string, changed?: true];
 
 const envWords = (env: EnvPair[]) => env.map((e) => e.name + "=" + e.value).join(", ") || NONE;
 
 // changeRows lists the fields that differ between the installed manifest
 // and the edited one, in the order the cards draw them. Runtime fields
 // show for the kind after saving, serverWide names the default timeout, and
-// remoteRps the rate limit a remote server without its own gets.
+// remoteRps the rate limit a remote server without its own gets. Each tool
+// of a REST API server that a change adds, removes or changes is a row by
+// its request, with its name now and after, or none, and a tool that keeps
+// its name and changes otherwise is marked changed. Its fixed headers
+// are one row of their names. A server's own token is a row per field.
 // The pinned type and the tools whose marks moved close the list, so a
 // draft that pins a type or changes a mark is not an empty change.
 export function changeRows(before: ManifestDoc, after: ManifestDoc, serverWide: number | null = null, remoteRps: number | null = null): ChangeRow[] {
@@ -299,6 +428,10 @@ export function changeRows(before: ManifestDoc, after: ManifestDoc, serverWide: 
   const kb = rb.kind || "remote";
   add("Transport", transportWords(ra.kind || "remote"), transportWords(kb));
   if (kb === "remote") add("Address", ra.remote?.url || NONE, rb.remote?.url || NONE);
+  if (kb === "rest") {
+    add("Base address", ra.rest?.baseUrl || NONE, rb.rest?.baseUrl || NONE);
+    add("Fixed headers", headerWords(ra.rest?.headers), headerWords(rb.rest?.headers, ra.rest?.headers));
+  }
   if (kb === "command") {
     add("Executable", ra.command?.exec || NONE, rb.command?.exec || NONE);
     add("Arguments", joinArgs(ra.command?.args || []) || NONE, joinArgs(rb.command?.args || []) || NONE);
@@ -317,9 +450,18 @@ export function changeRows(before: ManifestDoc, after: ManifestDoc, serverWide: 
     add("Provider", ca?.oauth?.provider || NONE, cb?.oauth?.provider || NONE);
     add("Scopes", (ca?.oauth?.scopes || []).join(" ") || NONE, (cb?.oauth?.scopes || []).join(" ") || NONE);
   }
+  if (kc === "service_token") {
+    const ta = ca?.serviceToken;
+    const tb = cb?.serviceToken;
+    add("Token address", ta?.tokenUrl || NONE, tb?.tokenUrl || NONE);
+    add("Proves itself with", grantWords(ta?.grant), grantWords(tb?.grant));
+    add("Client id", ta?.clientId || NONE, tb?.clientId || NONE);
+    add("Scopes", (ta?.scopes || []).join(" ") || NONE, (tb?.scopes || []).join(" ") || NONE);
+  }
   add("Description", before.metadata?.description || NONE, after.metadata?.description || NONE);
   add("Tools exposed", exposeWords(before.straza?.exposure?.tools), exposeWords(after.straza?.exposure?.tools));
-  add("Rate limit", rpsWords(before.straza?.limits?.rps, (ra.kind || "remote") === "remote", remoteRps), rpsWords(after.straza?.limits?.rps, kb === "remote", remoteRps));
+  if (kb === "rest") for (const c of restToolChanges(before, after)) rows.push(c.now !== null && c.now === c.was ? [c.request, c.was, c.now, true] : [c.request, c.was ?? NONE, c.now ?? NONE]);
+  add("Rate limit", rpsWords(before.straza?.limits?.rps, ra.kind || "remote", remoteRps), rpsWords(after.straza?.limits?.rps, kb, remoteRps));
   add("Per-call timeout", timeoutWords(before.straza?.limits?.timeoutSeconds, serverWide), timeoutWords(after.straza?.limits?.timeoutSeconds, serverWide));
   add(PINNED_TYPE, pinnedWords(before.straza?.objects, NONE), pinnedWords(after.straza?.objects, NONE));
   const oa = before.straza?.objects;

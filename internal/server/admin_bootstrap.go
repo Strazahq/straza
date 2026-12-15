@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -430,7 +431,14 @@ const reasonBootstrapAdmin = "first admin from oidc.bootstrapAdmin at sign-in"
 // checkin/enroll). Best-effort: a failed grant logs and leaves the login
 // itself intact.
 func (a *App) maybeBootstrapAdmin(r *http.Request, u store.User) {
-	if a.cfg.OIDC.BootstrapAdmin == "" || u.Username != a.cfg.OIDC.BootstrapAdmin {
+	if a.cfg.OIDC.BootstrapAdmin == "" {
+		return
+	}
+	if u.Username != a.cfg.OIDC.BootstrapAdmin {
+		if strings.EqualFold(u.Username, a.cfg.OIDC.BootstrapAdmin) && a.noAdminYet(r.Context()) {
+			a.log.Warn(fmt.Sprintf("the sign-in name %q differs from oidc.bootstrapAdmin %q only by case, and Straza compares names exactly, so this person was not made the first admin. "+
+				"Set oidc.bootstrapAdmin to the name as the identity provider sends it and restart strazad.", u.Username, a.cfg.OIDC.BootstrapAdmin))
+		}
 		return
 	}
 	ctx := r.Context()
@@ -446,22 +454,12 @@ func (a *App) maybeBootstrapAdmin(r *http.Request, u store.User) {
 		a.log.Error("bootstrap admin: role", "err", err)
 		return
 	}
-	existing, err := a.store.Roles().ListAllAssignments(ctx)
+	held, err := a.adminHeld(ctx, role.ID)
 	if err != nil {
 		a.log.Error("bootstrap admin: list assignments", "err", err)
 		return
 	}
-	bg, bgErr := a.store.Users().GetByUsername(ctx, BreakGlassUsername)
-	for _, as := range existing {
-		if as.RoleID != role.ID {
-			continue
-		}
-		// The break-glass account's standing assignment does not count as
-		// "an admin exists": the knob's job is seeding the first HUMAN
-		// admin, and break-glass exists on every store by construction.
-		if bgErr == nil && as.SubjectKind == store.SubjectUser && as.SubjectID == bg.ID {
-			continue
-		}
+	if held {
 		return // a real admin already exists, so the knob is inert
 	}
 	created, err := a.store.Roles().Assign(ctx, store.RoleAssignment{
@@ -477,4 +475,55 @@ func (a *App) maybeBootstrapAdmin(r *http.Request, u store.User) {
 	a.pushRolesNudge(u.ID)
 	a.log.Warn("assigned straza-admin via oidc.bootstrapAdmin. Remove the knob once your identity manager manages the role",
 		"user", u.Username)
+}
+
+// adminHeld reports whether anyone but the break-glass account holds an
+// assignment of the straza-admin role roleID. The break-glass account's
+// standing assignment does not count as "an admin exists": the knob's job is
+// seeding the first HUMAN admin, and break-glass exists on every store by
+// construction.
+func (a *App) adminHeld(ctx context.Context, roleID string) (bool, error) {
+	existing, err := a.store.Roles().ListAllAssignments(ctx)
+	if err != nil {
+		return false, err
+	}
+	bg, bgErr := a.store.Users().GetByUsername(ctx, BreakGlassUsername)
+	for _, as := range existing {
+		if as.RoleID != roleID {
+			continue
+		}
+		if bgErr == nil && as.SubjectKind == store.SubjectUser && as.SubjectID == bg.ID {
+			continue
+		}
+		return true, nil
+	}
+	return false, nil
+}
+
+// noAdminYet reports whether no admin exists, the only state in which
+// oidc.bootstrapAdmin still does something. It answers false on a store
+// error, so the hint lines that ask it stay best-effort.
+func (a *App) noAdminYet(ctx context.Context) bool {
+	role, err := a.store.Roles().GetByName(ctx, AdminRole)
+	if errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	held, err := a.adminHeld(ctx, role.ID)
+	return err == nil && !held
+}
+
+// bootstrapAdminHint logs a second line beside a sign-in refused because the
+// identity is not provisioned, while oidc.bootstrapAdmin is set and no admin
+// exists, so the operator learns that the setting did not match. It is
+// best-effort: a store error leaves only the refusal line.
+func (a *App) bootstrapAdminHint(ctx context.Context, err error) {
+	if a.cfg.OIDC.BootstrapAdmin == "" || !errors.Is(err, authn.ErrUnknownIdentity) || !a.noAdminYet(ctx) {
+		return
+	}
+	a.log.Warn(fmt.Sprintf("this sign-in was refused while no admin exists and oidc.bootstrapAdmin is %q. "+
+		"If this person is meant to be the first admin, the name the identity provider sends as preferred_username must equal the setting exactly, also by case. "+
+		"Correct the setting and restart strazad.", a.cfg.OIDC.BootstrapAdmin))
 }

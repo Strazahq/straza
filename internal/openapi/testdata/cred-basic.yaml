@@ -1,0 +1,11 @@
+openapi: 3.0.3
+info: {title: Cred Basic, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+components:
+  securitySchemes:
+    accountSid_authToken: {type: http, scheme: Basic}
+paths:
+  /Accounts:
+    get:
+      operationId: ListAccount
+      description: Lists the accounts.

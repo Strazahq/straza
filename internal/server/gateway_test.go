@@ -214,7 +214,7 @@ straza:
 		t.Fatal(err)
 	}
 	const secretValue = "sk-live-8827-NEVER-LEAK"
-	if _, err := app.broker.Set(ctx, row.ID, devRole.ID, secretValue); err != nil {
+	if _, err := app.broker.Set(ctx, row.ID, devRole.ID, store.CredStatic, secretValue); err != nil {
 		t.Fatal(err)
 	}
 	app.manager.SecretUpdated(ctx, row.ID)

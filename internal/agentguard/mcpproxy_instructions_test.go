@@ -153,7 +153,7 @@ func TestMCPProxyRedialKeepsInstructions(t *testing.T) {
 			p.jitterMax = 0 // revive arms a scheduled resync; fire it immediately
 			var mu sync.Mutex
 			var logged []string
-			p.logf = func(event, msg string) {
+			p.logf = func(event, msg string, _ bool) {
 				mu.Lock()
 				defer mu.Unlock()
 				if event == "instructions" {

@@ -1,0 +1,18 @@
+{
+  "specversion": "1.0",
+  "id": "01a2e1c0-3a13-7c40-8d11-2a3b4c5d6e71",
+  "type": "straza.audit.admin",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-05T09:31:17.208Z",
+  "data": {
+    "action": "user.create",
+    "actor": "dana@example.com",
+    "actorId": "01a2e1c0-3a13-7c40-8d11-2a3b4c5d6e72",
+    "actorVia": "login",
+    "target": "01a2e1c0-3a13-7c40-8d11-2a3b4c5d6e72",
+    "user": "01a2e1c0-3a13-7c40-8d11-2a3b4c5d6e72",
+    "username": "dana@example.com",
+    "kind": "human",
+    "origin": "sign-in"
+  }
+}

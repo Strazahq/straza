@@ -212,21 +212,23 @@ func (g grantMember) recordData() map[string]any {
 }
 
 // callEnd is how a gateway call to an MCP server ended: the outcome and the
-// errorClass that callOutcome answered, and took, the time the gateway
-// waited for the server.
+// errorClass that callOutcome answered, took, the time the gateway waited
+// for the server, and httpStatus, the status manager.AnswerStatus read
+// from the answer, 0 when none ended the call or the reply was withheld.
 type callEnd struct {
 	outcome, errorClass string
 	took                time.Duration
+	httpStatus          int
 }
 
 // auditOutcome spools the outcome record of the call whose allow record is
-// rec (spec/events revision 85): event tool.post, rec's session, user,
-// harness, server, tool, rule, set, snapshot and access row, call naming
-// rec's id, and end, with no effect, reason, arguments or credential. It
-// waits for room no later than until, also when the caller has gone, since
-// the call ran either way. A record the queue refuses counts as a dropped
-// audit record and logs one Warn line with the call id. The caller answers
-// the call the same either way.
+// rec (spec/events revisions 85 and 87): event tool.post, rec's session,
+// user, harness, server, tool, rule, set, snapshot and access row, call
+// naming rec's id, and end, with httpStatus only above 0, and no effect,
+// reason, arguments or credential. It waits for room no later than until,
+// also when the caller has gone, since the call ran either way. A record
+// the queue refuses counts as a dropped audit record and logs one Warn line
+// with the call id. The caller answers the call the same either way.
 func (a *App) auditOutcome(ctx context.Context, rec mcpAuditRecord, end callEnd, until time.Time) {
 	data := map[string]any{
 		"session":    rec.claims.Session,
@@ -249,6 +251,9 @@ func (a *App) auditOutcome(ctx context.Context, rec mcpAuditRecord, end callEnd,
 	}
 	if end.errorClass != "" {
 		data["errorClass"] = end.errorClass
+	}
+	if end.httpStatus > 0 {
+		data["httpStatus"] = end.httpStatus
 	}
 	octx, cancel := context.WithDeadline(context.WithoutCancel(ctx), until)
 	defer cancel()

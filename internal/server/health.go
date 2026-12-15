@@ -20,7 +20,10 @@ func handleHealthz(w http.ResponseWriter, _ *http.Request) {
 // listeners. The cause goes to the log once per change: the first failed
 // ping after ok writes one Warn line with the error, and the first good ping
 // after that writes one Info line, however many probes run in between. Each
-// component starts as ok, so a failure at the first probe is logged too.
+// component starts as ok, so a failure at the first probe is logged too. The
+// relay and the chain are not pinged: the relay's check reads how long its
+// passes have failed, and the chain's how long the audit consumer has failed,
+// so each has lines of its own, with no error, which point at its own lines.
 func handleReadyz(log *slog.Logger, components map[string]Pinger) http.HandlerFunc {
 	var mu sync.Mutex
 	down := map[string]bool{}
@@ -60,6 +63,18 @@ func handleReadyz(log *slog.Logger, components map[string]Pinger) http.HandlerFu
 			// parallel probes log a change once and in the order it happened.
 			mu.Lock()
 			switch {
+			case err != nil && !down[name] && name == "relay":
+				log.Warn(`readiness: the audit relay has failed for 30 seconds and got no record through, so /readyz answers 503 until it does. `+
+					`No new audit record reaches the chain until then. The lines that start with "relay: drain" name the cause and the record that waits. `+
+					`When /readyz shows bus as ok and every such line names the same record, NATS works and refuses that record, `+
+					`so restart strazad, which makes its streams again when it starts`, "component", name)
+			case err == nil && down[name] && name == "relay":
+				log.Info("readiness: the audit relay works again", "component", name)
+			case err != nil && !down[name] && name == "chain":
+				log.Warn(`readiness: the audit consumer has failed for 30 seconds and wrote no record to the chain, so /readyz answers 503 until it does. `+
+					`No new audit record reaches the chain until then. The lines that start with "audit: append batch" or "The audit consumer stopped" name the cause`, "component", name)
+			case err == nil && down[name] && name == "chain":
+				log.Info("readiness: the audit consumer works again", "component", name)
 			case err != nil && !down[name]:
 				log.Warn("readiness: "+name+" did not answer its ping, so /readyz answers 503 until it does", "component", name, "err", err)
 			case err == nil && down[name]:

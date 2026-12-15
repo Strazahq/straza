@@ -92,6 +92,7 @@ func coldReplica(t *testing.T, a *App, baseA string, pre ...func(*App)) (*App, s
 	tokens, err := authn.NewTokenService(ctx, b.store.SigningKeys(), b.kek, baseA, 0)
 	if err != nil {
 		cancel()
+		b.close()
 		t.Fatal(err)
 	}
 	b.tokens = tokens

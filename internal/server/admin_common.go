@@ -143,10 +143,21 @@ func (a *App) areaAllows(p adminPrincipal, r *http.Request) (bool, string) {
 			a.log.Warn("route missing from adminRouteArea, delegated admin refused (fail closed)", "pattern", r.Pattern)
 		}
 		return false, "route is not covered by the admin role's scopes"
-	case p.roles == nil:
-		return false, "token lacks scope " + needed
 	}
-	return false, "session lacks scope " + needed
+	return false, scopeRefusal(p.roles == nil, needed)
+}
+
+// scopeRefusal is the sentence that refuses a caller a route whose scope
+// needed its grants lack: an admin API token's when token is true, else a
+// person's session's. areaAllows and the drafts guard both answer with it,
+// so a direct route and its draft say the same words.
+func scopeRefusal(token bool, needed string) string {
+	if token {
+		return fmt.Sprintf("this admin API token lacks the scope %s, which this route needs. "+
+			"A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, "+
+			"or with strazactl api-token create --name NAME --scope %s.", needed, needed)
+	}
+	return fmt.Sprintf("your admin roles lack the scope %s, which this route needs. Ask an administrator for a role that grants it.", needed)
 }
 
 // codingHarnessRefusal is the sentence a session that a coding harness

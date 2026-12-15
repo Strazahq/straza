@@ -79,7 +79,7 @@ func TestEntraOff(t *testing.T) {
 func TestEntraDefaults(t *testing.T) {
 	for _, profile := range []string{ProfileStandalone, ProfileEnterprise} {
 		t.Run(profile, func(t *testing.T) {
-			doc := "profile: " + profile + "\nstore:\n  dsn: postgres://straza@localhost/straza\n" + entraDoc(entraValid...)
+			doc := "profile: " + profile + "\nstore:\n  driver: postgres\n  dsn: postgres://straza@localhost/straza\n" + entraDoc(entraValid...)
 			cfg, err := loadDoc(t, doc)
 			if err != nil {
 				t.Fatalf("Load: %v", err)

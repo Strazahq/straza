@@ -55,11 +55,8 @@ func withStepsAbove(t *testing.T, sq *sqlStore) uint {
 	return base
 }
 
-// schemaVersion reads the migration version and dirty flag as
-// golang-migrate recorded them, 0 for a database with none. It reads the
-// row with SQL, because every golang-migrate driver on Postgres holds one
-// pooled connection for good, and a test that built one per read would
-// empty the pool.
+// schemaVersion reads the migration version and dirty flag from the row of
+// schema_migrations with SQL, 0 for a database with none.
 func schemaVersion(t *testing.T, sq *sqlStore) (uint, bool) {
 	t.Helper()
 	var v int64
@@ -172,12 +169,24 @@ func TestMigrateToRefuses(t *testing.T) {
 				"Next run strazad migrate --to {head-1}, with the other flags as they were"},
 		},
 		{
-			name:    "a database marked dirty",
-			to:      func(_, head uint) uint { return head - 1 },
-			prepare: func(t *testing.T, sq *sqlStore, _, _ uint) { setSchemaRow(t, sq, "dirty", true) },
-			restore: func(t *testing.T, sq *sqlStore, _, _ uint) { setSchemaRow(t, sq, "dirty", false) },
-			want: []string{"the database is marked dirty at migration {head}, because a migration was stopped or failed part way",
-				"Restore the backup taken before the upgrade. Or read from the migration files of this release, internal/store/migrations in its source, which migration the schema is really at, and set it by hand: UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again"},
+			// The table of the step below the newest is gone, so the tables
+			// match neither the newest step nor the one below it.
+			name: "a database marked dirty whose tables match no migration",
+			to:   func(_, head uint) uint { return head - 1 },
+			prepare: func(t *testing.T, sq *sqlStore, _, head uint) {
+				setSchemaRow(t, sq, "dirty", true)
+				if _, err := sq.db.ExecContext(context.Background(), fmt.Sprintf("DROP TABLE step_%d", head-1)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			restore: func(t *testing.T, sq *sqlStore, _, head uint) {
+				if _, err := sq.db.ExecContext(context.Background(), fmt.Sprintf("CREATE TABLE step_%d (id INTEGER PRIMARY KEY)", head-1)); err != nil {
+					t.Fatal(err)
+				}
+				setSchemaRow(t, sq, "dirty", false)
+			},
+			want: []string{"the database is marked dirty at migration {head}, and its tables match none of the migrations {head-1} to {head}, so nothing changed. " +
+				"Restore the backup taken before the upgrade"},
 		},
 		{
 			name:    "a database ahead of this binary",
@@ -252,8 +261,8 @@ func TestMigrateToRefuses(t *testing.T) {
 }
 
 // TestMigrateAtStartSaysWhatToDo pins the start-up refusals on both drivers,
-// which replace the raw migrate error: a database marked dirty, which
-// a kill during a migration leaves, and a database ahead of this binary,
+// which replace the raw migrate error: a database marked dirty at a
+// migration this binary does not have, and a database ahead of this binary,
 // which a rollback of the release without the move down leaves. Each names
 // the migration and the next step, and leaves the schema row as it was.
 func TestMigrateAtStartSaysWhatToDo(t *testing.T) {
@@ -269,12 +278,18 @@ func TestMigrateAtStartSaysWhatToDo(t *testing.T) {
 			want             []string
 		}{
 			{
-				name:    "a database marked dirty",
-				prepare: func() { setSchemaRow(t, sq, "dirty", true) },
-				restore: func() { setSchemaRow(t, sq, "dirty", false) },
+				name: "a database marked dirty at a migration this strazad does not have",
+				prepare: func() {
+					setSchemaRow(t, sq, "version", int64(head)+1)
+					setSchemaRow(t, sq, "dirty", true)
+				},
+				restore: func() {
+					setSchemaRow(t, sq, "dirty", false)
+					setSchemaRow(t, sq, "version", int64(head))
+				},
 				want: []string{
-					fmt.Sprintf("the database is marked dirty at migration %d, because a migration was stopped or failed part way", head),
-					"UPDATE schema_migrations SET version = <that migration>, dirty = false. Then start strazad or run the command again",
+					fmt.Sprintf("the database is marked dirty at migration %d, and this strazad has no migration %d, "+
+						"so strazad cannot tell where the database stands and did not start. Restore the backup taken before the upgrade", head+1, head+1),
 				},
 			},
 			{

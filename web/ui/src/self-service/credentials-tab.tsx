@@ -192,7 +192,7 @@ export function CredentialsTab() {
       allow_agents: !!answer.allow_agents,
       updated_at: new Date().toISOString(),
     });
-    notify.ok(W.tokenSaved(row.app, row.who));
+    notify.ok(W.tokenSaved(row.app, row.who, answer.probe !== "none"));
     setSheet(null);
   };
 

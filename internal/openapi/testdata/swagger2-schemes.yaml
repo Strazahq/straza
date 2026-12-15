@@ -1,0 +1,12 @@
+swagger: '2.0'
+info: {title: Swagger Schemes, version: '1.0'}
+host: api.example.com
+basePath: /v1
+schemes: [http, https]
+securityDefinitions:
+  key: {type: apiKey, in: header, name: X-Key}
+paths:
+  /status:
+    get:
+      operationId: status
+      description: Reads the status.

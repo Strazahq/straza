@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -285,26 +286,27 @@ type approverEnrollTokenRequest struct {
 }
 
 // phoneEnrollGuardMessage reports why a phone-destined enroll-token mint
-// must be refused, or "" when the QR stands a chance. Two refusal cases,
-// both on facts known at mint time:
+// must be refused, or "" when the QR stands a chance. Three refusal cases,
+// all on facts known at mint time:
 //  1. automint DERIVED a loopback advertise URL as its no-LAN last resort
 //     (an operator-CONFIGURED loopback is the deliberate tunnel lane, ssh
 //     tunnel plus adb reverse, where the phone really does dial 127.0.0.1)
 //     while the listener accepts non-loopback traffic: the QR scans fine
 //     and dials nothing on a phone.
-//  2. an auto-minted pair does not name the advertised host: the app pins
+//  2. automint DERIVED any other address while strazad runs in a
+//     container: the address is on the container's own network.
+//  3. an auto-minted pair does not name the advertised host: the app pins
 //     the SPKI but still validates hostname against the pinned leaf
 //     (anchored trust, fail closed), so the scan would end in a TLS
 //     refusal. Bring-your-own pairs are the operator's choice.
-//
-// Only tier 1 is judged: the ingress and publicUrl tiers name hosts the
-// operator chose for reachability already.
 func (a *App) phoneEnrollGuardMessage() string {
 	at := a.cfg.Server.ApproverTLS
 	if at.Listen == "" {
 		return ""
 	}
 	servers, tier := a.enrollServersTier()
+	// Only tier 1 is judged: the ingress and publicUrl tiers name hosts the
+	// operator chose for reachability already.
 	if tier != enrollTierApproverTLS || len(servers) == 0 {
 		return ""
 	}
@@ -318,10 +320,32 @@ func (a *App) phoneEnrollGuardMessage() string {
 			return fmt.Sprintf("strazad found no network address to advertise, so this QR would name %s, a loopback address a phone cannot dial. Set server.approverTLS.publicUrl (env STRAZA_APPROVER_TLS_PUBLIC_URL) to the https URL the phone should dial, restart strazad, and mint again", servers[0])
 		}
 	}
+	if a.approverURLDerived && !isLoopbackHost(host) && runsInContainer() {
+		return fmt.Sprintf("strazad runs in a container and guessed the address %s, which a phone outside the container cannot dial. Set server.approverTLS.publicUrl (env STRAZA_APPROVER_TLS_PUBLIC_URL) to an https URL the phone reaches, publish that port, restart strazad, and mint again", host)
+	}
 	if c := a.approverCert; host != "" && c != nil && c.AutoMinted && c.Leaf != nil && c.Leaf.VerifyHostname(host) != nil {
 		return fmt.Sprintf("the auto-minted approver TLS certificate does not name %s, the address this QR advertises, so the phone app would refuse the TLS handshake right after scanning. Delete the approver-tls directory under the server data dir and restart strazad to mint a certificate that names it; enrolled approver devices must then re-enroll", host)
 	}
 	return ""
+}
+
+// runsInContainer is the probe phoneEnrollGuardMessage asks whether strazad
+// runs in a container. A test swaps it for a fixed answer.
+var runsInContainer = inContainer
+
+// inContainer reports whether strazad runs in a container: Docker lays down
+// /.dockerenv, Podman /run/.containerenv, and the kubelet sets
+// KUBERNETES_SERVICE_HOST in every pod.
+func inContainer() bool {
+	if os.Getenv("KUBERNETES_SERVICE_HOST") != "" {
+		return true
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	return false
 }
 
 // isLoopbackHost reports whether host can only ever reach this machine.

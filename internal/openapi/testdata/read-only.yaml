@@ -1,0 +1,45 @@
+openapi: 3.0.3
+info: {title: Read Only, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /users:
+    post:
+      operationId: addUser
+      description: Adds a user.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, name, created]
+              properties:
+                id: {type: string, readOnly: true}
+                name: {type: string}
+                created: {$ref: '#/components/schemas/Stamp'}
+                address:
+                  type: object
+                  required: [zip, city]
+                  properties:
+                    zip: {type: string}
+                    city: {type: string, readOnly: true}
+  /teams:
+    post:
+      operationId: addTeam
+      description: Adds a team.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Entity'
+                - type: object
+                  required: [id, title]
+                  properties:
+                    title: {type: string}
+components:
+  schemas:
+    Stamp: {type: string, format: date-time, readOnly: true}
+    Entity:
+      type: object
+      properties:
+        id: {type: string, readOnly: true}

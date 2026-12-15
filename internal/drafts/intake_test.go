@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // intakeRole is the item of a Role document named name with the given spec
@@ -490,9 +492,55 @@ func TestOpenLimit(t *testing.T) {
 func TestAppParse(t *testing.T) {
 	t.Parallel()
 	err := errors.New(`manifest: invalid App "github": server block is required (verbatim registry server.json)`)
-	want := Finding{Code: "app.parse", Class: ClassRefused, Object: "App/github", Sentence: err.Error()}
+	want := Finding{Code: "app.parse", Class: ClassRefused, Object: "App/github", Sentence: err.Error() + ".", Fix: "Correct that in the document, then send the draft again."}
 	if got := AppParse("github", err); !reflect.DeepEqual(got, want) {
 		t.Errorf("AppParse = %+v, want %+v", got, want)
+	}
+}
+
+// TestParseProblem pins that a refusal quotes the first problem of a parse
+// error and counts the rest, so an error that an alias repeats once for
+// each time it appears does not grow the answer past the draft.
+func TestParseProblem(t *testing.T) {
+	t.Parallel()
+	many := "yaml: unmarshal errors:\n" + strings.Repeat("  line 8: field kkk not found in type policy.Rule\n", 30000)
+	cases := []struct{ name, err, want string }{
+		{"one line", "policy: spec.rules[0]: effect is required", "policy: spec.rules[0]: effect is required."},
+		{"a header and one problem", "yaml: unmarshal errors:\n  line 3: field x not found in type policy.Rule", "yaml: unmarshal errors: line 3: field x not found in type policy.Rule."},
+		{"a problem repeated by 30,000 aliases", many, "yaml: unmarshal errors: line 8: field kkk not found in type policy.Rule (and 29,999 more)."},
+		{"a problem longer than 300 bytes", "field " + strings.Repeat("k", 400) + " not found", "field " + strings.Repeat("k", 294) + "…."},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ParseProblem(errors.New(tc.err)); got != tc.want {
+				t.Errorf("ParseProblem = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestManifestProblem pins that only a YAML error with one problem on each
+// line is cut, and that the manifest's own list of problems stays whole.
+func TestManifestProblem(t *testing.T) {
+	t.Parallel()
+	typeErr := &yaml.TypeError{Errors: []string{"line 5: field k0 not found in type manager.Metadata", "line 6: field k1 not found in type manager.Metadata"}}
+	rules := `invalid App "docs": ` + strings.Repeat("the tool list is refused for a reason that takes a whole sentence to say; ", 9) + "and 4 more"
+	cases := []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"a YAML error with two problems", fmt.Errorf("manifest: parse: %w", typeErr),
+			"manifest: parse: yaml: unmarshal errors: line 5: field k0 not found in type manager.Metadata (and 1 more)."},
+		{"the manifest's own problems, longer than the cut", fmt.Errorf("manifest: %w", errors.New(rules)), "manifest: " + rules},
+		{"a YAML syntax error", errors.New("manifest: parse: yaml: line 3: did not find expected key"), "manifest: parse: yaml: line 3: did not find expected key"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ManifestProblem(tc.err); got != tc.want {
+				t.Errorf("ManifestProblem = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

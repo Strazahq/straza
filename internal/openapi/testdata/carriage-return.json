@@ -1,0 +1,23 @@
+{
+  "openapi": "3.0.3",
+  "info": {"title": "Carriage Return", "version": "1.0.0"},
+  "servers": [{"url": "https://api.example.com"}],
+  "paths": {
+    "/notes": {
+      "post": {
+        "operationId": "addNote",
+        "description": "Line one.\r\nLine two.\rLine three.",
+        "parameters": [
+          {"name": "tag", "in": "query", "description": "A tag.\r\nOne word.", "schema": {"type": "string"}}
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {"type": "object", "properties": {"text": {"type": "string", "description": "The text.\rPlain."}}}
+            }
+          }
+        }
+      }
+    }
+  }
+}

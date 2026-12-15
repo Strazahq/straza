@@ -136,7 +136,7 @@
                 <xsd:annotation>
                     <xsd:appinfo>
                         <a:displayName>Straza runtime</a:displayName>
-                        <a:help>How Straza runs this MCP server: command, remote or oci.</a:help>
+                        <a:help>How Straza runs this MCP server: command, remote, oci or rest.</a:help>
                     </xsd:appinfo>
                 </xsd:annotation>
             </xsd:element>

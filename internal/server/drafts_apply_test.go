@@ -356,6 +356,7 @@ func replicaPair(t *testing.T) (a, b *App, baseA, baseB string) {
 	tokens, err := authn.NewTokenService(ctx, b.store.SigningKeys(), b.kek, baseA, 0)
 	if err != nil {
 		cancel()
+		b.close()
 		t.Fatal(err)
 	}
 	b.tokens = tokens
@@ -1160,7 +1161,7 @@ straza:
 		}
 	}
 
-	if _, err := a.broker.Set(ctx, row.ID, "", "tok-arrived"); err != nil {
+	if _, err := a.broker.Set(ctx, row.ID, "", store.CredStatic, "tok-arrived"); err != nil {
 		t.Fatal(err)
 	}
 	a.manager.SecretUpdated(ctx, row.ID)
@@ -1880,6 +1881,7 @@ func TestBootStraddlingAPublishServesItConsistently(t *testing.T) {
 	}
 	if !hook.fired.Load() {
 		cancel()
+		b.close()
 		t.Fatal("the publish did not land inside b's boot")
 	}
 	// Before Run serves anything, b holds the store's snapshot and the
@@ -1887,6 +1889,7 @@ func TestBootStraddlingAPublishServesItConsistently(t *testing.T) {
 	st, err := b.store.Drafts().LiveState(ctx, "")
 	if err != nil {
 		cancel()
+		b.close()
 		t.Fatal(err)
 	}
 	gen := b.appliedGen.Load()
@@ -1898,6 +1901,7 @@ func TestBootStraddlingAPublishServesItConsistently(t *testing.T) {
 	tokens, err := authn.NewTokenService(bctx, b.store.SigningKeys(), b.kek, baseB, 0)
 	if err != nil {
 		cancel()
+		b.close()
 		t.Fatal(err)
 	}
 	b.tokens = tokens

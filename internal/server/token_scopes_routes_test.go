@@ -219,21 +219,21 @@ func TestHEADNeedsTheReadGrant(t *testing.T) {
 		// says is the refusal of a 403 that carries a body, or "".
 		says string
 	}{
-		{"identity:write", http.MethodGet, "/v1/admin/users", http.StatusForbidden, "token lacks scope identity:read"},
+		{"identity:write", http.MethodGet, "/v1/admin/users", http.StatusForbidden, "this admin API token lacks the scope identity:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope identity:read."},
 		{"identity:write", http.MethodHead, "/v1/admin/users", http.StatusForbidden, ""},
 		{"identity:write", http.MethodPost, "/v1/admin/users", http.StatusBadRequest, ""},
 		{"identity:read", http.MethodGet, "/v1/admin/users", http.StatusOK, ""},
 		{"identity:read", http.MethodHead, "/v1/admin/users", http.StatusOK, ""},
-		{"identity:read", http.MethodPost, "/v1/admin/users", http.StatusForbidden, "token lacks scope identity:write"},
+		{"identity:read", http.MethodPost, "/v1/admin/users", http.StatusForbidden, "this admin API token lacks the scope identity:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope identity:write."},
 		{"drafts:write", http.MethodGet, "/v1/admin/drafts", http.StatusForbidden, "This token holds drafts:write, and reading drafts needs drafts:read." + draftsMint},
 		{"drafts:write", http.MethodHead, "/v1/admin/drafts", http.StatusForbidden, ""},
 		{"drafts:write", http.MethodPost, "/v1/admin/drafts", http.StatusUnprocessableEntity, ""},
 		{"drafts:read", http.MethodGet, "/v1/admin/drafts", http.StatusOK, ""},
 		{"drafts:read", http.MethodHead, "/v1/admin/drafts", http.StatusOK, ""},
 		{"drafts:read", http.MethodPost, "/v1/admin/drafts", http.StatusForbidden, "This token holds drafts:read, and writing or checking a draft needs drafts:write." + draftsMint},
-		{"audit:write", http.MethodGet, "/v1/admin/audit", http.StatusForbidden, "token lacks scope audit:read"},
+		{"audit:write", http.MethodGet, "/v1/admin/audit", http.StatusForbidden, "this admin API token lacks the scope audit:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope audit:read."},
 		{"audit:write", http.MethodHead, "/v1/admin/audit", http.StatusForbidden, ""},
-		{"transcripts:write", http.MethodGet, "/v1/admin/transcripts/search?q=x", http.StatusForbidden, "token lacks scope transcripts:read"},
+		{"transcripts:write", http.MethodGet, "/v1/admin/transcripts/search?q=x", http.StatusForbidden, "this admin API token lacks the scope transcripts:read, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope transcripts:read."},
 		{"transcripts:write", http.MethodHead, "/v1/admin/transcripts/search?q=x", http.StatusForbidden, ""},
 	}
 	for _, row := range rows {

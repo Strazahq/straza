@@ -45,8 +45,9 @@ type appPayload struct {
 	// Manifest is the installed manifest as a JSON object of the stored
 	// shape (the app.yaml shape: apiVersion, kind, metadata, server,
 	// straza), masked as every route answers a server's document, and URL
-	// the remote runtime's address as that masked manifest reads it
-	// (absent on command and oci). See manifestFields.
+	// the remote runtime's address or the rest runtime's base address as
+	// that masked manifest reads it (absent on command and oci). See
+	// manifestFields.
 	Manifest json.RawMessage `json:"manifest,omitempty"`
 	URL      string          `json:"url,omitempty"`
 	// File is the full path of the present apps directory file that names
@@ -195,7 +196,8 @@ func (a *App) handleAppsList(w http.ResponseWriter, r *http.Request) {
 // handleAppsInstall accepts a raw app.yaml body (application/yaml), validates
 // it against the spec, and publishes it as a one-item draft. An
 // oauth manifest naming a provider this server does not have is refused
-// with 422, dry run or not. With dryRun=1 it then stops and answers what the
+// with 422, dry run or not. With dryRun=1 it then refuses a body of more
+// than one document as the install does, or stops and answers what the
 // manifest declares, so a console can check as the operator types and a
 // GitOps check can validate a manifest. A manifest equal to the stored one
 // changes nothing and restarts nothing.
@@ -205,12 +207,16 @@ func (a *App) handleAppsInstall(w http.ResponseWriter, r *http.Request) {
 		apiError(w, http.StatusBadRequest, "read body failed")
 		return
 	}
+	if yamlRefused(w, http.StatusUnprocessableEntity, string(raw)) {
+		return
+	}
 	mf, err := manager.Parse(raw)
 	if err != nil {
-		apiError(w, http.StatusUnprocessableEntity, err.Error())
+		apiError(w, http.StatusUnprocessableEntity, drafts.ManifestProblem(err))
 		return
 	}
 	name := mf.Metadata.Name
+	refusalTarget(r.Context(), name)
 	if r.URL.Query().Get("dryRun") == "1" {
 		var world drafts.World
 		var prev store.App
@@ -220,6 +226,10 @@ func (a *App) handleAppsInstall(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if a.installRefused(w, r, raw, mf, world, prev) {
+			return
+		}
+		if fs := drafts.OneManifest(name, string(raw)); len(fs) > 0 {
+			apiError(w, http.StatusUnprocessableEntity, findingWords(fs[0]))
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -272,10 +282,10 @@ func (a *App) handleAppsInstall(w http.ResponseWriter, r *http.Request) {
 // reports true when one holds: a server admin, who changes the servers
 // they administer and registers nothing, is refused a name that is not
 // theirs in world, and then, with the masks raw sends back restored, a
-// change of prev's runtime or of its agents' own tokens, and then the
-// manifest's runtime must be one this server starts and its provider one
-// this server has. prev is the stored row of the name, read only for a
-// caller short of the apps area.
+// change of prev's runtime, of its agents' own tokens or of its service
+// token, and then the manifest's runtime must be one this server starts
+// and its provider one this server has. prev is the stored row of the
+// name, read only for a caller short of the apps area.
 func (a *App) installRefused(w http.ResponseWriter, r *http.Request, raw []byte, mf manager.Manifest, world drafts.World, prev store.App) bool {
 	if st := standingFrom(r.Context()); !st.Full {
 		if ref := drafts.RegisterRefusal(world, draftStanding(st), mf.Metadata.Name); ref != nil {
@@ -286,6 +296,9 @@ func (a *App) installRefused(w http.ResponseWriter, r *http.Request, raw []byte,
 		refusal, err := serverAdminRuntimeRefusal(prev, kept, hiddenWrites(string(raw), prev.Manifest))
 		if err == nil && refusal == "" {
 			refusal, err = serverAdminAgentTokensRefusal(prev, kept)
+		}
+		if err == nil && refusal == "" {
+			refusal, err = serverAdminServiceTokenRefusal(prev, kept)
 		}
 		if err != nil {
 			a.fail(w, r, http.StatusInternalServerError, "the change cannot be compared with the stored manifest of "+prev.Name+", so it is refused. Try again, and check the strazad log if it keeps failing.", err)
@@ -350,6 +363,24 @@ type toolPayload struct {
 	AppID       string `json:"app_id"`
 	Name        string `json:"name"`
 	Description string `json:"description,omitempty"`
+	// Access is the mark a rest server's document gives the tool: read,
+	// write or destructive. It is empty for a tool of any other kind.
+	Access string `json:"access,omitempty"`
+}
+
+// restAccess maps each tool of a rest server's document to its access
+// mark. It answers nil for a server of any other kind and for a rest
+// manifest without its rest block, so every lookup then answers "".
+func restAccess(mf manager.Manifest) map[string]string {
+	rt := mf.Straza.Runtime
+	if rt.Kind != manager.RuntimeRest || rt.Rest == nil {
+		return nil
+	}
+	out := make(map[string]string, len(rt.Rest.Tools))
+	for _, t := range rt.Rest.Tools {
+		out[t.Name] = t.Access
+	}
+	return out
 }
 
 // handleToolsList flattens the live manager catalog (in-memory views,
@@ -359,10 +390,11 @@ type toolPayload struct {
 func (a *App) handleToolsList(w http.ResponseWriter, r *http.Request) {
 	out := make([]toolPayload, 0, 64)
 	for _, v := range a.manager.Views() {
+		access := restAccess(v.Manifest)
 		for _, t := range v.Tools {
 			out = append(out, toolPayload{
 				ID: v.Name + ":" + t.Name, App: v.Name, AppID: v.ID,
-				Name: t.Name, Description: t.Description,
+				Name: t.Name, Description: t.Description, Access: access[t.Name],
 			})
 		}
 	}

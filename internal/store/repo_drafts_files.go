@@ -46,9 +46,9 @@ func (r draftRepo) FileDecisions(ctx context.Context) ([]FileDecision, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	// The order is taken here, because sqlite keeps the decision time as
-	// RFC3339Nano text, whose trailing zeros are dropped, so its text order
-	// is not always the order in time.
+	// The order is taken here, because sqlite keeps a decision time an older
+	// strazad wrote as RFC3339Nano text, whose trailing zeros are dropped, so
+	// its text order is not always the order in time.
 	sort.SliceStable(out, func(i, j int) bool { return out[i].DecidedAt.Before(out[j].DecidedAt) })
 	return out, nil
 }

@@ -134,7 +134,7 @@ func TestOwnedRoleCreate(t *testing.T) {
 		{"global, owned role", rig.root, map[string]any{"name": "echoapp-ok", "server": "echoapp", "kind": "application", "tools": echo}, http.StatusCreated, ""},
 		{"global, plain role", rig.root, map[string]any{"name": "finance-team", "kind": "business"}, http.StatusCreated, ""},
 		{"global MCP admin, owned role", rig.mia, map[string]any{"name": "echoapp-mia", "server": "echoapp", "tools": echo}, http.StatusCreated, ""},
-		{"global MCP admin, global role", rig.mia, map[string]any{"name": "mia-team", "kind": "business"}, http.StatusForbidden, "session lacks scope identity:write"},
+		{"global MCP admin, global role", rig.mia, map[string]any{"name": "mia-team", "kind": "business"}, http.StatusForbidden, "your admin roles lack the scope identity:write, which this route needs. Ask an administrator for a role that grants it."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

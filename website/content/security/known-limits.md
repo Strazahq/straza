@@ -106,7 +106,7 @@ Give strazad 30 seconds to stop, which the chart does. Send the audit stream to 
 ### The Windows binaries are not Authenticode-signed
 
 
-{{< limit who="nobody: it changes how you admit the files" status="January 2027" roadmap="january-2027" >}}
+{{< limit who="nobody: it changes how you admit the files" status="February 2027" roadmap="february-2027" >}}
 SmartScreen may warn on first run, and WDAC, AppLocker or Smart App Control cannot admit Straza by its publisher.
 
 {{< whattodo >}}
@@ -120,6 +120,7 @@ These pages carry the limits that matter only when you use what they describe.
 
 | Page | What it covers |
 |---|---|
+| [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md#when-to-use-it" >}}) | What a REST API server does not do, such as file uploads, GraphQL, plain http and Entra's private key sign-in. |
 | [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md" >}}) | A force push looks like any other push, a rule names the tool and no branch, and only Claude Code is wired. |
 | [Objects]({{< relref "concepts/objects.md" >}}) | What `covers: every` reaches, how fresh the object list is, and one object type for each server. |
 | [Hookless processes]({{< relref "guides/govern-an-agent/hookless-processes.md" >}}) | What the sandbox image leaves open, and that a session cannot prove its image. |

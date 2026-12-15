@@ -193,7 +193,8 @@ func readToken(server, tool string, in *os.File, prompt io.Writer) (string, erro
 	return token, nil
 }
 
-// tokenLine is the one line printed after a paste.
+// tokenLine is the one line printed after a paste. It ends by saying so when
+// strazad stored the token without a test.
 func tokenLine(res TokenResult) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "connected %s for %s, token fingerprint %s", res.App, res.User, res.Fingerprint)
@@ -202,6 +203,9 @@ func tokenLine(res TokenResult) string {
 	}
 	if res.AllowAgents {
 		b.WriteString(", agents allowed")
+	}
+	if res.Probe == "none" {
+		b.WriteString(". Straza stored it without a test, because a REST API has no request that is safe to send as one. The first call shows whether the API accepts it")
 	}
 	return b.String()
 }

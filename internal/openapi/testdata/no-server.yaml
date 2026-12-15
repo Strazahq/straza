@@ -1,0 +1,7 @@
+openapi: 3.0.3
+info: {title: No Server, version: 1.0.0}
+paths:
+  /status:
+    get:
+      operationId: status
+      description: Reads the status.

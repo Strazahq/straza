@@ -1,0 +1,35 @@
+# INVALID: the tool users_info has no description, and an agent and a reviewer
+# read a tool's description to know what it does (revision 12). The tool is
+# Slack's users_info without its description, from
+# https://raw.githubusercontent.com/slackapi/slack-api-specs/master/web-api/slack_web_openapi_v2.json
+# at commit dfea73e06d146c368d7f94b52ac90796dc4e27e1, license MIT. See
+# spec/app-manifest/THIRD-PARTY.md. Derived from the published description,
+# not fired.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: slack
+server:
+  name: example/slack
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://slack.com/api
+      tools:
+        - name: users_info
+          access: read
+          request: {method: GET, path: /users.info}
+          params:
+            include_locale: {in: query, type: boolean, description: Set this to `true` to receive the locale for this user. Defaults to `false`}
+            user: {in: query, type: string, description: User to get info on}
+  credential:
+    kind: oauth
+    agents: sponsor
+    oauth:
+      provider: slack
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

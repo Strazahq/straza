@@ -216,6 +216,10 @@ type PolicySet struct {
 	// Drift is the list row's claim that a live set's stored text is not
 	// the text it runs. nil makes no claim, as on PolicyDetail.
 	Drift *bool `json:"drift"`
+	// Blockers are, on the apply response, what activating the saved text
+	// would refuse, one sentence per check. Empty when it would refuse
+	// nothing, or from a server that predates the field.
+	Blockers []string `json:"blockers"`
 }
 
 // Policies lists stored PolicySets. Requires a 0.78.0+ server: the list is
@@ -243,7 +247,9 @@ func (c *Client) PoliciesJSON(ctx context.Context) ([]byte, error) {
 	return c.DoBytes(ctx, http.MethodGet, "/v1/admin/policies")
 }
 
-// ApplyPolicy uploads raw PolicySet YAML (server validates).
+// ApplyPolicy uploads raw PolicySet YAML. The server refuses a document
+// that does not parse, saves one that parses, and answers in Blockers what
+// activating it would refuse.
 func (c *Client) ApplyPolicy(ctx context.Context, yaml []byte) (PolicySet, error) {
 	var out PolicySet
 	return out, c.DoRawBody(ctx, http.MethodPut, "/v1/admin/policies", "application/yaml", yaml, &out)
@@ -258,10 +264,14 @@ func (c *Client) DeletePolicy(ctx context.Context, name string) error {
 // PolicyActivation is the admin API answer to turning a PolicySet on or
 // off: the snapshot running after the call, and whether the call changed
 // the live state. A nil Changed makes no claim, as from a server that
-// predates the field.
+// predates the field. UnappliedEdit is the id of the saved edit a turn-off
+// closed without applying it, because it does not pass the checks, and
+// Blockers are what the checks refused in it. Both are empty otherwise.
 type PolicyActivation struct {
-	Snapshot string `json:"snapshot"`
-	Changed  *bool  `json:"changed"`
+	Snapshot      string   `json:"snapshot"`
+	Changed       *bool    `json:"changed"`
+	UnappliedEdit string   `json:"unappliedEdit"`
+	Blockers      []string `json:"blockers"`
 }
 
 // ActivatePolicy activates (or drafts) a PolicySet by name and triggers a

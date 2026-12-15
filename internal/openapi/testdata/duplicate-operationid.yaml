@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info: {title: Duplicate Operation Id, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /a:
+    get:
+      operationId: listThings
+      description: Lists the things under a.
+  /b:
+    get:
+      operationId: listThings
+      description: Lists the things under b.
+  /c:
+    get:
+      operationId: listThings
+      description: Lists the things under c.

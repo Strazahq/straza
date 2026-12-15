@@ -6,6 +6,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
+
+	"github.com/strazahq/straza/internal/policy"
 )
 
 // fixture reads a spec/objects fixture.
@@ -81,7 +85,20 @@ func TestParseRoleRefuses(t *testing.T) {
 	}{
 		{"an empty text", "", "the text holds no document"},
 		{"two documents", head + "spec:\n    kind: business\n---\n" + head, "the text holds more than one document"},
-		{"a field no Role document has", head + "spec:\n    kind: business\n    color: blue\n", "line 7: field color not found in type spec"},
+		{"a field no Role document has", head + "spec:\n    kind: business\n    color: blue\n", "line 7: field color not found in spec"},
+		{"a field metadata does not have", head + "    owner: x\nspec:\n    kind: business\n", "line 5: field owner not found in metadata"},
+		{"a field the document does not have", head + "spec:\n    kind: business\nowner: x\n", "line 7: field owner not found in the document"},
+		{"a list where a binding belongs", head + "spec:\n    kind: application\n    bindings:\n        - [github]\n", "line 8: a list stands where a binding belongs"},
+		{"a value where the list of bindings belongs", head + "spec:\n    kind: application\n    bindings: x\n", "line 7: `x` stands where the list of bindings belongs"},
+		{"a list where text belongs", head + "spec:\n    kind: [business]\n", "line 6: a list stands where text belongs"},
+		{"a block of fields where text belongs", head + "spec:\n    kind: business\n    description: {a: 1}\n", "line 7: a block of fields stands where text belongs"},
+		{"a value where a list belongs", head + "spec:\n    kind: business\n    implies: dev\n", "line 7: `dev` stands where a list belongs"},
+		{"a whole number where a list belongs", head + "spec:\n    kind: business\n    packs: 5\n", "line 7: `5` stands where a list belongs"},
+		{"a block of fields where a list belongs", head + "spec:\n    kind: application\n    bindings:\n        - app: github\n          tools: {a: 1}\n",
+			"line 9: a block of fields stands where a list belongs"},
+		{"a list with a local tag where text belongs", head + "spec:\n    kind: business\n    description: !foo [x]\n", "line 7: a tagged value stands where text belongs"},
+		{"each type error in plain words", head + "spec:\n    kind: business\n    description: [x]\n    implies: dev\n",
+			"line 7: a list stands where text belongs; line 8: `dev` stands where a list belongs"},
 		{"another apiVersion", strings.Replace(head, "v1beta1", "v1", 1) + "spec:\n    kind: business\n", `apiVersion must be straza.dev/v1beta1, and it is "straza.dev/v1"`},
 		{"another kind", strings.Replace(head, "kind: Role", "kind: Group", 1), `kind must be Role, and it is "Group"`},
 		{"no name", "apiVersion: straza.dev/v1beta1\nkind: Role\nspec:\n    kind: business\n", "metadata.name is empty"},
@@ -97,6 +114,95 @@ func TestParseRoleRefuses(t *testing.T) {
 				t.Errorf("ParseRole error = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// TestPlainTypeErrors pins the words of each YAML tag and each shape of Go
+// type in a type error yaml.v3 writes, also those no document of a draft
+// reaches today: a value the parser quotes stands for itself, a tag names a
+// value the parser does not quote, and a line whose tag has no words keeps
+// the parser's words.
+func TestPlainTypeErrors(t *testing.T) {
+	t.Parallel()
+	cases := []struct{ name, line, want string }{
+		{"a list where text belongs", "line 3: cannot unmarshal !!seq into string", "line 3: a list stands where text belongs"},
+		{"a block of fields where a whole number belongs", "line 3: cannot unmarshal !!map into int64", "line 3: a block of fields stands where a whole number belongs"},
+		{"a value where an unsigned number belongs", "line 3: cannot unmarshal !!str `x` into uint8", "line 3: `x` stands where a whole number belongs"},
+		{"a whole number where true or false belongs", "line 3: cannot unmarshal !!int `5` into bool", "line 3: `5` stands where true or false belongs"},
+		{"a number where a whole number belongs", "line 3: cannot unmarshal !!float `1.5` into int32", "line 3: `1.5` stands where a whole number belongs"},
+		{"true where a number belongs", "line 3: cannot unmarshal !!bool `true` into float64", "line 3: `true` stands where a number belongs"},
+		{"a value with a tag that has no words", "line 3: cannot unmarshal !!set `x` into int", "line 3: `x` stands where a whole number belongs"},
+		{"empty text", "line 3: cannot unmarshal !!str `` into int", "line 3: text stands where a whole number belongs"},
+		{"an empty whole number", "line 3: cannot unmarshal !!int `` into string", "line 3: a whole number stands where text belongs"},
+		{"an empty number", "line 3: cannot unmarshal !!float `` into string", "line 3: a number stands where text belongs"},
+		{"an empty true or false", "line 3: cannot unmarshal !!bool `` into string", "line 3: true or false stands where text belongs"},
+		{"an empty value where a list belongs", "line 3: cannot unmarshal !!null `` into []int", "line 3: an empty value stands where a list belongs"},
+		{"a date with no value", "line 3: cannot unmarshal !!timestamp `` into string", "line 3: a date stands where text belongs"},
+		{"binary data with no value", "line 3: cannot unmarshal !!binary `` into int", "line 3: binary data stands where a whole number belongs"},
+		{"a local tag with no value", "line 3: cannot unmarshal !foo `` into string", "line 3: a tagged value stands where text belongs"},
+		{"a value where a map belongs", "line 3: cannot unmarshal !!str `x` into map[string]string", "line 3: `x` stands where a block of fields belongs"},
+		{"a value where an unnamed struct belongs", "line 3: cannot unmarshal !!str `x` into struct { Name string \"yaml:\\\"name\\\"\" }",
+			"line 3: `x` stands where a block of fields belongs"},
+		{"a document type in the document's words", "line 3: cannot unmarshal !!seq into drafts.RoleDocMeta", "line 3: a list stands where metadata belongs"},
+		{"every line of a decoder's refusal", "yaml: unmarshal errors:\n  line 3: cannot unmarshal !!seq into string\n  line 4: cannot unmarshal !!str `x` into []string",
+			"yaml: unmarshal errors:\n  line 3: a list stands where text belongs\n  line 4: `x` stands where a list belongs"},
+		{"a tag with no words and no value keeps the parser's line", "line 3: cannot unmarshal !!set `` into int",
+			"line 3: cannot unmarshal !!set `` into int"},
+		{"a field that does not exist is left to the type words", "line 3: field x not found in type drafts.RoleDocMeta",
+			"line 3: field x not found in type drafts.RoleDocMeta"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := plainTypeErrors(tc.line, docTypeWords); got != tc.want {
+				t.Errorf("plainTypeErrors(%q) = %q, want %q", tc.line, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDocumentTypesHaveWords pins that each Go type a strict decode of a
+// PolicySet, a Role or a Removal can name has words with no Go in them, so
+// a type error or a field that does not exist never names a Go type. A type
+// that reads itself, as covers does, answers in its own words and is left
+// out.
+func TestDocumentTypesHaveWords(t *testing.T) {
+	t.Parallel()
+	unmarshaler := reflect.TypeFor[yaml.Unmarshaler]()
+	for _, doc := range []struct {
+		root  reflect.Type
+		named *strings.Replacer
+	}{
+		{reflect.TypeFor[policy.Document](), policyTypeWords},
+		{reflect.TypeFor[RoleDoc](), docTypeWords},
+		{reflect.TypeFor[removalDoc](), docTypeWords},
+	} {
+		seen := map[reflect.Type]bool{}
+		var walk func(reflect.Type)
+		walk = func(ty reflect.Type) {
+			for ty.Kind() == reflect.Pointer {
+				ty = ty.Elem()
+			}
+			if seen[ty] || reflect.PointerTo(ty).Implements(unmarshaler) {
+				return
+			}
+			seen[ty] = true
+			words, ok := typeWord(ty.String(), doc.named)
+			if !ok || strings.ContainsAny(words, ".[]") {
+				t.Errorf("%s: the type %s reads as %q, want words with no Go type", doc.root, ty, words)
+			}
+			switch ty.Kind() {
+			case reflect.Struct:
+				if got := doc.named.Replace("type " + ty.String()); strings.ContainsAny(got, ".[]") {
+					t.Errorf("%s: a field not found in type %s reads as %q, want the document's words", doc.root, ty, got)
+				}
+				for i := range ty.NumField() {
+					walk(ty.Field(i).Type)
+				}
+			case reflect.Slice, reflect.Map:
+				walk(ty.Elem())
+			}
+		}
+		walk(doc.root)
 	}
 }
 

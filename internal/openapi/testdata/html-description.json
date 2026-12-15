@@ -1,0 +1,16 @@
+{
+  "openapi": "3.0.0",
+  "info": {"title": "HTML Description", "version": "2024-06-20"},
+  "servers": [{"url": "https://api.example.com"}],
+  "paths": {
+    "/v1/customers/{customer}": {
+      "get": {
+        "operationId": "GetCustomersCustomer",
+        "description": "<p>Retrieves a <a href=\"/docs/customers\">Customer</a> object.</p>",
+        "parameters": [
+          {"name": "customer", "in": "path", "required": true, "schema": {"type": "string", "maxLength": 5000}}
+        ]
+      }
+    }
+  }
+}

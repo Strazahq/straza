@@ -84,7 +84,8 @@
               "enum": [
                 "command",
                 "remote",
-                "oci"
+                "oci",
+                "rest"
               ]
             },
             "command": {
@@ -188,6 +189,9 @@
                   }
                 }
               }
+            },
+            "rest": {
+              "$ref": "#/$defs/restRuntime"
             }
           },
           "allOf": [
@@ -214,6 +218,11 @@
                     {
                       "required": [
                         "oci"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "rest"
                       ]
                     }
                   ]
@@ -244,6 +253,11 @@
                       "required": [
                         "oci"
                       ]
+                    },
+                    {
+                      "required": [
+                        "rest"
+                      ]
                     }
                   ]
                 }
@@ -273,6 +287,45 @@
                       "required": [
                         "remote"
                       ]
+                    },
+                    {
+                      "required": [
+                        "rest"
+                      ]
+                    }
+                  ]
+                }
+              }
+            },
+            {
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "rest"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "kind",
+                  "rest"
+                ],
+                "not": {
+                  "anyOf": [
+                    {
+                      "required": [
+                        "command"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "remote"
+                      ]
+                    },
+                    {
+                      "required": [
+                        "oci"
+                      ]
                     }
                   ]
                 }
@@ -289,7 +342,8 @@
                 "none",
                 "static",
                 "oauth",
-                "token"
+                "token",
+                "service_token"
               ],
               "default": "none"
             },
@@ -347,6 +401,9 @@
                   "description": "Rendered gateway-side with {{secret}} replaced by the decrypted secret. The result never reaches any client (invariant 6.5)."
                 }
               }
+            },
+            "serviceToken": {
+              "$ref": "#/$defs/serviceToken"
             }
           },
           "allOf": [
@@ -444,6 +501,31 @@
                 "required": [
                   "kind"
                 ]
+              }
+            },
+            {
+              "$comment": "revision 12: the serviceToken block goes with kind service_token, and that kind needs it; mirrors the parser rule.",
+              "if": {
+                "properties": {
+                  "kind": {
+                    "const": "service_token"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              },
+              "then": {
+                "required": [
+                  "serviceToken"
+                ]
+              },
+              "else": {
+                "not": {
+                  "required": [
+                    "serviceToken"
+                  ]
+                }
               }
             }
           ]
@@ -631,7 +713,7 @@
       },
       "allOf": [
         {
-          "$comment": "revision 3: inject.as header is only valid for remote runtimes (stdio/oci have no request headers); mirrors the parser rule that always enforced this platform-side.",
+          "$comment": "revision 3: inject.as header is only valid for remote runtimes (stdio/oci have no request headers); mirrors the parser rule that always enforced this platform-side. Revision 12 admits the rest runtime too.",
           "if": {
             "properties": {
               "credential": {
@@ -661,7 +743,10 @@
               "runtime": {
                 "properties": {
                   "kind": {
-                    "const": "remote"
+                    "enum": [
+                      "remote",
+                      "rest"
+                    ]
                   }
                 }
               }
@@ -669,7 +754,7 @@
           }
         },
         {
-          "$comment": "revision 4: a caller kind (oauth or token) gives each caller their own credential, which only a remote runtime can take: a command or oci server is one process and one identity. Mirrors the parser rule.",
+          "$comment": "revision 4: a caller kind (oauth or token) gives each caller their own credential, which only a remote runtime can take: a command or oci server is one process and one identity. Mirrors the parser rule. Revision 12 admits the rest runtime too.",
           "if": {
             "properties": {
               "credential": {
@@ -695,7 +780,422 @@
               "runtime": {
                 "properties": {
                   "kind": {
-                    "const": "remote"
+                    "enum": [
+                      "remote",
+                      "rest"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "revision 12: Straza makes the token request of a service_token credential itself, so the kind needs a rest runtime; mirrors the parser rule.",
+          "if": {
+            "properties": {
+              "credential": {
+                "properties": {
+                  "kind": {
+                    "const": "service_token"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            },
+            "required": [
+              "credential"
+            ]
+          },
+          "then": {
+            "properties": {
+              "runtime": {
+                "properties": {
+                  "kind": {
+                    "const": "rest"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "revision 12: a rest runtime injects a credential as a header only, under a header name of 1 to 64 characters, serves no MCP Apps views, and takes no objects or git block; mirrors the parser rules.",
+          "if": {
+            "properties": {
+              "runtime": {
+                "properties": {
+                  "kind": {
+                    "const": "rest"
+                  }
+                },
+                "required": [
+                  "kind"
+                ]
+              }
+            },
+            "required": [
+              "runtime"
+            ]
+          },
+          "then": {
+            "properties": {
+              "credential": {
+                "properties": {
+                  "inject": {
+                    "properties": {
+                      "as": {
+                        "const": "header"
+                      },
+                      "name": {
+                        "maxLength": 64,
+                        "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                        "not": {
+                          "pattern": "^([Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Tt][Yy][Pp][Ee]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee]|[Tt][Ee]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]|[Xx]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee])$"
+                        }
+                      }
+                    }
+                  }
+                }
+              },
+              "exposure": {
+                "properties": {
+                  "views": {
+                    "const": false
+                  }
+                }
+              }
+            },
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "objects"
+                  ]
+                },
+                {
+                  "required": [
+                    "git"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    }
+  },
+  "$defs": {
+    "restRuntime": {
+      "type": "object",
+      "description": "Revision 12. An HTTP API that Straza calls itself, with one request for each tool. SPEC.md section 9 holds the rules this schema states and the ones only the parser checks.",
+      "required": [
+        "baseUrl",
+        "tools"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "baseUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^([Hh][Tt][Tt][Pp][Ss]://[^/?#@:%][^/?#@%]*|[Hh][Tt][Tt][Pp]://([Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|\\[::1\\])(:[0-9]*)?)(/[^?#]*)?$",
+          "description": "The API's base URL. Absolute, https or http on a loopback host only, without userinfo, query or fragment, and without a % in the host. The platform stores it in the canonical form of the git block."
+        },
+        "headers": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/restHeader"
+          }
+        },
+        "tools": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/restTool"
+          }
+        }
+      }
+    },
+    "restHeader": {
+      "type": "object",
+      "required": [
+        "name",
+        "value"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+          "not": {
+            "pattern": "^([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]|[Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Tt][Yy][Pp][Ee]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee]|[Tt][Ee]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]|[Xx]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee])$"
+          }
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^[\\t\\x20-\\x7E]*$"
+        }
+      }
+    },
+    "restTool": {
+      "type": "object",
+      "required": [
+        "name",
+        "access",
+        "description",
+        "request"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,61}$"
+        },
+        "access": {
+          "enum": [
+            "read",
+            "write",
+            "destructive"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^(?:[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]|[\\t\\n])*$"
+        },
+        "request": {
+          "$ref": "#/$defs/restRequest"
+        },
+        "params": {
+          "type": "object",
+          "maxProperties": 64,
+          "propertyNames": {
+            "pattern": "^[A-Za-z_][A-Za-z0-9_-]{0,63}$",
+            "not": {
+              "const": "body"
+            }
+          },
+          "patternProperties": {
+            "^([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]|[Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Tt][Yy][Pp][Ee]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee]|[Tt][Ee]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]|[Xx]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee])$": {
+              "$ref": "#/$defs/restParam",
+              "if": {
+                "properties": {
+                  "in": {
+                    "const": "header"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "name"
+                ]
+              }
+            },
+            "^_method$": {
+              "$comment": "A query parameter sent as _method is refused, because some web frameworks read it as the request's real method.",
+              "$ref": "#/$defs/restParam",
+              "if": {
+                "properties": {
+                  "in": {
+                    "const": "query"
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "name"
+                ]
+              }
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/restParam"
+          }
+        },
+        "body": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/restBody1"
+            }
+          ],
+          "required": [
+            "type"
+          ],
+          "properties": {
+            "type": {
+              "enum": [
+                "object",
+                "array"
+              ]
+            },
+            "properties": {
+              "$comment": "A top-level body field _method is refused, because some web frameworks read it as the request's real method.",
+              "not": {
+                "required": [
+                  "_method"
+                ]
+              }
+            }
+          }
+        },
+        "responseHeaders": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+            "not": {
+              "pattern": "^[Ss][Ee][Tt]-[Cc][Oo][Oo][Kk][Ii][Ee]2?$"
+            }
+          }
+        },
+        "maxResponseBytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 16777216
+        }
+      },
+      "allOf": [
+        {
+          "$comment": "access read goes with GET and POST only, because POST is also used for searches and the other methods change data.",
+          "if": {
+            "properties": {
+              "access": {
+                "const": "read"
+              }
+            },
+            "required": [
+              "access"
+            ]
+          },
+          "then": {
+            "properties": {
+              "request": {
+                "properties": {
+                  "method": {
+                    "enum": [
+                      "GET",
+                      "POST"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "required": [
+                "body"
+              ]
+            }
+          },
+          "then": {
+            "properties": {
+              "request": {
+                "not": {
+                  "required": [
+                    "encoding"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "request": {
+                "properties": {
+                  "method": {
+                    "const": "GET"
+                  }
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "body"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "request": {
+                "properties": {
+                  "encoding": {
+                    "enum": [
+                      "form",
+                      "form_brackets"
+                    ]
+                  }
+                },
+                "required": [
+                  "encoding"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "properties": {
+                  "type": {
+                    "const": "object"
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "request": {
+                "properties": {
+                  "encoding": {
+                    "const": "form"
+                  }
+                },
+                "required": [
+                  "encoding"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "properties": {
+                  "properties": {
+                    "additionalProperties": {
+                      "$ref": "#/$defs/restFormField"
+                    }
+                  },
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "$ref": "#/$defs/restFormScalar"
+                      }
+                    ]
                   }
                 }
               }
@@ -703,6 +1203,1019 @@
           }
         }
       ]
+    },
+    "restRequest": {
+      "type": "object",
+      "required": [
+        "method",
+        "path"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "method": {
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ]
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "pattern": "^/(?:(?:(?:\\.|%2[eE])*(?:[A-Za-z0-9_~!$&'()*+,;=:@-]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-dFf]))(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})*|(?:\\.|%2[eE]){3,}|(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-dFf])|\\{[A-Za-z_][A-Za-z0-9_-]{0,63}\\})*\\{[A-Za-z_][A-Za-z0-9_-]{0,63}\\}(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-dFf])|\\{[A-Za-z_][A-Za-z0-9_-]{0,63}\\})*)(?:/(?:(?:\\.|%2[eE])*(?:[A-Za-z0-9_~!$&'()*+,;=:@-]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-dFf]))(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%[0-9A-Fa-f]{2})*|(?:\\.|%2[eE]){3,}|(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-dFf])|\\{[A-Za-z_][A-Za-z0-9_-]{0,63}\\})*\\{[A-Za-z_][A-Za-z0-9_-]{0,63}\\}(?:[A-Za-z0-9._~!$&'()*+,;=:@-]|%(?:[013-9A-Fa-f][0-9A-Fa-f]|2[0-9A-Da-dFf])|\\{[A-Za-z_][A-Za-z0-9_-]{0,63}\\})*))*/?)?$"
+        },
+        "encoding": {
+          "enum": [
+            "json",
+            "form",
+            "form_brackets"
+          ]
+        }
+      }
+    },
+    "restParam": {
+      "type": "object",
+      "required": [
+        "in",
+        "type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "in": {
+          "enum": [
+            "path",
+            "query",
+            "header"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "enum": [
+            "string",
+            "integer",
+            "number",
+            "boolean"
+          ]
+        },
+        "list": {
+          "enum": [
+            "repeat",
+            "comma"
+          ]
+        },
+        "slashes": {
+          "type": "boolean"
+        },
+        "required": {
+          "type": "boolean"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^(?:[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]|[\\t\\n])*$"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1
+        },
+        "fixed": {}
+      },
+      "allOf": [
+        {
+          "$comment": "A path value must not leave a path segment empty or make it . or .., and with slashes no part between slashes may be.",
+          "if": {
+            "properties": {
+              "in": {
+                "const": "path"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fixed": {
+                "not": {
+                  "enum": [
+                    "",
+                    ".",
+                    ".."
+                  ]
+                }
+              },
+              "enum": {
+                "items": {
+                  "not": {
+                    "enum": [
+                      "",
+                      ".",
+                      ".."
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "in": {
+                "const": "path"
+              },
+              "slashes": {
+                "const": true
+              }
+            },
+            "required": [
+              "slashes"
+            ]
+          },
+          "then": {
+            "properties": {
+              "fixed": {
+                "pattern": "^(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+)(?:/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+))*$"
+              },
+              "enum": {
+                "items": {
+                  "pattern": "^(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+)(?:/(?:[^/.][^/]*|\\.[^/.][^/]*|\\.\\.[^/]+))*$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "A header value holds printable ASCII, a space and a tab only.",
+          "if": {
+            "properties": {
+              "in": {
+                "const": "header"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "fixed": {
+                "pattern": "^[\\t\\x20-\\x7E]*$"
+              },
+              "enum": {
+                "items": {
+                  "pattern": "^[\\t\\x20-\\x7E]*$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "in": {
+                "const": "path"
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "name"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "in": {
+                "const": "query"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "name": {
+                "pattern": "^[\\x21\\x22\\x24\\x25\\x27-\\x3C\\x3E-\\x7E]{1,128}$",
+                "not": {
+                  "const": "_method"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "in": {
+                "const": "header"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "name": {
+                "maxLength": 64,
+                "pattern": "^[!#$%&'*+.^_`|~0-9A-Za-z-]+$",
+                "not": {
+                  "pattern": "^([Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Pp][Rr][Oo][Xx][Yy]-[Aa][Uu][Tt][Hh][Oo][Rr][Ii][Zz][Aa][Tt][Ii][Oo][Nn]|[Cc][Oo][Oo][Kk][Ii][Ee]|[Hh][Oo][Ss][Tt]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Ll][Ee][Nn][Gg][Tt][Hh]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt]-[Tt][Yy][Pp][Ee]|[Tt][Rr][Aa][Nn][Ss][Ff][Ee][Rr]-[Ee][Nn][Cc][Oo][Dd][Ii][Nn][Gg]|[Cc][Oo][Nn][Nn][Ee][Cc][Tt][Ii][Oo][Nn]|[Uu][Pp][Gg][Rr][Aa][Dd][Ee]|[Tt][Ee]|[Tt][Rr][Aa][Ii][Ll][Ee][Rr]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee]|[Xx]-[Hh][Tt][Tt][Pp]-[Mm][Ee][Tt][Hh][Oo][Dd]|[Xx]-[Mm][Ee][Tt][Hh][Oo][Dd]-[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee])$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "not": {
+              "properties": {
+                "in": {
+                  "const": "query"
+                }
+              }
+            }
+          },
+          "then": {
+            "not": {
+              "required": [
+                "list"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "slashes": {
+                "const": true
+              }
+            },
+            "required": [
+              "slashes"
+            ]
+          },
+          "then": {
+            "properties": {
+              "in": {
+                "const": "path"
+              },
+              "type": {
+                "const": "string"
+              }
+            },
+            "not": {
+              "required": [
+                "list"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "in": {
+                "const": "path"
+              }
+            },
+            "not": {
+              "required": [
+                "fixed"
+              ]
+            }
+          },
+          "then": {
+            "required": [
+              "required"
+            ],
+            "properties": {
+              "required": {
+                "const": true
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "fixed"
+            ]
+          },
+          "then": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "enum"
+                  ]
+                },
+                {
+                  "properties": {
+                    "required": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "required"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "string"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "enum": {
+                "items": {
+                  "type": "string",
+                  "maxLength": 256,
+                  "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+                }
+              }
+            },
+            "if": {
+              "required": [
+                "list"
+              ]
+            },
+            "then": {
+              "properties": {
+                "fixed": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "string",
+                    "maxLength": 1024,
+                    "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "fixed": {
+                  "type": "string",
+                  "maxLength": 1024,
+                  "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "integer"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "enum": {
+                "items": {
+                  "type": "integer",
+                  "$ref": "#/$defs/restWhole"
+                }
+              }
+            },
+            "if": {
+              "required": [
+                "list"
+              ]
+            },
+            "then": {
+              "properties": {
+                "fixed": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "integer",
+                    "$ref": "#/$defs/restWhole"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "fixed": {
+                  "type": "integer",
+                  "$ref": "#/$defs/restWhole"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "enum": {
+                "items": {
+                  "type": "number",
+                  "$ref": "#/$defs/restWhole"
+                }
+              }
+            },
+            "if": {
+              "required": [
+                "list"
+              ]
+            },
+            "then": {
+              "properties": {
+                "fixed": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "number",
+                    "$ref": "#/$defs/restWhole"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "fixed": {
+                  "type": "number",
+                  "$ref": "#/$defs/restWhole"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "boolean"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "enum": {
+                "items": {
+                  "type": "boolean"
+                }
+              }
+            },
+            "if": {
+              "required": [
+                "list"
+              ]
+            },
+            "then": {
+              "properties": {
+                "fixed": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "fixed": {
+                  "type": "boolean"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    "restFormScalar": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "anyOf": [
+            {
+              "enum": [
+                "string",
+                "integer",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "enum": [
+                  "string",
+                  "integer",
+                  "number",
+                  "boolean",
+                  "null"
+                ]
+              }
+            }
+          ]
+        }
+      }
+    },
+    "restFormField": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/restFormScalar"
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "items"
+          ],
+          "properties": {
+            "type": {
+              "anyOf": [
+                {
+                  "const": "array"
+                },
+                {
+                  "type": "array",
+                  "contains": {
+                    "const": "array"
+                  },
+                  "items": {
+                    "enum": [
+                      "array",
+                      "null"
+                    ]
+                  }
+                }
+              ]
+            },
+            "items": {
+              "$ref": "#/$defs/restFormScalar"
+            }
+          }
+        }
+      ]
+    },
+    "restBodyType": {
+      "enum": [
+        "object",
+        "array",
+        "string",
+        "integer",
+        "number",
+        "boolean",
+        "null"
+      ]
+    },
+    "restBodyKeywords": {
+      "type": "object",
+      "description": "The keywords a body schema may hold. Composition, references and pattern are not among them.",
+      "additionalProperties": false,
+      "properties": {
+        "type": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/restBodyType"
+            },
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/restBodyType"
+              }
+            }
+          ]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 256,
+          "pattern": "^(?:[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]|[\\t\\n])*$"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 1024,
+          "pattern": "^(?:[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]|[\\t\\n])*$"
+        },
+        "properties": {
+          "type": "object",
+          "propertyNames": {
+            "minLength": 1,
+            "maxLength": 128,
+            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+          }
+        },
+        "required": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 128,
+            "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+          }
+        },
+        "additionalProperties": {
+          "type": [
+            "boolean",
+            "object"
+          ]
+        },
+        "items": {
+          "type": "object"
+        },
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/restBodyValue"
+          }
+        },
+        "const": {
+          "$ref": "#/$defs/restBodyValue"
+        },
+        "default": {
+          "$ref": "#/$defs/restBodyValue"
+        },
+        "format": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+        },
+        "minimum": {
+          "type": "number",
+          "$ref": "#/$defs/restWhole"
+        },
+        "maximum": {
+          "type": "number",
+          "$ref": "#/$defs/restWhole"
+        },
+        "exclusiveMinimum": {
+          "type": "number",
+          "$ref": "#/$defs/restWhole"
+        },
+        "exclusiveMaximum": {
+          "type": "number",
+          "$ref": "#/$defs/restWhole"
+        },
+        "multipleOf": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "$ref": "#/$defs/restWhole"
+        },
+        "minLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxLength": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "minItems": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxItems": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "minProperties": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "maxProperties": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "uniqueItems": {
+          "type": "boolean"
+        }
+      }
+    },
+    "restWhole": {
+      "description": "A whole number between -(2^53-1) and 2^53-1, the ones JSON carries exactly.",
+      "if": {
+        "type": "integer"
+      },
+      "then": {
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      }
+    },
+    "restBodyValue": {
+      "description": "A value under enum, const or default of a body schema: whole numbers JSON carries exactly, and strings and keys of at most 1,024 characters under the text rule on one line, inside lists and objects too.",
+      "$ref": "#/$defs/restWhole",
+      "maxLength": 1024,
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$",
+      "propertyNames": {
+        "maxLength": 1024,
+        "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/restBodyValue"
+      },
+      "items": {
+        "$ref": "#/$defs/restBodyValue"
+      }
+    },
+    "serviceToken": {
+      "type": "object",
+      "description": "Revision 12. The grant with which Straza gets the server's own token at tokenUrl. The token travels as Authorization: Bearer.",
+      "required": [
+        "grant",
+        "tokenUrl",
+        "clientId"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "grant": {
+          "enum": [
+            "secret",
+            "assertion"
+          ]
+        },
+        "tokenUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^([Hh][Tt][Tt][Pp][Ss]://[^/?#@:%][^/?#@%]*|[Hh][Tt][Tt][Pp]://([Ll][Oo][Cc][Aa][Ll][Hh][Oo][Ss][Tt]|127(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}|\\[::1\\])(:[0-9]*)?)(/(?:[A-Za-z0-9._~!$&'()*+,;=:@/-]|%[0-9A-Fa-f]{2})*)?$"
+        },
+        "clientId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
+        },
+        "scopes": {
+          "type": "array",
+          "maxItems": 32,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,256}$"
+          }
+        }
+      }
+    },
+    "restBody1": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "description": "A body schema at depth 1. Each step into a value of properties, into items or into a schema under additionalProperties adds one, and the depth is at most 10.",
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody2"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody2"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody2"
+          }
+        }
+      }
+    },
+    "restBody2": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody3"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody3"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody3"
+          }
+        }
+      }
+    },
+    "restBody3": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody4"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody4"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody4"
+          }
+        }
+      }
+    },
+    "restBody4": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody5"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody5"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody5"
+          }
+        }
+      }
+    },
+    "restBody5": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody6"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody6"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody6"
+          }
+        }
+      }
+    },
+    "restBody6": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody7"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody7"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody7"
+          }
+        }
+      }
+    },
+    "restBody7": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody8"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody8"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody8"
+          }
+        }
+      }
+    },
+    "restBody8": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody9"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody9"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody9"
+          }
+        }
+      }
+    },
+    "restBody9": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "additionalProperties": {
+            "$ref": "#/$defs/restBody10"
+          }
+        },
+        "items": {
+          "$ref": "#/$defs/restBody10"
+        },
+        "additionalProperties": {
+          "if": {
+            "type": "object"
+          },
+          "then": {
+            "$ref": "#/$defs/restBody10"
+          }
+        }
+      }
+    },
+    "restBody10": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/restBodyKeywords"
+        }
+      ],
+      "properties": {
+        "properties": {
+          "maxProperties": 0
+        },
+        "items": false,
+        "additionalProperties": {
+          "type": "boolean"
+        }
+      }
     }
   }
 }

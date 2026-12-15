@@ -57,11 +57,12 @@ func (r conversationRepo) InsertBatch(ctx context.Context, turns []ConversationT
 		seen := map[string]bool{}
 		n := 0
 		for _, t := range turns {
-			if t.CEID != "" && (existing[t.CEID] || seen[t.CEID]) {
+			key := ceIDKey(t.CEID)
+			if key != "" && (existing[key] || seen[key]) {
 				continue
 			}
-			if t.CEID != "" {
-				seen[t.CEID] = true
+			if key != "" {
+				seen[key] = true
 			}
 			if t.At.IsZero() {
 				t.At = now()
@@ -79,7 +80,7 @@ func (r conversationRepo) InsertBatch(ctx context.Context, turns []ConversationT
 			if t.BodyExternal {
 				stored = ""
 			}
-			args = append(args, newID(), t.CEID, t.SessionID, t.UserID, t.Kind, t.Mode,
+			args = append(args, newID(), key, t.SessionID, t.UserID, t.Kind, t.Mode,
 				stored, t.Truncated, t.ContentHash, t.AgentType, t.BodyExternal, r.s.tArg(t.At))
 			n++
 
@@ -113,8 +114,9 @@ func (r conversationRepo) InsertBatch(ctx context.Context, turns []ConversationT
 		}
 		// Summary upserts. The timestamp CASEs run in SQL so concurrent
 		// batches for the same session cannot regress last_at (sqlite's
-		// RFC3339Nano text compare is imprecise only within a sub-second
-		// tie, matching the store's existing ORDER BY semantics).
+		// text compare is imprecise only within one second against a time
+		// an older strazad wrote as RFC3339Nano text, matching the store's
+		// existing ORDER BY semantics).
 		for _, sid := range order {
 			a := aggs[sid]
 			_, err := tx.ExecContext(ctx, r.s.q(`INSERT INTO conversation_sessions
@@ -146,8 +148,8 @@ func previewOf(content string) string {
 	return content
 }
 
-// existingTurnCEIDs returns which of the batch's non-empty CE ids are
-// already stored, in one query.
+// existingTurnCEIDs returns which of the keys of the batch's non-empty CE
+// ids are already stored, in one query, keyed as ceIDKey keys them.
 func existingTurnCEIDs(ctx context.Context, tx *sql.Tx, s *sqlStore, turns []ConversationTurn) (map[string]bool, error) {
 	var ph []string
 	var args []any
@@ -156,7 +158,7 @@ func existingTurnCEIDs(ctx context.Context, tx *sql.Tx, s *sqlStore, turns []Con
 			continue
 		}
 		ph = append(ph, fmt.Sprintf("$%d", len(args)+1))
-		args = append(args, t.CEID)
+		args = append(args, ceIDKey(t.CEID))
 	}
 	existing := map[string]bool{}
 	if len(args) == 0 {
@@ -188,11 +190,11 @@ func (r conversationRepo) ListBySession(ctx context.Context, sessionID string, l
 	if err != nil {
 		return nil, err
 	}
-	// The order in time is taken here, because sqlite keeps at as
-	// RFC3339Nano text, whose trailing zeros are dropped, so its text order
-	// is right to the second and not always inside one. The query's order
-	// still picks the rows under limit, and it puts turns of one instant in
-	// id order, which the stable sort keeps.
+	// The order in time is taken here, because sqlite keeps the time of a
+	// turn that an older strazad wrote as RFC3339Nano text, whose trailing
+	// zeros are dropped, so its text order is right to the second and not
+	// always inside one. The query's order still picks the rows under limit, and it
+	// puts turns of one instant in id order, which the stable sort keeps.
 	sort.SliceStable(turns, func(i, j int) bool { return turns[i].At.Before(turns[j].At) })
 	return turns, nil
 }

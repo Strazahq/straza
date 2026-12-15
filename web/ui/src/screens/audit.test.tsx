@@ -268,6 +268,30 @@ describe("the Audit screen", () => {
     expect(screen.getByText(/No loaded record of this kind/)).toBeTruthy();
   });
 
+  // The Identity lens reads the chain's own identity type, which holds a
+  // person cut off, let back in and a device enrolled. The admin change
+  // that unlocked carol stays out of it.
+  it("shows the identity records under the Identity lens and searches the chain for their type", async () => {
+    const identity = chain(HEAD + 1, [
+      { ce: { type: "straza.audit.identity", time: "2026-09-12T10:52:00Z", data: { action: "user.killed", user: USER_ID, origin: "admin", reason: "laptop lost", sessionsRevoked: 1 } }, username: "carol" },
+    ], WINDOW[WINDOW.length - 1].hash);
+    vi.mocked(listAudit).mockImplementation((q: string) => {
+      const p = new URLSearchParams(q);
+      if (p.get("order") === "desc" && !p.get("q")) return Promise.resolve(WINDOW.concat(identity).reverse());
+      if (p.get("q")) return Promise.resolve(identity);
+      return Promise.resolve([]);
+    });
+    vi.mocked(overview).mockResolvedValue({ audit: { head_seq: HEAD + 1 } });
+    mount();
+    await screen.findByRole("button", { name: "Open 4220" });
+    await userEvent.click(screen.getByRole("combobox", { name: "Kind of record" }));
+    await userEvent.click(screen.getByRole("option", { name: "Identity" }));
+    expect(rows()).toEqual(["4220"]);
+    await userEvent.type(screen.getByRole("textbox", { name: "Search the chain" }), "carol");
+    await waitFor(() => expect(vi.mocked(listAuditPage).mock.calls.some((c) => c[0] === "order=desc&limit=200&q=carol&type=straza.audit.identity")).toBe(true));
+    await waitFor(() => expect(rows()).toEqual(["4220"]));
+  });
+
   it("folds a run of identical rows into one and shows every row of the run when it is expanded", async () => {
     mount();
     await screen.findByRole("button", { name: "Open 4218" });
@@ -451,6 +475,40 @@ describe("the Audit screen", () => {
     expect(part(5001, EFFECT, "data-call-outcome")).toBeNull();
   });
 
+  it("ends the Outcome cell of a call's end with the HTTP status a REST API answered, and nothing new without one", async () => {
+    const call = { session: SESSION, user: USER_ID, harness: "claude-code/2.1.0", tool: "mcp.call", app: "invoices", toolName: "invoices_get", ruleId: "allow-invoices", setName: "finance", snapshot: "sha256:44f0be1c" };
+    const ended = (time: string, end: Record<string, unknown>): Seed => ({ ce: { type: "straza.audit.mcp", time, data: { ...call, event: "tool.post", call: "019a54d2-7e31-7c40-8d11-2a3b4c5d6f09", ...end } }, username: JOE });
+    const hits = chain(6001, [
+      ended("2026-11-29T10:00:01Z", { outcome: "ok", durationMs: 96, httpStatus: 200 }),
+      ended("2026-11-29T10:00:02Z", { outcome: "tool_error", durationMs: 51, httpStatus: 404 }),
+      ended("2026-11-29T10:00:03Z", { outcome: "error", durationMs: 184, errorClass: "rate_limited", httpStatus: 429 }),
+      ended("2026-11-29T10:00:04Z", { outcome: "ok", durationMs: 96 }),
+      ended("2026-11-29T10:00:05Z", { outcome: "ok", durationMs: 96, httpStatus: 201 }),
+    ]).reverse();
+    vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(q, hits)));
+    mount();
+    await screen.findByRole("button", { name: "Open 4219" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Search the chain" }), "invoices_get");
+    // Two ends that differ only in their status stay two rows.
+    await waitFor(() => expect(rows()).toEqual(["6005", "6004", "6003", "6002", "6001"]));
+    for (const [seq, text, http] of [
+      [6001, "ok96 msHTTP 200", "HTTP 200"],
+      [6002, "tool error51 msHTTP 404", "HTTP 404"],
+      [6003, "error184 msHTTP 429", "HTTP 429"],
+      [6004, "ok96 ms", null],
+      [6005, "ok96 msHTTP 201", "HTTP 201"],
+    ] as const) {
+      expect(cell(seq, EFFECT)).toBe(text);
+      const pill = (document.querySelector("[data-seq=\"" + seq + "\"]") as HTMLElement).children[EFFECT].querySelector("[data-http-status]") as HTMLElement | null;
+      expect(pill?.textContent ?? null).toBe(http);
+      if (pill) {
+        expect(pill.className).toContain("rounded-pill");
+        expect(pill.previousElementSibling?.hasAttribute("data-duration")).toBe(true);
+        expect(pill.nextElementSibling).toBeNull();
+      }
+    }
+  });
+
   // A gateway call as its allow record under its CloudEvents id, and the
   // record of how it ended, which names that id in call.
   const GATEWAY = { session: SESSION, user: USER_ID, harness: "claude-code/2.1.0", tool: "mcp.call", app: "billing-api", toolName: "get_invoice", ruleId: "allow-billing-reads", setName: "finance", snapshot: "sha256:44f0be1c" };
@@ -503,6 +561,17 @@ describe("the Audit screen", () => {
     await waitFor(() => expect(rows()).toEqual(["5003", "5001"]));
     expect(cell(5001, EFFECT)).toBe("allowed");
     expect(inCell(5001, EFFECT, "data-duration")).toBeNull();
+  });
+
+  it("ends an allow row that took over a REST API call's ok end with that end's HTTP status", async () => {
+    const records = chain(5001, [allowSeed(CALLS[0]), endSeed(CALLS[0], { outcome: "ok", durationMs: 42, httpStatus: 200 })]).reverse();
+    vi.mocked(listAudit).mockImplementation((q: string) => Promise.resolve(serve(q, records)));
+    mount();
+    await screen.findByRole("button", { name: "Open 4219" });
+    await userEvent.type(screen.getByRole("textbox", { name: "Search the chain" }), "get_invoice");
+    await waitFor(() => expect(rows()).toEqual(["5001"]));
+    expect(cell(5001, EFFECT)).toBe("allowed42 msHTTP 200");
+    expect(inCell(5001, EFFECT, "data-http-status")?.className).toContain("rounded-pill");
   });
 
   it("opens the end of a call from its allow record's sheet, and the allow record from the end's", async () => {

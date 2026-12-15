@@ -1,12 +1,14 @@
 import * as React from "react";
 import type { FieldErrors } from "react-hook-form";
 import { Loader2Icon } from "lucide-react";
+import { Pill } from "@/components/chip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { ManifestFold } from "@/components/yaml-fold";
 import { type ApiError, importServerJSON } from "@/lib/api";
 import { type Form, type NameCheck, importFields, leaveRemote, nameFromAddress } from "@/lib/manifest";
+import { BASE_HINT, BASE_LABEL, BASE_PLACEHOLDER, FROM_FILE, REST_WAY } from "@/lib/rest-wizard-words";
 import { isPlainClick, navigate, pathFor } from "@/lib/router";
 import { ACCEPTS, MANIFEST_PENDING, MANIFEST_UNREACHABLE, converted } from "@/lib/save-words";
 import { ADDRESS_HINT, COMMAND_OFF, DESC_HINT, OCI_OFF, OTHER_WAYS, RUNTIMES, SERVER_NAME_HINT } from "@/lib/words";
@@ -54,7 +56,13 @@ type Props = {
   // named says the person typed in the name box, after which the name no
   // longer follows the address. The wizard holds it, so a step back keeps it.
   named: React.RefObject<boolean>;
+  rest: RestFields;
 };
+
+// RestFields is what the REST API way draws beside the form's own fields:
+// the fixed headers list, the drop zone of its OpenAPI file, the base
+// address the file gave, and what leaving the name box does.
+export type RestFields = { headers: React.ReactNode; drop: React.ReactNode; fileBase: string; onNameBlur: () => void };
 
 type Imp = { kind: "busy" } | { kind: "ok"; name: string; kept: string } | { kind: "error"; text: string } | null;
 
@@ -62,16 +70,19 @@ type Imp = { kind: "busy" } | { kind: "ok"; name: string; kept: string } | { kin
 // description. The ways this server can use are radio rows when there is
 // more than one, and the others sit under a closed fold that says why. The
 // open import box stands in for the ways until its record is converted.
-export function ServerStep({ f, errors, field, set, check, runtimes, dry, yaml, importBox, named }: Props) {
+export function ServerStep({ f, errors, field, set, check, runtimes, dry, yaml, importBox, named, rest }: Props) {
   const [json, setJson] = React.useState("");
   const [imp, setImp] = React.useState<Imp>(null);
   const ociOK = !runtimes || runtimes.includes("oci");
   const commandOK = !runtimes || runtimes.includes("command");
   const offLine = (key: string) => (key === "oci" && !ociOK ? OCI_OFF : key === "command" && !commandOK ? COMMAND_OFF : "");
+  // The REST API way comes after the three when /version lists it. A
+  // strazad that does not has no sentence to say why, so it is left out.
+  const ways: { key: string; name: string; line: string }[] = !runtimes || runtimes.includes("rest") ? [...RUNTIMES, REST_WAY] : RUNTIMES;
   // A way this server cannot use stays a row while it is the picked one, as
   // after an import, so its answers stay in view.
-  const shown = RUNTIMES.filter((r) => !offLine(r.key) || r.key === f.mode);
-  const others = RUNTIMES.filter((r) => !shown.includes(r));
+  const shown = ways.filter((r) => !offLine(r.key) || r.key === f.mode);
+  const others = ways.filter((r) => !shown.includes(r));
   const nameSay = errors.name?.message ? { level: "error" as const, text: errors.name.message, twin: undefined } : check;
   const twin = nameSay && nameSay.twin;
   const url = field("url");
@@ -116,6 +127,23 @@ export function ServerStep({ f, errors, field, set, check, runtimes, dry, yaml, 
   const fieldsOf = (key: string) => {
     if (key === "command") return <>{mono("exec", "executable", "/usr/local/bin/mcp-server")}{mono("args", "arguments", "--stdio", "Space-separated.")}</>;
     if (key === "oci") return mono("image", "image", "ghcr.io/org/server:1.2");
+    if (key === "rest") {
+      return (
+        <>
+          <div className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="mw-base" className={CAPS}>{BASE_LABEL}</label>
+              {rest.fileBase && f.base.trim() === rest.fileBase && <Pill data-from-file>{FROM_FILE}</Pill>}
+            </div>
+            <Input id="mw-base" placeholder={BASE_PLACEHOLDER} spellCheck={false} className="font-mono"
+              aria-invalid={!!errors.base || undefined} aria-describedby="mw-base-say" {...field("base")} />
+            <p id="mw-base-say" className={errors.base ? ERROR : HINT}>{errors.base?.message || BASE_HINT}</p>
+          </div>
+          {rest.headers}
+          {rest.drop}
+        </>
+      );
+    }
     return (
       <Field id="mw-url" label="address" error={errors.url?.message} hint={ADDRESS_HINT}>
         <Input id="mw-url" aria-label="server address" placeholder="http://host:port/mcp" spellCheck={false} className="font-mono"
@@ -166,7 +194,8 @@ export function ServerStep({ f, errors, field, set, check, runtimes, dry, yaml, 
         <label htmlFor="mw-name" className={CAPS}>name</label>
         <Input id="mw-name" aria-label="server name" spellCheck={false} className="w-[280px] max-w-full font-mono"
           aria-invalid={nameSay?.level === "error" || undefined} aria-describedby="mw-name-say mw-name-hint" {...name}
-          onChange={(e) => { named.current = true; void name.onChange(e); }} />
+          onChange={(e) => { named.current = true; void name.onChange(e); }}
+          onBlur={(e) => { void name.onBlur(e); if (f.runtime === "rest") rest.onNameBlur(); }} />
         {nameSay && (
           <p id="mw-name-say" className={nameSay.level === "error" ? ERROR : nameSay.level === "ok" ? "text-caption leading-snug text-ok" : HINT}>
             {nameSay.text}

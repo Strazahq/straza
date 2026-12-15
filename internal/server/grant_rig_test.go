@@ -247,7 +247,7 @@ func newGrantRig(t *testing.T, o grantRigOpts) *grantRig {
 		t.Fatal(err)
 	}
 	r.appID = row.ID
-	if _, err := app.broker.Set(ctx, row.ID, "", "gh-app-tok"); err != nil {
+	if _, err := app.broker.Set(ctx, row.ID, "", store.CredStatic, "gh-app-tok"); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := app.broker.SetListing(ctx, row.ID, "gh-listing-tok"); err != nil {
@@ -333,6 +333,7 @@ func bootGrantApp(t *testing.T, clock *ghClock, o grantRigOpts) (*App, string, *
 	app.cfg.Server.PublicURL = base
 	if app.tokens, err = authn.NewTokenService(ctx, app.store.SigningKeys(), app.kek, base, 0); err != nil {
 		cancel()
+		app.close()
 		t.Fatal(err)
 	}
 	app.http.Handler = app.routes()

@@ -1,0 +1,31 @@
+swagger: '2.0'
+info: {title: Swagger Form Data, version: 1.0.7}
+host: slack.example.com
+basePath: /api
+schemes: [https]
+securityDefinitions:
+  slackAuth:
+    type: oauth2
+    flow: accessCode
+    authorizationUrl: https://slack.example.com/oauth/authorize
+    tokenUrl: https://slack.example.com/api/oauth.access
+    scopes: {}
+paths:
+  /chat.postMessage:
+    post:
+      operationId: chat_postMessage
+      description: Sends a message to a channel.
+      consumes: [application/x-www-form-urlencoded]
+      parameters:
+        - {name: token, in: formData, required: true, type: string, description: 'Authentication token. Requires scope: chat:write'}
+        - {name: channel, in: formData, required: true, type: string, description: The channel to post to.}
+        - {name: text, in: formData, type: string}
+        - {name: ids, in: formData, type: array, items: {type: string}}
+  /files.upload:
+    post:
+      operationId: files_upload
+      description: Uploads or creates a file.
+      consumes: [multipart/form-data]
+      parameters:
+        - {name: file, in: formData, type: file}
+        - {name: channels, in: formData, type: string}

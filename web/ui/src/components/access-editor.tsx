@@ -2,6 +2,7 @@ import * as React from "react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { CoversBlock } from "@/components/access-covers";
 import { ApprovalChoice } from "@/components/approval-choice";
+import { Pill } from "@/components/chip";
 import { HelpTip } from "@/components/help-tip";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -107,6 +108,9 @@ export function AccessEditor({ role, app, tools, plan, onPlan, fixed, approvers,
   // left ticked. Nothing changed sends nothing.
   const locked = !!namesOnly && !!stored && isGlob(stored.tools);
   const names = tools.map((t) => t.name);
+  // marked says a listed tool carries a REST API access mark, which then
+  // gets a column of its own after What it does.
+  const marked = tools.some((t) => !!t.access);
   const needle = filter.trim().toLowerCase();
   const shown = tools.filter((t) => !needle || t.name.toLowerCase().includes(needle) || (t.description || "").toLowerCase().includes(needle));
   const ticking = plan.reach === "tick";
@@ -292,6 +296,7 @@ export function AccessEditor({ role, app, tools, plan, onPlan, fixed, approvers,
             <col className="w-[34px]" />
             <col className="w-[22%]" />
             <col />
+            {marked && <col className="w-[96px]" />}
             <col className="w-[44%]" />
           </colgroup>
           <TableHeader>
@@ -299,6 +304,7 @@ export function AccessEditor({ role, app, tools, plan, onPlan, fixed, approvers,
               <TableHead className="px-2" />
               <TableHead>{EDITOR_HEAD.tool}</TableHead>
               <TableHead>{EDITOR_HEAD.what}</TableHead>
+              {marked && <TableHead>Access</TableHead>}
               <TableHead>
                 <span className="inline-flex items-center gap-1.5">{EDITOR_HEAD.policy}<HelpTip label={EDITOR_HEAD.policy} text={ON_A_CALL_HELP} /></span>
               </TableHead>
@@ -307,7 +313,7 @@ export function AccessEditor({ role, app, tools, plan, onPlan, fixed, approvers,
           <TableBody>
             {shown.length === 0 && (
               <TableRow>
-                <TableCell colSpan={4} className="text-muted-foreground">{NO_TOOL_MATCHES}</TableCell>
+                <TableCell colSpan={marked ? 5 : 4} className="text-muted-foreground">{NO_TOOL_MATCHES}</TableCell>
               </TableRow>
             )}
             {shown.map((t) => {
@@ -319,7 +325,7 @@ export function AccessEditor({ role, app, tools, plan, onPlan, fixed, approvers,
                       <input type="checkbox" aria-label={toolTick(t.name)} checked={held} disabled={!held} onChange={() => toggle(t.name)} className="size-3.5 align-middle accent-[var(--link)]" />
                     </TableCell>
                     <TableCell className={cn("truncate font-mono text-caption text-foreground", CELL)} title={t.name}>{t.name}</TableCell>
-                    <TableCell colSpan={2} className="py-1.5 align-top text-caption leading-snug whitespace-normal text-text-2" data-dead-why>{deadTool(t.name, nouns, reachOf(block, t.name) === "credential")}</TableCell>
+                    <TableCell colSpan={marked ? 3 : 2} className="py-1.5 align-top text-caption leading-snug whitespace-normal text-text-2" data-dead-why>{deadTool(t.name, nouns, reachOf(block, t.name) === "credential")}</TableCell>
                   </TableRow>
                 );
               }
@@ -339,6 +345,7 @@ export function AccessEditor({ role, app, tools, plan, onPlan, fixed, approvers,
                   </TableCell>
                   <TableCell className={cn("truncate font-mono text-caption text-foreground", CELL)} title={t.name}>{t.name}</TableCell>
                   <TableCell className={cn(CELL, "truncate text-text-2")} title={t.description || NO_DESCRIPTION}>{t.description || NO_DESCRIPTION}</TableCell>
+                  {marked && <TableCell className={CELL}>{t.access && <Pill data-access={t.access}>{t.access}</Pill>}</TableCell>}
                   <TableCell className={cn(CELL, "whitespace-normal")} onClick={(e) => e.stopPropagation()}>{policyCell(t.name)}</TableCell>
                 </TableRow>
               );

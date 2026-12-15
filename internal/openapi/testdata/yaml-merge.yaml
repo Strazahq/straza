@@ -1,0 +1,17 @@
+openapi: 3.0.3
+info: {title: YAML Merge, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+x-shared: &shared {type: string, description: Shared., maxLength: 3}
+paths:
+  /codes:
+    post:
+      operationId: addCode
+      description: Adds a code with merged and OpenAPI 3.0 bounds.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: {<<: *shared, maxLength: 5}
+                count: {type: integer, minimum: 1, exclusiveMinimum: true, maximum: 9, exclusiveMaximum: false}

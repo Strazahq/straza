@@ -19,7 +19,7 @@ import { type ApiError, type AuditRow, listAudit, listAuditPage, overview, query
 import {
   ANY_OUTCOME, CHAIN_TIP, CHAIN_UNVERIFIED, CHAIN_WORD, CHECKING_TEXT, CHECKING_WORD, EMPTY_CHAIN, EMPTY_LENS, EMPTY_LOADING, EMPTY_SEARCH, EMPTY_UNREAD, LENSES, LENS_LABEL,
   OUTCOME_COLUMN, type Row, SEARCH_PLACEHOLDER, SEARCH_TIP, SEARCH_WORD, TAIL_KEEP, TAIL_WINDOW, UNREAD_TEXT, UNREAD_WORD, UNVERIFIED_WORD,
-  actionNames, callOutcomeTone, callOutcomeWord, ceRow, chainBroken, chainVerified, csvOf, effectOutcome, effectTone, effectWord, errorClassWord, foldAdjacent, joinCallEnds, jsonlOf, loadedWords,
+  actionNames, callOutcomeTone, callOutcomeWord, ceRow, chainBroken, chainVerified, csvOf, effectOutcome, effectTone, effectWord, errorClassWord, foldAdjacent, httpPill, joinCallEnds, jsonlOf, loadedWords,
   matchWords, quiet, recordMissing, recordOutcome, revokeBody, revokedWords, rowLabel, rowType, searchLine, sentinelWhat, sevTone, shownReason, shownWords, systemActor, typeMatches,
 } from "@/lib/audit-words";
 import { canHash, verifyChain } from "@/lib/chain";
@@ -222,24 +222,27 @@ function columnsOf(cells: Cells): ColumnDef<Row>[] {
       cell: ({ row }) => {
         const r = row.original;
         if (r.sentinel) return <Chip tone={sevTone(r.severity)}>{r.severity}</Chip>;
-        // A call's end shows how the call ended, with the wait beside it.
+        // A call's end shows how the call ended, with the wait beside it and
+        // last the HTTP status of the answer.
         if (r.outcome) {
           return (
             <span className="flex flex-wrap items-center gap-1">
               <Chip tone={callOutcomeTone(r.outcome)} className="min-w-15 whitespace-normal" data-call-outcome={r.outcome}>{callOutcomeWord(r.outcome)}</Chip>
               {r.duration && <Pill data-duration>{r.duration}</Pill>}
+              {r.httpStatus && <Pill data-http-status>{httpPill(r.httpStatus)}</Pill>}
             </span>
           );
         }
         const outcome = effectOutcome(r.effect);
         // The chip may wrap, so "needs approval" stays inside its column.
         const chip = outcome && <OutcomeChip outcome={outcome} className="min-w-15 whitespace-normal" />;
-        // An allow row that took over the ok end of its call shows the wait beside its chip.
+        // An allow row that took over the ok end of its call shows the wait and the end's HTTP status beside its chip.
         if (chip && r.end?.duration) {
           return (
             <span className="flex flex-wrap items-center gap-1">
               {chip}
               <Pill data-duration>{r.end.duration}</Pill>
+              {r.end.httpStatus && <Pill data-http-status>{httpPill(r.end.httpStatus)}</Pill>}
             </span>
           );
         }

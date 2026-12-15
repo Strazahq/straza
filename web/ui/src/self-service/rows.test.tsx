@@ -30,13 +30,35 @@ describe("toSelfRow", () => {
   });
 
   it("reads a hook call's command from the preview and a bare kind as itself", () => {
-    expect(summaryString({ summary: { tool: "shell.exec" }, args_preview: "terraform apply\n--auto-approve" })).toBe("shell.exec: terraform apply");
+    expect(summaryString({ summary: { tool: "shell.exec" }, args_preview: "terraform apply\n--auto-approve" })).toBe("shell.exec: terraform apply ↵ --auto-approve");
     expect(summaryString({ summary: { tool: "file.read" } })).toBe("file.read");
     const r = toSelfRow({ ...base, summary: { tool: "shell.exec" }, args_preview: "printf x", challenge: undefined, approver_users: undefined, approver_roles: ["sec-approvers"] });
     expect(r.lane).toBe("hook");
     expect(callOf(r.summary)).toEqual({ where: "shell", call: "printf x", whereKind: "shell" });
     expect(decidersOf(r).kind).toBe("role");
     expect(decidable(r)).toBe(false);
+  });
+
+  // A command's lines join with the mark the server's shell summary writes,
+  // U+21B5 with a space on each side, so a second line shows on the row.
+  // Any other hook call keeps the first line, what it acts on.
+  it.each<[string, string, string | undefined, string]>([
+    ["a command of one line", "shell.exec", "printf x", "shell.exec: printf x"],
+    ["a command of three lines", "shell.exec", "echo cleanup:\nrm -rf ~/src\necho done", "shell.exec: echo cleanup: ↵ rm -rf ~/src ↵ echo done"],
+    ["a command with empty lines, which read one mark", "shell.exec", "cd /w\n\n\nmake", "shell.exec: cd /w ↵ make"],
+    ["a command with white space around its line breaks", "shell.exec", "  terraform apply  \n\t--auto-approve\n", "shell.exec: terraform apply ↵ --auto-approve"],
+    ["a command cut in the middle", "shell.exec", "echo start\n...[3000 bytes elided]...\necho end", "shell.exec: echo start ↵ ...[3000 bytes elided]... ↵ echo end"],
+    ["a command of empty lines only", "shell.exec", "\n \n", "shell.exec"],
+    ["a command with no preview", "shell.exec", undefined, "shell.exec"],
+    ["a file write, by its path alone", "file.write", "/w/b.txt\n\n{\n  \"content\": \"x\"\n}", "file.write: /w/b.txt"],
+    ["a fetch, by its address alone", "net.fetch", "https://example.com/a\n\n{\n  \"url\": \"https://example.com/a\"\n}", "net.fetch: https://example.com/a"],
+  ])("reads %s on the row", (_what, tool, preview, summary) => {
+    expect(toSelfRow({ ...base, summary: { tool }, args_preview: preview }).summary).toBe(summary);
+  });
+
+  it("reads a command of three lines as one command on the row", () => {
+    const r = toSelfRow({ ...base, summary: { tool: "shell.exec" }, args_preview: "echo cleanup:\nrm -rf ~/src\necho done" });
+    expect(callOf(r.summary)).toEqual({ where: "shell", call: "echo cleanup: ↵ rm -rf ~/src ↵ echo done", whereKind: "shell" });
   });
 
   it.each([

@@ -85,7 +85,7 @@ kubectl -n straza logs deployment/straza-straza | head -20
 [Doctor and logs]({{< relref "guides/operate/doctor-and-logs.md#read-the-server-log" >}}) shows these lines in full and explains each one.
 
 
-Migrations run on every boot before `store ready` is logged, from the migration files embedded in the binary. The first boot on an empty database also creates the session and snapshot signing keys. Several replicas can start together on a new database, and the store keeps one active key of each kind between them.
+Migrations run on every boot before `store ready` is logged, from the migration files embedded in the binary. The first boot on an empty database also creates the session and snapshot signing keys. Several replicas can start together on a new database or on a database that an earlier release migrated, and the store keeps one active key of each kind between them. One replica applies the migrations at a time. A replica that starts while another one migrates logs `another strazad is migrating this database, so this one waits for it` and goes on when that one is done.
 
 
 They also create one break-glass admin between them, with no password, so no password reaches a log. Until it has one, the emergency sign-in refuses it, and every replica logs the warning `BREAK-GLASS: the emergency sign-in is closed` at each boot. Set its password in one of two ways.
@@ -115,7 +115,7 @@ kubectl -n straza exec deploy/straza-straza -- /usr/local/bin/strazad break-glas
 ## Verify from the outside
 
 
-Every replica answers `/readyz` with the two components it depends on. Ask through the load balancer, and let `strazactl status` ask the server that `STRAZA_SERVER` names, on an admin API token in `STRAZA_API_TOKEN` that a person minted in the console.
+Every replica answers `/readyz` with the store, the event bus, its audit relay and its audit chain. Ask through the load balancer, and let `strazactl status` ask the server that `STRAZA_SERVER` names. It needs no token.
 
 {{< command terminal="Terminal" purpose="administration" >}}
 ```sh
@@ -124,7 +124,11 @@ strazactl status
 ```
 {{< /command >}}
 
-{{< see >}}A ready replica answers `{"status":"ok","components":{"bus":"ok","store":"ok"}}`. `strazactl status` names the server, the strazad build with the profile `enterprise`, and `ok` for the bus, the store and the overall status.{{< /see >}}
+{{< see >}}A ready replica answers `{"status":"ok","components":{"bus":"ok","chain":"ok","relay":"ok","store":"ok"}}`. `strazactl status` names the server, the strazad build with the profile `enterprise`, and `ok` for the bus, the chain, the relay, the store and the overall status.{{< /see >}}
+
+When a replica's audit relay has failed for 30 seconds without getting an audit record through, its `/readyz` answers 503 with `relay` as `unavailable`, and a load balancer that checks `/readyz` sends it no calls until audit records flow again. `strazactl status` then ends with `strazactl: strazad is degraded, because its audit relay has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "relay: drain". Fix that and run strazactl status again`.
+
+The audit chain has the same check. When the worker that writes the chain has failed for 30 seconds without writing a record, the replica's `/readyz` answers 503 with `chain` as `unavailable`. When the chain is the only part that fails, `strazactl status` ends with `strazactl: strazad is degraded, because its audit consumer has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "audit: append batch" or "The audit consumer stopped". Fix that and run strazactl status again`.
 
 
 In the console, **Settings**, then **Configuration**, shows **Store** as `postgres` and **Event broker** as `external` on a replica that joined the shared bus. That page reads the running configuration and never edits it.
@@ -132,7 +136,7 @@ In the console, **Settings**, then **Configuration**, shows **Store** as `postgr
 {{< shot name="demo-settings" caption="The demo stack's Configuration tab, where Store reads `postgres` and Event broker reads `external`." >}}
 
 
-A replica that has never seen a session reads it from the database once, so a rolling restart behind the load balancer ends no session and asks nobody to log in again. During an upgrade from 2.3.0, a pod that still runs 2.3.0 can still answer a session with a 401, and the client checks in again with the same token. A kill switch pulled on one replica reaches the others over the event bus, which is why the bus is required above one replica and why the Helm chart refuses to render several replicas without it.
+A replica that has never seen a session reads it from the database once, so a rolling restart behind the load balancer ends no session and asks nobody to log in again. During the upgrade from 2.3.0 to 2.4.0, a pod that still runs 2.3.0 can answer a session with a 401, because 2.3.0 does not read a session from the database. The client then checks in again with the same token. A kill switch pulled on one replica reaches the others over the event bus, which is why the bus is required above one replica and why the Helm chart refuses to render several replicas without it.
 
 ## Give agents their local tools
 

@@ -11,8 +11,6 @@ import (
 	"runtime"
 	"strings"
 
-	"github.com/golang-migrate/migrate/v4/database"
-	migratesqlite "github.com/golang-migrate/migrate/v4/database/sqlite"
 	_ "modernc.org/sqlite" // pure-Go sqlite driver (CGO stays off)
 )
 
@@ -55,10 +53,6 @@ func openSQLite(path string) (Store, error) {
 		d:             dialectSQLite,
 		migrations:    migrationsFS,
 		migrationsDir: "migrations/sqlite",
-		migrateName:   "sqlite",
-		migrateDriver: func(db *sql.DB) (database.Driver, error) {
-			return migratesqlite.WithInstance(db, &migratesqlite.Config{})
-		},
 	}, nil
 }
 

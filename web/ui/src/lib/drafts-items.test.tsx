@@ -58,6 +58,43 @@ describe("the facts of each item", () => {
     expect(itemFacts(d, d.draft.items[0]).line).toBe("Starts it and offers its 2 tools to the roles that reach them.");
   });
 
+  // A REST API server's tools are the tools of its document, so a draft
+  // that adds one counts them without a contact, in the words of a load.
+  const REST = "apiVersion: straza.dev/v1beta1\nkind: App\nmetadata:\n  name: invoices\nstraza:\n  runtime:\n    kind: rest\n    rest:\n      baseUrl: https://api.invoicely.example/v2\n      tools:\n" +
+    "        - name: invoices_list\n          access: read\n          description: Lists the invoices\n          request:\n            method: GET\n            path: /invoices\n" +
+    "        - name: invoice_send\n          access: write\n          description: Sends one invoice\n          request:\n            method: POST\n            path: /invoices/{invoiceId}/send\n";
+  const restLines: [string, "open" | "published", string][] = [
+    ["an open draft", "open", "Loads it and offers its 2 tools to the roles that reach them."],
+    ["a published draft", "published", "Loaded it and offered its 2 tools to the roles that reach them."],
+  ];
+  it.each(restLines)("counts the tools of a new REST API server's document in %s", (_case, state, line) => {
+    // The change record of a publish says the server did not exist before.
+    const changes = [{ kind: "App" as const, name: "invoices", implied: false, before_op: "remove" as const, before_doc: "", before_fp: "", after_op: "put" as const, after_doc: REST, after_fp: "a" }];
+    const d = detailWith({ draft: { state, items: [{ kind: "App", name: "invoices", op: "put", doc: REST, existed: false }] }, live: {}, contacted: {}, changes });
+    expect(itemFacts(d, d.draft.items[0]).line).toBe(line);
+  });
+
+  // A document that exposes only some of its tools offers fewer than it
+  // holds, so the line of a load counts none.
+  const NARROWED = REST + "  exposure:\n    tools:\n      - invoices_list\n";
+  const narrowedLines: [string, string, "open" | "published", string][] = [
+    ["an open draft", NARROWED, "open", "Loads it."],
+    ["a published draft", NARROWED, "published", "Loaded it."],
+    ["an open draft that exposes every tool", REST + "  exposure:\n    tools:\n      - \"*\"\n", "open", "Loads it and offers its 2 tools to the roles that reach them."],
+  ];
+  it.each(narrowedLines)("counts no tool of a new REST API server whose document narrows its exposure in %s", (_case, doc, state, line) => {
+    const changes = [{ kind: "App" as const, name: "invoices", implied: false, before_op: "remove" as const, before_doc: "", before_fp: "", after_op: "put" as const, after_doc: doc, after_fp: "a" }];
+    const d = detailWith({ draft: { state, items: [{ kind: "App", name: "invoices", op: "put", doc, existed: false }] }, live: {}, contacted: {}, changes });
+    expect(itemFacts(d, d.draft.items[0]).line).toBe(line);
+  });
+
+  it("names a change of a REST API server's fixed headers alone", () => {
+    const live = REST.replace("    rest:\n", "    rest:\n      headers:\n        - name: Accept-Version\n          value: \"2024-10\"\n");
+    const after = live.replace("\"2024-10\"", "\"2025-01\"");
+    const d = detailWith({ draft: { items: [{ kind: "App", name: "invoices", op: "put", doc: after, existed: true }] }, live: { "App/invoices": { op: "put", doc: live } } });
+    expect(itemFacts(d, d.draft.items[0]).line).toBe("Changes fixed headers.");
+  });
+
   it("says a first pin pins the server's own plural", () => {
     const live = "apiVersion: straza.dev/v1beta1\nkind: App\nmetadata:\n  name: tracker\nstraza:\n  runtime:\n    kind: remote\n    remote:\n      url: http://tracker:8080/mcp\n";
     const pinned = live + "  objects:\n    type: ticket\n    plural: tickets\n    list:\n      tool: ticket_list\n";

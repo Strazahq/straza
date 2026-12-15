@@ -144,6 +144,10 @@ const (
 	// and user, the sealed value in EncPayload and the expiry, the setter
 	// and the agents opt-in in OAuthMeta.
 	CredToken = "token"
+	// CredServiceToken is the kind of a server's or a role's row on a
+	// server that gets its own token: the row is traded at the token
+	// address and never sent as it is.
+	CredServiceToken = "service_token"
 )
 
 // User is an identity: a person, or a non-human identity such as an agent or a service.
@@ -306,7 +310,7 @@ type Credential struct {
 	AppID      string
 	Scope      string // role|user|app
 	OwnerID    string // role id, user id or app id
-	Kind       string // static|oauth|token
+	Kind       string // static|oauth|token|service_token
 	EncPayload []byte
 	OAuthMeta  string // JSON (expiry, refresh handle, setter, agents opt-in)
 	RotatedAt  *time.Time
@@ -360,7 +364,7 @@ type AuditRecord struct {
 // ConversationTurn is one captured prompt or reply (spec/events revision 5).
 type ConversationTurn struct {
 	ID          string
-	CEID        string // dedupe key (at-least-once delivery)
+	CEID        string // dedupe key (at-least-once delivery). The store keys an id over 256 bytes by its hash, and reads answer that key.
 	SessionID   string
 	UserID      string
 	Kind        string // prompt|reply

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -20,6 +21,9 @@ type refusalWatch struct {
 	// recorded is set when the handler wrote its own record of the refusal,
 	// which the watch then does not repeat.
 	recorded bool
+	// target is what a handler names as the refusal's target when its path
+	// holds no id (refusalTarget).
+	target string
 }
 
 // WriteHeader keeps the first status and always forwards.
@@ -76,11 +80,20 @@ func refusalRecorded(ctx context.Context) {
 	}
 }
 
+// refusalTarget tells the watch of the request behind ctx the target of a
+// refusal on a route whose path holds no id, such as the server's name an
+// install reads from the manifest.
+func refusalTarget(ctx context.Context, target string) {
+	if rw, ok := ctx.Value(refusalWatchKey{}).(*refusalWatch); ok {
+		rw.target = target
+	}
+}
+
 // recordRefusal writes one WARN line and one admin.refused record under act
 // for a change the watch saw answered 403 and no handler recorded: the
 // route pattern, the status, the error sentence the caller was answered as
-// the reason, and the id the route names as target. It never writes the
-// request body or a credential.
+// the reason, and as target the id the route names, or else the target the
+// handler set. It never writes the request body or a credential.
 func (a *App) recordRefusal(r *http.Request, act auditActor, rw *refusalWatch) {
 	if rw.status != http.StatusForbidden || rw.recorded {
 		return
@@ -93,7 +106,7 @@ func (a *App) recordRefusal(r *http.Request, act auditActor, rw *refusalWatch) {
 	route := routeLabel(r)
 	data := map[string]any{"action": actionAdminRefused, "route": route, "httpStatus": http.StatusForbidden, "reason": answer.Error}
 	attrs := []any{"status", http.StatusForbidden, "route", route, "actor", act.Name}
-	if id := r.PathValue("id"); id != "" {
+	if id := cmp.Or(r.PathValue("id"), rw.target); id != "" {
 		data["target"] = id
 		attrs = append(attrs, "target", id)
 	}

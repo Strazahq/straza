@@ -43,7 +43,7 @@ func TestRoleCreateRefusal(t *testing.T) {
 	t.Parallel()
 	full := Standing{Full: true}
 	erin := Standing{Servers: map[string]bool{"app-echo": true}}
-	mia := Standing{Servers: map[string]bool{"app-echo": true, "app-other": true}, AreaRefusal: "session lacks scope identity:write"}
+	mia := Standing{Servers: map[string]bool{"app-echo": true, "app-other": true}, AreaRefusal: "your admin roles lack the scope identity:write, which this route needs. Ask an administrator for a role that grants it."}
 	echo := []string{"echo"}
 	naming := "a role of the server echoapp is named echoapp-<suffix>. The server's page fills the prefix for you"
 	cases := []struct {
@@ -60,7 +60,7 @@ func TestRoleCreateRefusal(t *testing.T) {
 		{"a kind the API does not know", full, RoleSpec{Name: "x", Kind: "console"}, RefusalInvalid,
 			`kind must be business, application, approver or straza, and it is "console". Set it to one of the four`},
 		{"a server admin names no server", erin, RoleSpec{Name: "echoapp-x"}, RefusalInvalid, OwnedRoleServerErr},
-		{"the apps:write grant names no server", mia, RoleSpec{Name: "mia-team"}, RefusalForbidden, "session lacks scope identity:write"},
+		{"the apps:write grant names no server", mia, RoleSpec{Name: "mia-team"}, RefusalForbidden, "your admin roles lack the scope identity:write, which this route needs. Ask an administrator for a role that grants it."},
 		{"a global role wears a server's prefix", full, RoleSpec{Name: "EchoApp-Loose"}, RefusalInvalid,
 			"role names beginning with echoapp- belong to the server echoapp. Create it on that server's page so it becomes server-owned"},
 		{"the longest of two nesting prefixes names the owner", full, RoleSpec{Name: "echo-hub-readers"}, RefusalInvalid,

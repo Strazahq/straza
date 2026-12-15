@@ -50,15 +50,20 @@ func TestConsoleConfigEndpoint(t *testing.T) {
 	if appr["gateway_hold_seconds"] != float64(120) {
 		t.Errorf("gateway_hold_seconds = %v, want the 120 built-in default surfaced", appr["gateway_hold_seconds"])
 	}
-	app.cfg.Approval.GatewayHoldSeconds = 45
-	if code := adminReq(t, "GET", base+"/v1/admin/config", idToken, nil, &cfg); code != http.StatusOK {
+	// The set knob is read from a second server that starts with it, because
+	// a write to a running server's config races its background work.
+	set, setBase := testApp(t, func(c *config.Config) { c.Approval.GatewayHoldSeconds = 45 })
+	setUser := seedIdentity(t, set)
+	setToken := loginDeviceFlow(t, setBase, "kim", "hunter2!")
+	grantAdmin(t, set, setUser.ID)
+	var setCfg map[string]any
+	if code := adminReq(t, "GET", setBase+"/v1/admin/config", setToken, nil, &setCfg); code != http.StatusOK {
 		t.Fatalf("config = %d", code)
 	}
-	appr, _ = cfg["approval"].(map[string]any)
+	appr, _ = setCfg["approval"].(map[string]any)
 	if appr["gateway_hold_seconds"] != float64(45) {
 		t.Errorf("gateway_hold_seconds = %v, want the configured 45", appr["gateway_hold_seconds"])
 	}
-	app.cfg.Approval.GatewayHoldSeconds = 0
 	if cfg["tls"] != false || cfg["store_driver"] != "sqlite" || cfg["profile"] != "standalone" {
 		t.Errorf("config payload = %v", cfg)
 	}

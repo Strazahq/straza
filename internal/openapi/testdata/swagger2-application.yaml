@@ -1,0 +1,16 @@
+swagger: '2.0'
+info: {title: Swagger Application Flow, version: '1.0'}
+host: api.example.com
+basePath: /v1
+schemes: [https]
+securityDefinitions:
+  appAuth:
+    type: oauth2
+    flow: application
+    tokenUrl: https://login.example.com/token
+    scopes: {}
+paths:
+  /status:
+    get:
+      operationId: status
+      description: Reads the status.

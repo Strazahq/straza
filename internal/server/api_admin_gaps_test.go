@@ -218,6 +218,10 @@ straza:
 	if err != nil {
 		t.Fatal(err)
 	}
+	// dev reaches vaultish, so a secret of its own has a use there.
+	if _, err := app.store.ToolBindings().Create(ctx, store.ToolBinding{RoleID: mustRole(t, app, "dev").ID, AppID: row.ID, ToolMatcher: `["*"]`}); err != nil {
+		t.Fatal(err)
+	}
 	const secretValue = "sk-live-4711-NEVER-ECHO"
 
 	code, body, _ := adminBytes(t, http.MethodPost, base+"/v1/admin/apps/"+row.ID+"/secrets", adminTok,

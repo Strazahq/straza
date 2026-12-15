@@ -3,6 +3,7 @@ package drafts
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/strazahq/straza/internal/policy"
 )
@@ -86,7 +87,7 @@ func (c *check) notes(clean bool) {
 		}
 		sentence := fmt.Sprintf("%s reads %s now.", s, live.Status)
 		if live.Detail != "" {
-			sentence = fmt.Sprintf("%s reads %s now: %s.", s, live.Status, live.Detail)
+			sentence = fmt.Sprintf("%s reads %s now: %s.", s, live.Status, strings.TrimSuffix(live.Detail, "."))
 		}
 		v.Info = append(v.Info, note(codeServerDown, ClassInfo, "App/"+s, sentence))
 	}

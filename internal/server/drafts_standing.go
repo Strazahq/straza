@@ -58,11 +58,11 @@ func (c draftCaller) standings(w drafts.World) draftStandings {
 func (c draftCaller) areaRefusal(area string) string {
 	switch {
 	case c.adminAPI():
-		return "token lacks scope " + area + ":write"
+		return scopeRefusal(true, area+":write")
 	case len(c.p.scope.Grants) == 0:
 		return areaRefusalNoGrants
 	}
-	return "session lacks scope " + area + ":write"
+	return scopeRefusal(false, area+":write")
 }
 
 // standingNo is why a caller lacks the standing an item needs: the refusal
@@ -203,8 +203,8 @@ func needWords(needs []drafts.Need, object string) string {
 // appStanding answers the standing of an App item as the install and
 // removal routes answer it today with the apps standing st: an area grant
 // installs and removes any server, and a server admin changes the servers
-// it administers, neither their runtime nor their agents' own tokens, and
-// registers and removes none.
+// it administers, neither their runtime, their agents' own tokens nor their
+// service token, and registers and removes none.
 func (c draftCaller) appStanding(st drafts.Standing, w drafts.World, in drafts.CheckInput, it drafts.Item) *standingNo {
 	switch {
 	case st.Full:
@@ -222,7 +222,7 @@ func (c draftCaller) appStanding(st drafts.Standing, w drafts.World, in drafts.C
 	runtime := func(prev store.App, mf manager.Manifest) (string, error) {
 		return serverAdminRuntimeRefusal(prev, mf, hidden)
 	}
-	for _, rule := range []func(store.App, manager.Manifest) (string, error){runtime, serverAdminAgentTokensRefusal} {
+	for _, rule := range []func(store.App, manager.Manifest) (string, error){runtime, serverAdminAgentTokensRefusal, serverAdminServiceTokenRefusal} {
 		msg := ""
 		if err == nil {
 			msg, err = rule(prev, mf)

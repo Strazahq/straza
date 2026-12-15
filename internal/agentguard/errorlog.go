@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -76,6 +77,9 @@ type ClientError struct {
 	Bin string `json:"bin,omitempty"`
 	// PID distinguishes interleaved concurrent hook processes.
 	PID int `json:"pid,omitempty"`
+	// Note marks a record that is no error, such as the MCP bridge's line
+	// that it connected. `straza logs` prints it, and doctor does not count it.
+	Note bool `json:"note,omitempty"`
 }
 
 // ErrorLogPath returns the live client error log file (state/errors.jsonl;
@@ -123,6 +127,14 @@ func (s *Store) logClientError(e ClientError) {
 	}
 	_, _ = f.Write(append(line, '\n'))
 	_ = f.Close()
+}
+
+// bridgeLog returns the writer of the MCP bridge's lines for harness: each
+// line is one record of kind mcp, and note marks a line that is no error.
+func (s *Store) bridgeLog(harness string) func(event, msg string, note bool) {
+	return func(event, msg string, note bool) {
+		s.logClientError(ClientError{Kind: "mcp", Harness: harness, Event: event, Err: msg, Note: note})
+	}
 }
 
 // RecordHookFailure is the cmd-layer safety net for the exit-1 class: errors
@@ -216,9 +228,11 @@ func RenderClientError(e ClientError) string {
 // and never FAIL: the failing path already failed closed at the time, and
 // doctor's job here is pointing the human at the record, not re-alarming a
 // handled condition. An older log reports ok so the operator knows the
-// surface exists and where the history lives.
+// surface exists and where the history lives. A record marked as a note is
+// no error, so the check leaves it out.
 func clientErrorsCheck(store *Store, now time.Time) *Check {
 	errs, unreadable := ClientErrors(store)
+	errs = slices.DeleteFunc(errs, func(e ClientError) bool { return e.Note })
 	if len(errs) == 0 && unreadable == 0 {
 		return nil
 	}

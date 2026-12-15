@@ -85,7 +85,7 @@ strazactl apps install -f scout-tools.yaml
 {{< /cli >}}
 
 
-`inject.as: header` is valid only for the `remote` runtime, and `inject.as: env` only for `command` and `oci`, because a stdio process has no headers and a remote server gets no process environment. `template` must contain `{{secret}}`, and the rendered value exists only on the gateway side. The parser refuses a `credential.inject` block with `kind: none` with `credential.inject is forbidden with kind none`. It refuses a static kind without one with a message that names the field, says why, and says what to set. For example, a header inject on a command runtime is refused with "credential.inject.as header needs a remote runtime, because a command or oci runtime starts a process that reads an environment variable and gets no request headers. Use as: env with the variable name the process reads, for example API_TOKEN". The gateway never dials a server that takes a shared secret until that secret is stored, so a freshly installed one lists no tools until then.
+`inject.as: header` is valid only for the `remote` and `rest` runtimes, and `inject.as: env` only for `command` and `oci`, because a stdio process has no headers, a remote server gets no process environment, and for a REST API server Straza makes the request itself and starts no process. A REST API server runs with the kind `none`, `static`, each caller's own `oauth` or `token`, or `service_token`, and each kind that sends a value takes `inject.as: header`, except `service_token`, whose token Straza gets at the token address of the manifest. `template` must contain `{{secret}}`, and the rendered value exists only on the gateway side. The parser refuses a `credential.inject` block with `kind: none` with `credential.inject is forbidden with kind none`. It refuses a static kind without one with a message that names the field, says why, and says what to set. For example, a header inject on a command runtime is refused with "credential.inject.as header needs a remote or rest runtime, because a command or oci runtime starts a process that reads an environment variable and gets no request headers. Use as: env with the variable name the process reads, for example API_TOKEN". The gateway never dials a server that takes a shared secret until that secret is stored, so a freshly installed one lists no tools until then. A REST API server lists the tools of its manifest from the start, and Straza refuses each call until the secret is stored.
 
 
 A `command` or `oci` server starts with `PATH`, `HOME` and `LANG` from strazad, the manifest's `env` entries and the injected credential, and nothing else from strazad's environment. Secrets strazad reads from its own environment, the store DSN and the metrics token among them, never reach the child. When the server needs a proxy or a certificate variable, put it in the manifest's `env`. The `oci` runtime also passes every `DOCKER_` variable to the docker command line, so a rootless or remote daemon keeps working, and the container never sees them. Because such a server holds its static secret in its environment, give no role a tool that prints the environment, such as `get-env`.
@@ -96,11 +96,11 @@ A `command` or `oci` server starts with `PATH`, `HOME` and `LANG` from strazad, 
 {{< console >}}
 {{< clicks "MCP servers" "scout-tools" "Overview" "Set one" >}}
 
-**Set one** sits on the row Stored here of the Server authentication card. Type the secret and press **Store it**. The value is stored at once and never rides a draft. Once a secret is stored, the same row offers **Set it again**, which rotates it.
+**Set one** sits on the secret's row of the Server authentication card, beside the chip `not stored`. The row has the name the wizard gave the secret: Secret, Secret for agents, Client secret or Private key. Type the secret and press **Store it**. The value is stored at once and never rides a draft. Once a secret is stored, the same row offers **Set it again**, which rotates it.
 
-{{< shot name="server-secret-set" caption="The box that opens under **Stored here**, where you type the secret and press **Store it**." >}}
+{{< shot name="server-secret-set" caption="The box that opens in the secret's row, with the pill `stored encrypted`, where you type the secret and press **Store it**. This server already has a secret, so the row reads **Set it again**." >}}
 
-A role's override goes on the row Per-role secrets: press **Add for a role**, pick the role under `Pick an application role`, type its secret and press **Store it**.
+A role's override goes in the table Per-role secrets: press **Add for a role** at the top of the table, pick the role under `Pick an application role`, type its secret and press **Store it**.
 {{< /console >}}
 
 
@@ -156,7 +156,7 @@ The server seals the value with its key-encryption key, stored under the data di
 : Declare a credential in the manifest, then store the secret.
 {{< /fails >}}
 
-An override for a business role is refused with a sentence that ends in `Set the secret for an application role instead, or for the server itself.`, because a business role reaches tools only through the application roles it composes. An override for an approver role or a Straza role is refused with a sentence that ends in `cannot hold a secret`.
+An override for a business role is refused with a sentence that ends in `Set the secret for an application role instead, or for the server itself.`, because a business role reaches tools only through the application roles it composes. An override for an approver role or a Straza role is refused with a sentence that ends in `cannot hold a secret`. Straza also refuses an override for an application role that holds no access on the server, with a sentence that ends in `Store it for a role of scout-tools.`, because no call there would read it.
 
 ## Read what is stored
 
@@ -164,9 +164,9 @@ An override for a business role is refused with a sentence that ends in `Set the
 {{< console >}}
 {{< clicks "MCP servers" "scout-tools" "Overview" >}}
 
-{{< shot name="server-overview" caption="The **Server authentication** card, with the type, how the secret is sent and its fingerprint under **Stored here**." >}}
+{{< shot name="server-overview" caption="The **Server authentication** card, with the type, how the secret is sent, and the secret's row with the chip `stored`, the time it was set and its fingerprint." >}}
 
-The Server authentication card shows the type and how the secret is sent. Its row Stored here gives the time the secret was set and its fingerprint, and its row Per-role secrets gives one line per role with the fingerprint. On a server that pins its objects, the row Listing credential reads `Stored` once one is stored. No row shows a value.
+The Server authentication card shows the type and how the secret is sent. The secret's row shows the chip `stored`, the time the secret was set and its fingerprint. Below its rows, the table Per-role secrets has one line per role, with the columns Role, Fingerprint and State. On a server that pins its objects, the row Listing credential reads `Stored` once one is stored. No row shows a value.
 {{< /console >}}
 
 
@@ -212,10 +212,71 @@ Drive a governed call through the gateway from a machine enrolled as a holder of
 
 A `sleep` holds the pipe open while the replies come back, because the proxy stops when its input ends. The initialize reply is trimmed from the output. Nothing beyond the echo reached the agent, and the audit record of the call names the credential row that was used, by id, never by value. On your side, the server record the API returns carries health, tool names and the roles that reach it, and no field that holds a stored secret.
 
+## Give a role its own secret {#role-secret .nostep}
+
+
+An application role can hold its own stored secret for a server. This page calls it the role's override. A call that the role lets through then goes out with the override instead of the server's own secret. Use it when the API issues keys with different rights and your roles should match them. For example, you store a read-only key for `scout-tools-readers` and a key that may write for `scout-tools-publishers`.
+
+
+What an override does depends on the server's runtime and its credential kind:
+
+| Server | Override |
+|---|---|
+| `remote` or `rest`, kind `static` | Each call the role lets through carries it in place of the server's secret. |
+| `rest`, kind `service_token` | It is a client secret or a private key of the server's one client, and Straza gets the token for that role's calls with it. |
+| `remote` or `rest`, kind `oauth` or `token` with `agents: shared` | An agent with no token or sign-in of its own runs on it. A person's call never does. |
+| `command` or `oci`, kind `static` | It changes no single call. The process starts with one secret, the server's own or else the override of the role whose name sorts first, and every call runs on it. |
+| Kind `none`, or `oauth` or `token` with another `agents` value | Straza refuses to store one. |
+
+
+You change nothing in the MCP server or the API. The server's manifest declares its credential as it does for a shared secret and names no role and no secret. An override belongs to one server and one role. On a `remote` server Straza opens a separate upstream session for each stored secret.
+
+
+Store an override with the steps in [Set the secret](#set-the-secret): press **Add for a role** at the top of the table Per-role secrets, or run `strazactl apps secret set scout-tools --role scout-tools-publishers`. Storing one writes an `apps.secret.set` record with the role and the scope, and removing one writes an `apps.secret.remove` record with the role.
+
+
+On `remote` and `rest`, a call goes out with the override of the role whose access row let it through. When that role has none, the call goes out with the server's own secret, and it never takes another role's override. Say kim holds `scout-tools-readers` and `scout-tools-publishers`. Calls to the tools of `scout-tools-readers` run on the read-only key, and calls to the tools of `scout-tools-publishers` run on the key that may write. When neither an override nor the server's secret exists, the call is refused, as [When a session has no secret](#when-a-session-has-no-secret) shows. A secret that you stored for another credential type is not used either, as [Switch the credential type](#switch-credential-type) shows.
+
+When two of a person's roles reach the same tool, the call belongs to the role whose name sorts first and carries that role's override. On a server that pins its objects, it belongs to the first role by name whose covers line covers the call. If both of kim's roles list the same tool, calls to it go out as `scout-tools-publishers`, with the key that may write. Keep the tools of roles with different overrides apart, so that each tool sits in one role.
+
+
+The allow record of each call says which secret it went out with:
+
+| Field | Content |
+|---|---|
+| `role`, `bindingId` | The access row that let the call through. |
+| `credentialId` | The stored secret the call carried. |
+| `credentialSource` | `shared`, for an override and for the server's own secret alike. |
+
+Read the record on the **Audit** page, where the two ids stand under "The record as stored", or with `strazactl audit tail --app scout-tools --type straza.audit.mcp`. To tell an override from the server's secret, match `credentialId` against the list that `GET /v1/admin/apps/{id}/secrets` answers, where `{id}` is the server's name or its id. The Server authentication card and `strazactl apps show` give each fingerprint and no id. On `command` and `oci` the record names the secret the process started with, even after you set or remove one while the process runs.
+
+
+What Straza does not do:
+
+- It does not check what an override can do at the API. A role reaches only the tools its access row lists, and the key decides what those tools may do. If you store a key that may write for `scout-tools-readers`, a tool of that role that writes succeeds, and nothing warns you.
+- On a `service_token` server the manifest names one `clientId`, so every override is a client secret or a private key of that one client. Two sets of rights at the provider need two servers.
+- On `command` and `oci`, an override does not separate the calls of your roles. When you need two keys with different rights there, publish two servers from the same command or image, each with its own secret and its own role. The enterprise profile does not run `command` servers.
+- **Add for a role** offers the roles that hold access on the server, and Straza refuses to store an override for any other role. On a remote or REST API server, an override stored earlier for a role without access there is read by no call. The table Per-role secrets marks it with the chip `no access`, and the help icon beside the chip says to remove it.
+
+## Switch the credential type {#switch-credential-type .nostep}
+
+
+A server's or a role's stored secret works only for the credential type you stored it for. Say `scout-tools` is a REST API server with the kind `service_token`. Its stored secret is a client secret or a private key, and Straza uses it only at the token address. When you switch `scout-tools` to `static`, or to `oauth` or `token` with `agents: shared`, Straza does not send that value to the API. The same holds the other way round. When you stored a secret to be sent as it is, Straza does not use it at a token address. After you publish the switch, store the secret again for the new type, as [Set the secret](#set-the-secret) shows.
+
+Until you store it again, you see this:
+
+- The draft that switches the type carries the warning `scout-tools's stored secret was saved for the other credential type. Every call fails until it is stored again.` Its fix reads `After publishing, run strazactl apps secret set scout-tools.`
+- On `static` or `service_token`, the secret's row on the Server authentication card shows the chips `other type` and `calls refused`, and the help icon beside them says `Saved for another credential type. Calls are refused until it is stored again.` On `oauth` or `token` with `agents: shared`, it shows `other type` and `agents refused`, and the help says `Saved for another credential type. Agents that fall back to it are refused until it is stored again.` On a remote or REST API server, a role's override in that state carries the chip `other type` in the table Per-role secrets.
+- A REST API server whose own stored secret is in that state shows `degraded` in the MCP servers list. Diagnostics on its page gives the reason and the command that stores the secret again.
+- On `static` or `service_token`, each call is refused with a sentence that names the fix. On `static` the agent reads "Straza: the call was not sent to the MCP server scout-tools: MCP server scout-tools sends a stored secret, and the one stored for the server was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set scout-tools, which asks for the value at a hidden prompt."
+- On `oauth` or `token` with `agents: shared`, the calls of a caller with a token or sign-in of their own still go through. Only an agent that falls back to the shared secret is refused. The sentence it reads opens with what the agent lacks, such as `agent build-bot has no token for app scout-tools`, and then names the fix.
+
+On a remote or REST API server, while a role's override is in that state, that role's calls are refused. They do not go out with the server's own secret, so store the override again with `--role` or remove it.
+
 ## When a session has no secret {.nostep}
 
 
-Resolution runs role first, then server. The override of the role whose access row allowed the call is used first. On a server that pins its objects, that is the first role by name whose covers line covers the call. When that role has no override, the override of the role whose name sorts first among the session's other roles is used, even though that role did not allow the call. Only when none of the session's roles holds an override for the server is the server's own secret used. When neither exists the call fails closed, the upstream is never contacted, and the agent reads "Straza: the call was not sent to the MCP server scout-tools: app scout-tools requires a credential and none is stored for the server or bound to your roles. An administrator sets one with strazactl apps secret set scout-tools, which asks for the value at a hidden prompt." The health probe resolves the same way, so a server with only per-role rows is probed under the row of the role whose name sorts first.
+Resolution runs role first, then server. Straza takes the override of the role whose access row allowed the call, and on a server that pins its objects that is the first role by name whose covers line covers it. When that role has none, Straza takes the server's own secret, and never another role's override. A `command` or `oci` server runs every call on one secret, its own or else the first override by name. When neither exists the call fails closed, the upstream is never contacted, and the agent reads "Straza: the call was not sent to the MCP server scout-tools: app scout-tools requires a credential, and none is stored for the server or for the role scout-tools-readers, which lets you call this tool. An administrator sets one with strazactl apps secret set scout-tools, which asks for the value at a hidden prompt, or adds --role scout-tools-readers to set it for that role alone." The health probe takes the server's own secret, so a server with only per-role rows is probed under the row of the role whose name sorts first.
 
 
 On a server that pins its objects, a tool whose pinned reach is `credential` names no object in its calls and leaves the limit to the secret the call carries. Straza does not yet check what a role's own secret reaches, so such a tool goes only in a role on every object. The draft refuses it in a role on some, with a sentence that ends `Straza does not check a role's own login yet. Make a role on every repo for it.`, where your server's own type stands in place of repo. A call to such a tool is therefore granted by a role on every object, and its secret follows the order above. ghapp marks no tool this way, because every ghapp tool but `repo_list` names its repository, and `repo_list` is marked `all`.
@@ -231,7 +292,7 @@ Straza sends the listing credential on its listing call and on nothing else. No 
 
 {{< clicks "MCP servers" "ghapp" "Overview" "Set one" >}}
 
-The Server authentication card has the row **Listing credential** under **Stored here**. Before the pin it reads `Pin repos first.`, with your own server's plural, and after it `Not set.` with **Set one**. A value the server already runs with goes in the box after `or paste`, and **Store** sends it. **Generate** fills the box with a random value made in the browser, shown in clear with **Copy** and `Put this value in ghapp's config and restart ghapp, then press Store.` Store it only once the server runs with it, because storing starts a listing that fails until then. Once one is stored, the row reads `Stored` with **Set it again** and **Remove**, and with the fingerprint until you leave the page.
+The Server authentication card has the row **Listing credential** under the secret's row. Before the pin it reads `Pin repos first.`, with your own server's plural, and after it `Not set.` with **Set one**. A value the server already runs with goes in the box after `or paste`, and **Store** sends it. **Generate** fills the box with a random value made in the browser, shown in clear with **Copy** and `Put this value in ghapp's config and restart ghapp, then press Store.` Store it only once the server runs with it, because storing starts a listing that fails until then. Once one is stored, the row reads `Stored` with **Set it again** and **Remove**, and with the fingerprint until you leave the page.
 {{< /console >}}
 
 {{< cli >}}
@@ -245,10 +306,10 @@ A server that pins nothing refuses it with `ghapp pins no object type, so a list
 ## Remove a secret {.nostep}
 
 
-A secret is removed on its own, without touching the server. Removing the server's own secret leaves every role's override stored. Each removal is an audit record with the actor. With no secret left, the server reads `degraded` again, with the same reason as before the first set.
+A secret is removed on its own, without touching the server. Removing the server's own secret leaves every role's override stored. Each removal is an audit record with the actor. When you delete a role, its secret is deleted with it. The audit trail then holds the role's deletion and no record of the secret. With no secret left, the server reads `degraded` again, with the same reason as before the first set. A REST API server is the exception: it stays `running`, and each call is refused.
 
 {{< console >}}
-On the Server authentication card, press **Remove** on the row of the secret, then **Remove secret**. The dialog says what changes first, such as `Calls by scout-tools-readers fall back to the shared secret, or run without one when none is stored.`
+On the Server authentication card, press **Remove** on the row of the secret, then **Remove secret**. The dialog says what changes first, such as `Calls by scout-tools-readers fall back to the shared secret.`
 {{< /console >}}
 
 {{< cli >}}

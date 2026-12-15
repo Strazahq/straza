@@ -109,7 +109,8 @@ func (s *credStore) writeSessions(a *account) {
 // cannot leave a pin that fetches on every call. Anything dropped or
 // pinned is saved at once, so no forgotten session's token stays on disk.
 // A file that cannot be read or parsed is logged with its sentence, and a
-// starts with no sessions. The caller owns a alone.
+// starts with no sessions. A service that has begun to stop holds the
+// sessions and starts no stream. The caller owns a alone.
 func (s *credStore) loadSessions(a *account, rec enrollment) {
 	s.removeSavedTemps(a)
 	path := filepath.Join(a.dir, sessionsFile)
@@ -155,6 +156,9 @@ func (s *credStore) loadSessions(a *account, rec enrollment) {
 	if changed {
 		s.saveSessions(a)
 	}
+	if s.ctx.Err() != nil {
+		return
+	}
 	for _, hs := range live {
 		s.startPush(a, hs)
 	}
@@ -165,8 +169,12 @@ func (s *credStore) loadSessions(a *account, rec enrollment) {
 // cloned from an image after people enrolled. Sessions minted on another
 // machine are so never resumed here and never come back. The account's
 // every call already answers the machine-changed sentence before it looks
-// for a session.
+// for a session. A service that has begun to stop deletes nothing, because
+// the next service may already own the state directory.
 func (s *credStore) dropSessions(a *account) {
+	if s.ctx.Err() != nil {
+		return
+	}
 	s.removeSavedTemps(a)
 	err := os.Remove(filepath.Join(a.dir, sessionsFile))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -176,9 +184,13 @@ func (s *credStore) dropSessions(a *account) {
 }
 
 // removeSavedTemps removes the temp files of sessions file writes that a
-// crash left in a's directory, because they can hold tokens. The caller
-// owns a alone.
+// crash left in a's directory, because they can hold tokens. A service
+// that has begun to stop removes none and leaves them to the next service.
+// The caller owns a alone.
 func (s *credStore) removeSavedTemps(a *account) {
+	if s.ctx.Err() != nil {
+		return
+	}
 	entries, _ := os.ReadDir(a.dir)
 	for _, e := range entries {
 		if !strings.HasPrefix(e.Name(), "."+sessionsFile+".tmp-") {

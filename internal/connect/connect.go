@@ -45,7 +45,9 @@ func List(ctx context.Context, api API, user string) ([]Status, error) {
 }
 
 // TokenResult is the answer of a pasted token: the fingerprint the server
-// stored, the expiry as recorded and who set it.
+// stored, the expiry as recorded and who set it. Probe is ok when strazad
+// tested the token before it stored it and none when it stored it without a
+// test. An older strazad sends no probe and always tested.
 type TokenResult struct {
 	App         string `json:"app"`
 	User        string `json:"user"`
@@ -53,12 +55,15 @@ type TokenResult struct {
 	ExpiresAt   string `json:"expires_at,omitempty"`
 	SetBy       string `json:"set_by,omitempty"`
 	AllowAgents bool   `json:"allow_agents"`
+	Probe       string `json:"probe,omitempty"`
 }
 
 // PasteToken stores a token for one token server: strazad tests it once
-// against the upstream, seals it and answers with its fingerprint. expiresAt
-// is an RFC 3339 time or empty; user is the agent an administrator or a
-// sponsor acts for, or empty for the caller.
+// against an MCP server, or stores it untested for a REST API server, which
+// has no request that is safe to send as a test. It seals the token and
+// answers with its fingerprint. expiresAt is an RFC 3339 time or empty;
+// user is the agent an administrator or a sponsor acts for, or empty for
+// the caller.
 func PasteToken(ctx context.Context, api API, server, token, expiresAt, user string) (TokenResult, error) {
 	body := map[string]string{"token": token}
 	if expiresAt != "" {

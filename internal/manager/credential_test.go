@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -51,12 +52,12 @@ straza:
 		{name: "token on remote", runtime: remote, credential: "\n    kind: token" + header, wantAgents: AgentsOwn},
 		{name: "token with sponsor fallback", runtime: remote, credential: "\n    kind: token\n    agents: sponsor" + header, wantAgents: AgentsSponsor},
 		{name: "oauth with shared fallback", runtime: remote, credential: "\n    kind: oauth\n    agents: shared\n    oauth: {provider: github}" + header, wantAgents: AgentsShared},
-		{name: "token without inject", runtime: remote, credential: "\n    kind: token", wantErr: `credential.kind token needs an inject block, because Straza must know where the secret goes on each call. Add credential.inject, for example as: header, name: Authorization, template: "Bearer {{secret}}" on a remote runtime, or as: env, name: API_TOKEN on a command or oci runtime`},
+		{name: "token without inject", runtime: remote, credential: "\n    kind: token", wantErr: `credential.kind token needs an inject block, because Straza must know where the secret goes on each call. Add credential.inject, for example as: header, name: Authorization, template: "Bearer {{secret}}" on a remote or rest runtime, or as: env, name: API_TOKEN on a command or oci runtime`},
 		{name: "inject without a name", runtime: remote, credential: "\n    kind: static\n    inject: {as: header, template: \"Bearer {{secret}}\"}", wantErr: "credential.inject.name is empty, so Straza does not know which header or environment variable carries the secret. Set it, for example Authorization for a header or API_TOKEN for an environment variable"},
 		{name: "template without the placeholder", runtime: remote, credential: "\n    kind: static\n    inject: {as: header, name: Authorization, template: \"Bearer token\"}", wantErr: `credential.inject.template does not contain {{secret}}, so the secret would never be sent. Put {{secret}} where the secret goes, for example "Bearer {{secret}}", or leave template out to send the secret as it is`},
-		{name: "header inject on command", runtime: command, credential: "\n    kind: static" + header, wantErr: "credential.inject.as header needs a remote runtime, because a command or oci runtime starts a process that reads an environment variable and gets no request headers. Use as: env with the variable name the process reads, for example API_TOKEN"},
+		{name: "header inject on command", runtime: command, credential: "\n    kind: static" + header, wantErr: "credential.inject.as header needs a remote or rest runtime, because a command or oci runtime starts a process that reads an environment variable and gets no request headers. Use as: env with the variable name the process reads, for example API_TOKEN"},
 		{name: "env inject on remote", runtime: remote, credential: "\n    kind: static" + env, wantErr: "credential.inject.as env does not work on a remote runtime, because an HTTP server reads the secret from a request header and Straza starts no process there. Use as: header with the header name the server reads, for example Authorization"},
-		{name: "unknown inject as", runtime: remote, credential: "\n    kind: static\n    inject: {as: query, name: key}", wantErr: `credential.inject.as must be header or env, got "query", so Straza does not know where the secret goes. Use header on a remote runtime, because an HTTP server reads a request header, or env on a command or oci runtime, because the process reads an environment variable`},
+		{name: "unknown inject as", runtime: remote, credential: "\n    kind: static\n    inject: {as: query, name: key}", wantErr: `credential.inject.as must be header or env, got "query", so Straza does not know where the secret goes. Use header on a remote or rest runtime, because the secret travels in a request header, or env on a command or oci runtime, because the process reads an environment variable`},
 		{name: "token with an oauth block", runtime: remote, credential: "\n    kind: token\n    oauth: {provider: github}" + header, wantErr: "credential.oauth is forbidden with kind token"},
 		{name: "unknown agents value", runtime: remote, credential: "\n    kind: token\n    agents: everyone" + header, wantErr: `credential.agents must be own|sponsor|shared|client_credentials, got "everyone"`},
 		{name: "oauth with client credentials", runtime: remote, credential: "\n    kind: oauth\n    agents: client_credentials\n    oauth: {provider: keycloak}" + header, wantAgents: AgentsClientCredentials},
@@ -95,11 +96,9 @@ type tableSecrets struct {
 	users  map[string]map[string]UserCredential
 }
 
-func (s *tableSecrets) AppSecret(appID string) *Secret { return s.shared[appID] }
-func (s *tableSecrets) ForRoles(appID string, _ []string, _ string) *Secret {
-	return s.shared[appID]
-}
-func (s *tableSecrets) ForUser(appID, userID string) UserCredential { return s.users[appID][userID] }
+func (s *tableSecrets) AppSecret(appID string) *Secret               { return s.shared[appID] }
+func (s *tableSecrets) ForRole(appID, _, _ string) (*Secret, string) { return s.shared[appID], "" }
+func (s *tableSecrets) ForUser(appID, userID string) UserCredential  { return s.users[appID][userID] }
 
 // tableTokens is a ClientTokens double that records every request and
 // answers a token named after the call count, or the scripted error.
@@ -122,14 +121,15 @@ func (t *tableTokens) Token(_ context.Context, r ClientTokenRequest) (string, er
 // with no row, and lets an agent with no row follow credential.agents
 // (own denies, sponsor needs the sponsor's usable row and opt-in, shared
 // takes the static rows). A caller kind on a process runtime never
-// resolves an own or sponsor row, whatever the manifest says. Every deny
-// is pinned whole: it names the credentials page for the person who must
-// act and strazactl only where an administrator must act. On agents
-// client_credentials an agent with no row runs on its own client's token,
-// asked for under the session's username and nothing else, with the Entra
-// agent identity its check-in read beside it, and every other row proves by
-// its fetch count that no person and no other path asks, a person who
-// somehow holds an Entra agent identity included.
+// resolves an own or sponsor row, whatever the manifest says, and a rest
+// server resolves one as a remote server does. Every deny is pinned whole:
+// it names the credentials page for the person who must act and strazactl
+// only where an administrator must act. An unopenable own row is a fault
+// of this server. On agents client_credentials an agent with no row runs
+// on its own client's token, asked for under the session's username and
+// nothing else, with the Entra agent identity its check-in read beside it,
+// and every other row proves by its fetch count that no person and no other
+// path asks, a person who somehow holds an Entra agent identity included.
 func TestCredentialResolution(t *testing.T) {
 	const page = "https://straza.example/self-service/credentials"
 	const admin = "strazactl connect github --user joe-java-developer-agent"
@@ -140,14 +140,14 @@ func TestCredentialResolution(t *testing.T) {
 	shared := &Secret{ID: "shared-1", Value: "tok-shared"}
 
 	type row = UserCredential
-	human := Caller{UserID: "alice", User: "alice", Roles: []string{"dev"}}
-	agent := Caller{UserID: "joe", User: "joe-java-developer-agent", Roles: []string{"dev"}, Agent: true, Sponsor: "alice", SponsorID: "alice"}
-	orphan := Caller{UserID: "joe", User: "joe-java-developer-agent", Roles: []string{"dev"}, Agent: true}
+	human := Caller{UserID: "alice", User: "alice", GrantingRole: "dev"}
+	agent := Caller{UserID: "joe", User: "joe-java-developer-agent", GrantingRole: "dev", Agent: true, Sponsor: "alice", SponsorID: "alice"}
+	orphan := Caller{UserID: "joe", User: "joe-java-developer-agent", GrantingRole: "dev", Agent: true}
 	// The client credentials callers carry a session, and a role named like
 	// another agent, which must never become the client id.
-	agentCC := Caller{UserID: "joe", User: "joe-java-developer-agent", Roles: []string{"sam-sre-agent"}, GrantingRole: "sam-sre-agent", Agent: true, Sponsor: "alice", SponsorID: "alice", Session: "ses-1"}
-	orphanCC := Caller{UserID: "joe", User: "joe-java-developer-agent", Roles: []string{"dev"}, Agent: true, Session: "ses-1"}
-	humanCC := Caller{UserID: "alice", User: "alice", Roles: []string{"dev"}, Session: "ses-2"}
+	agentCC := Caller{UserID: "joe", User: "joe-java-developer-agent", GrantingRole: "sam-sre-agent", Agent: true, Sponsor: "alice", SponsorID: "alice", Session: "ses-1"}
+	orphanCC := Caller{UserID: "joe", User: "joe-java-developer-agent", GrantingRole: "dev", Agent: true, Session: "ses-1"}
+	humanCC := Caller{UserID: "alice", User: "alice", GrantingRole: "dev", Session: "ses-2"}
 	joeRequest := ClientTokenRequest{Provider: "keycloak", Server: "github", ServerID: "app-1", UserID: "joe", ClientID: "joe-java-developer-agent", Session: "ses-1"}
 	const entraID = "dc013442-beba-4440-919b-b7abb594e67f"
 	agentEntra, humanEntra := agentCC, humanCC
@@ -172,11 +172,12 @@ func TestCredentialResolution(t *testing.T) {
 		wantID     string
 		wantFetch  *ClientTokenRequest
 		wantErr    string
+		wantFault  bool
 	}{
 		{name: "none kind resolves nothing", kind: CredentialNone, runtime: RuntimeRemote, caller: human},
 		{name: "static runs on the shared row", kind: CredentialStatic, runtime: RuntimeRemote, caller: human, shared: shared, wantSource: SourceShared},
 		{name: "static without a row denies", kind: CredentialStatic, runtime: RuntimeRemote, caller: human,
-			wantErr: "app github requires a credential and none is stored for the server or bound to your roles. An administrator sets one with strazactl apps secret set github, which asks for the value at a hidden prompt"},
+			wantErr: "app github requires a credential, and none is stored for the server or for the role dev, which lets you call this tool. An administrator sets one with strazactl apps secret set github, which asks for the value at a hidden prompt, or adds --role dev to set it for that role alone"},
 		{name: "own row wins", kind: CredentialToken, runtime: RuntimeRemote, caller: human, users: map[string]row{"alice": {Secret: ok, Present: true}}, wantSource: SourceOwn},
 		{name: "expired own row denies, never falls through", kind: CredentialToken, agents: AgentsShared, runtime: RuntimeRemote, caller: agent, shared: shared,
 			users:   map[string]row{"joe": {Present: true, ExpiresAt: &past}},
@@ -267,6 +268,35 @@ func TestCredentialResolution(t *testing.T) {
 			wantErr: "app github runs as one command process and cannot carry a credential per caller. Its manifest must use kind static"},
 		{name: "client credentials without the lane denies", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentCC, noLane: true,
 			wantErr: "agent joe-java-developer-agent could not get a github token, because this strazad started without its client credentials lane. An administrator reads the strazad log from its start"},
+		{name: "token on an oci runtime with a usable own row never resolves", kind: CredentialToken, runtime: RuntimeOCI, caller: human,
+			users:   map[string]row{"alice": {Secret: ok, Present: true}},
+			wantErr: "app github runs as one oci process and cannot carry a credential per caller. Its manifest must use kind static"},
+		{name: "rest: own row wins, token", kind: CredentialToken, runtime: RuntimeRest, caller: human, users: map[string]row{"alice": {Secret: ok, Present: true}}, wantSource: SourceOwn},
+		{name: "rest: own row wins, oauth", kind: CredentialOAuth, runtime: RuntimeRest, caller: human, users: map[string]row{"alice": {Secret: ok, Present: true}}, wantSource: SourceOwn},
+		{name: "rest: no token row denies", kind: CredentialToken, runtime: RuntimeRest, caller: human,
+			wantErr: "MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your credentials page at " + page},
+		{name: "rest: no oauth row denies", kind: CredentialOAuth, runtime: RuntimeRest, caller: human,
+			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your credentials page at " + page},
+		{name: "rest: expired own row denies", kind: CredentialToken, runtime: RuntimeRest, caller: human,
+			users:   map[string]row{"alice": {Present: true, ExpiresAt: &past}},
+			wantErr: "your token for app github expired on " + day + " (as it was recorded). Paste a new one on your credentials page at " + page},
+		{name: "rest: unopenable own row denies", kind: CredentialToken, runtime: RuntimeRest, caller: human, users: map[string]row{"alice": {Present: true}},
+			wantErr: "your token for app github cannot be opened by this server. Paste it again on your credentials page at " + page, wantFault: true},
+		{name: "rest: sponsor with opt-in", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRest, caller: agent,
+			users: map[string]row{"alice": {Secret: sponsorOK, Present: true, AllowAgents: true}}, wantSource: SourceSponsor, wantOwner: "alice"},
+		{name: "rest: sponsor without opt-in", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRest, caller: agent,
+			users:   map[string]row{"alice": {Secret: sponsorOK, Present: true}},
+			wantErr: "agent joe-java-developer-agent has no token for app github, and its sponsor alice has not allowed agents on their github connection. alice allows it on their credentials page at " + page + ", or an administrator sets the agent's own with " + admin},
+		{name: "rest: oauth sponsor without opt-in", kind: CredentialOAuth, agents: AgentsSponsor, runtime: RuntimeRest, caller: agent,
+			users:   map[string]row{"alice": {Secret: sponsorOK, Present: true}},
+			wantErr: "agent joe-java-developer-agent has no github sign-in of its own, and its sponsor alice has not allowed agents on their github connection. alice allows it on their credentials page at " + page},
+		{name: "rest: agents shared", kind: CredentialToken, agents: AgentsShared, runtime: RuntimeRest, caller: agent, shared: shared, wantSource: SourceShared},
+		{name: "rest: agents shared, no shared row, oauth", kind: CredentialOAuth, agents: AgentsShared, runtime: RuntimeRest, caller: agent,
+			wantErr: "agent joe-java-developer-agent has no github sign-in of its own and no shared secret is set for the server. An administrator sets a shared one with strazactl apps secret set github, which asks for the value at a hidden prompt"},
+		{name: "rest: client credentials", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRest, caller: agentCC,
+			wantSource: SourceClientCredentials, wantID: "client_credentials:app-1:joe", wantFetch: &joeRequest},
+		{name: "rest: agents own denies", kind: CredentialToken, agents: AgentsOwn, runtime: RuntimeRest, caller: agent,
+			wantErr: "agent joe-java-developer-agent has no token for app github. Its sponsor alice sets one on their credentials page at " + page + ", or an administrator sets it with " + admin},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -284,11 +314,12 @@ func TestCredentialResolution(t *testing.T) {
 				opts.ClientTokens = nil
 			}
 			mgr := New(opts)
-			mgr.byName["github"] = &instance{
-				app:      store.App{ID: "app-1", Name: "github"},
-				manifest: callerManifest(tc.kind, tc.agents, tc.runtime),
-				runtime:  NewRemoteRuntime("github", RemoteSpec{URL: "http://127.0.0.1:9/mcp"}, nil, nil),
+			mf := callerManifest(tc.kind, tc.agents, tc.runtime)
+			var rt Runtime = NewRemoteRuntime("github", RemoteSpec{URL: "http://127.0.0.1:9/mcp"}, nil, nil)
+			if tc.runtime == RuntimeRest {
+				rt = NewRestRuntime("github", *mf.Straza.Runtime.Rest, mf.Straza.Credential.Inject, nil)
 			}
+			mgr.byName["github"] = &instance{app: store.App{ID: "app-1", Name: "github"}, manifest: mf, runtime: rt}
 			got, err := mgr.Credential(context.Background(), "github", tc.caller)
 			switch {
 			case tc.wantFetch == nil && len(tokens.requests) != 0:
@@ -305,6 +336,9 @@ func TestCredentialResolution(t *testing.T) {
 				}
 				if got.Secret != nil {
 					t.Errorf("a deny handed out a secret: %+v", got)
+				}
+				if tc.wantFault && !ServerFault(err) {
+					t.Errorf("ServerFault(%v) = false, want a fault of this server", err)
 				}
 				return
 			}
@@ -339,6 +373,8 @@ func callerManifest(kind, agents, runtime string) Manifest {
 		m.Straza.Runtime.Command = &CommandSpec{Exec: "npx"}
 	case RuntimeOCI:
 		m.Straza.Runtime.OCI = &OCISpec{Image: "example/mcp:1"}
+	case RuntimeRest:
+		m.Straza.Runtime.Rest = &RestSpec{BaseURL: "http://127.0.0.1:9/v1", Tools: []RestTool{restTool("items_get", "read", "GET", "/items")}}
 	}
 	if kind != CredentialNone {
 		m.Straza.Credential = &CredentialSpec{Kind: kind, Agents: agents, Inject: &InjectSpec{As: InjectHeader, Name: "Authorization", Template: "Bearer {{secret}}"}}
@@ -349,19 +385,235 @@ func callerManifest(kind, agents, runtime string) Manifest {
 	return m
 }
 
-// TestProbeWithRefusesProcessRuntime: the paste-time probe exists for
-// remote servers only; a process runtime answers the one-identity sentence.
-func TestProbeWithRefusesProcessRuntime(t *testing.T) {
+// TestSharedCredentialByRuntime pins the stored secret a static server's
+// call runs on, for a caller let through by the role r-b. A remote or rest
+// server answers r-b's row, else the server's row, and never another role's
+// row, and with neither it denies with the sentence that names r-b. A
+// command or oci process runs every call on the secret it started with,
+// AppSecret's, so the call answers that row whatever r-b holds, and with no
+// row at all it denies with the sentence that names no role.
+func TestSharedCredentialByRuntime(t *testing.T) {
+	ra := &Secret{ID: "row-r-a", Value: "secret of r-a"}
+	rb := &Secret{ID: "row-r-b", Value: "secret of r-b"}
+	server := &Secret{ID: "row-server", Value: "secret of the server"}
+	const withRole = "app github requires a credential, and none is stored for the server or for the role r-b, which lets you call this tool. " +
+		"An administrator sets one with strazactl apps secret set github, which asks for the value at a hidden prompt, or adds --role r-b to set it for that role alone"
+	const noRole = "app github requires a credential and none is stored for the server. " +
+		"An administrator sets one with strazactl apps secret set github, which asks for the value at a hidden prompt"
+	setups := []struct {
+		name          string
+		server        *Secret
+		roles         map[string]*Secret
+		process, call *Secret // the row a process runtime and a remote or rest runtime answer
+		processErr    string
+		callErr       string
+	}{
+		{name: "role rows r-a and r-b only", roles: map[string]*Secret{"r-a": ra, "r-b": rb}, process: ra, call: rb},
+		{name: "a server row and r-a's row", server: server, roles: map[string]*Secret{"r-a": ra}, process: server, call: server},
+		{name: "no row at all", processErr: noRole, callErr: withRole},
+		{name: "a server row and rows of r-a and r-b", server: server, roles: map[string]*Secret{"r-a": ra, "r-b": rb}, process: server, call: rb},
+		{name: "r-a's row only", roles: map[string]*Secret{"r-a": ra}, process: ra, callErr: withRole},
+	}
+	for _, runtime := range []string{RuntimeCommand, RuntimeOCI, RuntimeRemote, RuntimeRest} {
+		for _, su := range setups {
+			t.Run(runtime+": "+su.name, func(t *testing.T) {
+				want, wantErr := su.call, su.callErr
+				process := runtime == RuntimeCommand || runtime == RuntimeOCI
+				if process {
+					want, wantErr = su.process, su.processErr
+				}
+				mgr := New(Options{Store: testStore(t), Secrets: &roleSecrets{server: su.server, roles: su.roles}, HealthInterval: time.Hour})
+				mf := callerManifest(CredentialStatic, "", runtime)
+				var rt Runtime = NewRemoteRuntime("github", RemoteSpec{URL: "http://127.0.0.1:9/mcp"}, nil, nil)
+				if runtime == RuntimeRest {
+					rt = NewRestRuntime("github", *mf.Straza.Runtime.Rest, mf.Straza.Credential.Inject, nil)
+				}
+				inst := &instance{app: store.App{ID: "app-1", Name: "github"}, manifest: mf, runtime: rt}
+				if _, _, row := mgr.commandEnvSecret(inst); process && row != nil {
+					inst.spawnRow = &Secret{ID: row.ID} // as the spawn records the row it injects
+				}
+				mgr.byName["github"] = inst
+				got, err := mgr.Credential(context.Background(), "github", Caller{UserID: "u-kim", User: "kim", GrantingRole: "r-b"})
+				if wantErr != "" {
+					if err == nil || err.Error() != wantErr || got.Secret != nil {
+						t.Errorf("Credential = %+v, %v\nwant the deny %q", got, err, wantErr)
+					}
+					return
+				}
+				if err != nil || got.Secret == nil || got.Secret.ID != want.ID || (!process && got.Secret.Value != want.Value) || got.Source != SourceShared {
+					t.Errorf("Credential = %+v, %v, want the row %s with the source shared", got, err, want.ID)
+				}
+			})
+		}
+	}
+}
+
+// TestProcessCallNamesItsStartRow pins the stored row that a call of a
+// command or oci server names: the row its process was started with. A
+// running process keeps that row, because SecretUpdated starts only a
+// parked process, so a server row set later, a server row removed while a
+// role row remains and a secret set again in place each leave the calls on
+// the start row, whose value the process still carries. A process stopped
+// and started again names the row of the new start. The call's credential
+// passes Manager.Call.
+func TestProcessCallNamesItsStartRow(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := DefaultDockerBin
+	DefaultDockerBin = exe
+	t.Cleanup(func() { DefaultDockerBin = old })
+	rowOld := &Secret{ID: "row-old", Value: "value-of-row-old"}
+	ra := &Secret{ID: "row-r-a", Value: "secret of r-a"}
+	server := &Secret{ID: "row-server", Value: "secret of the server"}
+	setServer := func(s *roleSecrets, v *Secret) {
+		s.mu.Lock()
+		s.server = v
+		s.mu.Unlock()
+	}
+	updated := func(t *testing.T, mgr *Manager, appID string) {
+		t.Helper()
+		mgr.SecretUpdated(context.Background(), appID)
+		waitStatus(t, mgr, "proc", StatusRunning)
+	}
+	rows := []struct {
+		name, runtime string
+		server        *Secret
+		roles         map[string]*Secret
+		after         func(t *testing.T, mgr *Manager, s *roleSecrets, appID string)
+		want          *Secret
+	}{
+		{name: "a new server row after the start", runtime: RuntimeCommand, server: rowOld, want: rowOld,
+			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
+				setServer(s, &Secret{ID: "row-new", Value: "value-of-row-new"})
+				updated(t, mgr, appID)
+			}},
+		{name: "a server row set after a start on a role's row", runtime: RuntimeCommand, roles: map[string]*Secret{"r-a": ra}, want: ra,
+			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
+				setServer(s, server)
+				updated(t, mgr, appID)
+			}},
+		{name: "the server row removed while a role row remains", runtime: RuntimeCommand, server: server, roles: map[string]*Secret{"r-a": ra}, want: server,
+			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
+				setServer(s, nil)
+				updated(t, mgr, appID)
+			}},
+		{name: "the secret set again in place", runtime: RuntimeCommand, server: server, want: server,
+			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
+				setServer(s, &Secret{ID: server.ID, Value: "secret of the server, set again"})
+				updated(t, mgr, appID)
+			}},
+		{name: "a stopped process started again", runtime: RuntimeCommand, roles: map[string]*Secret{"r-a": ra}, want: server,
+			after: func(t *testing.T, mgr *Manager, s *roleSecrets, _ string) {
+				setServer(s, server)
+				if _, err := mgr.Disable(context.Background(), "proc"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := mgr.Enable(context.Background(), "proc"); err != nil {
+					t.Fatal(err)
+				}
+				waitStatus(t, mgr, "proc", StatusRunning)
+			}},
+		{name: "an oci server row set after a start on a role's row", runtime: RuntimeOCI, roles: map[string]*Secret{"r-a": ra}, want: ra,
+			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
+				setServer(s, server)
+				updated(t, mgr, appID)
+			}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			ctx := context.Background()
+			secrets := &roleSecrets{server: row.server, roles: row.roles}
+			mgr := New(Options{Store: testStore(t), Secrets: secrets, HealthInterval: time.Hour})
+			t.Cleanup(mgr.stopAll)
+			spec := helperSpec(t)
+			rt := RuntimeSpec{Kind: RuntimeCommand, Command: &spec}
+			if row.runtime == RuntimeOCI {
+				rt = RuntimeSpec{Kind: RuntimeOCI, OCI: &OCISpec{Image: "straza.test/fake-image", Sandbox: "none", Env: spec.Env}}
+			}
+			raw, err := (Manifest{
+				APIVersion: APIVersion, Kind: "App", Metadata: Metadata{Name: "proc"},
+				Server: map[string]any{"name": "straza.test/proc", "version": "1.0.0"},
+				Straza: Extensions{Runtime: rt, Credential: &CredentialSpec{Kind: CredentialStatic, Inject: &InjectSpec{As: InjectEnv, Name: "GITHUB_TOKEN"}}},
+			}).YAML()
+			if err != nil {
+				t.Fatal(err)
+			}
+			mf, err := Parse(raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			app, err := mgr.Install(ctx, mf, store.AppSourceAPI)
+			if err != nil {
+				t.Fatal(err)
+			}
+			waitStatus(t, mgr, "proc", StatusRunning)
+			row.after(t, mgr, secrets, app.ID)
+
+			got, err := mgr.Credential(ctx, "proc", Caller{UserID: "u-kim", User: "kim", GrantingRole: "r-b"})
+			if err != nil || got.Secret == nil || got.Secret.ID != row.want.ID || got.Source != SourceShared {
+				t.Fatalf("Credential = %+v %+v, %v, want the row %s with the source shared", got, got.Secret, err, row.want.ID)
+			}
+			mgr.mu.RLock()
+			inst := mgr.byName["proc"]
+			mgr.mu.RUnlock()
+			res, err := inst.runtime.Call(ctx, CallInput{Tool: "env", Args: []byte(`{"name":"GITHUB_TOKEN"}`), Secret: got.Secret})
+			if carried := strings.Join(restTexts(res), ""); err != nil || carried != row.want.Value {
+				t.Errorf("the process carries %q, %v, want the value of %s", carried, err, row.want.ID)
+			}
+			res, err = mgr.Call(ctx, "ses-1", "", "proc", "echo", []byte(`{"text":"hi"}`), got.Secret, nil)
+			if text := strings.Join(restTexts(res), ""); err != nil || text != "echo: hi" {
+				t.Errorf("a call on the credential = %q, %v, want echo: hi", text, err)
+			}
+		})
+	}
+}
+
+// TestProbeWithByRuntime: the paste-time probe tests a token against a
+// remote server and answers tested; a rest server answers untested with no
+// error and sends no request, because an API has no request safe to send as
+// a test; a process runtime answers untested with the one-identity sentence.
+func TestProbeWithByRuntime(t *testing.T) {
 	mgr, _ := testManager(t)
-	spec := helperSpec(t)
+	ctx := context.Background()
 	mgr.byName["proc"] = &instance{
 		app:      store.App{ID: "app-2", Name: "proc"},
 		manifest: helperManifest(t, "proc", nil),
-		runtime:  NewCommandRuntime("proc", spec, nil, NewRing(8)),
+		runtime:  NewCommandRuntime("proc", helperSpec(t), nil, NewRing(8)),
 	}
-	err := mgr.ProbeWith(context.Background(), "proc", &Secret{ID: "probe", Value: "x"})
-	if err == nil || !strings.Contains(err.Error(), "runs as one process and cannot take a credential per caller") {
-		t.Fatalf("ProbeWith on a command runtime: err = %v", err)
+	api := newRestAPI(t, answerWith(200, "fine"))
+	if _, err := mgr.Install(ctx, restManifest(t, api.URL, `{kind: token, inject: {as: header, name: Authorization, template: "Bearer {{secret}}"}}`, restOKTool), store.AppSourceAPI); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, mgr, "api", StatusRunning)
+	up := newUpstreamEcho(t)
+	far := callerManifest(CredentialToken, "", RuntimeRemote)
+	far.Metadata.Name, far.Straza.Runtime.Remote.URL = "far", up.URL
+	if _, err := mgr.Install(ctx, far, store.AppSourceAPI); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, mgr, "far", StatusRunning)
+	rows := []struct {
+		name, app string
+		tested    bool
+		wantErr   string
+	}{
+		{"a command server", "proc", false, "app proc runs as one process and cannot take a credential per caller"},
+		{"a rest server", "api", false, ""},
+		{"a remote server", "far", true, ""},
+	}
+	for _, row := range rows {
+		tested, err := mgr.ProbeWith(ctx, row.app, &Secret{ID: "probe", Value: "tok-pasted"})
+		if tested != row.tested || errText(err) != row.wantErr {
+			t.Errorf("%s: ProbeWith = %v, %v, want %v, %q", row.name, tested, err, row.tested, row.wantErr)
+		}
+	}
+	if n := api.hits.Load(); n != 0 {
+		t.Errorf("the rest server's API got %d requests, want 0", n)
+	}
+	if !up.sawAuth("Bearer tok-pasted") {
+		t.Error("the remote server never saw the pasted token")
 	}
 }
 

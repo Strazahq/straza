@@ -11,7 +11,7 @@ import (
 
 // TestBrokerListingSecret pins the listing credential (object scope threat
 // T16): ListingSecret answers exactly the listing row and never the
-// server's own secret or a role's, and AppSecret and ForRoles never answer
+// server's own secret or a role's, and AppSecret and ForRole never answer
 // the listing row, even when it is the only row of the server.
 func TestBrokerListingSecret(t *testing.T) {
 	ctx := context.Background()
@@ -40,13 +40,13 @@ func TestBrokerListingSecret(t *testing.T) {
 	if _, err := broker.SetListing(ctx, withApp, "listing-2"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Set(ctx, withApp, "", "server-token"); err != nil {
+	if _, err := broker.Set(ctx, withApp, "", store.CredStatic, "server-token"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Set(ctx, withApp, dev.ID, "dev-token"); err != nil {
+	if _, err := broker.Set(ctx, withApp, dev.ID, store.CredStatic, "dev-token"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := broker.Set(ctx, withRole, dev.ID, "dev-token-2"); err != nil {
+	if _, err := broker.Set(ctx, withRole, dev.ID, store.CredStatic, "dev-token-2"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -71,11 +71,11 @@ func TestBrokerListingSecret(t *testing.T) {
 			if got := value(broker.AppSecret(tc.app)); got != tc.appSec {
 				t.Errorf("AppSecret = %q, want %q", got, tc.appSec)
 			}
-			if got := value(broker.ForRoles(tc.app, []string{"dev"}, "dev")); got != tc.forDev {
-				t.Errorf("ForRoles(dev) = %q, want %q", got, tc.forDev)
+			if got := forStatic(broker, tc.app, "dev"); got != tc.forDev {
+				t.Errorf("ForRole(dev) = %q, want %q", got, tc.forDev)
 			}
-			if got := value(broker.ForRoles(tc.app, nil, "")); got != tc.forNone {
-				t.Errorf("ForRoles(no roles) = %q, want %q", got, tc.forNone)
+			if got := forStatic(broker, tc.app, ""); got != tc.forNone {
+				t.Errorf("ForRole(no role) = %q, want %q", got, tc.forNone)
 			}
 		})
 	}
@@ -129,4 +129,11 @@ func value(s *manager.Secret) string {
 		return ""
 	}
 	return s.Value
+}
+
+// forStatic is the plaintext ForRole answers to a call of role that asks
+// for a static row, empty for nil.
+func forStatic(b *Broker, appID, role string) string {
+	s, _ := b.ForRole(appID, role, store.CredStatic)
+	return value(s)
 }

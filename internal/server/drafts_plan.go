@@ -111,7 +111,7 @@ func (dp *draftPlan) explicit(pi *store.PlanItem, after drafts.World, door draft
 			dp.records.changes[name] = nil
 		}
 	case pi.Ref.Kind == string(drafts.KindApp):
-		restored, at := keptMasks(doc, dp.records.w.Apps[name].Manifest)
+		restored, at, _ := keptMasks(doc, dp.records.w.Apps[name].Manifest)
 		if restored == "" {
 			return fmt.Errorf("the manifest of %s holds a mask at %s that the check did not waive, so it cannot be published", name, at)
 		}

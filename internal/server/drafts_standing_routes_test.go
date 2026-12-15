@@ -234,8 +234,8 @@ spec:
 		register     = "registering a new server needs the scope apps:write or the role straza-global-mcp-admin. You administer 1 server and may change it."
 		address      = "changing a server's address needs the scope apps:write or the role straza-global-mcp-admin, because the server's credentials and every caller's token are sent to that address. Ask a holder of straza-global-mcp-admin to make that change."
 		noGrants     = areaRefusalNoGrants
-		noIdentity   = "session lacks scope identity:write"
-		noApps       = "session lacks scope apps:write"
+		noIdentity   = "your admin roles lack the scope identity:write, which this route needs. Ask an administrator for a role that grants it."
+		noApps       = "your admin roles lack the scope apps:write, which this route needs. Ask an administrator for a role that grants it."
 		heldDelete   = "the role echoapp-held has 1 holder. The identity manager removes them first, then delete it"
 		heldTools    = "the role echoapp-held has 1 holder. Its tools change only by the global admin or by a new role"
 		heldAddTools = "the role echoapp-heldnorow has 1 holder. Its tools change only by the global admin or by a new role"
@@ -267,7 +267,7 @@ spec:
 			appPut("echoapp", manifest("echoapp", up.URL, "")), http.StatusForbidden, noGrants},
 		{"an admin API token with identity:write installs a server", "identity-token", "POST", "/v1/admin/apps",
 			func() (string, []byte) { return yamlBody(manifest("echoapp", up.URL, "")) },
-			appPut("echoapp", manifest("echoapp", up.URL, "")), http.StatusForbidden, "token lacks scope apps:write"},
+			appPut("echoapp", manifest("echoapp", up.URL, "")), http.StatusForbidden, "this admin API token lacks the scope apps:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope apps:write."},
 		{"the global MCP admin changes a server", "max", "POST", "/v1/admin/apps",
 			func() (string, []byte) { return yamlBody(manifest("echoapp", up.URL, "")) },
 			appPut("echoapp", manifest("echoapp", up.URL, "")), http.StatusCreated, ""},
@@ -332,7 +332,7 @@ spec:
 			func() (string, []byte) {
 				return jsonBody(map[string]any{"name": "echoapp-new-tok", "server": "echoapp", "tools": []string{"echo"}})
 			},
-			create("echoapp-new-tok", "echoapp"), http.StatusForbidden, "token lacks scope identity:write"},
+			create("echoapp-new-tok", "echoapp"), http.StatusForbidden, "this admin API token lacks the scope identity:write, which this route needs. A token's scopes cannot be changed, so mint one that holds it in the console under Settings, API tokens, or with strazactl api-token create --name NAME --scope identity:write."},
 		{"an admin API token with identity:write creates a role of a server", "identity-token", "POST", "/v1/admin/roles",
 			func() (string, []byte) {
 				return jsonBody(map[string]any{"name": "echoapp-new-tok2", "server": "echoapp", "tools": []string{"echo"}})
@@ -433,7 +433,7 @@ spec:
 			func() (string, []byte) { return yamlBody(set) },
 			func(drafts.World) drafts.Item {
 				return drafts.Item{Kind: drafts.KindPolicySet, Name: "route-set", Op: drafts.OpOff, Doc: set}
-			}, http.StatusForbidden, "session lacks scope policy:write"},
+			}, http.StatusForbidden, "your admin roles lack the scope policy:write, which this route needs. Ask an administrator for a role that grants it."},
 		{"root applies a policy set", "kim", "PUT", "/v1/admin/policies",
 			func() (string, []byte) { return yamlBody(set) },
 			func(drafts.World) drafts.Item {

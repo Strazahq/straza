@@ -122,6 +122,88 @@ func TestDefaultsEnterprise(t *testing.T) {
 	}
 }
 
+// TestSQLiteRefusesPostgresDSN pins the refusal of a Postgres address that
+// the sqlite driver would read as a file path: any letter case of both URL
+// schemes and of the keyword form refuses, also with white space around it,
+// from the file, the environment or the flag, and the sentence quotes no
+// part of the address. A file path, a path that holds a keyword inside a
+// word, and a Postgres address under the postgres driver pass.
+func TestSQLiteRefusesPostgresDSN(t *testing.T) {
+	const want = "store.dsn is a Postgres address, but store.driver is not postgres, so strazad would create a SQLite file under that name. " +
+		"Set store.driver to postgres, or set store.dsn to a file path. An earlier strazad that ran with these settings kept its data in such a file, and \"Upgrade from 2.4.0 to 2.5.0\" in the upgrade guide says how to keep it."
+	const url = "pguser:not-a-real-password@db.internal:5432/pgdb?sslmode=disable"
+	const keywords = "host=db.internal port=5432 user=pguser password=not-a-real-password dbname=pgdb sslmode=disable"
+	cases := []struct {
+		name    string
+		env     map[string]string
+		file    string
+		flagDSN string
+		refused bool
+	}{
+		{name: "postgres URL in the environment", env: map[string]string{"STRAZA_STORE_DSN": "postgres://" + url}, refused: true},
+		{name: "postgresql URL in the environment", env: map[string]string{"STRAZA_STORE_DSN": "postgresql://" + url}, refused: true},
+		{name: "upper case postgres URL", env: map[string]string{"STRAZA_STORE_DSN": "POSTGRES://" + url}, refused: true},
+		{name: "upper case postgresql URL", env: map[string]string{"STRAZA_STORE_DSN": "POSTGRESQL://" + url}, refused: true},
+		{name: "mixed case postgresql URL", env: map[string]string{"STRAZA_STORE_DSN": "PostgreSQL://" + url}, refused: true},
+		{name: "postgres URL in the flag", flagDSN: "postgres://" + url, refused: true},
+		{name: "postgres URL in the file", file: "store:\n  dsn: postgres://" + url + "\n", refused: true},
+		{name: "postgres URL with sqlite named", env: map[string]string{"STRAZA_STORE_DRIVER": "sqlite", "STRAZA_STORE_DSN": "postgres://" + url}, refused: true},
+		{name: "enterprise profile with sqlite named", env: map[string]string{"STRAZA_PROFILE": "enterprise", "STRAZA_STORE_DRIVER": "sqlite", "STRAZA_STORE_DSN": "postgres://" + url}, refused: true},
+		{name: "postgres URL with a space before it", env: map[string]string{"STRAZA_STORE_DSN": " postgres://" + url}, refused: true},
+		{name: "postgresql URL with a space before it", env: map[string]string{"STRAZA_STORE_DSN": " postgresql://" + url}, refused: true},
+		{name: "postgres URL with a tab before it", env: map[string]string{"STRAZA_STORE_DSN": "\tpostgres://" + url}, refused: true},
+		{name: "postgresql URL with a tab before it", env: map[string]string{"STRAZA_STORE_DSN": "\tpostgresql://" + url}, refused: true},
+		{name: "postgres URL with a line break after it", env: map[string]string{"STRAZA_STORE_DSN": "postgres://" + url + "\n"}, refused: true},
+		{name: "postgresql URL with a line break after it", env: map[string]string{"STRAZA_STORE_DSN": "postgresql://" + url + "\n"}, refused: true},
+		{name: "keyword form", env: map[string]string{"STRAZA_STORE_DSN": keywords}, refused: true},
+		{name: "keyword form in upper case", env: map[string]string{"STRAZA_STORE_DSN": strings.ToUpper(keywords)}, refused: true},
+		{name: "keyword form with a space before it", env: map[string]string{"STRAZA_STORE_DSN": " " + keywords}, refused: true},
+		{name: "keyword form with a password and no host", env: map[string]string{"STRAZA_STORE_DSN": "dbname=pgdb user=pguser password=not-a-real-password"}, refused: true},
+		{name: "keyword form that starts with the password", env: map[string]string{"STRAZA_STORE_DSN": "Password=not-a-real-password dbname=pgdb"}, refused: true},
+		{name: "keyword form in the flag", flagDSN: keywords, refused: true},
+		{name: "keyword form with spaces around the equals signs", env: map[string]string{"STRAZA_STORE_DSN": "host = db.internal user = pguser password = not-a-real-password dbname = pgdb"}, refused: true},
+		{name: "keyword form with a space before one equals sign", env: map[string]string{"STRAZA_STORE_DSN": "dbname=pgdb password =not-a-real-password"}, refused: true},
+		{name: "keyword form with no host and no password", env: map[string]string{"STRAZA_STORE_DSN": "dbname=pgdb user=pguser"}, refused: true},
+		{name: "keyword form of one word", env: map[string]string{"STRAZA_STORE_DSN": "dbname=pgdb"}, refused: true},
+		{name: "sqlite file URI", env: map[string]string{"STRAZA_STORE_DSN": "file:straza.db?mode=rwc"}},
+		{name: "path that holds password= inside a word", env: map[string]string{"STRAZA_STORE_DSN": "/data/nopassword=x/straza.db"}},
+		{name: "path that holds host= inside a word", env: map[string]string{"STRAZA_STORE_DSN": "/data/host=x/straza.db"}},
+		{name: "path that holds user= and dbname= inside a word", env: map[string]string{"STRAZA_STORE_DSN": "/data/user=x/dbname=y.db"}},
+		{name: "absolute file path", env: map[string]string{"STRAZA_STORE_DSN": "/var/lib/straza/straza.db"}},
+		{name: "relative file path", flagDSN: "data/straza.db"},
+		{name: "file named after postgres", env: map[string]string{"STRAZA_STORE_DSN": "postgres.db"}},
+		{name: "no DSN", env: map[string]string{}},
+		{name: "enterprise profile", env: map[string]string{"STRAZA_PROFILE": "enterprise", "STRAZA_STORE_DSN": "postgres://" + url}},
+		{name: "postgres driver on standalone", env: map[string]string{"STRAZA_STORE_DRIVER": "postgres", "STRAZA_STORE_DSN": "postgresql://" + url}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Loader{Getenv: envMap(tc.env)}
+			if tc.file != "" {
+				l.FilePath, l.ExplicitFile = writeFile(t, tc.file), true
+			}
+			if tc.flagDSN != "" {
+				l.Flags.StoreDSN = &tc.flagDSN
+			}
+			_, err := l.Load()
+			if !tc.refused {
+				if err != nil {
+					t.Fatalf("Load = %v, want no error", err)
+				}
+				return
+			}
+			if err == nil || err.Error() != want {
+				t.Fatalf("Load = %v, want %q", err, want)
+			}
+			for _, part := range []string{url, "pguser", "not-a-real-password", "db.internal", "5432", "pgdb", "sslmode"} {
+				if strings.Contains(err.Error(), part) {
+					t.Errorf("the refusal quotes %q of the DSN: %q", part, err)
+				}
+			}
+		})
+	}
+}
+
 func TestEnterpriseRequiresDSN(t *testing.T) {
 	profile := ProfileEnterprise
 	_, err := Loader{Getenv: noEnv, Flags: Overrides{Profile: &profile}}.Load()
@@ -229,6 +311,41 @@ func TestContainerEnvKnobs(t *testing.T) {
 	}
 	if !cfg.TLSEnabled() || cfg.Server.TLS.CertFile != "/etc/straza/tls/tls.crt" {
 		t.Errorf("tls = %+v, want enabled via env", cfg.Server.TLS)
+	}
+}
+
+// TestBootstrapAdminTrimmed pins that oidc.bootstrapAdmin loses the spaces
+// around it from the file and from the environment, and keeps its letter
+// case and the spaces inside it, because names are compared exactly.
+func TestBootstrapAdminTrimmed(t *testing.T) {
+	cases := []struct {
+		name string
+		file string
+		env  string
+		want string
+	}{
+		{name: "spaces around it in the environment", env: "  kim ", want: "kim"},
+		{name: "a tab and a newline around it in the environment", env: "\tkim\n", want: "kim"},
+		{name: "spaces around it in the file", file: "oidc:\n  bootstrapAdmin: \"  kim  \"\n", want: "kim"},
+		{name: "letter case kept", env: " Kim ", want: "Kim"},
+		{name: "spaces inside kept", env: " kim smith ", want: "kim smith"},
+		{name: "only spaces leave it unset", env: "   ", want: ""},
+		{name: "exact value unchanged", env: "kim", want: "kim"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			l := Loader{Getenv: envMap(map[string]string{"STRAZA_OIDC_BOOTSTRAP_ADMIN": tc.env})}
+			if tc.file != "" {
+				l.FilePath, l.ExplicitFile = writeFile(t, tc.file), true
+			}
+			cfg, err := l.Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.OIDC.BootstrapAdmin != tc.want {
+				t.Errorf("oidc.bootstrapAdmin = %q, want %q", cfg.OIDC.BootstrapAdmin, tc.want)
+			}
+		})
 	}
 }
 

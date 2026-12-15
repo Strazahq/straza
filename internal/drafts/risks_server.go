@@ -30,10 +30,13 @@ func (c *check) serverRisks() []Finding {
 		case it.Op == OpPut && put:
 			out = append(out, runsCode(it.Name, live, had, next)...)
 			out = append(out, c.hostRisks(it.Name, live, had, next)...)
+			out = append(out, c.tokenRisks(it.Name, live, had, next)...)
+			out = append(out, toolRisks(it.Name, live, had, next)...)
 			out = append(out, agentsRisk(it.Name, live, had, next)...)
 			if had {
 				out = append(out, sharedRisks(it.Name, live, next)...)
 				out = append(out, scopesRisk(it.Name, live, next)...)
+				out = append(out, restRisks(it.Name, live, next)...)
 			}
 		}
 	}
@@ -154,13 +157,14 @@ func envOf(a App) (map[string]string, bool) {
 	return out, true
 }
 
-// hostRisks answers the risks of a remote address the draft sets: a
+// hostRisks answers the risks of a remote or rest address the draft sets: a
 // credential sent to a host the server has not used, calls sent over plain
 // http where the server used https, a host of a class strazad should not
-// reach, and a host no server uses or a path moved on the same host.
+// reach, and a host no server uses or a path moved on the same host. A
+// server had an address when its live kind is remote or rest.
 func (c *check) hostRisks(name string, live App, had bool, next App) []Finding {
-	wasRemote := had && live.Runtime == runtimeRemote
-	if next.Runtime != runtimeRemote || (wasRemote && live.URL == next.URL) {
+	wasRemote := had && hasAddress(live)
+	if !hasAddress(next) || (wasRemote && live.URL == next.URL) {
 		return nil
 	}
 	object, host, oldHost, oldAddr := "App/"+name, normHost(next.URL), "", ""
@@ -171,6 +175,27 @@ func (c *check) hostRisks(name string, live App, had bool, next App) []Finding {
 	if kind := credentialSent(next); host != oldHost && kind != "" {
 		out = append(out, risk(codeCredentialHost, object, host, fmt.Sprintf("Straza will send %s to %s, a host %s has not used before.", credentialWords(name, kind), host, name),
 			oldHost, kind+" "+host))
+	}
+	// A fixed header the routes mask counts as a credential sent, however
+	// its value got there, and folds into the line above when both apply.
+	if headers := next.MaskedHeaders; host != oldHost && len(headers) > 0 {
+		sentence := fmt.Sprintf("Straza will send the fixed header %s of %s to %s, a host %s has not used before.", headers[0], name, host, name)
+		if len(headers) > 1 {
+			sentence = fmt.Sprintf("Straza will send the fixed headers %s of %s to %s, a host %s has not used before.", listWords(headers, "and"), name, host, name)
+		}
+		out = append(out, risk(codeCredentialHost, object, host, sentence, oldHost, "headers "+strings.Join(headers, ", ")+" "+host))
+	}
+	// A tool's fixed value the routes mask counts the same way.
+	if params := next.MaskedParams; host != oldHost && len(params) > 0 {
+		words := make([]string, len(params))
+		for i, p := range params {
+			words[i] = p.Param + " of the tool " + p.Tool
+		}
+		sentence := fmt.Sprintf("Straza will send the fixed parameter %s of the tool %s of %s to %s, a host %s has not used before.", params[0].Param, params[0].Tool, name, host, name)
+		if len(params) > 1 {
+			sentence = fmt.Sprintf("Straza will send the fixed parameters %s of %s to %s, a host %s has not used before.", listWords(words, "and"), name, host, name)
+		}
+		out = append(out, risk(codeCredentialHost, object, host, sentence, oldHost, "parameters "+strings.Join(words, ", ")+" "+host))
 	}
 	if wasRemote && host == oldHost && schemeOf(live.URL) == "https" && schemeOf(next.URL) == "http" {
 		what := "Every call travels"
@@ -188,7 +213,7 @@ func (c *check) hostRisks(name string, live App, had bool, next App) []Finding {
 		out = append(out, risk(codeUnusualHost, object, host, sentence+dialNote(class), "", host+" "+class))
 	}
 	switch {
-	case host != oldHost && !c.hostInUse(host):
+	case host != oldHost && !c.hostInUse(host, false):
 		out = append(out, risk(codeNewHost, object, "", fmt.Sprintf("%s will be reached at %s, a host no server uses today.", name, host), oldAddr, host+pathWords(next.URL)))
 	case host == oldHost && pathWords(live.URL) != pathWords(next.URL):
 		out = append(out, risk(codeNewHost, object, "", fmt.Sprintf("The address of %s moves to %s on the same host.", name, pathWords(next.URL)), oldAddr, host+pathWords(next.URL)))
@@ -196,34 +221,145 @@ func (c *check) hostRisks(name string, live App, had bool, next App) []Finding {
 	return out
 }
 
-// hostInUse reports whether a live remote server is reached at host.
-func (c *check) hostInUse(host string) bool {
+// tokenRisks answers the risks of the token address a service_token server
+// sets or moves, each under a code of its own, so one acknowledgment never
+// covers both of the server's addresses: the secret, or an assertion signed
+// with it, sent to a host the old token address did not name, a host of a
+// class strazad should not reach, https turned into plain http on the same
+// host, and a host no server uses or a path moved on the same host.
+func (c *check) tokenRisks(name string, live App, had bool, next App) []Finding {
+	was := ""
+	if had {
+		was = live.TokenURL
+	}
+	if next.TokenURL == "" || next.TokenURL == was {
+		return nil
+	}
+	object, host, oldHost, oldAddr := "App/"+name, normHost(next.TokenURL), "", ""
+	if was != "" {
+		oldHost, oldAddr = normHost(was), normHost(was)+plainPathWords(was)
+	}
+	var out []Finding
+	if host != oldHost {
+		sentence := fmt.Sprintf("Straza will send %s's secret to %s, the token address, a host %s has not used before.", name, host, name)
+		if next.TokenGrant == grantAssertion {
+			sentence = fmt.Sprintf("Straza will send an assertion signed with %s's secret to %s, the token address, a host %s has not used before.", name, host, name)
+		}
+		out = append(out, risk(codeTokenCredentialHost, object, host, sentence, oldHost, next.TokenGrant+" "+host))
+	}
+	if host == oldHost && schemeOf(was) == "https" && schemeOf(next.TokenURL) == "http" {
+		sentence := fmt.Sprintf("The token address of %s will be reached over plain http at %s, not https. %s's secret travels unencrypted.", name, host, name)
+		if next.TokenGrant == grantAssertion {
+			sentence = fmt.Sprintf("The token address of %s will be reached over plain http at %s, not https. An assertion signed with %s's secret travels unencrypted.", name, host, name)
+		}
+		out = append(out, risk(codeTokenPlainHTTP, object, host, sentence, "https://"+host+plainPathWords(was), "http://"+host+plainPathWords(next.TokenURL)))
+	}
+	if phrase, class := unusualHost(host); host != oldHost && class != "" {
+		sentence := fmt.Sprintf("The token address of %s is at %s, %s that Straza's own requests should not reach.", name, host, phrase)
+		if class == "punycode" {
+			sentence = fmt.Sprintf("The token address of %s is at %s, %s.", name, host, phrase)
+		}
+		out = append(out, risk(codeTokenUnusualHost, object, host, sentence+tokenDialNote(class), "", host+" "+class))
+	}
+	switch {
+	case host != oldHost && !c.hostInUse(host, true):
+		out = append(out, risk(codeTokenNewHost, object, "", fmt.Sprintf("The token address of %s is at %s, a host no server uses today.", name, host), oldAddr, host+plainPathWords(next.TokenURL)))
+	case host == oldHost && plainPathWords(was) != plainPathWords(next.TokenURL):
+		out = append(out, risk(codeTokenNewHost, object, "", fmt.Sprintf("The token address of %s moves to %s on the same host.", name, plainPathWords(next.TokenURL)), oldAddr, host+plainPathWords(next.TokenURL)))
+	}
+	return out
+}
+
+// maxToolLines is how many tools server.tool-changed names one by one
+// before one more line counts the rest.
+const maxToolLines = 10
+
+// toolRisks answers server.tool-changed for each tool of a live rest server
+// that keeps its name and changes its request key or its access, one line
+// for each of the first maxToolLines by the first case that fits: the
+// method or the path, then the access, then anything else in the key. One
+// more line counts the rest. A tool added or removed shows in who gains.
+func toolRisks(name string, live App, had bool, next App) []Finding {
+	if !had || len(live.Tools) == 0 {
+		return nil
+	}
+	was := make(map[string]RestTool, len(live.Tools))
+	for _, t := range live.Tools {
+		was[t.Name] = t
+	}
+	object := "App/" + name
+	var out []Finding
+	changed := 0
+	for _, t := range next.Tools {
+		old, kept := was[t.Name]
+		if !kept || (old.Key == t.Key && old.Access == t.Access) {
+			continue
+		}
+		if changed++; changed > maxToolLines {
+			continue
+		}
+		sentence := fmt.Sprintf("The tool %s of %s keeps its name and changes what its arguments may hold.", t.Name, name)
+		before, after := t.Name+" "+old.Request, t.Name+" "+t.Request
+		switch {
+		case old.Request != t.Request:
+			sentence = fmt.Sprintf("The tool %s of %s keeps its name and changes its request from %s to %s.", t.Name, name, old.Request, t.Request)
+		case old.Access != t.Access:
+			sentence = fmt.Sprintf("The tool %s of %s keeps its name and changes from %s to %s.", t.Name, name, old.Access, t.Access)
+			before, after = t.Name+" "+old.Access, t.Name+" "+t.Access
+		}
+		out = append(out, risk(codeToolChanged, object, "", sentence, before, after))
+	}
+	switch rest := changed - maxToolLines; {
+	case rest == 1:
+		out = append(out, risk(codeToolChanged, object, "", fmt.Sprintf("1 more tool of %s keeps its name and changes its request.", name), "", ""))
+	case rest > 1:
+		out = append(out, risk(codeToolChanged, object, "", fmt.Sprintf("%d more tools of %s keep their names and change their requests.", rest, name), "", ""))
+	}
+	return out
+}
+
+// hostInUse reports whether a live remote or rest server is reached at
+// host, and with tokens, also whether a live server's token address is.
+func (c *check) hostInUse(host string, tokens bool) bool {
 	for _, app := range c.w.Apps {
-		if app.Runtime == runtimeRemote && normHost(app.URL) == host {
+		if (hasAddress(app) && normHost(app.URL) == host) || (tokens && app.TokenURL != "" && normHost(app.TokenURL) == host) {
 			return true
 		}
 	}
 	return false
 }
 
-// The runtime and credential words of a manifest that the risks read
+// hasAddress reports whether app is reached at an address, as a remote and
+// a rest server are.
+func hasAddress(app App) bool {
+	return app.Runtime == runtimeRemote || app.Runtime == runtimeRest
+}
+
+// The runtime, credential and grant words of a manifest that the risks read
 // beside the kinds world.go names.
 const (
 	runtimeCommand   = "command"
 	runtimeOCI       = "oci"
 	runtimeRemote    = "remote"
+	runtimeRest      = "rest"
 	credentialStatic = "static"
 	authPassthrough  = "passthrough"
+	// The credential kind that gets the server's own token, its grant that
+	// signs an assertion with the secret, and its grant that sends the secret.
+	credentialServiceToken = "service_token" // #nosec G101 -- a credential kind, not a credential
+	grantAssertion         = "assertion"
+	grantSecret            = "secret" // #nosec G101 -- a grant's name, not a credential
 )
 
 // credentialSent names the credential calls to app carry: passthrough for
 // the caller's identity through auth passthrough, else the credential kind
-// when it is static, token or oauth, and "" when they carry none.
+// when it is static, token, oauth or service_token, and "" when they carry
+// none.
 func credentialSent(app App) string {
 	switch {
 	case app.Auth == authPassthrough:
 		return authPassthrough
-	case app.Credential == credentialStatic, app.Credential == CredentialToken, app.Credential == CredentialOAuth:
+	case app.Credential == credentialStatic, app.Credential == CredentialToken, app.Credential == CredentialOAuth, app.Credential == credentialServiceToken:
 		return app.Credential
 	}
 	return ""
@@ -237,6 +373,8 @@ func credentialWords(name, kind string) string {
 		return "every caller's sign-in"
 	case CredentialToken:
 		return "every caller's own token"
+	case credentialServiceToken:
+		return name + "'s own token"
 	}
 	return name + "'s secret"
 }
@@ -258,15 +396,22 @@ func schemeOf(raw string) string {
 	return strings.ToLower(u.Scheme)
 }
 
-// pathWords spells the part of the address raw after its host: the port
-// when it names one, and the path, "/" for none, masked by maskPath. The
-// query is left out, because it may carry a secret.
+// pathWords is plainPathWords masked by maskPath. A port is too short to
+// read as a capability, so only the path can change.
 func pathWords(raw string) string {
+	return maskPath(plainPathWords(raw))
+}
+
+// plainPathWords spells the part of the address raw after its host as it
+// stands: the port when it names one, and the path, "/" for none. The query
+// is left out, because it may carry a secret. A token address is spelled so,
+// because it authenticates nothing by itself.
+func plainPathWords(raw string) string {
 	u, err := url.Parse(raw)
 	if err != nil {
 		return ""
 	}
-	p := maskPath(cmp.Or(u.EscapedPath(), "/"))
+	p := cmp.Or(u.EscapedPath(), "/")
 	if port := u.Port(); port != "" {
 		p = ":" + port + p
 	}
@@ -343,6 +488,17 @@ func dialNote(class string) string {
 		return " Straza dials a loopback address only where apps.allowLoopbackUpstreams is set."
 	}
 	return ""
+}
+
+// tokenDialNote is dialNote for a token address: at a host class strazad
+// does not dial, the server gets no token, and a loopback host reads as it
+// does for a base address.
+func tokenDialNote(class string) string {
+	switch class {
+	case hostUnspecified, "link-local", "cloud metadata":
+		return " Straza does not dial such an address, so the server would get no token until its token address changes."
+	}
+	return dialNote(class)
 }
 
 // agentsRisk answers server.agents-credential when the draft lets agents

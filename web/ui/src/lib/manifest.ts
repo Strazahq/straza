@@ -5,17 +5,21 @@
 // screen that speaks about a
 // server speaks the same words.
 import type { ManifestDoc } from "./api";
+import type { RestRuntime } from "./rest-model";
 import { foldName } from "./server-roles-words";
 
 // Form is every answer the wizard can hold. mode is the way that is open,
 // or import while a registry record is pasted. runtime is what the
-// manifest writes.
+// manifest writes. base is the base address of a REST API server. grant,
+// tokenUrl, clientId and tokenScopes are the block of a server's own
+// token.
 export type Form = {
   name: string;
   desc: string;
   mode: string;
   runtime: string;
   url: string;
+  base: string;
   exec: string;
   args: string;
   image: string;
@@ -28,9 +32,13 @@ export type Form = {
   envName: string;
   provider: string;
   scopes: string;
+  grant: string;
+  tokenUrl: string;
+  clientId: string;
+  tokenScopes: string;
 };
 
-export const EMPTY_FORM: Form = { name: "", desc: "", mode: "remote", runtime: "remote", url: "", exec: "", args: "", image: "", imported: null, cred: "none", agents: "own", secret: "", sentAs: "header", headerName: "", envName: "", provider: "", scopes: "" };
+export const EMPTY_FORM: Form = { name: "", desc: "", mode: "remote", runtime: "remote", url: "", base: "", exec: "", args: "", image: "", imported: null, cred: "none", agents: "own", secret: "", sentAs: "header", headerName: "", envName: "", provider: "", scopes: "", grant: "secret", tokenUrl: "", clientId: "", tokenScopes: "" };
 
 // The manifest's own name rule (internal/manager/manifest.go nameRe).
 export const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -70,6 +78,10 @@ export function appNameCheck(raw: string, apps: { id: string; name: string }[] |
 
 const splitWords = (s: string) => String(s || "").split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
 
+// scopeList reads the scopes of a server's own token, split on spaces
+// only, because a comma may stand inside a scope.
+export const scopeList = (s: string) => s.split(/\s+/).filter(Boolean);
+
 // The three ways a static secret travels, keyed by the picker value. HTTP
 // runtimes send a header; a command or container reads an environment
 // variable, which is why the picker changes shape with the runtime.
@@ -82,11 +94,12 @@ export const SENT_AS: Record<string, { label: string; as: string; name?: string;
 export const HTTP_SENT = ["header", "bearer", "basic"];
 export const TOKEN_SENT = ["bearer", "header", "basic"];
 
-// sentFor is the effective "sent as" choice: an HTTP runtime offers the
-// three header shapes, a command or container only the environment
-// variable, whatever the form still holds from an earlier runtime.
+// sentFor is the effective "sent as" choice: a remote or REST API runtime
+// offers the three header shapes, a command or container only the
+// environment variable, whatever the form still holds from an earlier
+// runtime.
 export function sentFor(f: Form): string {
-  if (f.runtime !== "remote") return "env";
+  if (f.runtime !== "remote" && f.runtime !== "rest") return "env";
   return HTTP_SENT.includes(f.sentAs) ? f.sentAs : "header";
 }
 
@@ -96,22 +109,27 @@ export function injectFor(f: Form): { as: string; name: string; template: string
   return { as: s.as, name, template: s.template };
 }
 
-// leaveRemote drops a caller kind when the runtime stops being HTTP: the
-// caller cards grey on the Credential step, so the form must not keep
-// writing a kind the server refuses on a process runtime.
-export const leaveRemote = (f: Form, runtime: string): Partial<Form> => (runtime !== "remote" && (f.cred === "token" || f.cred === "oauth") ? { cred: "none" } : {});
+// leaveRemote drops a caller kind when the runtime becomes a command or a
+// container: the caller cards grey on the Credential step, so the form
+// must not keep writing a kind the server refuses on a process runtime. A
+// remote and a REST API server keep it. A server's own token, which only a
+// REST API server offers, drops on every other runtime.
+export const leaveRemote = (f: Form, runtime: string): Partial<Form> =>
+  (runtime !== "remote" && runtime !== "rest" && (f.cred === "token" || f.cred === "oauth")) || (runtime !== "rest" && f.cred === "service_token") ? { cred: "none" } : {};
 
 // A sign-in token is always a bearer, so oauth writes that inject without
-// asking. The wizard stores a shared secret for a static server, and for a
-// token server only when agents with no token of their own fall back to it.
+// asking. The wizard stores a shared secret for a static server, the
+// client secret or private key of a server's own token, and for a token
+// server only when agents with no token of their own fall back to it.
 const OAUTH_INJECT = { as: "header", name: "Authorization", template: "Bearer {{secret}}" };
-export const needsSecret = (f: Form) => f.cred === "static" || (f.cred === "token" && f.agents === "shared");
+export const needsSecret = (f: Form) => f.cred === "static" || f.cred === "service_token" || (f.cred === "token" && f.agents === "shared");
 
 // buildManifest turns the wizard's answers into the document the server
 // installs. Exposure stays every tool and limits stay the defaults: the
 // wizard writes only what it asked. An imported registry record is the
-// base when one was pasted.
-export function buildManifest(f: Form): ManifestDoc {
+// base when one was pasted. rest is the runtime block of a REST API
+// server, built from its base address and its ticked tools.
+export function buildManifest(f: Form, rest?: RestRuntime): ManifestDoc {
   const name = f.name.trim();
   const doc: ManifestDoc = f.imported && f.imported.doc
     ? JSON.parse(JSON.stringify(f.imported.doc))
@@ -125,7 +143,7 @@ export function buildManifest(f: Form): ManifestDoc {
   // imported record keeps its environment and workdir while an edited url
   // or command still applies.
   const rt: NonNullable<NonNullable<ManifestDoc["straza"]>["runtime"]> = { ...(doc.straza.runtime || {}), kind: f.runtime };
-  (["remote", "command", "oci"] as const).forEach((k) => { if (k !== f.runtime) delete rt[k]; });
+  (["remote", "command", "oci", "rest"] as const).forEach((k) => { if (k !== f.runtime) delete rt[k]; });
   if (f.runtime === "remote") rt.remote = { ...(rt.remote || {}), url: f.url.trim() };
   if (f.runtime === "command") {
     rt.command = { ...(rt.command || {}), exec: f.exec.trim() };
@@ -133,6 +151,7 @@ export function buildManifest(f: Form): ManifestDoc {
     if (args.length) rt.command.args = args; else delete rt.command.args;
   }
   if (f.runtime === "oci") rt.oci = { ...(rt.oci || {}), image: f.image.trim() };
+  if (f.runtime === "rest" && rest) rt.rest = rest.rest;
   doc.straza.runtime = rt;
   delete doc.straza.credential;
   if (f.cred === "static") doc.straza.credential = { kind: "static", inject: injectFor(f) };
@@ -140,6 +159,13 @@ export function buildManifest(f: Form): ManifestDoc {
   if (f.cred === "oauth") {
     const scopes = splitWords(f.scopes);
     doc.straza.credential = { kind: "oauth", agents: f.agents || "own", oauth: scopes.length ? { provider: f.provider, scopes } : { provider: f.provider }, inject: OAUTH_INJECT };
+  }
+  // A server's own token travels as Authorization: Bearer by strazad's
+  // rule, so its block is all the credential writes.
+  if (f.cred === "service_token") {
+    const scopes = scopeList(f.tokenScopes);
+    const serviceToken = { grant: f.grant, tokenUrl: f.tokenUrl.trim(), clientId: f.clientId.trim() };
+    doc.straza.credential = { kind: "service_token", serviceToken: scopes.length ? { ...serviceToken, scopes } : serviceToken };
   }
   if (!doc.straza.exposure) doc.straza.exposure = { tools: ["*"] };
   return doc;
@@ -160,17 +186,62 @@ const NOT_A_STRING = new RegExp([
   "^[-+]?\\d[\\d_]*e[-+]?\\d+$",
   "^[-+]?\\.(?:inf|nan)$",
   "^\\d{4}-\\d{1,2}-\\d{1,2}",
+  // The merge and value keys of YAML 1.1, and its numbers in base 60.
+  "^(?:<<|=)$",
+  "^[-+]?\\d[\\d_]*(?::[0-5]?\\d)+(?:\\.[\\d_]*)?$",
 ].join("|"), "i");
+
+// UNPRINTABLE is a character that YAML 1.1 or 1.2 does not take raw in a
+// scalar, or reads as a line break or a byte order mark: a C0 or C1
+// control, DEL, U+2028, U+2029, U+FEFF, U+FFFE, U+FFFF and a surrogate. A
+// surrogate pair is matched first and kept, so only a lone one is caught.
+const UNPRINTABLE = /[\ud800-\udbff][\udc00-\udfff]|[\u0000-\u001f\u007f-\u009f\u2028\u2029\ufeff\ufffe\uffff\ud800-\udfff]/g;
+const ESCAPES: Record<string, string> = { "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r" };
+
+// escaped answers the \u escape of an unprinted character, JSON's short
+// escape where it has one, and U+FFFD for a lone surrogate, which no UTF-8
+// text can carry and yaml.v3 refuses as an escape.
+function escaped(c: string): string {
+  if (c.length === 2) return c;
+  const code = c.charCodeAt(0);
+  return ESCAPES[c] ?? "\\u" + (code >= 0xd800 && code <= 0xdfff ? 0xfffd : code).toString(16).padStart(4, "0");
+}
+
+const hasUnprinted = (v: string) => (v.match(UNPRINTABLE) ?? []).some((c) => c.length === 1);
+
+// aNumber says whether yaml.v3 may read v as a number: it removes every
+// underscore of a scalar that opens with a digit or a sign before it tries
+// one, and it takes a sign after 0b and 0o. A word such as pay_api stays a
+// word with its underscores removed.
+const SIGNED_PREFIX = /^[-+]?0[bo][-+]?[0-9]+$/;
+function aNumber(v: string): boolean {
+  const bare = v.replaceAll("_", "");
+  return NOT_A_STRING.test(bare) || SIGNED_PREFIX.test(bare);
+}
+
+// quoted writes a double-quoted scalar: JSON's quoting, which both YAML
+// versions read alike, with every unprinted character escaped, so no line
+// break of any kind stands inside the quotes.
+const quoted = (v: string) => '"' + v.replace(/["\\]/g, (c) => "\\" + c).replace(UNPRINTABLE, escaped) + '"';
 
 // scalar writes one YAML scalar, quoted only where a bare word would be
 // read as something else: empty, a line break, a mapping or comment mark
 // inside or a colon at the end, a leading indicator, the secret
-// placeholder, or a word a decoder reads as another type. Keys pass
-// through it too, since a pasted registry record brings keys of its own.
+// placeholder, a word a decoder reads as another type, with or without its
+// underscores, or an unprinted character. Keys pass through it too, since
+// a pasted registry record and an OpenAPI file bring keys of their own.
 function scalar(v: unknown): string {
   if (typeof v !== "string") return v === null || v === undefined ? "null" : String(v);
-  if (v === "" || /[\n\r\t]|: | #|:$|^[-?:,[\]{}#&*!|>'"%@`]|^\s|\s$|\{\{/.test(v) || NOT_A_STRING.test(v)) return JSON.stringify(v);
+  if (v === "" || /[\n\r\t]|: | #|:$|^[-?:,[\]{}#&*!|>'"%@`]|^\s|\s$|\{\{/.test(v) || NOT_A_STRING.test(v) || aNumber(v) || hasUnprinted(v)) return quoted(v);
   return v;
+}
+
+// key writes a mapping key and its indicator. A key longer than the 1,024
+// characters an implicit key may hold is written explicit, with the value
+// on the next line.
+function key(k: string, pad: string): string {
+  const s = scalar(k);
+  return s.length > 1024 ? pad + "? " + s + "\n" + pad + ":" : pad + s + ":";
 }
 
 // toYAML renders a manifest object as the app.yaml the fold shows and the
@@ -196,11 +267,11 @@ export function toYAML(v: unknown, indent = 0): string {
     const x = obj[k];
     if (x === undefined) continue;
     if (x && typeof x === "object") {
-      if (Array.isArray(x) && x.length === 0) { out += pad + scalar(k) + ": []\n"; continue; }
-      if (!Array.isArray(x) && Object.keys(x as object).length === 0) { out += pad + scalar(k) + ": {}\n"; continue; }
-      out += pad + scalar(k) + ":\n" + toYAML(x, indent + 2);
+      if (Array.isArray(x) && x.length === 0) { out += key(k, pad) + " []\n"; continue; }
+      if (!Array.isArray(x) && Object.keys(x as object).length === 0) { out += key(k, pad) + " {}\n"; continue; }
+      out += key(k, pad) + "\n" + toYAML(x, indent + 2);
     } else {
-      out += pad + scalar(k) + ": " + scalar(x) + "\n";
+      out += key(k, pad) + " " + scalar(x) + "\n";
     }
   }
   return out;

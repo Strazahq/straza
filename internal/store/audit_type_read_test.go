@@ -96,12 +96,101 @@ func TestAuditTypeFilter(t *testing.T) {
 	})
 }
 
+// TestAuditTypesFilter pins AuditFilter.Types: the records filed under any
+// of the listed types, applied before the limit in both read orders, so a
+// page is a page of matches and the cursor walks matches. It composes with
+// q, effect and user, leaves the exact Type as it was, and skips a record
+// that is not filed yet.
+func TestAuditTypesFilter(t *testing.T) {
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		sq := s.(*sqlStore)
+		var events []ChainEvent
+		add := func(id, ceType, data string) {
+			events = append(events, ChainEvent{CEID: id, CE: `{"id":"` + id + `","type":"` + ceType + `","data":` + data + `}`})
+		}
+		add("p-1", "straza.audit.tool", `{"user":"u-joe","command":"rm -rf /a","effect":"deny"}`)
+		add("p-2", "straza.identity.updated", `{"user":"u-joe","command":"rm -rf /b"}`)
+		add("p-3", "straza.audit.admin", `{"actor":"joe","actorId":"u-joe","action":"roles.assign"}`)
+		add("p-4", "straza.audit.approval", `{"user":"u-kim","effect":"allow"}`)
+		add("p-5", "straza.audit.tool", `{"user":"u-kim","command":"ls","effect":"allow"}`)
+		add("p-6", "straza.identity.updated", `{"user":"u-kim","effect":"allow"}`)
+		add("p-7", "straza.audit.tool", `{"user":"u-joe","command":"rm -rf /c","effect":"allow"}`)
+		if n, err := s.Audit().AppendChained(ctx, events, audit.Genesis, audit.Link); err != nil || n != len(events) {
+			t.Fatalf("AppendChained = %d, %v", n, err)
+		}
+		writeUnfiled(t, sq, "p-old", `{"id":"p-old","type":"straza.audit.tool","data":{"user":"u-joe","effect":"allow"}}`)
+		seqs := map[string]int64{}
+		all, err := s.Audit().ListFiltered(ctx, AuditFilter{}, 0, 100)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range all {
+			seqs[ceID(r.CE)] = r.Seq
+		}
+
+		auditTypes := []string{"straza.audit.tool", "straza.audit.admin", "straza.audit.approval"}
+		tests := []struct {
+			name   string
+			filter AuditFilter
+			after  string
+			limit  int
+			recent bool
+			want   string
+		}{
+			{"two types, in seq order", AuditFilter{Types: []string{"straza.audit.admin", "straza.audit.approval"}}, "", 100, false, "p-3,p-4"},
+			{"one type, without the record that is not filed yet", AuditFilter{Types: []string{"straza.audit.tool"}}, "", 100, false, "p-1,p-5,p-7"},
+			{"a type no record has", AuditFilter{Types: []string{"straza.audit.sentinel"}}, "", 100, false, ""},
+			{"a page of matches", AuditFilter{Types: []string{"straza.audit.tool", "straza.audit.admin"}}, "", 2, false, "p-1,p-3"},
+			{"the cursor walks matches", AuditFilter{Types: []string{"straza.audit.tool", "straza.audit.admin"}}, "p-3", 2, false, "p-5,p-7"},
+			{"newest first", AuditFilter{Types: []string{"straza.audit.tool", "straza.audit.approval"}}, "", 2, true, "p-7,p-5"},
+			{"with q", AuditFilter{Types: auditTypes, Q: "RM -RF"}, "", 100, false, "p-1,p-7"},
+			{"with effect", AuditFilter{Types: auditTypes, Effect: "allow"}, "", 100, false, "p-4,p-5,p-7"},
+			{"with user", AuditFilter{Types: auditTypes, UserID: "u-joe", Username: "joe"}, "", 100, false, "p-1,p-3,p-7"},
+			{"with q, effect and user newest first", AuditFilter{Types: auditTypes, Q: "rm -rf", Effect: "allow", UserID: "u-joe", Username: "joe"}, "", 100, true, "p-7"},
+			{"the exact type matches no prefix", AuditFilter{Type: "straza.audit.a"}, "", 100, false, ""},
+			{"the exact type is unchanged", AuditFilter{Type: "straza.audit.tool"}, "", 100, false, "p-1,p-5,p-7"},
+		}
+		for _, tt := range tests {
+			t.Run(tt.name, func(t *testing.T) {
+				var got []AuditRecord
+				var err error
+				if tt.recent {
+					got, err = s.Audit().ListRecentFiltered(ctx, tt.filter, tt.limit)
+				} else {
+					got, err = s.Audit().ListFiltered(ctx, tt.filter, seqs[tt.after], tt.limit)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				var ids []string
+				for _, r := range got {
+					ids = append(ids, ceID(r.CE))
+				}
+				if g := strings.Join(ids, ","); g != tt.want {
+					t.Errorf("got %q, want %q", g, tt.want)
+				}
+			})
+		}
+	})
+}
+
+// ceID answers the id member of a record's text, "" when it has none.
+func ceID(ce string) string {
+	i := strings.Index(ce, `"id":"`)
+	if i < 0 {
+		return ""
+	}
+	id := ce[i+6:]
+	return id[:strings.Index(id, `"`)]
+}
+
 // TestAuditFirstSeqSince pins the start of the decision window: the
 // smallest seq written at or after since, 0 when there is none. A record a
 // fraction of a second into a whole-second bound counts, the sqlite case
-// where created_at is RFC3339Nano text and an unpadded bound compares
-// greater than it. A record with a smaller seq and a later clock starts the
-// window, as one from a pod whose clock runs ahead does.
+// where created_at is text and an unpadded bound compares greater than it.
+// A record with a smaller seq and a later clock starts the window, as one
+// from a pod whose clock runs ahead does.
 func TestAuditFirstSeqSince(t *testing.T) {
 	forEachStore(t, func(t *testing.T, s Store) {
 		ctx := context.Background()

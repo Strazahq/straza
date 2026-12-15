@@ -25,7 +25,7 @@ func (b *Broker) ListingSecret(appID string) *manager.Secret {
 // SetListing seals and upserts the listing credential of appID (control
 // plane), one row owned by the app, then refreshes the cache.
 func (b *Broker) SetListing(ctx context.Context, appID, value string) (store.Credential, error) {
-	return b.upsertStatic(ctx, appID, store.CredScopeListing, appID, value)
+	return b.put(ctx, store.Credential{AppID: appID, Scope: store.CredScopeListing, OwnerID: appID, Kind: store.CredStatic}, []byte(value))
 }
 
 // DeleteListing removes the listing credential of appID (control plane),
@@ -41,7 +41,7 @@ func (b *Broker) DeleteListing(ctx context.Context, appID string) error {
 			if err := b.store.Credentials().Delete(ctx, c.ID); err != nil {
 				return err
 			}
-			return b.Refresh(ctx)
+			return b.reloadAfterWrite(ctx, appID, store.CredScopeListing, appID)
 		}
 	}
 	return store.ErrNotFound

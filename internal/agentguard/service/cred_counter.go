@@ -55,8 +55,17 @@ func (a *account) waitUntil() time.Time {
 func (a *account) settleAttempt(until time.Time) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.rec == nil || (a.rec.InFlight == 0 && !until.After(a.rec.WaitUntil)) {
+	if !a.settleInMemory(until) {
 		return nil
+	}
+	return writeRecord(filepath.Join(a.dir, recordFile), *a.rec)
+}
+
+// settleInMemory is settleAttempt without the write. It reports whether
+// a's record changed. The caller holds a.mu or owns a alone.
+func (a *account) settleInMemory(until time.Time) bool {
+	if a.rec == nil || (a.rec.InFlight == 0 && !until.After(a.rec.WaitUntil)) {
+		return false
 	}
 	next := *a.rec
 	next.InFlight, next.InFlightNonceAt = 0, time.Time{}
@@ -64,7 +73,7 @@ func (a *account) settleAttempt(until time.Time) error {
 		next.WaitUntil = until
 	}
 	a.rec = &next
-	return writeRecord(filepath.Join(a.dir, recordFile), next)
+	return true
 }
 
 // harnessBody is the harness a check-in names.

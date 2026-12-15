@@ -41,9 +41,18 @@ func (a *App) handleDraftCreate(w http.ResponseWriter, r *http.Request, c draftC
 		a.addToWorking(w, r, c, body)
 		return
 	}
-	items, fs := bodyItems(body)
+	rd, beforeParse, lease, ok := a.readBody(w, r, body, nil)
+	if !ok {
+		return
+	}
+	defer lease.release()
+	if len(beforeParse) > 0 {
+		refuseIntake(w, beforeParse)
+		return
+	}
+	items, fs := bodyItems(rd, body)
 	d := drafts.Draft{Revision: 1, State: drafts.StateOpen, Door: c.door, Note: noteOf(body.Note, ""), Authors: []drafts.Principal{c.author}, Items: items}
-	if fs = bodyIntake(d, c.author, fs); refuseCertain(w, fs) {
+	if fs = bodyIntake(rd, d, c.author, fs); refuseCertain(w, fs) {
 		return
 	}
 	open, err := a.store.Drafts().CountOpen(r.Context(), c.author.UserID)
@@ -83,7 +92,18 @@ func (a *App) addToWorking(w http.ResponseWriter, r *http.Request, c draftCaller
 		return
 	}
 	found := err == nil
-	items, fs := bodyItems(body)
+	// The merged draft keeps the YAML limits of one draft, so the read
+	// counts the items held with the body's.
+	rd, beforeParse, lease, ok := a.readBody(w, r, body, held)
+	if !ok {
+		return
+	}
+	defer lease.release()
+	if len(beforeParse) > 0 {
+		refuseIntake(w, beforeParse)
+		return
+	}
+	items, fs := bodyItems(rd, body)
 	d := drafts.Draft{Revision: 1, State: drafts.StateOpen, Door: c.door, Note: noteOf(body.Note, ""), Authors: []drafts.Principal{c.author}}
 	if found {
 		revs, err := a.store.Drafts().Revisions(ctx, row.ID)
@@ -96,7 +116,7 @@ func (a *App) addToWorking(w http.ResponseWriter, r *http.Request, c draftCaller
 	}
 	rows := mergeItems(held, items)
 	d.Items = itemsOf(rows)
-	if fs = bodyIntake(d, c.author, fs); refuseCertain(w, fs) {
+	if fs = bodyIntake(rd, d, c.author, fs); refuseCertain(w, fs) {
 		return
 	}
 	canonicalRoles(rows, nil)
@@ -114,15 +134,26 @@ func (a *App) addToWorking(w http.ResponseWriter, r *http.Request, c draftCaller
 // verdict's refusals, the waived ones its warnings. The read standing is
 // judged over every item, the ones intake refused included, since an item
 // intake refused reads existed from live state. A draft that intake refuses
-// for its size is answered before live state is read.
+// for its size is answered before live state is read, and one too large or
+// whose YAML passes a limit before any parse, with no item.
 func (a *App) handleDraftCheck(w http.ResponseWriter, r *http.Request, c draftCaller) {
 	var body draftBody
 	if !decodeDraftBody(w, r, &body, draftBodyRefusal, false) {
 		return
 	}
-	items, fs := bodyItems(body)
+	rd, beforeParse, lease, ok := a.readBody(w, r, body, nil)
+	if !ok {
+		return
+	}
+	defer lease.release()
+	if len(beforeParse) > 0 {
+		d := drafts.Draft{State: drafts.StateOpen, Door: c.door, Note: noteOf(body.Note, ""), Authors: []drafts.Principal{c.author}}
+		writeJSON(w, http.StatusOK, map[string]any{"items": itemPayloads(c, nil, nil), "verdict": verdictFor(c, drafts.World{}, d, intakeVerdict(beforeParse))})
+		return
+	}
+	items, fs := bodyItems(rd, body)
 	d := drafts.Draft{State: drafts.StateOpen, Door: c.door, Note: noteOf(body.Note, ""), Authors: []drafts.Principal{c.author}, Items: items}
-	fs = bodyIntake(d, c.author, fs)
+	fs = bodyIntake(rd, d, c.author, fs)
 	rows := rowsOf(items)
 	if slices.ContainsFunc(fs, func(f drafts.Finding) bool { return f.Code == "draft.size" }) {
 		writeJSON(w, http.StatusOK, map[string]any{"items": itemPayloads(c, nil, rows), "verdict": verdictFor(c, drafts.World{}, d, intakeVerdict(fs))})
@@ -195,11 +226,20 @@ func (a *App) handleDraftUpdate(w http.ResponseWriter, r *http.Request, c draftC
 		apiError(w, http.StatusConflict, movedRefusal(row, body.Revision))
 		return
 	}
-	items, fs := bodyItems(body)
+	rd, beforeParse, lease, ok := a.readBody(w, r, body, nil)
+	if !ok {
+		return
+	}
+	defer lease.release()
+	if len(beforeParse) > 0 {
+		refuseIntake(w, beforeParse)
+		return
+	}
+	items, fs := bodyItems(rd, body)
 	rows := keepHeld(held, items)
 	d := draftOf(row, rows, withAuthor(authors, c.author))
 	d.Note = noteOf(body.Note, row.Note)
-	if fs = bodyIntake(d, c.author, fs); refuseCertain(w, fs) {
+	if fs = bodyIntake(rd, d, c.author, fs); refuseCertain(w, fs) {
 		return
 	}
 	if _, set := slotWords(row.Slot); set != "" && (len(items) != 1 || items[0].Kind != drafts.KindPolicySet || items[0].Name != set || items[0].Op != drafts.OpPut) {

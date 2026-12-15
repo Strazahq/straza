@@ -1,11 +1,15 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { parse } from "yaml";
 import { ChangeSheet, type ChangeWhich } from "./server-change-sheet";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { MISSING } from "@/components/wizard/form-schema";
 import type { DraftSaveOptions, SaveNote } from "@/components/use-draft-save";
-import { type AppRow, type DraftPublished, type ManifestDoc, dryRunApp, listApps, listProviders } from "@/lib/api";
-import { NAME_LOCKED, NOTHING_TO_SAVE, NOTHING_YET, OFFERED_SHORT, READ_UNREACHABLE, RPS_MISS, coveredWords, gone, keptWords, readRefused, reading, remoteRpsMiss } from "@/lib/change-words";
+import { type AppRow, type DraftPublished, type ManifestDoc, type SecretRow, dryRunApp, listApps, listProviders, listSecrets } from "@/lib/api";
+import {
+  DRY_CHIP, DRY_UNREACHABLE, NAME_LOCKED, NOTHING_TO_SAVE, NOTHING_YET, OFFERED_SHORT, READ_UNREACHABLE, RPS_MISS, coveredWords, gone, keptWords, readRefused, reading, remoteRpsMiss,
+} from "@/lib/change-words";
 import type { SaveItem } from "@/lib/draft-save";
 import { version } from "@/lib/public";
 import { workingHolds } from "@/lib/save-words";
@@ -19,8 +23,18 @@ import {
 const runtimeCard = (kind: string) => screen.getByRole("radio", { name: (RUNTIMES.find((r) => r.key === kind) as { name: string }).name });
 const credentialCard = (kind: string) => screen.getByRole("radio", { name: (CREDENTIAL_CHOICES.find((c) => c.kind === kind) as { label: string }).label });
 const agentsRow = (value: string) => screen.getByRole("radio", { name: (AGENT_ROWS.token.find((r) => r.value === value) as { name: string }).name });
+// factsOf lists the pills at the right of a radio's row.
+const factsOf = (radio: HTMLElement) => [...((radio.closest("[data-row]") as HTMLElement).firstElementChild as HTMLElement).querySelectorAll(".rounded-pill")].map((p) => p.textContent);
+// tipOf opens the help icon of label, reads its sentence and closes it.
+async function tipOf(label: string): Promise<string> {
+  const icon = screen.getByRole("button", { name: "Help: " + label });
+  await userEvent.pointer({ keys: "[MouseLeft]", target: icon });
+  const text = screen.getByRole("tooltip").textContent || "";
+  await userEvent.pointer({ keys: "[MouseLeft]", target: icon });
+  return text;
+}
 
-vi.mock("@/lib/api", () => ({ dryRunApp: vi.fn(), listApps: vi.fn(), listProviders: vi.fn() }));
+vi.mock("@/lib/api", () => ({ dryRunApp: vi.fn(), listApps: vi.fn(), listProviders: vi.fn(), listSecrets: vi.fn() }));
 // The two saves are the shared hook's, with its own suite; here it stands
 // in so this suite pins what the sheet hands it: one App put built from the
 // live manifest, the button that sends it, and what a publish does next.
@@ -77,6 +91,28 @@ const LEGACY: ManifestDoc = {
   },
 };
 
+// INVOICES is a REST API server's whole document: fixed headers, tools with
+// their parameters, a body, the headers passed back, a size limit and a
+// member this console does not know, which a settings change keeps.
+const INVOICES: ManifestDoc = {
+  apiVersion: "straza.dev/v1beta1", kind: "App",
+  metadata: { name: "invoices" },
+  server: { name: "invoices", version: "0" },
+  straza: {
+    runtime: { kind: "rest", rest: {
+      baseUrl: "https://api.invoicely.example/v2",
+      headers: [{ name: "Accept-Version", value: "2024-10" }],
+      tools: [
+        { name: "invoices_list", access: "read", description: "Lists the invoices", request: { method: "GET", path: "/invoices" },
+          params: { status: { in: "query", type: "string", enum: ["open", "paid"] } }, responseHeaders: ["X-Total-Count"], maxResponseBytes: 65536 },
+        { name: "invoice_send", access: "write", description: "Sends one invoice", request: { method: "POST", path: "/invoices/{invoiceId}/send" },
+          params: { invoiceId: { in: "path", type: "string", required: true } }, body: { type: "object", properties: { note: { type: "string" } } }, futureMember: { kept: true } },
+      ],
+    } },
+    credential: { kind: "static", inject: { as: "header", name: "Authorization", template: "Bearer {{secret}}" } },
+  },
+};
+
 // PATTERNS exposes a glob and a name the server no longer offers, the two
 // shapes the checkboxes cannot write. ONLY_ONE exposes a single tool, so a
 // tool the server offers is one the manifest leaves out today.
@@ -96,10 +132,18 @@ async function open(app: AppRow, which: ChangeWhich, fresh?: AppRow) {
   vi.mocked(listApps).mockResolvedValue([fresh || app]);
   const onClose = vi.fn();
   const onSaved = vi.fn();
-  render(<ChangeSheet app={app} which={which} tools={TOOLS} upstreamTimeout={30} remoteRps={20} onClose={onClose} onSaved={onSaved} />);
+  render(<TooltipProvider><ChangeSheet app={app} which={which} tools={TOOLS} upstreamTimeout={30} remoteRps={20} onClose={onClose} onSaved={onSaved} /></TooltipProvider>);
   await waitFor(() => expect(document.querySelector("[data-change-say]")).toBeNull());
   return { onClose, onSaved };
 }
+// checkChip waits for the chip of the server's check beside What changes,
+// in the state given.
+const checkChip = (state: string) => waitFor(() => {
+  const c = document.querySelector("[data-dry-chip=" + state + "] [data-tone]");
+  expect(c).not.toBeNull();
+  return c as HTMLElement;
+});
+const accepted = () => checkChip("ok");
 const text = (sel: string) => (document.querySelector(sel) as HTMLElement | null)?.textContent || "";
 // described is the line a radio row is described by, or "" without one.
 const described = (el: HTMLElement) => {
@@ -129,6 +173,7 @@ describe("the Change sheets of a server's Overview", () => {
       credential: (/credential:\n\s+kind: (\w+)/.exec(yaml) || ["", "none"])[1],
     }));
     vi.mocked(listProviders).mockReset().mockResolvedValue([{ name: "keycloak", scopes: ["openid", "profile"], redirect_uri: "http://localhost:8420/v1/connect/callback" }]);
+    vi.mocked(listSecrets).mockReset().mockResolvedValue([]);
     vi.mocked(version).mockReset().mockResolvedValue({ version: "t", commit: "t", go: "g", profile: "standalone", runtimes: ["remote", "command"] });
     vi.mocked(listApps).mockReset();
   });
@@ -146,8 +191,9 @@ describe("the Change sheets of a server's Overview", () => {
     expect(rows).toEqual(["FieldNowAfter publishing", "Addresshttp://scout-tools.internal:8080/mcp" + NEW_URL]);
     expect((document.querySelector("[data-change-rows] table") as HTMLElement).className).toContain("min-w-[480px]");
     expect(screen.getByText("When you publish")).toBeTruthy();
-    expect((await screen.findByText("Straza accepts this change.")).className).toContain("text-ok");
-    expect(text("[data-dry-run]")).toBe("Straza accepts this change.");
+    const chip = await accepted();
+    expect([chip.getAttribute("data-tone"), chip.textContent]).toEqual(["ok", DRY_CHIP.ok]);
+    expect(document.querySelector("[data-dry-run]")).toBeNull();
     expect(vi.mocked(dryRunApp).mock.calls.at(-1)?.[0]).toContain("url: " + NEW_URL + "\n      auth: inject");
     expect(paragraphs()).toEqual([
       "Straza closes its connections to the old address, connects to the new one and reads the tools again.",
@@ -182,7 +228,7 @@ describe("the Change sheets of a server's Overview", () => {
     const { onClose, onSaved } = await open(row("scout-tools", SCOUT), "connection");
     expect(save.opts?.name).toBe("scout-tools");
     await retype(address(), NEW_URL);
-    await screen.findByText(/Straza accepts this change/);
+    await accepted();
     await userEvent.click(primary());
     const item = sent(save.publish);
     expect([item.kind, item.name, item.op]).toEqual(["App", "scout-tools", "put"]);
@@ -204,7 +250,7 @@ describe("the Change sheets of a server's Overview", () => {
   it("saves the same App put to the working draft with Save draft, and closes nothing itself", async () => {
     const { onClose, onSaved } = await open(row("scout-tools", SCOUT), "connection");
     await retype(address(), NEW_URL);
-    await screen.findByText(/Straza accepts this change/);
+    await accepted();
     await userEvent.click(primary("Save draft"));
     expect(sent(save.draft).doc).toContain("url: " + NEW_URL);
     expect(save.publish).not.toHaveBeenCalled();
@@ -242,6 +288,44 @@ describe("the Change sheets of a server's Overview", () => {
     scroll.mockRestore();
   });
 
+  // The state of the server's check is a chip beside What changes, on every
+  // Change sheet, and no line says it. A refusal says the server's sentence
+  // in red under the table, and a check Straza did not answer carries its
+  // help.
+  const CHECKS: [string, () => void, keyof typeof DRY_CHIP, string, string | null][] = [
+    ["a check in flight", () => vi.mocked(dryRunApp).mockReturnValue(new Promise(() => {})), "pending", "plain", null],
+    ["a change Straza accepts", () => {}, "ok", "ok", null],
+    ["a change Straza refuses", () => vi.mocked(dryRunApp).mockRejectedValue(failure("manifest: invalid App: runtime.remote.url must be http(s)", 400)), "refused", "danger",
+      "manifest: invalid App: runtime.remote.url must be http(s)"],
+    ["a check Straza did not answer", () => vi.mocked(dryRunApp).mockRejectedValue(failure("unreachable", 0, true)), "unreachable", "warn", null],
+  ];
+  it.each(CHECKS)("says %s as a chip beside What changes", async (_case, arrange, state, tone, sentence) => {
+    arrange();
+    await open(row("scout-tools", SCOUT), "connection");
+    expect(document.querySelector("[data-dry-chip]")).toBeNull();
+    await retype(address(), NEW_URL);
+    const chip = await checkChip(state);
+    expect([chip.getAttribute("data-tone"), chip.textContent]).toEqual([tone, DRY_CHIP[state]]);
+    expect(screen.getByText("What changes").parentElement?.contains(chip)).toBe(true);
+    expect(document.querySelectorAll("[data-dry-chip] [data-tone]")).toHaveLength(1);
+    expect([...document.querySelectorAll("[data-change-sheet] [data-tone]")].filter((c) => c.textContent === DRY_CHIP.refused)).toHaveLength(state === "refused" ? 1 : 0);
+    const help = screen.queryByRole("button", { name: "Help: " + DRY_CHIP.unreachable });
+    expect(help !== null).toBe(state === "unreachable");
+    if (help) {
+      expect(chip.nextElementSibling).toBe(help);
+      expect(screen.queryByText(DRY_UNREACHABLE)).toBeNull();
+      await userEvent.click(help);
+      expect((await screen.findByRole("tooltip")).textContent).toBe(DRY_UNREACHABLE);
+    }
+    const lines = [...document.querySelectorAll("[data-dry-run]")];
+    expect(lines.map((l) => l.textContent)).toEqual(sentence ? [sentence] : []);
+    if (lines[0]) {
+      expect(lines[0].className).toContain("text-danger");
+      expect((document.querySelector("[data-change-rows]") as HTMLElement).compareDocumentPosition(lines[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(screen.queryByText(/Straza accepts this change|Checking the change with Straza/)).toBeNull();
+  });
+
   it("changes a paused server and says it stays paused, in the sheet and in the toast", async () => {
     await open(row("u3-echo", ECHO, { status: "stopped", paused: true }), "connection");
     expect(screen.getByText("ECHO_TOKEN").parentElement?.textContent).toBe("ECHO_TOKEN comes from the stored secret, encrypted. Change it on the Server authentication card.");
@@ -250,10 +334,20 @@ describe("the Change sheets of a server's Overview", () => {
       "u3-echo stays paused. Enable starts it with this change.",
       "Access rows and stored secrets stay as they are.",
     ]);
-    await screen.findByText("Straza accepts this change.");
+    await accepted();
     await userEvent.click(primary());
     expect(save.publish).toHaveBeenCalled();
     expect(save.opts?.toast).toBe("u3-echo keeps the new settings and stays paused. Enable starts it with them.");
+  });
+
+  it("says a paused REST API server is loaded again on Enable, in the sheet and in the toast", async () => {
+    await open(row("invoices", INVOICES, { status: "stopped", paused: true }), "settings");
+    await userEvent.type(screen.getByRole("textbox", { name: "Rate limit" }), "10");
+    expect(paragraphs()).toEqual(["invoices stays paused. Enable loads it with this change."]);
+    await accepted();
+    await userEvent.click(primary());
+    expect(save.publish).toHaveBeenCalled();
+    expect(save.opts?.toast).toBe("invoices keeps the new settings and stays paused. Enable loads it with them.");
   });
 
   it("keeps the command and container cards off for a server that takes each caller's own credential", async () => {
@@ -297,6 +391,7 @@ describe("the Change sheets of a server's Overview", () => {
   });
 
   it("gives each person their own token and says what happens to the shared secret", async () => {
+    vi.mocked(listSecrets).mockResolvedValue([{ id: "s1", scope: "app", role: "", fingerprint: "3f9a" }]);
     await open(row("scout-tools", SCOUT), "credential");
     expect(screen.getByRole("dialog", { name: "Change server authentication of scout-tools" })).toBeTruthy();
     await userEvent.click(credentialCard("token"));
@@ -314,6 +409,25 @@ describe("the Change sheets of a server's Overview", () => {
     expect(text("[data-change-rows]")).toContain("Use this server's shared secret.");
   });
 
+  // A call of a server with one shared secret and no secret for it is
+  // refused, so a move to one says what the stored secrets the sheet reads
+  // as it opens make of it, and nothing when they were not read.
+  const SHARED_ROW: SecretRow = { id: "s1", scope: "app", role: "", fingerprint: "3f9a" };
+  it.each<[string, () => void, string[]]>([
+    ["no secret stored", () => vi.mocked(listSecrets).mockResolvedValue([]), ["Calls are refused until a shared secret is set on the Server authentication card."]],
+    ["the shared secret stored", () => vi.mocked(listSecrets).mockResolvedValue([SHARED_ROW]), ["Every call carries the one shared secret from now on."]],
+    ["the stored secrets not readable", () => vi.mocked(listSecrets).mockRejectedValue(failure("unreachable", 0, true)), []],
+  ])("says what a move to one shared secret does with %s", async (_case, secrets, words) => {
+    secrets();
+    const doc = JSON.parse(JSON.stringify(SCOUT));
+    delete doc.straza.credential;
+    await open(row("scout-tools", doc), "credential");
+    await waitFor(() => expect(listSecrets).toHaveBeenCalledWith("a-scout-tools"));
+    await userEvent.click(credentialCard("static"));
+    await waitFor(() => expect(paragraphs()).toEqual(words));
+    expect(text("[data-change-rows]")).toContain("One shared secret");
+  });
+
   it("offers a template the cards cannot write as it stands, first and chosen", async () => {
     await open(row("legacy-api", LEGACY), "credential");
     expect(screen.getByRole("combobox", { name: "sent as" }).textContent).toBe("Keep as written: Authorization with Token {{secret}}");
@@ -328,19 +442,20 @@ describe("the Change sheets of a server's Overview", () => {
 
   it("draws the credential as the Add wizard's rows, with the fields of the picked row under it", async () => {
     await open(row("scout-tools", SCOUT), "credential");
-    for (const c of CREDENTIAL_CHOICES) expect(credentialCard(c.kind).textContent).toBe(c.label + c.fact);
+    for (const c of CREDENTIAL_CHOICES) expect(factsOf(credentialCard(c.kind))).toEqual([c.fact]);
     const fields = () => [...document.querySelectorAll("[data-row-fields]")].map((b) => [(b.parentElement as HTMLElement).dataset.row, b.textContent]);
     expect(fields().map(([kind]) => kind)).toEqual(["static"]);
-    expect(fields()[0][1]).toContain(credentialSay("static", ""));
+    expect(await tipOf("One shared secret")).toBe(credentialSay("static", ""));
     expect(screen.getByRole("combobox", { name: "sent as" }).textContent).toBe("A bearer token in Authorization");
     expect(text("[data-sends]")).toBe("SendsAuthorization: Bearer <secret>");
     expect(screen.getByText(HOW_THIS_WORKS)).toBeTruthy();
     await userEvent.click(credentialCard("none"));
-    expect(fields()).toEqual([["none", credentialSay("none", "")]]);
+    expect(fields()).toEqual([]);
+    expect(await tipOf("None")).toBe(credentialSay("none", ""));
     expect(screen.queryByText("Nothing to set for this choice.")).toBeNull();
     await userEvent.click(credentialCard("oauth"));
     expect(fields().map(([kind]) => kind)).toEqual(["oauth"]);
-    expect(fields()[0][1]).toContain(credentialSay("oauth", "keycloak"));
+    expect(await tipOf("Each person's own sign-in")).toBe(credentialSay("oauth", "keycloak"));
     expect(screen.getByRole("combobox", { name: "identity provider" }).textContent).toBe("keycloak");
   });
 
@@ -357,7 +472,7 @@ describe("the Change sheets of a server's Overview", () => {
     await open(row(doc.metadata?.name || "", doc), "credential");
     await waitFor(() => expect(described(credentialCard(kind))).toBe(why));
     expect(credentialCard(kind).getAttribute("aria-disabled")).toBe("true");
-    expect(credentialCard(kind).textContent).toContain(NOT_AVAILABLE);
+    expect(factsOf(credentialCard(kind))).toEqual([NOT_AVAILABLE]);
     await userEvent.click(credentialCard(kind));
     expect(text("[data-change-rows]")).toBe(NOTHING_YET);
   });
@@ -435,9 +550,51 @@ describe("the Change sheets of a server's Overview", () => {
       "Straza reconnects to the server.",
       "Tools you leave out leave every session's list at once. Access rows that name them stay and reach nothing until you expose them again.",
     ]);
-    await screen.findByText(/Straza accepts this change/);
+    await accepted();
     await userEvent.click(primary());
     expect(sent(save.publish).doc).toContain("  exposure:\n    tools:\n      - search_notes\n      - read_note\n      - list_tags\n      - create_note\n  limits:\n    rps: 10\n");
+  });
+
+  it("changes a REST API server's limits by path and keeps its rest block whole, with no exposure choice", async () => {
+    await open(row("invoices", INVOICES), "settings");
+    expect(screen.queryByRole("radio", { name: "expose all tools" })).toBeNull();
+    expect(screen.queryByRole("radio", { name: "expose only picked tools" })).toBeNull();
+    expect(screen.queryByText("Tools exposed")).toBeNull();
+    const rps = screen.getByRole("textbox", { name: "Rate limit" });
+    expect(rps.getAttribute("placeholder")).toBe("20");
+    expect(screen.getByText("calls per second, per session. Empty means the default of 20.")).toBeTruthy();
+    await userEvent.type(rps, "fast");
+    expect(screen.getByText("Type a number of calls per second above zero, or leave it empty for the default of 20.")).toBeTruthy();
+    await retype(rps, "10");
+    const rows = [...document.querySelectorAll("[data-change-rows] tbody tr")].map((r) => [...r.children].map((c) => c.textContent));
+    expect(rows).toEqual([["Rate limit", "20 calls per second, per session, the default.", "10 calls per second, per session."]]);
+    expect(paragraphs()).toEqual(["Straza loads the server again from the new document and sends no request to the API."]);
+    await accepted();
+    await userEvent.click(primary());
+    const published = parse(sent(save.publish).doc || "") as ManifestDoc;
+    expect(published.straza?.runtime).toEqual(INVOICES.straza?.runtime);
+    expect(published.straza?.credential).toEqual(INVOICES.straza?.credential);
+    expect(published.straza?.limits).toEqual({ rps: 10 });
+    expect(published.straza?.exposure).toBeUndefined();
+    expect({ ...published, straza: { ...published.straza, limits: undefined } }).toEqual({ ...INVOICES, straza: { ...INVOICES.straza, limits: undefined } });
+  });
+
+  // strazad offers a REST API server's tools through straza.exposure.tools
+  // too, so a document that narrows it gets the choice that widens it.
+  it("offers the exposure choice of a REST API server whose document narrows it, and widens it by path", async () => {
+    const narrowed: ManifestDoc = { ...INVOICES, straza: { ...INVOICES.straza, exposure: { tools: ["invoices_list"] } } };
+    await open(row("invoices", narrowed), "settings", row("invoices", narrowed, { offered: ["invoices_list", "invoice_send"] }));
+    expect(screen.getByText("Tools exposed")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "expose only picked tools" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getAllByRole("checkbox").map((b) => [b.getAttribute("aria-label"), (b as HTMLInputElement).checked])).toEqual([["invoices_list", true], ["invoice_send", false]]);
+    await userEvent.click(screen.getByRole("radio", { name: "expose all tools" }));
+    const rows = [...document.querySelectorAll("[data-change-rows] tbody tr")].map((r) => [...r.children].map((c) => c.textContent));
+    expect(rows).toEqual([["Tools exposed", "Only invoices_list.", "All tools, including ones it adds later."]]);
+    expect(paragraphs()).toEqual(["Straza loads the server again from the new document and sends no request to the API."]);
+    await accepted();
+    await userEvent.click(primary());
+    const published = parse(sent(save.publish).doc || "") as ManifestDoc;
+    expect(published).toEqual({ ...narrowed, straza: { ...narrowed.straza, exposure: { tools: ["*"] } } });
   });
 
   it("says no limit for an empty rate on a command server", async () => {
@@ -469,7 +626,7 @@ describe("the Change sheets of a server's Overview", () => {
     await retype(address(), NEW_URL);
     expect(text("[data-change-rows]")).toContain("http://scout-tools.internal:9090/mcp");
     expect(text("[data-change-rows]")).not.toContain(":8080");
-    await screen.findByText(/Straza accepts this change/);
+    await accepted();
     await userEvent.click(primary());
     const yaml = sent(save.publish).doc || "";
     expect(yaml).toContain("description: Notes, read only.");

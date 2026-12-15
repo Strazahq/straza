@@ -103,6 +103,10 @@ func (p *mcpProxy) dialBounded(ctx context.Context) (*mcp.ClientSession, error) 
 	if dialCtx == nil {
 		dialCtx = ctx
 	}
+	// A caller that keeps refusals (keepingRefusals) gets the dial's too.
+	if kept := ctx.Value(keptKey{}); kept != nil {
+		dialCtx = context.WithValue(dialCtx, keptKey{}, kept)
+	}
 	// Each dial runs on its own child of that context. A dial the wait gives
 	// up on is ended with it, its request to the service included, and a
 	// session that was dialed keeps it until the session itself has ended.
@@ -229,12 +233,12 @@ func (p *mcpProxy) revive(ctx context.Context, dead *mcp.ClientSession) (*mcp.Cl
 	// coalesced, jittered resync trues it up. Boot stays the only
 	// un-jittered sync, because there the harness has no catalog at all yet.
 	p.scheduleResync()
-	p.log("redial", fmt.Sprintf("gateway session revived (after %d failed attempts)", failsBefore))
+	p.note("redial", fmt.Sprintf("gateway session revived (after %d failed attempts)", failsBefore))
 	// MCP has no notice for changed instructions, so the harness keeps the
 	// text it got at initialize and the person reads why. A harness answered
 	// in waiting mode got none, and adopt already said so.
 	if !p.waited && fresh.InitializeResult().Instructions != p.instructions {
-		p.log("instructions", "the gateway's instructions changed since this chat app started. "+
+		p.note("instructions", "the gateway's instructions changed since this chat app started. "+
 			"The chat app keeps the old instructions, because MCP has no notice for changed instructions. "+
 			"Restart the chat app to give it the new ones")
 	}
@@ -267,11 +271,20 @@ func (p *mcpProxy) redialDelay(fails int) time.Duration {
 	return time.Millisecond + rand.N(d) // #nosec G404 -- herd-spreading jitter, not a security boundary
 }
 
-// log records one proxy lifecycle breadcrumb to the client error log
-// (`straza logs`); nil-safe because tests wire no logger.
+// log records one proxy failure to the client error log (`straza logs`),
+// where `straza doctor` counts it; nil-safe because tests wire no logger.
 func (p *mcpProxy) log(event, msg string) {
 	if p.logf != nil {
-		p.logf(event, msg)
+		p.logf(event, msg, false)
+	}
+}
+
+// note records one proxy lifecycle line that is no error to the client
+// error log, marked so that `straza doctor` does not count it; nil-safe
+// like log.
+func (p *mcpProxy) note(event, msg string) {
+	if p.logf != nil {
+		p.logf(event, msg, true)
 	}
 }
 

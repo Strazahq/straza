@@ -150,7 +150,7 @@ Every other area is refused with the sentence that names all three ways in, so a
 ```
 
 
-Three changes to a server the holder does own are refused as well. A `command` or `oci` runtime is a process on the strazad host, so choosing one is not a delegated act:
+Several changes to a server the holder does own are refused as well. A `command` or `oci` runtime is a process on the strazad host, so choosing one is not a delegated act:
 
 ```json
 {"error":"changing a server's runtime needs the scope apps:write or the role straza-global-mcp-admin, because a command or oci runtime is a process on the gateway host. Ask a holder of straza-global-mcp-admin to make that change."}
@@ -168,6 +168,13 @@ The third is the git address of a server that serves git, `straza.git.url` and `
 
 ```json
 {"error":"changing straza.git.url or straza.git.upstream of a server needs the scope apps:write or the role straza-global-mcp-admin, because these two fields decide where every agent machine sends its git requests and pushes. Ask a holder of straza-global-mcp-admin to make that change."}
+```
+
+
+The fourth is the `rest` block of a REST API server, which holds its base address, its fixed headers and its tools:
+
+```json
+{"error":"changing the address or the tools of a REST API server needs the scope apps:write or the role straza-global-mcp-admin, because the server's credential and every caller's token are sent to that address, and every tool is a request Straza makes with one of them. Ask a holder of straza-global-mcp-admin to make that change."}
 ```
 
 

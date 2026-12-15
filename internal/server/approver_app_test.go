@@ -1164,13 +1164,7 @@ func TestApproverColumnsMissingAnswerUnavailable(t *testing.T) {
 	if !ok {
 		t.Fatal("the test store cannot move its schema")
 	}
-	// A move down takes one migration per run, so 48 is reached through 51,
-	// 50 and 49.
-	for _, v := range []uint{51, 50, 49, 48} {
-		if got, err := mover.MigrateTo(context.Background(), v); err != nil || got != v {
-			t.Fatalf("MigrateTo(%d) = %d, %v", v, got, err)
-		}
-	}
+	moveSchemaDown(t, mover, 48)
 	ts := time.Now().Unix()
 	push := map[string]any{"kind": "fcm", "token_or_endpoint": "fcm-route-one"}
 	_, spki := genApproverKey(t)
@@ -1199,5 +1193,27 @@ func TestApproverColumnsMissingAnswerUnavailable(t *testing.T) {
 			code, _, out := callJSON(t, rt.method, base+rt.path, rt.bearer, rt.body)
 			requireUnexpected500(t, rt.name+" below migration 49", code, out)
 		})
+	}
+}
+
+// moveSchemaDown moves the test store's schema down to target from wherever
+// the newest migration stands. A move down takes one migration per run, and
+// a refused longer move answers the version the database is at, so the
+// steps start one below that.
+func moveSchemaDown(t *testing.T, mover interface {
+	MigrateTo(ctx context.Context, version uint) (uint, error)
+}, target uint) {
+	t.Helper()
+	cur, err := mover.MigrateTo(context.Background(), target)
+	if err == nil {
+		return
+	}
+	if cur <= target {
+		t.Fatalf("MigrateTo(%d) = %d, %v", target, cur, err)
+	}
+	for v := cur - 1; v >= target; v-- {
+		if got, err := mover.MigrateTo(context.Background(), v); err != nil || got != v {
+			t.Fatalf("MigrateTo(%d) = %d, %v", v, got, err)
+		}
 	}
 }

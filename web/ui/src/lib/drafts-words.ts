@@ -152,11 +152,12 @@ export const LIVE_LIST: Record<"App" | "Role", string> = { App: "The server list
 export const notLive = (name: string) => name + " is not live now, so it has no page to open. Reload the draft to read it against live state again.";
 
 // What publishing does, one line per row of In this draft. A published
-// draft says what its publish did.
-export function startsLine(remote: boolean, tools: number | null, past: boolean): string {
-  const starts = past ? "Started it" : "Starts it";
+// draft says what its publish did. A REST API server of the runtime kind
+// is loaded from its document, and every other kind is started.
+export function startsLine(kind: string, tools: number | null, past: boolean): string {
+  const starts = kind === "rest" ? (past ? "Loaded it" : "Loads it") : past ? "Started it" : "Starts it";
   if (tools !== null) return starts + (past ? " and offered its " : " and offers its ") + plural(tools, "tool", "tools") + " to the roles that reach them.";
-  return starts + "." + (remote && !past ? " Its tools are not read yet." : "");
+  return starts + "." + (kind === "remote" && !past ? " Its tools are not read yet." : "");
 }
 const lowerFirst = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
 // changesLine names what publishing changes on a live object: the first pin

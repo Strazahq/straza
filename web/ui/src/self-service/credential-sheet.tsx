@@ -80,7 +80,7 @@ function Body({ row, busy, setBusy, onClose, onSaved }: BodyProps) {
     <>
       <SheetHeader className="border-b border-border pr-12">
         <SheetTitle className="text-section leading-snug">{W.pasteTitle(row.app, !!row.connected, row.who)}</SheetTitle>
-        <SheetDescription>{W.sealedLine(row.app)}</SheetDescription>
+        <SheetDescription>{W.sealedLine(row.app, row.runtime)}</SheetDescription>
       </SheetHeader>
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-4 py-4">
         <Field id="cred-token" label={W.TOKEN_LABEL} error={miss || undefined} hint={W.tokenHint(row.app)}>

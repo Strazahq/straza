@@ -77,6 +77,7 @@ func TestLocalCommandsNeedNoServer(t *testing.T) {
 		{"completion script", []string{"completion", "bash"}, true},
 		{"policy validate", []string{"policy", "validate", "-f", policyExample}, true},
 		{"spec validate", []string{"spec", "validate", "policyset", "-f", policyExample}, true},
+		{"spec validate role", []string{"spec", "validate", "role", "-f", "../../spec/objects/fixtures/role-dev.yaml"}, true},
 		{"spec conformance rejects its own args, not the server", []string{"spec", "conformance"}, false},
 		{"apps import fails on the file, not the server", []string{"apps", "import", "/nonexistent/server.json"}, false},
 	}

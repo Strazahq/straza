@@ -2,6 +2,7 @@ package connect
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"strings"
 	"testing"
@@ -164,11 +165,33 @@ func TestExpiryRFC3339(t *testing.T) {
 	}
 }
 
-// TestLines pins the one-line answers of a paste and an opt-in.
+// TestLines pins the one-line answers of a paste and an opt-in. A paste
+// stored without a test says so at the end of the line, and an older
+// strazad, which sends no probe and always tested, prints the line of a
+// tested paste.
 func TestLines(t *testing.T) {
-	got := tokenLine(TokenResult{App: "github", User: "alice", Fingerprint: "a1c4", ExpiresAt: "2026-12-31T00:00:00Z", AllowAgents: true})
-	if want := "connected github for alice, token fingerprint a1c4, expires 2026-12-31, agents allowed"; got != want {
-		t.Errorf("tokenLine = %q, want %q", got, want)
+	const untested = ". Straza stored it without a test, because a REST API has no request that is safe to send as one. The first call shows whether the API accepts it"
+	full := TokenResult{App: "github", User: "alice", Fingerprint: "a1c4", ExpiresAt: "2026-12-31T00:00:00Z", AllowAgents: true}
+	withProbe := func(r TokenResult, probe string) TokenResult { r.Probe = probe; return r }
+	for _, tc := range []struct {
+		name string
+		res  TokenResult
+		want string
+	}{
+		{"no probe from an older strazad", full, "connected github for alice, token fingerprint a1c4, expires 2026-12-31, agents allowed"},
+		{"probe ok", withProbe(full, "ok"), "connected github for alice, token fingerprint a1c4, expires 2026-12-31, agents allowed"},
+		{"probe none ends the line", withProbe(full, "none"), "connected github for alice, token fingerprint a1c4, expires 2026-12-31, agents allowed" + untested},
+		{"probe none with no expiry and no agents", TokenResult{App: "tickets", User: "kim", Fingerprint: "9f2c", Probe: "none"},
+			"connected tickets for kim, token fingerprint 9f2c" + untested},
+	} {
+		if got := tokenLine(tc.res); got != tc.want {
+			t.Errorf("%s: tokenLine = %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	// The answer's field is probe on the wire.
+	var wire TokenResult
+	if err := json.Unmarshal([]byte(`{"app":"tickets","user":"kim","fingerprint":"9f2c","probe":"none"}`), &wire); err != nil || wire.Probe != "none" {
+		t.Errorf("decoded %+v, %v; want probe none", wire, err)
 	}
 	if got, want := agentsCell(Status{Agents: "sponsor", Connected: true}), "sponsor, not allowed"; got != want {
 		t.Errorf("agentsCell = %q, want %q", got, want)

@@ -1,0 +1,5 @@
+name: io.github.example/weather
+version: 1.0.0
+remotes:
+  - type: streamable-http
+    url: https://weather.example.com/mcp

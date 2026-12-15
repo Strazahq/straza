@@ -118,7 +118,16 @@ func (a *App) checkUnchecked(ctx context.Context) error {
 	}
 	var errs []error
 	for _, row := range rows {
-		if err := a.checkOne(ctx, row, items[row.ID]); err != nil {
+		// A pass is charged against the memory budget while it runs. One
+		// that does not fit leaves its draft to the next tick, unlogged.
+		size, _ := drafts.DraftSize(nil, itemsOf(items[row.ID]), row.Note)
+		lease, ok := a.mem.charge(draftCost(int64(size)))
+		if !ok {
+			continue
+		}
+		err := a.checkOne(ctx, row, items[row.ID])
+		lease.release()
+		if err != nil {
 			errs = append(errs, fmt.Errorf("draft %d: %w", row.ID, err))
 		}
 	}

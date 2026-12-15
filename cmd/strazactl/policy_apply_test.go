@@ -11,13 +11,14 @@ import (
 
 // policyApplyServer answers PUT /v1/admin/policies with the stored row the
 // real server returns: status draft for a set it did not have, and status
-// active when the text was saved over a live set.
-func policyApplyServer(t *testing.T, status string) *httptest.Server {
+// active when the text was saved over a live set, with the fields extra,
+// such as the blockers of a set that activate would refuse.
+func policyApplyServer(t *testing.T, status, extra string) *httptest.Server {
 	t.Helper()
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /v1/admin/policies", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"id":"ps-7","name":"set-a","priority":0,"status":"` + status + `"}`))
+		_, _ = w.Write([]byte(`{"id":"ps-7","name":"set-a","priority":0,"status":"` + status + `"` + extra + `}`))
 	})
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -27,15 +28,22 @@ func policyApplyServer(t *testing.T, status string) *httptest.Server {
 // TestPolicyApplySaysWhatWasStored pins the apply line per server answer. A
 // set the server did not have is stored off. Text saved over a live
 // set is edits that stay unpublished until policy activate checks and
-// publishes them, so that line must never read as live or published.
+// publishes them, so that line must never read as live or published. An
+// answer with blockers adds, after that line, what activate will refuse,
+// one line per blocker, and an answer without them adds nothing.
 func TestPolicyApplySaysWhatWasStored(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "set-a.yaml")
 	if err := os.WriteFile(file, []byte(splitDocA), 0o600); err != nil {
 		t.Fatalf("write policy file: %v", err)
 	}
+	const blockers = `,"blockers":["rule \"hold\": approve.roles names \"dev\" (application role)","policy: set set-a: its Rego module calls glob.match on line 3"]`
+	const refusal = "set-a is saved, but strazactl policy activate set-a will refuse it until this is fixed:\n" +
+		"  - rule \"hold\": approve.roles names \"dev\" (application role)\n" +
+		"  - policy: set set-a: its Rego module calls glob.match on line 3\n"
 	tests := []struct {
 		name    string
 		status  string
+		extra   string
 		want    []string
 		notWant []string
 	}{
@@ -52,12 +60,32 @@ func TestPolicyApplySaysWhatWasStored(t *testing.T) {
 				"saved edits to the live policy set set-a (ps-7) without publishing them. ",
 				"The published version keeps deciding until you run strazactl policy activate set-a, which checks the edits and publishes them.\n",
 			},
-			notWant: []string{"(Live", "applied set-a"},
+			notWant: []string{"(Live", "applied set-a", "will refuse it"},
+		},
+		{
+			name:   "a set that is off and that activate would refuse",
+			status: "draft",
+			extra:  blockers,
+			want:   []string{"applied set-a (Off, ps-7)\n" + refusal},
+		},
+		{
+			name:   "an edit to a live set that activate would refuse",
+			status: "active",
+			extra:  blockers,
+			want: []string{"The published version keeps deciding until you run strazactl policy activate set-a, which checks the edits and publishes them.\n" +
+				refusal},
+		},
+		{
+			name:    "an empty blockers list",
+			status:  "draft",
+			extra:   `,"blockers":[]`,
+			want:    []string{"applied set-a (Off, ps-7)\n"},
+			notWant: []string{"will refuse it"},
 		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := policyApplyServer(t, tc.status)
+			srv := policyApplyServer(t, tc.status, tc.extra)
 			t.Setenv("STRAZA_SERVER", "")
 			stdout, _, err := runCLI(t, onToken(t, srv.URL), "policy", "apply", "-f", file)
 			if err != nil {
@@ -146,6 +174,9 @@ func TestPolicyPublishHelp(t *testing.T) {
 		{
 			args: []string{"policy", "apply", "--help"},
 			want: []string{
+				"Uploads every PolicySet document in the -f files to the server. A document",
+				"does not parse is refused. One that parses is saved, and what",
+				"`strazactl policy activate` would refuse in it is printed, so a set can be saved",
 				"is stored off and governs nothing",
 				"the published version keeps deciding",
 				"until `strazactl policy activate <name>` checks the",

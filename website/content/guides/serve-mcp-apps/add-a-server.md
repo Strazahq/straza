@@ -43,17 +43,22 @@ Some addresses Straza never dials, whatever the network allows: a link-local add
 
 {{< shot name="server-add-server" caption="The Server step with the address Straza dials, the name `scout-tools` and its description." >}}
 
-The wizard has four steps: Server, Credential, Review and Check. On Server, enter the server's address first. Until you type in the name box, the name follows the address: `https://mcp.github.com/mcp` gives `github`, and `http://demo-tools:3001/mcp` gives `demo-tools`. Type `scout-tools` over it here. The name cannot change later, because agents see its tools under it, such as `scout-tools__echo`.
+The wizard has four steps: Server, Credential, Review and Check, and a REST API server has a fifth, Tools, right after Server. On Server, enter the server's address first. On an HTTP server, the name follows the address until you type in the name box: `https://mcp.github.com/mcp` gives `github`, and `http://demo-tools:3001/mcp` gives `demo-tools`. You type the name of a REST API server yourself. Type `scout-tools` over it here. The name cannot change later, because agents see its tools under it, such as `scout-tools__echo`.
 
-The step offers only the ways this server can use. When HTTP is the only one, as under the enterprise profile on a host without docker, the step shows the address alone. Otherwise a row for each way sits above the address:
+Each way this server can use gets a row above the address:
 
 | Way | Its line |
 |---|---|
 | A server you run, over HTTP | None. |
 | A command Straza starts | Runs on the strazad host and can read Straza's keys. Only for code you trust. |
 | A container Straza runs | Straza runs its image with docker on the strazad host. |
+| A REST API Straza calls, from its OpenAPI file | Straza makes the HTTPS requests itself. You tick the operations that become tools and review each one. |
 
 The fold **Other ways to run a server** names each way this server cannot use and why, such as `Not available: the enterprise profile does not run servers inside Straza.` The step checks the manifest it writes on the server as you type.
+
+For a REST API, the Server step asks for the base address, the OpenAPI file, the name and the description. Under the base address, **Fixed headers** takes the headers Straza sends with every request, such as the version header an API asks for. A fixed header is stored in the open, so a secret belongs in the credential. The file is JSON or YAML, OpenAPI 3 or Swagger 2, at most 1 MiB, and Straza does not keep it. For a larger file, the console sends you to `strazactl apps import --openapi FILE --tag TAG -o server.yaml` on your machine and then to `strazactl drafts create -f server.yaml`, as [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md" >}}) shows.
+
+On Tools, the list opens with nothing ticked, and a tool you do not tick does not exist in Straza. In the table you edit each tool's name, description, access and parameter descriptions. The access is read, write or destructive, and a tool that sends PATCH, PUT or DELETE cannot be read. At most 200 tools fit in one server. Operations that cannot become a tool are listed under a fold such as `3 operations left out`, each with its reason.
 {{< /console >}}
 
 
@@ -102,20 +107,23 @@ The name becomes part of every tool name, such as `scout-tools__echo`, so a serv
 
 
 {{< console >}}
-On Credential, pick one of four rows. Each row says its fact in a pill at the right, and the picked row opens its fields right under it, after one short sentence:
+On Credential, pick one of four rows. Each row shows a pill at the right, and the row you pick opens its fields under it. A help icon beside that row's name holds one short sentence:
 
-| Row | Pill | Sentence under the picked row |
+| Row | Pill | Help |
 |---|---|---|
 | None | no credential | Straza's audit still names who called. |
 | One shared secret | one identity | Straza stores it encrypted and adds it to every call. |
-| Each person's own token | each person | Each person pastes their own token once, on their self-service page. |
+| Each person's own token | each person | Pasted once on the self-service page. |
 | Each person's own sign-in | each person | Each person signs in once through keycloak. Your provider's name stands in place of keycloak. |
 
-{{< shot name="server-add-credential" caption="**One shared secret** picked, with the secret and how it is sent under the row." >}}
+{{< shot name="server-add-credential" caption="**One shared secret** picked, with the rows **Secret**, **Sent as** and **Sends** under it." >}}
 
-For one shared secret, type the secret in **Secret** and pick how it travels in **Sent as**. The line under them shows what each call sends, such as `Authorization: Bearer <secret>`. On a command or container server the one way is an environment variable, which shows as a fact, and you name the variable in **Variable name**.
+For one shared secret, type the secret in the row **Secret**, which carries the pill `stored encrypted`, and pick how it travels in the row **Sent as**. The row **Sends** shows what each call sends, such as `Authorization: Bearer <secret>`. On a command or container server the secret can only travel in an environment variable, so there is nothing to pick, and you name the variable in **Variable name**.
 
 A row that is not available keeps its place, says `not available`, and gives its reason under it. On a command or container server the two rows of each person's own credential read `Not on a container or command server, because one process has one identity. Use one shared secret, or run the server yourself and add it over HTTP.` When strazad has no identity provider set up, the sign-in row reads `Straza has no identity provider. Add one under oauth.providers in the strazad config, or pick another choice.` When the list of identity providers could not be read, it reads `The identity providers could not be read. Reload the page, or pick another choice.`
+
+
+A REST API server shows a fifth row, **Server's own token**, after **One shared secret**. Pick it, type the token address, pick whether the server proves itself with a client secret or a private key, and type the client id and the scopes. The client secret or the key goes into the same step and is stored encrypted after the publish. Straza gets a token at the token address and adds it to every call. Only a global admin sets a server's own token or changes its token address, proof, client id or scopes. A server's own admin can still store the client secret or the key. Every other row is available, with the fields it has on a remote server.
 
 The two rows of each person's own credential also ask what agents with no token or sign-in of their own run on:
 
@@ -139,7 +147,7 @@ Your manifest declares its credential in `straza.credential`: one shared secret,
 {{< console >}}
 On Review, read the server's facts on the card **The server** and Straza's verdict, such as the chip `accepted`, then press **Save and publish**. **View as YAML** under them holds the manifest the console sends. The console publishes the server, stores the secret you typed and checks the connection. **Save draft** adds the server to your working draft instead. When your choice needs a secret, the step then says `Save draft keeps no secret. Set it on the server's page after publishing.` Once the server is published, leaving the wizard does not remove it.
 
-{{< shot name="server-add-review" caption="The foot of Review, with what will happen and the buttons **Save draft** and **Save and publish**." >}}
+{{< shot name="server-add-review" caption="Review, with the server's facts, the verdict and what will happen." >}}
 {{< /console >}}
 
 
@@ -218,13 +226,15 @@ A server that has never answered a probe has no tool list to serve, so its tools
 
 
 {{< console >}}
-Once the server runs and lists its tools, the wizard ends on **What next**, under a line such as `scout-tools is live. Straza reached it and read 14 tools.` with your own count. Its tiles are **Give access to it**, **Write a policy for it** and **Open scout-tools**, each shown when your account may open that area.
+Once the server runs and lists its tools, the wizard ends on **What next**, under a line such as `scout-tools is live. Straza reached it and read 14 tools.` with your own count. Its tiles are **Give access to it** and **Open scout-tools**, each shown when your account may open that area.
+
+Straza sends no test request to a REST API, because a request could change data. The line above the tiles says so instead. When you ticked a tool that only reads, the step names it as the one to call first.
 
 {{< clicks "Give access to it" >}}
 
 {{< shot name="server-add-check" caption="The end of the wizard once the server runs, with the line that scout-tools is live and the tiles of **What next**." >}}
 
-New role opens on Application role with `scout-tools` picked. Type the word that completes the role's name after the server's name, then tick the tools on the Access step and say which calls need a person's approval. The fold `As a strazactl command` under the tiles holds the same role as one `strazactl roles create` line.
+New role opens on Application role with `scout-tools` picked. Type the word that completes the role's name after the server's name, then tick the tools on the Access step and say which calls need a person's approval. A tool of a REST API server shows its access in the Access column. The fold `As a strazactl command` under the tiles holds the same role as one `strazactl roles create` line.
 {{< /console >}}
 
 {{< cli >}}
@@ -240,7 +250,7 @@ An application role that reaches a server belongs to that server, so the identit
 ## When the server's tools change {#tool-changes .nostep}
 
 
-Straza reads each server's tool list at every health check, every 20 seconds by default, and at once when you press **Recheck** or run `strazactl apps recheck scout-tools`. It does not act on a server's own notice that its tool list changed, so a tool that a server adds, removes or changes shows up in Straza within one health check. A remote server is checked each time, and a command or container server while its process runs. `apps.healthInterval` in the config file sets the pace.
+Straza reads each server's tool list at every health check, every 20 seconds by default, and at once when you press **Recheck** or run `strazactl apps recheck scout-tools`. It does not act on a server's own notice that its tool list changed, so a tool that a server adds, removes or changes shows up in Straza within one health check. A remote server is checked each time, and a command or container server while its process runs. A REST API server's tools come from its manifest, so they change only when someone publishes a changed manifest. `apps.healthInterval` in the config file sets the pace.
 
 
 Straza takes in a tool only when its input schema is a JSON object of type `object`, as MCP requires, and it fills in that type where the schema or its type is missing. Straza leaves out a tool with any other input schema as if the server had not listed it, so no session sees the tool and a call to it gets the unknown-tool answer. Each time the set of left-out tools changes, strazad logs one warning line that starts `manager: tools of an MCP server are not listed` and names the server and the tools.
@@ -319,13 +329,19 @@ A server that holds a git host's credential, such as ghapp, can also serve git t
 ## Runtimes, limits and timeouts {.nostep}
 
 
-`runtime.kind` selects exactly one of three runtimes, and the manifest is invalid when the matching block is missing or a second one is present.
+`runtime.kind` selects exactly one of four runtimes, and the manifest is invalid when the matching block is missing or a second one is present.
 
 | Kind | Block | How Straza runs it |
 |---|---|---|
 | `remote` | `remote: {url, auth}` | streamable HTTP to a server you run, health by MCP ping |
 | `command` | `command: {exec, args, env, workdir}` | a child process over stdio, restarted with backoff, refused under the enterprise profile |
 | `oci` | `oci: {image, sandbox, env}` | a container over stdio, which installs but stays `degraded` and never starts where strazad finds no docker |
+| `rest` | `rest: {baseUrl, headers, tools}` | a REST API that Straza calls itself, one HTTP request below `baseUrl` for each call of a tool the manifest lists, with no process, no MCP session and no health ping |
+
+
+The console's Add MCP server wizard adds a REST API server from its OpenAPI file, as the steps above show. A manifest file works too, with `strazactl apps install -f` or in a draft, and [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md" >}}) writes one with strazactl.
+
+On a REST API server's page, **Change tools** on the Tools tab opens the same table, filled with the stored tools. A newer OpenAPI file adds the operations you can tick. A stored tool whose operation the file changed is marked `changed in the file`, and the row under it holds a **Use** switch between **Stored** and **From the file**. **From the file** gives the tool the file's request, parameters and body, while the tool's name, access and description stay, and the chip turns to `updated`. A parameter that the file still has in the same place keeps its fixed value, and its description where it had one. When the file adds, drops or moves a parameter, a table under the switch lists it with the columns Parameter, Travels in, In the file and Fixed value. A dropped or moved parameter's fixed value is marked `kept` while you use the stored request and `dropped` once you take the file's. A tool the file no longer holds is marked `not in this file` and stays until you untick it. **Change address and headers** on the Connection card edits the base address and the fixed headers, and **Change** on the Server authentication card changes the credential. Only a global admin changes the address, the fixed headers or the tools of a REST API server.
 
 
 A `command` server is a process of strazad itself, on strazad's host and as strazad's user, so it can read Straza's keys and data. The enterprise profile therefore refuses the `command` runtime, with no setting to turn it back on. An install or a draft that names one is refused with a sentence that says why, a stored one stays `degraded` and never starts, and `/version` leaves `command` out of its `runtimes`. Run such a server as its own service or pod and add it as `remote`. The standalone profile still runs `command` servers, so use one there only for code you trust.
@@ -337,7 +353,7 @@ A `command` server is a process of strazad itself, on strazad's host and as stra
 `remote.auth` is `inject` unless you set it, and the gateway then adds the credential that `straza.credential` declares. `passthrough` is reserved for a later token exchange and today means that the gateway adds no credential. In both modes the gateway never forwards the agent's own `Authorization` header, because it carries the Straza session token.
 
 
-`exposure.tools` caps what exists in any catalog, `["*"]` by default, and a role's access row narrows it further. `limits.rps` bounds the calls of one session to the server at the gateway. A remote server without it gets 20 calls a second for each session, so set a higher number for a server that one session calls faster, and a server on another runtime without it has no limit. All sessions of one person or agent together get five times the rate of one session, which is 100 calls a second on a remote server without `limits.rps`. Raising `limits.rps` raises both limits. `limits.timeoutSeconds` caps one upstream call, and without it the server-wide `apps.upstreamTimeout` applies, 30 seconds by default. `limits.cpu` and `limits.mem` are parsed and stored, and nothing enforces them yet. strazad checks each server's health and compares its tools with the last list every `apps.healthInterval`, 20 seconds by default. Both server-wide settings live in the strazad config file, and [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#mcp-servers" >}}) lists them with the other intervals.
+`exposure.tools` caps what exists in any catalog, `["*"]` by default, and a role's access row narrows it further. `limits.rps` bounds the calls of one session to the server at the gateway. A remote or REST API server without it gets 20 calls a second for each session, so set a higher number for a server that one session calls faster, and a server on another runtime without it has no limit. All sessions of one person or agent together get five times the rate of one session, which is 100 calls a second on a remote or REST API server without `limits.rps`. Raising `limits.rps` raises both limits. `limits.timeoutSeconds` caps one upstream call, and without it the server-wide `apps.upstreamTimeout` applies, 30 seconds by default. `limits.cpu` and `limits.mem` are parsed and stored, and nothing enforces them yet. strazad checks each server's health and compares its tools with the last list every `apps.healthInterval`, 20 seconds by default. Both server-wide settings live in the strazad config file, and [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#mcp-servers" >}}) lists them with the other intervals.
 
 ## Import a registry record {.nostep}
 

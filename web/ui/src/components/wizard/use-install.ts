@@ -18,7 +18,7 @@ export type InstallArgs = { name: string; url: string; secret: string | null; on
 const SECRET_UNSURE = "The secret may not be stored.";
 const SECRET_UNREACHABLE = "Straza did not answer. Check Server authentication on the server's Overview before setting it again.";
 export const CHECK_UNREACHABLE = "Straza did not answer. Check the connection, then Recheck.";
-const RECHECK_UNREACHABLE = "Straza did not answer. Check the connection, then try again.";
+export const RECHECK_UNREACHABLE = "Straza did not answer. Check the connection, then try again.";
 
 const stateOf = (read: HealthRead): RowState => (read.kind === "running" ? "done" : read.kind === "refused" ? "refused" : "failed");
 const bare = (message: string) => message.replace(/\.$/, "");

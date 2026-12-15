@@ -2,15 +2,27 @@ package server
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/manager"
 	"github.com/strazahq/straza/internal/policy"
@@ -456,7 +468,14 @@ func TestDraftSubmitRecordQuotesNoDocument(t *testing.T) {
 // result: a call that may have run, because the server ended its session
 // while it ran, it ran out of time or its request ended, says so and to
 // check before trying once more, with no retry advice, and any other
-// failure names the cause and the bounded retry.
+// failure names the cause and the bounded retry. A REST API's 429 that asks
+// to wait names the wait, and an answer over a tool's limit names the limit
+// and the tool and says the API got the call. A certificate Straza does not
+// trust says the call was not sent, quotes the certificate error alone and
+// says that sending it again will not help, and a tool the catalog marks as
+// one that only reads and that ran out of time may be called once more. The
+// log line of a failure the server or the network to it caused is a Warn,
+// told by the error's type, and any other failure's an Error.
 func TestCallFailedMsg(t *testing.T) {
 	t.Parallel()
 	alive := context.Background()
@@ -465,6 +484,12 @@ func TestCallFailedMsg(t *testing.T) {
 	left, cancelLeft := context.WithCancel(alive)
 	cancelLeft()
 	const check = ", so the call may have taken effect, and Straza does not send it again. Check whether it took effect before you try it once more."
+	// untrusted is the error net/http gives for a certificate the TLS
+	// handshake refused, and distrust the sentence that follows its text.
+	untrusted := func(cause error) error {
+		return &url.Error{Op: "Post", URL: "https://api.example.com", Err: &tls.CertificateVerificationError{Err: cause}}
+	}
+	const distrust = ". Sending it again will not help, so tell the user, who can ask an administrator to check the server's certificate."
 	rows := []struct {
 		name string
 		ctx  context.Context
@@ -509,10 +534,194 @@ func TestCallFailedMsg(t *testing.T) {
 		{"the server is busy", alive, refusal(http.StatusTooManyRequests),
 			"Straza: the call to the MCP server pg failed: the MCP server pg answered the call with HTTP 429 Too Many Requests, so the call did not run. " +
 				"Try the call once more in a minute. If it fails again, tell the user."},
+		{"a REST API asks to wait", alive, fmt.Errorf("calling: %w", &manager.RefusedError{Server: "pg", Status: http.StatusTooManyRequests, RetryAfter: 2 * time.Minute}),
+			"Straza: the API of pg answered that it got too many requests (HTTP 429) and asks to wait 120 seconds, so the call did not run. Wait that long before you call the tool again."},
+		{"a REST API's answer is over the tool's limit of whole MiB", alive, &manager.AnswerTooLargeError{Limit: 2 << 20},
+			"Straza: pg answered with more than 2 MiB, the most the tool list_rows may return, so Straza dropped the answer. The API got the call, so do not send it again to get the answer. " +
+				"Ask for less, for example a smaller range or one page at a time."},
+		{"a REST API's answer is over a limit in bytes", alive, &manager.AnswerTooLargeError{Limit: 1536},
+			"Straza: pg answered with more than 1536 bytes, the most the tool list_rows may return, so Straza dropped the answer. The API got the call, so do not send it again to get the answer. " +
+				"Ask for less, for example a smaller range or one page at a time."},
+		{"a REST API's answer is over the tool's limit of whole KiB", alive, &manager.AnswerTooLargeError{Limit: 3 << 10},
+			"Straza: pg answered with more than 3 KiB, the most the tool list_rows may return, so Straza dropped the answer. The API got the call, so do not send it again to get the answer. " +
+				"Ask for less, for example a smaller range or one page at a time."},
+		{"a certificate signed by an unknown authority", alive, untrusted(x509.UnknownAuthorityError{}),
+			"Straza: the call was not sent to the MCP server pg, because Straza does not trust its certificate: x509: certificate signed by unknown authority" + distrust},
+		{"an expired certificate", alive,
+			untrusted(x509.CertificateInvalidError{Reason: x509.Expired, Detail: "current time 2026-12-07T09:00:00Z is after 2026-12-01T00:00:00Z"}),
+			"Straza: the call was not sent to the MCP server pg, because Straza does not trust its certificate: " +
+				"x509: certificate has expired or is not yet valid: current time 2026-12-07T09:00:00Z is after 2026-12-01T00:00:00Z" + distrust},
+		{"a certificate for another host name", alive,
+			untrusted(x509.HostnameError{Certificate: &x509.Certificate{DNSNames: []string{"other.example.com"}}, Host: "api.example.com"}),
+			"Straza: the call was not sent to the MCP server pg, because Straza does not trust its certificate: x509: certificate is valid for other.example.com, not api.example.com" + distrust},
+		{"a remote server's certificate refused as its session opened", alive,
+			fmt.Errorf("the connection to MCP server pg failed: %w. An administrator checks that the server runs and answers at the address in its manifest",
+				untrusted(x509.UnknownAuthorityError{})),
+			"Straza: the call was not sent to the MCP server pg, because Straza does not trust its certificate: x509: certificate signed by unknown authority" + distrust},
+		{"an x509 error with no TLS error around it", alive, fmt.Errorf("calling: %w", x509.UnknownAuthorityError{}),
+			"Straza: the call was not sent to the MCP server pg, because Straza does not trust its certificate: x509: certificate signed by unknown authority" + distrust},
+		{"a server that does not speak TLS", alive,
+			&url.Error{Op: "Post", URL: "https://api.example.com", Err: tls.RecordHeaderError{Msg: "first record does not look like a TLS handshake"}},
+			`Straza: the call to the MCP server pg failed: Post "https://api.example.com": tls: first record does not look like a TLS handshake. ` +
+				"Try the call once more in a minute. If it fails again, tell the user."},
 	}...)
 	fix := credentialFix("pg", "", policy.Subject{})
 	for _, row := range rows {
-		if got := callFailedMsg(row.ctx, "pg", 30*time.Second, fix, row.err); got != row.want {
+		if got, _ := callFailedMsg(row.ctx, "pg", "list_rows", false, 30*time.Second, fix, row.err, false); got != row.want {
+			t.Errorf("%s:\n got %q\nwant %q", row.name, got, row.want)
+		}
+	}
+	// A tool the catalog marks as one that only reads may be called once
+	// more when its time ran out, and only then. The catalog marks only a
+	// rest server's tool, whatever readOnlyHint another server sets.
+	marked := []struct {
+		name, kind string
+		hint       bool // the tool's readOnlyHint
+		ctx        context.Context
+		err        error
+		want       string
+	}{
+		{"a rest server's read tool ran out of time", manager.RuntimeRest, true, expired, context.DeadlineExceeded,
+			"Straza: the MCP server pg did not answer within 30s. The tool list_rows only reads, so you can call it once more."},
+		{"a rest server's tool without the mark ran out of time", manager.RuntimeRest, false, expired, context.DeadlineExceeded,
+			"Straza: the MCP server pg did not answer the call within 30s" + check},
+		{"a rest server's read tool's request ended for another reason", manager.RuntimeRest, true, left, context.Canceled,
+			"Straza: the MCP server pg did not answer the call before the request ended" + check},
+		{"a remote server's tool marked read only ran out of time", manager.RuntimeRemote, true, expired, context.DeadlineExceeded,
+			"Straza: the MCP server pg did not answer the call within 30s" + check},
+		{"a command server's tool marked read only ran out of time", manager.RuntimeCommand, true, expired, context.DeadlineExceeded,
+			"Straza: the MCP server pg did not answer the call within 30s" + check},
+		{"an oci server's tool marked read only ran out of time", manager.RuntimeOCI, true, expired, context.DeadlineExceeded,
+			"Straza: the MCP server pg did not answer the call within 30s" + check},
+	}
+	for _, row := range marked {
+		tool := &mcp.Tool{Name: "list_rows"}
+		if row.hint {
+			tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true}
+		}
+		readOnly := readOnlyMark(row.kind, tool)
+		if got, _ := callFailedMsg(row.ctx, "pg", "list_rows", readOnly, 30*time.Second, fix, row.err, false); got != row.want {
+			t.Errorf("%s:\n got %q\nwant %q", row.name, got, row.want)
+		}
+	}
+	// The runtimes mark these ends of a call for the level and leave their
+	// sentences as they were.
+	handshake, newSession, oddStatus := handshakeTimeoutErr(t), newSessionRefusedErr(t), oddStatusErr(t)
+	for _, row := range []struct {
+		err  error
+		want string
+	}{
+		{handshake, "the MCP server pg did not answer the connect handshake within 200ms, so Straza dials it again on the next call or health check. " +
+			"An administrator checks that the server runs and answers at the address in its manifest"},
+		{newSession, "the MCP server pg did not take the call on a new session either, so the call did not run"},
+		{oddStatus, "the API of pg answered with the status 600, which is not an HTTP status"},
+	} {
+		if row.err.Error() != row.want {
+			t.Errorf("the runtime's error is %q, want %q", row.err, row.want)
+		}
+	}
+	levels := []struct {
+		name string
+		err  error
+		want slog.Level
+	}{
+		{"the connection was refused", sessionStartErr(dialErr(&os.SyscallError{Syscall: "connect", Err: syscall.ECONNREFUSED})), slog.LevelWarn},
+		{"the server's name does not resolve", sessionStartErr(dialErr(&net.DNSError{Err: "no such host", Name: "api.example.com", IsNotFound: true})), slog.LevelWarn},
+		{"the host cannot be reached", sessionStartErr(dialErr(&os.SyscallError{Syscall: "connect", Err: syscall.EHOSTUNREACH})), slog.LevelWarn},
+		{"the server ended the connection", sessionStartErr(postErr(io.EOF)), slog.LevelWarn},
+		{"the connection ended inside an answer", sessionStartErr(postErr(io.ErrUnexpectedEOF)), slog.LevelWarn},
+		{"the server reset the connection", sessionStartErr(postErr(&net.OpError{Op: "read", Net: "tcp", Err: &os.SyscallError{Syscall: "read", Err: syscall.ECONNRESET}})), slog.LevelWarn},
+		{"the server reset the HTTP/2 stream", sessionStartErr(resetStreamErr(t)), slog.LevelWarn},
+		{"the server answered with a JSON-RPC error", fmt.Errorf("calling \"tools/call\": %w", &jsonrpc.Error{Code: -32602, Message: "invalid params"}), slog.LevelWarn},
+		{"the server answered 504 to the start of its session", startStatusErr(t, http.StatusGatewayTimeout), slog.LevelWarn},
+		{"the server answered 500 to the start of its session", startStatusErr(t, http.StatusInternalServerError), slog.LevelWarn},
+		{"the server answered the connect handshake late", handshake, slog.LevelWarn},
+		{"the server answered 404 to the call on a new session", newSession, slog.LevelWarn},
+		{"a REST API answered a status outside 200 to 599", oddStatus, slog.LevelWarn},
+		{"a server published again while the call waited for its token", fmt.Errorf("published again: %w", manager.ErrNotReady), slog.LevelWarn},
+		{"Straza's own refusal to dial the address", sessionStartErr(dialErr(fmt.Errorf("refused: %w", manager.ErrDialRefused))), slog.LevelError},
+		{"a certificate Straza does not trust", untrusted(x509.UnknownAuthorityError{}), slog.LevelError},
+		{"an error of no known kind, whose text names a refused connection", errors.New("dial tcp: connect: connection refused"), slog.LevelError},
+	}
+	for _, row := range levels {
+		if _, got := callFailedMsg(alive, "pg", "list_rows", false, 30*time.Second, fix, row.err, false); got != row.want {
+			t.Errorf("%s: level %v, want %v", row.name, got, row.want)
+		}
+	}
+}
+
+// postErr is the error net/http gives for the POST of a call or of the
+// start of a session that failed with err.
+func postErr(err error) error {
+	return &url.Error{Op: "Post", URL: "https://api.example.com", Err: err}
+}
+
+// dialErr is the error net/http gives for a POST whose connection could
+// not be made, because the dial failed with err.
+func dialErr(err error) error { return postErr(&net.OpError{Op: "dial", Net: "tcp", Err: err}) }
+
+// sessionStartErr is the error of a call to the remote server pg whose
+// session could not start, as the manager wraps the transport's error err.
+func sessionStartErr(err error) error {
+	return fmt.Errorf("the connection to MCP server pg failed: %w. An administrator checks that the server runs and answers at the address in its manifest",
+		fmt.Errorf("calling \"initialize\": %w", err))
+}
+
+// resetStreamErr answers the error net/http gives for a POST whose HTTP/2
+// stream the server reset. It is a live one, since net/http's own type of
+// the reset is not exported.
+func resetStreamErr(t *testing.T) error {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	resp, err := srv.Client().Post(srv.URL, "application/json", strings.NewReader("{}"))
+	if err == nil {
+		_ = resp.Body.Close()
+		t.Fatal("the server answered, want a reset stream")
+	}
+	return err
+}
+
+// TestCallFailedMsgNoMemory pins the answer on /mcp to a call whose answer
+// was dropped for lack of room in the memory budget: it names the server
+// and says that the call may have run, and whether the answer was marked as
+// needing more than the whole budget chooses between a retry in a few
+// seconds for a read and a smaller answer. The mark changes no other
+// failure's answer.
+func TestCallFailedMsgNoMemory(t *testing.T) {
+	t.Parallel()
+	alive := context.Background()
+	expired, cancelExpired := context.WithDeadline(alive, time.Now().Add(-time.Second))
+	defer cancelExpired()
+	const (
+		full = "Straza: the answer from pg was dropped, because this Straza server is holding as many large answers as its memory allows right now. Your call may have run. " +
+			"If it only reads, send it again in a few seconds or ask for less data in one call. If it changes something, check the result before you send it again."
+		tooLarge = "Straza: the answer from pg was dropped, because it needs more memory than this Straza server may use for one answer. Your call may have run. " +
+			"Ask for less data in one call, with a filter or a smaller page. An administrator can raise the memory limit of the Straza server."
+	)
+	rows := []struct {
+		name   string
+		ctx    context.Context
+		err    error
+		marked bool
+		want   string
+	}{
+		{"the budget was full", alive, manager.ErrAnswerNoMemory, false, full},
+		{"the answer needs more than the whole budget", alive, manager.ErrAnswerNoMemory, true, tooLarge},
+		{"a runtime's wrapped drop, the budget full", alive, fmt.Errorf("calling \"tools/call\": %w", manager.ErrAnswerNoMemory), false, full},
+		{"a runtime's wrapped drop, too large", alive, fmt.Errorf("calling \"tools/call\": %w", manager.ErrAnswerNoMemory), true, tooLarge},
+		{"a drop as the call's time ran out", expired, manager.ErrAnswerNoMemory, false, full},
+		{"a mark on an answer over 16 MiB", alive, &manager.AnswerTooLargeError{}, true,
+			"Straza: an answer from pg was larger than 16 MiB, so it was dropped and that connection was closed. Your call may have run. " +
+				"If it asked for a lot, ask for less, for example a smaller range or one page at a time. Check whether it took effect before you send it again."},
+		{"a mark on a call that ran out of time", expired, context.DeadlineExceeded, true,
+			"Straza: the MCP server pg did not answer the call within 30s, so the call may have taken effect, and Straza does not send it again. Check whether it took effect before you try it once more."},
+	}
+	fix := credentialFix("pg", "", policy.Subject{})
+	for _, row := range rows {
+		if got, _ := callFailedMsg(row.ctx, "pg", "list_rows", false, 30*time.Second, fix, row.err, row.marked); got != row.want {
 			t.Errorf("%s:\n got %q\nwant %q", row.name, got, row.want)
 		}
 	}

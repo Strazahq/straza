@@ -8,6 +8,7 @@ import { FetchError } from "@/components/error-state";
 import { HelpTip } from "@/components/help-tip";
 import { Segmented } from "@/components/segmented";
 import { type ApiError, type AppRow, type LogsAnswer, appLogs, listAudit, listChanges } from "@/lib/api";
+import { LOG_EMPTY_REST, LOG_HELP_REST, runtimeOf } from "@/lib/runtime-words";
 import { type EventRow, type LogRow, absTime, driftRow, eventRow, foldRuns, probeWords, relTimeText, removedAt } from "@/lib/words";
 import { cn } from "@/lib/utils";
 
@@ -158,9 +159,12 @@ function Log({ app }: { app: AppRow }) {
   const remote = app.runtime === "remote";
   const { data, error } = usePoll<LogsAnswer | null>(() => (remote ? Promise.resolve(null) : appLogs(app.id)), LOG_POLL_MS, app.id + "/" + app.runtime, !follow);
 
+  // A REST API server has no process, so its ring holds Straza's own lines
+  // about its state.
+  const rest = runtimeOf(app) === "rest";
   const head = <div className={cn(CAPS, "mb-1.5")}>log</div>;
   // The ring's heading carries the help that says what the lines are.
-  const ringHead = <div className={cn(CAPS, "mb-1.5 flex items-center gap-1.5")}>log<HelpTip label="log" text={LOG_HELP} /></div>;
+  const ringHead = <div className={cn(CAPS, "mb-1.5 flex items-center gap-1.5")}>log<HelpTip label="log" text={rest ? LOG_HELP_REST : LOG_HELP} /></div>;
   if (remote) {
     return (
       <section>{head}
@@ -184,7 +188,7 @@ function Log({ app }: { app: AppRow }) {
 
   const entries = data.entries || (data.lines || []).map((line) => ({ t: "", line }));
   if (entries.length === 0) {
-    return <section>{head}{problem}<div className={BOX}><EmptyState icon={ScrollTextIcon} title="No log output">The runtime has not written anything yet.</EmptyState></div></section>;
+    return <section>{head}{problem}<div className={BOX}><EmptyState icon={ScrollTextIcon} title="No log output">{rest ? LOG_EMPTY_REST : "The runtime has not written anything yet."}</EmptyState></div></section>;
   }
   const rows = logRows(entries, app, span);
   const tally = { err: 0, wrn: 0, lines: 0, lastErr: "" };

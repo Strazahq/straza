@@ -1,0 +1,10 @@
+openapi: 3.0.3
+info: {title: Fragment, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /search#advanced:
+    get:
+      operationId: searchAdvanced
+      description: Searches with every filter.
+      parameters:
+        - {name: q, in: query, required: true, schema: {type: string}}

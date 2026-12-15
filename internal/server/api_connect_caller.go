@@ -141,3 +141,13 @@ func (a *App) tokenSignInRefusal(target store.User, server, provider string) str
 	return fmt.Sprintf("a sign-in at %s is stored only for the person who finishes it in a browser, so an admin API token cannot start one for %s. "+
 		"%s signs in on the Credentials tab of the self-service page: %s", provider, target.Username, target.Username, page)
 }
+
+// probeWord is the value of probe in the answer and the record of a pasted
+// token: ok when the server tested the token before it stored it, none when
+// it stored it without a test.
+func probeWord(tested bool) string {
+	if tested {
+		return "ok"
+	}
+	return "none"
+}

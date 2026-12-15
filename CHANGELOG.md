@@ -10,6 +10,217 @@ Straza numbers its binaries, its API and its wire formats.
 
 ## [Unreleased]
 
+## [2.5.0] - 2026-12-15
+
+Straza 2.5.0 lets you add a REST API as an MCP server from its OpenAPI file, with a shared secret,
+the server's own token, or each caller's own token or sign-in. strazad now runs each migration in
+one transaction and refuses a second strazad on the same SQLite database. The first start runs
+migrations 53 to 55. Older straza clients and approver apps keep working, and fixes to the client
+itself need the 2.5.0 client. [Upgrade from 2.4.0 to 2.5.0](https://docs.straza.ai/guides/operate/backup-and-upgrade/#upgrade-from-240-to-250)
+lists each step.
+
+### Upgrade notes
+
+#### On every install
+
+1. Before the upgrade, run the query in
+   [Check for secrets stored twice](https://docs.straza.ai/guides/operate/backup-and-upgrade/#check-for-secrets-stored-twice).
+   For each row it returns, replace that secret at its provider after the upgrade, because calls may
+   have gone on using the old value after you replaced or removed it.
+2. If your SIEM reads a field as a fixed list, add `none` to `probe` of `straza.identity.updated`,
+   `memory_full` to `errorClass` of `straza.audit.mcp`, `decide-refused` to `phase` of
+   `straza.audit.approval`, and `approver-token` to `actorVia` and `sign-in` to `origin` of
+   `straza.audit.admin`.
+3. If `store.dsn` holds a Postgres address while `store.driver` is not `postgres`, strazad now
+   refuses to start. 2.4.0 kept that install's data in a SQLite file, and
+   [Upgrade from 2.4.0 to 2.5.0](https://docs.straza.ai/guides/operate/backup-and-upgrade/#upgrade-from-240-to-250)
+   says how to keep it.
+4. After the upgrade, look at the stored secrets of each server where you removed one earlier. If
+   the secret is still there, remove it and revoke it at the provider. The query of step 1 cannot
+   show a copy that a Remove left behind.
+5. Expect a call to ask for approval again after you rename a policy set or move its rule to another
+   set. An approval now counts only in the set of the rule that raised it.
+
+#### On SQLite, a standalone install
+
+6. Check that the folder of the database is on a file system that supports file locks. strazad now
+   locks a file beside the database, `straza.db.strazad.lock` by default, and does not start when it
+   cannot.
+7. Stop the earlier strazad and wait until it has exited before you start this one. An earlier
+   strazad takes no lock, so the new one cannot see that it still runs.
+
+#### On Postgres, with Docker Compose or Kubernetes
+
+8. Upgrade every strazad replica before you add the first REST API server. A 2.4.0 replica does not
+   start it and logs `manager: a server changed on another replica did not start on this one`, with
+   `err` set to `manager: unknown runtime kind "rest"`.
+9. On Kubernetes, run a plain `helm upgrade` without a scale to zero. The rolling update replaces
+   the pods while the rest keep serving calls, and a single pod serves until its replacement is
+   ready.
+
+#### When you go back to 2.4.0
+
+10. Revoke at the provider each secret that Straza marks as saved for another credential type.
+    `strazad migrate --to` deletes it in the step from migration 55 to 54, and no audit record shows
+    it.
+11. Before the step from 54 to 53, export each REST API server with `strazactl apps export`, and
+    keep its secrets, application roles and their holders, which the export lacks.
+    [The step](https://docs.straza.ai/guides/operate/backup-and-upgrade/#roll-back) deletes the
+    server with all of these and its access, and leaves no audit record.
+12. Let approvers decide the pending approval requests first. The step from migration 53 to 52 marks
+    a pending request expired when a newer one for the same call waits under another policy set, and
+    its call asks again.
+
+### Added
+
+- You can add a REST API as an MCP server, kind `rest`, and Straza adds the credential to each
+  request, so no agent sees it.
+  [Turn a REST API into an MCP server](https://docs.straza.ai/guides/serve-mcp-apps/rest-api-server/)
+  shows how.
+- `strazactl apps import --openapi FILE` turns an OpenAPI 3 or Swagger 2 file of up to 64 MiB into a
+  REST API server's document with up to 200 tools. `--list` shows the file's operations.
+- The [Add MCP server](https://docs.straza.ai/guides/serve-mcp-apps/add-a-server/) wizard adds a
+  REST API from an OpenAPI file of up to 1 MiB. You tick the operations that become tools and edit
+  their names, descriptions and access.
+- On a REST API server's page, you edit the server with Change address and headers and with Change
+  tools, which also takes a newer file. Only `apps:write` or `straza-global-mcp-admin` changes them or
+  the token settings.
+- With Server's own token, `service_token`, Straza gets a short-lived token for a REST API server
+  with a client secret or a private key.
+  [Turn a REST API into an MCP server](https://docs.straza.ai/guides/serve-mcp-apps/rest-api-server/)
+  shows it for Microsoft Graph.
+- A REST API server can run on
+  [each caller's own token or sign-in](https://docs.straza.ai/guides/serve-mcp-apps/caller-credentials/),
+  so the API sees each person. Straza stores a pasted token without testing it.
+- The outcome record of a call that a REST API answered, or that a remote MCP server refused with a
+  4xx, carries `httpStatus`. The Audit page shows it as a pill such as `HTTP 404`.
+- A REST API server's secrets serve only the credential type they were stored for, so store them
+  again after you switch the type. Until then the server's own secret makes it `degraded`, and a
+  role's secret refuses only that role's calls.
+- On SQLite, a second `strazad serve` on the same database does not start and says why, and
+  `strazad migrate` refuses while strazad runs.
+- strazad and `strazad migrate` log a line such as `applying migration 53 of 55` for each migration,
+  and on Postgres a line while they wait for another strazad.
+- Six actions that left no audit record now write one, among them removing an approver device, a
+  break-glass sign-in and a refused approve or deny.
+- `strazactl spec validate role -f FILE` checks a Role document offline, with the checks of a draft
+  that need no server.
+
+### Changed
+
+- strazad applies each migration and records its version in one transaction, so a failed migration
+  is rolled back. strazad then names the migration the database is at.
+- Stopping strazad during an upgrade no longer leaves the database marked dirty. strazad finishes the
+  running migration and exits, a kill rolls it back, and the next start goes on.
+- strazad refuses a `schema_migrations` table with more than one row or a row it cannot read, and
+  says what the table holds.
+- After `strazad migrate --to N` goes back, it prints the command for the next step back as well as
+  the release to start.
+- strazad refuses to start when `store.dsn` holds a Postgres address and `store.driver` is not
+  `postgres`. Before, it created a SQLite file at a path spelled like the address.
+- At start, strazad waits up to 60 seconds for Postgres or an external NATS that does not answer
+  yet. If it gives up, it names what to check.
+- A refusal for a missing scope says to mint a new admin API token with that scope, or to ask an
+  administrator for a role that grants it.
+- A shell rule that sets `approve.binding: tool` now gets the advisory `binding-not-read`, because
+  each approval of such a rule still covers one exact command.
+- In a container, strazad refuses a phone's QR code while it has only guessed the address phones
+  dial. Set `STRAZA_APPROVER_TLS_PUBLIC_URL` and publish port 8443, as
+  [Pair phones with this server](https://docs.straza.ai/guides/operate/docker/#pair-phones-with-this-server)
+  shows.
+- A draft, policy set or app manifest is refused at once over 100,000 values, 2 MiB of text after
+  aliases, 128 levels or 1,000 keys in a mapping, or with a repeated key or a YAML `%TAG` directive.
+- Draft requests, an agent's `straza__draft_submit` and the background check count against the
+  memory budget for requests in flight. When it is full, draft requests get 429 with
+  `Retry-After: 2`, `straza__draft_submit` is refused and the check waits. Publishing is not counted.
+- A server's answer to a tool call counts against that memory budget. An answer that does not fit
+  is dropped, and its outcome record carries the `errorClass` `memory_full`.
+- In the shipped Compose file, Docker starts strazad, Postgres and NATS again after they stop on an
+  error or a memory kill, and after a restart of Docker or the host.
+- `/readyz` answers 503 when strazad's audit relay or audit chain writer has failed for 30 seconds,
+  so a readiness check stops sending it calls.
+- Straza refuses to store a role's secret when the role has no access to the server. Before, the
+  secret was stored and never used.
+- On a remote or REST API server, a call uses the secret of the role that let it through, or else
+  the server's own. Before, it could use another role's secret.
+- The record of a command or container call names the secret its process started with in
+  `credentialId`.
+- `strazactl apps install -f`, `strazactl spec validate app` and an install's dry run refuse a
+  manifest that holds a second YAML document.
+- On a server's Overview, the Server authentication card shows its facts as rows, and the secrets
+  stored for roles form a table of their own.
+- The approval dialog shows a shell command of several lines with its line breaks, and a cut summary
+  or Slack card says what it left out.
+- `straza mcp` passes a gateway refusal, such as the one for a disabled user, to the agent. Before,
+  the agent read that the call may have run.
+- When Straza does not trust an MCP server's certificate, the agent reads that a retry will not
+  help. A read tool of a REST API that timed out tells the agent it may call once more.
+- The gateway answers JSON that is not one JSON-RPC message, such as `null` or `{}`, with -32600.
+  Before, `null` and `{}` got 202 with no body. A batch keeps -32700.
+- After you revoke a session, each call the client refuses in it leaves a deny record with the rule
+  `revoked`.
+- A tool call that fails because the MCP server is down, answers with a 4xx or times out logs a
+  warning instead of an error.
+- Straza refuses an answer from a remote MCP server or a REST API whose headers pass 64 KiB.
+
+### Fixed
+
+- Two writes of a secret at the same moment could store it twice, and calls could keep using a
+  secret you replaced or removed. The database now refuses a second copy.
+- A database an earlier release left marked dirty no longer needs a hand edit. strazad goes on when
+  its tables match exactly one migration, and otherwise says to restore the backup.
+- On Postgres, a strazad that starts while another one migrates the database waits for it. Before,
+  it could stop after 15 seconds or advise restoring a backup.
+- `strazad migrate` says what to do next when `--to` is not a number, when it may not open the SQLite
+  file, and when Postgres refuses the connection.
+- A large draft no longer makes strazad allocate gigabytes. Checking a policy draft of 8,000 rules
+  took about 8 GB and now takes about 330 MiB.
+- The policy save and validate routes answer 413 for a policy set over 1 MiB, where they dropped
+  the rest without a word.
+- A refused draft or app manifest quotes its first problem and counts the rest, so the answer stays
+  short. A draft's policy refusal no longer names Go types.
+- Turning a policy set off keeps its published text when its saved edit fails the checks. The edit
+  is closed, and `strazactl policy apply` lists what turning it on would refuse.
+- Filtering the audit list by a type prefix such as `straza.audit` no longer gives a short or empty
+  page while more matching records follow.
+- A wrong database password or NATS credentials stop strazad with a sentence that names
+  `store.dsn` or `events.url`.
+- After the NATS stream `STRAZA_AUDIT` or one of its consumers is deleted, strazad no longer floods
+  its log. It creates the consumer again, and the stream at its next start.
+- strazad no longer stops at every start when a stored remote, command or container server lacks
+  the block of its kind. That server shows `degraded` instead.
+- On Postgres, a start of strazad no longer leaves 18 `ERROR` lines in the database's log.
+- strazad ignores spaces around `oidc.bootstrapAdmin`. While no admin exists, a refused sign-in, or
+  a sign-in name that differs from it only by letter case, logs a line that names the setting.
+- A busy agent host no longer leaves a failed sign-in record with no user about every 20 minutes,
+  because the client stops refreshing a token that strazad would refuse.
+- When `straza service` cannot create its state folder, for lack of permission or on a read-only
+  file system, the error now says to set `STRAZA_HOME` to a folder you own.
+- Deleting a role now deletes the secrets stored for it, and undoing that removal says so. A secret
+  that an earlier release left behind this way stays.
+- Over HTTP/2, a tool call to a remote MCP server no longer goes out a second time after the server
+  resets the stream.
+
+### Security
+
+- An approval counts only in the policy set of the rule that raised it. Before, it also let a call
+  through under a rule of the same id in another set.
+- The preview of a held call masks values under keys such as `password`, and the password inside an
+  address when it is made only of letters, digits and URL marks. Before, approvers saw them in clear.
+- With conversation recording on, the client no longer uploads text written while recording was
+  off, or the old replies of a session resumed from before the install.
+- When strazad cannot reach NATS at start, its log no longer shows the password of a second server
+  in `events.url`, or of an address it cannot parse.
+- On Postgres, an enrolled client can no longer stall the audit chain or transcripts with a record id
+  over about 2.7 KB. On any database, an empty id no longer stalls transcripts. Before, such a
+  record failed on every try.
+- Built with Go 1.26.12, which fixes GO-2026-7037, GO-2026-7039, GO-2026-7049, GO-2026-7051 and
+  GO-2026-7052 in Go's HTTP code. Four let crafted input cost CPU or memory.
+- A REST API server never sends a stored private key as its client secret. Straza refuses such a
+  call, and refuses a private key where a client secret is asked for.
+- A decider's reason that holds a C1 control character, such as U+0085, is now refused like the
+  other control characters, so it cannot fake a second line.
+
 ## [2.4.0] - 2026-12-04
 
 Straza 2.4.0 records how each MCP call through the gateway ended, shows the last 7 and 30 days on
@@ -893,7 +1104,8 @@ The first public release.
 - Signed release archives for Linux, macOS and Windows, the container image
   `ghcr.io/strazahq/straza` and the Helm chart under `deploy/helm/straza`.
 
-[Unreleased]: https://github.com/strazahq/straza/compare/v2.4.0...HEAD
+[Unreleased]: https://github.com/strazahq/straza/compare/v2.5.0...HEAD
+[2.5.0]: https://github.com/strazahq/straza/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/strazahq/straza/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/strazahq/straza/compare/v2.2.0...v2.3.0
 [2.2.0]: https://github.com/strazahq/straza/compare/v2.1.0...v2.2.0

@@ -1,0 +1,264 @@
+{
+  "release": "v2.1.0",
+  "migration": 41,
+  "stores": {
+    "postgres": {
+      "file": "postgres.sql.gz",
+      "tables": {
+        "approvals": 1,
+        "approver_challenges": 0,
+        "approver_devices": 0,
+        "approver_enroll_tokens": 0,
+        "approver_push": 0,
+        "apps": 1,
+        "attestation_hashes": 18,
+        "audit_log": 27,
+        "config_generation": 1,
+        "conversation_sessions": 0,
+        "conversation_turns": 0,
+        "credentials": 1,
+        "devices": 1,
+        "draft_changes": 4,
+        "draft_items": 4,
+        "draft_revisions": 4,
+        "drafts": 4,
+        "events_outbox": 71,
+        "knowledge_packs": 0,
+        "object_lists": 0,
+        "objects": 0,
+        "pack_bindings": 0,
+        "policy_sets": 2,
+        "revocations": 2,
+        "role_assignments": 4,
+        "role_implications": 0,
+        "roles": 7,
+        "schema_migrations": 1,
+        "sessions": 2,
+        "settings": 5,
+        "signing_keys": 2,
+        "snapshots": 2,
+        "spent_proofs": 4,
+        "tool_bindings": 1,
+        "users": 5
+      },
+      "seeded": {
+        "users": [
+          "admin",
+          "alice",
+          "bob",
+          "carol"
+        ],
+        "roles": [
+          "notes-readers"
+        ],
+        "assignments": [
+          {
+            "user": "alice",
+            "role": "notes-readers"
+          },
+          {
+            "user": "bob",
+            "role": "notes-readers"
+          }
+        ],
+        "policySets": [
+          {
+            "name": "example-guardrails",
+            "status": "active"
+          }
+        ],
+        "apiTokens": [
+          "release-store-automation",
+          "example-audit-reader"
+        ],
+        "servers": [
+          {
+            "name": "notes",
+            "credential": true
+          }
+        ],
+        "devices": [
+          "alice"
+        ],
+        "sessions": [
+          "alice",
+          "bob"
+        ],
+        "toolCalls": [
+          {
+            "user": "alice",
+            "tool": "echo",
+            "allowed": true
+          },
+          {
+            "user": "alice",
+            "tool": "get-env",
+            "allowed": false
+          },
+          {
+            "user": "alice",
+            "tool": "get-sum",
+            "allowed": false
+          },
+          {
+            "user": "alice",
+            "tool": "get-sum",
+            "allowed": true
+          },
+          {
+            "user": "bob",
+            "tool": "echo",
+            "allowed": true
+          }
+        ],
+        "approvals": [
+          {
+            "user": "alice",
+            "tool": "get-sum",
+            "state": "approved",
+            "decidedBy": "admin"
+          }
+        ],
+        "revocations": [
+          {
+            "kind": "device",
+            "user": "bob"
+          },
+          {
+            "kind": "user",
+            "user": "carol"
+          }
+        ]
+      }
+    },
+    "sqlite": {
+      "file": "sqlite.db.gz",
+      "tables": {
+        "approvals": 1,
+        "approver_challenges": 0,
+        "approver_devices": 0,
+        "approver_enroll_tokens": 0,
+        "approver_push": 0,
+        "apps": 1,
+        "attestation_hashes": 18,
+        "audit_log": 27,
+        "config_generation": 1,
+        "conversation_sessions": 0,
+        "conversation_turns": 0,
+        "credentials": 1,
+        "devices": 1,
+        "draft_changes": 4,
+        "draft_items": 4,
+        "draft_revisions": 4,
+        "drafts": 4,
+        "events_outbox": 71,
+        "knowledge_packs": 0,
+        "object_lists": 0,
+        "objects": 0,
+        "pack_bindings": 0,
+        "policy_sets": 2,
+        "revocations": 2,
+        "role_assignments": 4,
+        "role_implications": 0,
+        "roles": 7,
+        "schema_migrations": 1,
+        "sessions": 2,
+        "settings": 5,
+        "signing_keys": 2,
+        "snapshots": 2,
+        "spent_proofs": 4,
+        "tool_bindings": 1,
+        "users": 5
+      },
+      "seeded": {
+        "users": [
+          "admin",
+          "alice",
+          "bob",
+          "carol"
+        ],
+        "roles": [
+          "notes-readers"
+        ],
+        "assignments": [
+          {
+            "user": "alice",
+            "role": "notes-readers"
+          },
+          {
+            "user": "bob",
+            "role": "notes-readers"
+          }
+        ],
+        "policySets": [
+          {
+            "name": "example-guardrails",
+            "status": "active"
+          }
+        ],
+        "apiTokens": [
+          "release-store-automation",
+          "example-audit-reader"
+        ],
+        "servers": [
+          {
+            "name": "notes",
+            "credential": true
+          }
+        ],
+        "devices": [
+          "alice"
+        ],
+        "sessions": [
+          "alice",
+          "bob"
+        ],
+        "toolCalls": [
+          {
+            "user": "alice",
+            "tool": "echo",
+            "allowed": true
+          },
+          {
+            "user": "alice",
+            "tool": "get-env",
+            "allowed": false
+          },
+          {
+            "user": "alice",
+            "tool": "get-sum",
+            "allowed": false
+          },
+          {
+            "user": "alice",
+            "tool": "get-sum",
+            "allowed": true
+          },
+          {
+            "user": "bob",
+            "tool": "echo",
+            "allowed": true
+          }
+        ],
+        "approvals": [
+          {
+            "user": "alice",
+            "tool": "get-sum",
+            "state": "approved",
+            "decidedBy": "admin"
+          }
+        ],
+        "revocations": [
+          {
+            "kind": "device",
+            "user": "bob"
+          },
+          {
+            "kind": "user",
+            "user": "carol"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,157 @@
+# The Google Play Developer API as a REST API server (revision 12): ten
+# methods on reviews, edits, orders, in-app products and users.
+# Source: Google's copy in
+# https://github.com/googleapis/discovery-artifact-manager,
+# discoveries/androidpublisher.v3.json at commit
+# ef9dbbdd87ab608f84dc0473a0626a5b50c1cacc, revision 20261117, license
+# Apache-2.0. The tools were converted from the document Google served on
+# 2026-12-06 as revision 20261203, which equals that copy apart from its
+# revision field. See spec/app-manifest/THIRD-PARTY.md. Derived from the
+# published description, not fired. The API-wide parameters alt, fields, key
+# and $.xgafv are left out of every tool.
+# The credential block is an illustration: Straza signs a JWT assertion with
+# the service account's private key, stored as the server's secret, and trades
+# it for a token at Google's token address.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: play
+server:
+  name: example/play
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://androidpublisher.googleapis.com
+      tools:
+        - name: androidpublisher.reviews.list
+          access: read
+          description: Lists all reviews.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/reviews'}
+          params:
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+            maxResults: {in: query, type: integer, description: How many results the list operation should return.}
+            translationLanguage: {in: query, type: string, description: Language localization code.}
+            startIndex: {in: query, type: integer, description: The index of the first element to return.}
+            token: {in: query, type: string, description: 'Pagination token. If empty, list starts at the first review.'}
+        - name: androidpublisher.reviews.get
+          access: read
+          description: Gets a single review.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/reviews/{reviewId}'}
+          params:
+            reviewId: {in: path, type: string, required: true, description: Unique identifier for a review.}
+            translationLanguage: {in: query, type: string, description: Language localization code.}
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+        # The source's id of the body schema is left out.
+        - name: androidpublisher.reviews.reply
+          access: write
+          description: Replies to a single review, or updates an existing reply.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/reviews/{reviewId}:reply', encoding: json}
+          params:
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+            reviewId: {in: path, type: string, required: true, description: Unique identifier for a review.}
+          body:
+            type: object
+            description: Request to reply to review or update existing reply.
+            properties:
+              replyText:
+                type: string
+                description: The text to set as the reply. Replies of more than approximately 350 characters will be rejected. HTML tags will be stripped.
+        # The source's id of the body schema and two readOnly marks are left out.
+        - name: androidpublisher.edits.insert
+          access: write
+          description: Creates a new edit for an app.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/edits', encoding: json}
+          params:
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+          body:
+            type: object
+            description: An app edit. The resource for EditsService.
+            properties:
+              expiryTimeSeconds:
+                type: string
+                description: Output only. The time (as seconds since Epoch) at which the edit will expire and will be no longer valid for use.
+              id:
+                type: string
+                description: Output only. Identifier of the edit. Can be used in subsequent API calls.
+        # changesNotSentForReview is fixed to true as an illustration, so after a
+        # rejection the changes wait until a person sends them for review in the Play
+        # Console.
+        - name: androidpublisher.edits.commit
+          access: write
+          description: Commits an app edit.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}:commit'}
+          params:
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+            changesNotSentForReview: {in: query, type: boolean, fixed: true, description: 'When a rejection happens, the parameter will make sure that the changes in this edit won''t be reviewed until they are explicitly sent for review from within the Google Play Console UI. These changes will be added to any other changes that are not yet sent for review.'}
+            changesInReviewBehavior: {in: query, type: string, enum: [CHANGES_IN_REVIEW_BEHAVIOR_TYPE_UNSPECIFIED, CANCEL_IN_REVIEW_AND_SUBMIT, ERROR_IF_IN_REVIEW], description: 'Optional. Specify how the API should behave if there are changes currently in review. If this value is not set, it will default to "CANCEL_IN_REVIEW_AND_SUBMIT", which will cancel the changes in review and then send all the changes for publishing.'}
+            editId: {in: path, type: string, required: true, description: Identifier of the edit.}
+        # The source's id of the body schema is left out.
+        - name: androidpublisher.edits.listings.patch
+          access: write
+          description: Patches a localized store listing.
+          request: {method: PATCH, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/listings/{language}', encoding: json}
+          params:
+            language: {in: path, type: string, required: true, description: 'Language localization code (a BCP-47 language tag; for example, "de-AT" for Austrian German).'}
+            editId: {in: path, type: string, required: true, description: Identifier of the edit.}
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+          body:
+            type: object
+            description: A localized store listing. The resource for ListingsService.
+            properties:
+              video:
+                type: string
+                description: URL of a promotional YouTube video for the app.
+              title:
+                type: string
+                description: Localized title of the app.
+              language:
+                type: string
+                description: Language localization code (a BCP-47 language tag; for example, "de-AT" for Austrian German).
+              fullDescription:
+                type: string
+                description: Full description of the app.
+              shortDescription:
+                type: string
+                description: Short description of the app.
+        - name: androidpublisher.edits.delete
+          access: destructive
+          description: Deletes an app edit.
+          request: {method: DELETE, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}'}
+          params:
+            editId: {in: path, type: string, required: true, description: Identifier of the edit.}
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+        - name: androidpublisher.orders.batchget
+          access: read
+          description: Get order details for a list of orders.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/orders:batchGet'}
+          params:
+            packageName: {in: path, type: string, required: true, description: 'Required. The package name of the application for which this subscription or in-app item was purchased (for example, ''com.some.thing'').'}
+            orderIds: {in: query, type: string, list: repeat, description: 'Required. The list of order IDs to retrieve order details for. There must be between 1 and 1000 (inclusive) order IDs per request. If any order ID is not found or does not match the provided package, the entire request will fail with an error. The order IDs must be distinct.'}
+        - name: androidpublisher.inappproducts.list
+          access: read
+          description: Lists all in-app products - both managed products and subscriptions. If an app has a large number of in-app products, the response may be paginated. In this case the response field `tokenPagination.nextPageToken` will be set and the caller should provide its value as a `token` request parameter to retrieve the next page. This method should no longer be used to retrieve subscriptions. See [this article](https://android-developers.googleblog.com/2023/06/changes-to-google-play-developer-api-june-2023.html) for more information.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/inappproducts'}
+          params:
+            startIndex: {in: query, type: integer, description: Deprecated and ignored. Set the `token` parameter to retrieve the next page.}
+            maxResults: {in: query, type: integer, description: Deprecated and ignored. The page size is determined by the server.}
+            token: {in: query, type: string, description: 'Pagination token. If empty, list starts at the first product.'}
+            packageName: {in: path, type: string, required: true, description: Package name of the app.}
+        # The source writes the place as {+parent}, which reads as {parent} with
+        # slashes: true.
+        - name: androidpublisher.users.list
+          access: read
+          description: Lists all users with access to a developer account.
+          request: {method: GET, path: '/androidpublisher/v3/{parent}/users'}
+          params:
+            pageSize: {in: query, type: integer, description: The maximum number of results to return. This must be set to -1 to disable pagination.}
+            parent: {in: path, type: string, slashes: true, required: true, description: 'Required. The developer account to fetch users from. Format: developers/{developer}'}
+            pageToken: {in: query, type: string, description: 'A token received from a previous call to this method, in order to retrieve further results.'}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: assertion
+      tokenUrl: https://oauth2.googleapis.com/token
+      clientId: publisher@example-project.iam.gserviceaccount.com
+      scopes: [https://www.googleapis.com/auth/androidpublisher]

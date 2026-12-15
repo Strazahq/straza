@@ -1,0 +1,36 @@
+openapi: 3.1.0
+info: {title: AnyOf Null, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /a:
+    post:
+      operationId: setA
+      description: Sets a.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                when:
+                  anyOf: [{type: string, format: date-time}, {type: 'null'}]
+                thing:
+                  oneOf: [{$ref: '#/components/schemas/Thing'}, {type: 'null'}]
+  /b:
+    post:
+      operationId: setB
+      description: Sets b to a string or a number.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                v:
+                  anyOf: [{type: string}, {type: integer}]
+components:
+  schemas:
+    Thing:
+      type: object
+      properties:
+        id: {type: string}

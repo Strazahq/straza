@@ -1,0 +1,13 @@
+openapi: 3.0.3
+info: {title: Cred Api Key Query, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+components:
+  securitySchemes:
+    ApiKeyAuth: {type: apiKey, in: query, name: key}
+paths:
+  /files:
+    get:
+      operationId: listFiles
+      description: Lists files.
+      parameters:
+        - {name: key, in: query, schema: {type: string}}

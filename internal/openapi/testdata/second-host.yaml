@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info: {title: Second Host, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /assets:
+    get:
+      operationId: listAssets
+      description: Lists assets.
+    post:
+      operationId: uploadAsset
+      description: Uploads an asset to the upload host.
+      servers: [{url: 'https://uploads.example.com'}]
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {name: {type: string}}}

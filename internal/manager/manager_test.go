@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"gopkg.in/yaml.v3"
-
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/store"
 	"github.com/strazahq/straza/internal/store/storetest"
@@ -97,7 +95,7 @@ func helperManifest(t *testing.T, name string, exposure []string, extraEnv ...En
 	}
 	// Round-trip through Parse so tests exercise the same validation and
 	// defaulting as production manifests.
-	raw, err := yaml.Marshal(m)
+	raw, err := m.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}

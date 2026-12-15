@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/store"
 )
@@ -51,7 +50,7 @@ func headerManifest(t *testing.T, url string) Manifest {
 			Credential: &CredentialSpec{Kind: CredentialStatic, Inject: &InjectSpec{As: InjectHeader, Name: "Authorization", Template: "Bearer {{secret}}"}},
 		},
 	}
-	raw, err := yaml.Marshal(m)
+	raw, err := m.YAML()
 	if err != nil {
 		t.Fatal(err)
 	}

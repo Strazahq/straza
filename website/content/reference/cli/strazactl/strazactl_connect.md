@@ -22,7 +22,9 @@ before it changes one. A list with no server named needs apps:read alone, and
 --allow-agents on a named server sends no read, so it needs apps:write alone.
 On a server that takes a token, connect asks for the token at a hidden prompt, or
 reads it from stdin when stdin is not a terminal, and never takes it as an argument.
-The server tests the token once and keeps only a sealed copy. The answer shows its
+The server tests the token once against an MCP server. For a REST API server it
+stores the token without a test, because a REST API has no request that is safe
+to send as one. It keeps only an encrypted copy. The answer shows its
 fingerprint. A server that uses sign-in needs the user's own browser, so nobody
 connects on their behalf. With no server named, the command lists the user's
 connections.

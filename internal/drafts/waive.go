@@ -101,7 +101,7 @@ func liveNamed(w World, n int, it Item) map[waiveKey]Finding {
 		if invisible {
 			same = stored
 		}
-		for _, f := range itemIntake(n, it, map[string]int{}) {
+		for _, f := range itemIntake(nil, n, it, map[string]int{}) {
 			if f.Code == codeBundleNameChars {
 				out[keyOf(f)] = Finding{Code: f.Code, Class: ClassWarning, Object: f.Object, Document: f.Document,
 					Sentence: fmt.Sprintf("The name of document %d %s, %s", cmp.Or(it.Number, n), words, same), Fix: fix}
@@ -109,7 +109,7 @@ func liveNamed(w World, n int, it Item) map[waiveKey]Finding {
 		}
 	}
 	if !plainName(it.Name) {
-		for _, f := range agentItem(it, nil) {
+		for _, f := range agentItem(nil, it, nil) {
 			if f.Code == codeAgentASCIIName {
 				out[keyOf(f)] = Finding{Code: f.Code, Class: ClassWarning, Object: f.Object,
 					Sentence: fmt.Sprintf("The name %s holds a character outside a-z, A-Z, 0-9, hyphen, dot and underscore, %s", visible(it.Name), stored), Fix: fix}
@@ -127,22 +127,26 @@ func liveNamed(w World, n int, it Item) map[waiveKey]Finding {
 // read as the scan reads it, so a refusal matches only when it reads word
 // for word as intake wrote it. A place that holds two values in either
 // document is never waived. The warning names no server, because the scan
-// withholds a name that looks like a secret.
+// withholds a name that looks like a secret. The places are matched by
+// their keys, and only the hits an answer names can be refusals intake
+// made, so only those are written.
 func liveValued(w World, it Item) map[waiveKey]Finding {
 	live, ok := w.Apps[it.Name]
 	if it.Kind != KindApp || it.Op != OpPut || !ok || strings.TrimSpace(it.Doc) == "" {
 		return nil
 	}
 	s, set, _ := itemScan(it)
-	s.places = map[string][]string{}
+	s.places = map[int][]string{}
 	s.read(set)
 	stored := secretPlaces(live.Manifest)
 	out := map[waiveKey]Finding{}
-	for _, h := range s.kept() {
-		held, kept := s.places[h.where], stored[h.where]
-		if h.f.Code != codeSecretValue || len(held) != 1 || len(kept) != 1 || held[0] != kept[0] {
+	marks := s.keptMarks()
+	for _, m := range marks[:min(len(marks), secretMaxFindings)] {
+		held, kept := s.places[m.place], stored.valuesAt(s, m.place)
+		if m.rule.code != codeSecretValue || len(held) != 1 || len(kept) != 1 || held[0] != kept[0] {
 			continue
 		}
+		h := s.hit(m)
 		out[keyOf(h.f)] = Finding{Code: h.f.Code, Class: ClassWarning, Object: h.f.Object,
 			Sentence: fmt.Sprintf("In %s, %s %s. The server's stored manifest already holds the same value there, so the draft exposes nothing new.", s.noun, h.where, h.what),
 			Fix:      "If it is a secret, " + strings.ToLower(h.f.Fix[:1]) + h.f.Fix[1:] + " If it is not a secret, nothing needs to change."}

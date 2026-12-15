@@ -6,9 +6,16 @@ func TestSecretRefusal(t *testing.T) {
 	t.Parallel()
 	w := World{Roles: map[string]Role{
 		"dev":           {Name: "dev", Kind: RoleKindApplication, Plane: "access"},
+		"graph-dev":     {Name: "graph-dev", Kind: RoleKindApplication, Plane: "access"},
+		"idle":          {Name: "idle", Kind: RoleKindApplication, Plane: "access"},
+		"stranded":      {Name: "stranded", Kind: RoleKindApplication, Plane: "access"},
 		"engineering":   {Name: "engineering", Kind: RoleKindBusiness, Plane: "access"},
 		"auditor":       {Name: "auditor", Kind: RoleKindBusiness, Plane: PlaneControl},
 		"sec-approvers": {Name: "sec-approvers", Kind: RoleKindApprover, Plane: "access"},
+	}, Access: map[string]Access{
+		"dev":       {ID: "b1", Server: "github"},
+		"graph-dev": {ID: "b2", Server: "graph"},
+		"stranded":  {ID: "b3", Server: ""},
 	}}
 	static := App{Name: "github", Credential: "static"}
 	cases := []struct {
@@ -23,6 +30,8 @@ func TestSecretRefusal(t *testing.T) {
 		{"a server with no credential", App{Name: "github", Credential: CredentialNone}, "", RefusalInvalid,
 			"the MCP server github declares no credential (credential.kind none), so a secret would never be used. Change the manifest's credential block first."},
 		{"a static server", static, "", 0, ""},
+		{"a server that gets its own token with the secret", App{Name: "graph", Credential: "service_token"}, "", 0, ""},
+		{"a role's secret on a server that gets its own token", App{Name: "graph", Credential: "service_token"}, "graph-dev", 0, ""},
 		{"each caller's own sign-in", App{Name: "github", Credential: CredentialOAuth, Agents: "own"}, "", RefusalInvalid,
 			"the MCP server github uses each caller's own sign-in (credential.kind oauth) and lets no agent use a shared account (credential.agents own), so a static secret would never be used. Set credential.agents: shared in the manifest first."},
 		{"each caller's own token", App{Name: "github", Credential: CredentialToken, Agents: "sponsor"}, "", RefusalInvalid,
@@ -36,6 +45,12 @@ func TestSecretRefusal(t *testing.T) {
 		{"a business role", static, "engineering", RefusalInvalid,
 			"business role: it composes application roles and reaches tools through them. Set the secret for an application role instead, or for the server itself."},
 		{"an application role", static, "dev", 0, ""},
+		{"an application role of another server", static, "graph-dev", RefusalInvalid,
+			"The secret was not stored. graph-dev gives no access to github and no call there would read it. Store it for a role of github."},
+		{"an application role with no access row", static, "idle", RefusalInvalid,
+			"The secret was not stored. idle gives no access to github and no call there would read it. Store it for a role of github."},
+		{"an application role whose access row's server is gone", static, "stranded", RefusalInvalid,
+			"The secret was not stored. stranded gives no access to github and no call there would read it. Store it for a role of github."},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
