@@ -206,17 +206,23 @@ func (a *App) handleAppListingCredentialSet(w http.ResponseWriter, r *http.Reque
 		apiError(w, http.StatusConflict, msg)
 		return
 	}
+	// Only a remote server takes a listing credential, and it goes out in a
+	// header.
+	if !manager.HeaderSafe(req.Value) {
+		apiError(w, http.StatusBadRequest, secretLineBreak)
+		return
+	}
 	cred, err := a.broker.SetListing(r.Context(), row.ID, req.Value)
-	if err != nil {
+	if err != nil && !errors.Is(err, secrets.ErrNotLoaded) {
 		a.fail(w, r, http.StatusInternalServerError, "store the listing credential failed", err)
 		return
 	}
-	a.listingCredentialChanged(r, row, "apps.secret.set")
+	a.listingCredentialChanged(r, row, "apps.secret.set", err == nil)
 	setAt := cred.CreatedAt
 	if cred.RotatedAt != nil {
 		setAt = *cred.RotatedAt
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{
+	a.answerStored(w, r, err, http.StatusCreated, map[string]string{
 		"app": row.Name, "fingerprint": secrets.Fingerprint(req.Value), "setAt": rfc3339(setAt),
 	})
 }
@@ -235,20 +241,24 @@ func (a *App) handleAppListingCredentialDelete(w http.ResponseWriter, r *http.Re
 		apiError(w, http.StatusNotFound, row.Name+" has no listing credential stored, so there is nothing to remove.")
 		return
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, secrets.ErrNotLoaded) {
 		a.fail(w, r, http.StatusInternalServerError, "remove the listing credential failed", err)
 		return
 	}
-	a.listingCredentialChanged(r, row, "apps.secret.remove")
-	w.WriteHeader(http.StatusNoContent)
+	a.listingCredentialChanged(r, row, "apps.secret.remove", err == nil)
+	a.answerStored(w, r, err, http.StatusNoContent, nil)
 }
 
 // listingCredentialChanged makes the server's listing due at once, records
 // the change with the actor, and tells the other replicas to reload their
-// broker, with the same event the secret routes send.
-func (a *App) listingCredentialChanged(r *http.Request, row store.App, action string) {
-	if err := a.objects.MarkDue(r.Context(), row.ID); err != nil && !errors.Is(err, objects.ErrOff) {
-		a.log.Warn("object lists: mark a listing due failed", "app", row.Name, "err", err)
+// broker, with the same event the secret routes send. A change that this
+// process has not loaded makes no listing due, because the listing would run
+// without the credential and be recorded as missing one.
+func (a *App) listingCredentialChanged(r *http.Request, row store.App, action string, loaded bool) {
+	if loaded {
+		if err := a.objects.MarkDue(r.Context(), row.ID); err != nil && !errors.Is(err, objects.ErrOff) {
+			a.log.Warn("object lists: mark a listing due failed", "app", row.Name, "err", err)
+		}
 	}
 	a.emitEvent(r, "straza.audit.admin", map[string]any{
 		"action": action, "app": row.Name, "role": "", "scope": store.CredScopeListing,

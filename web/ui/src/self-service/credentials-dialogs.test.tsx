@@ -7,7 +7,7 @@ import { CredentialsTab } from "./credentials-tab";
 import type { SelfState } from "./context";
 import * as W from "./credential-words";
 
-// The dialogs of the Credentials tab against a mocked /v1/self/servers lane
+// The dialogs of the MCP servers page against a mocked /v1/self/servers lane
 // and a mocked shell: the button a row's dialog opened from is the same
 // element while the dialog is open, so the focus goes back to it when the
 // dialog closes.
@@ -34,11 +34,11 @@ const ROWS: ServerRow[] = [
 
 function shell(): SelfState {
   return {
-    session: { kind: "signed-in", user: "alice", grants: "", servers: 0 },
+    session: { user: "alice", grants: "", servers: 0 },
     self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [] },
-    setCount: vi.fn(),
+    readServers: vi.fn(),
+    setServers: vi.fn(),
     setNotice: vi.fn(),
-    openSignIn: vi.fn(),
   } as unknown as SelfState;
 }
 
@@ -47,16 +47,16 @@ const rowOf = (name: string) => document.querySelector('[data-credential="' + na
 beforeEach(() => {
   vi.clearAllMocks();
   held.state = shell();
-  window.history.replaceState(null, "", "/self-service/credentials");
+  window.history.replaceState(null, "", "/self-service/servers");
   vi.mocked(selfServers).mockResolvedValue(ROWS);
 });
 
-describe("the dialogs of the Credentials tab", () => {
+describe("the dialogs of the MCP servers page", () => {
   it.each([
     ["Paste a token", "github", W.PASTE, "dialog"],
-    ["Paste a new token", "jira", W.PASTE_NEW, "dialog"],
+    ["Paste a token over an expired one", "jira", W.PASTE, "dialog"],
     ["Remove of a set token", "jira", W.REMOVE, "alertdialog"],
-    ["Remove of a server out of reach", "gitlab", W.REMOVE, "alertdialog"],
+    ["Disconnect of a server out of reach", "gitlab", W.DISCONNECT, "alertdialog"],
     ["Disconnect", "midpoint", W.DISCONNECT, "alertdialog"],
   ])("keeps the button of %s in the page while its dialog is open, and gives it the focus back", async (_what, name, label, role) => {
     const user = userEvent.setup();

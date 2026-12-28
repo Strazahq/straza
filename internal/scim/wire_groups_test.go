@@ -141,10 +141,25 @@ func TestWireGroupsLifecycleRefusals(t *testing.T) {
 	if rec := scimReq(t, mux, "DELETE", "/scim/v2/Groups/"+dev.ID, ""); rec.Code != http.StatusNotImplemented {
 		t.Errorf("DELETE = %d, want 501", rec.Code)
 	}
-	rename := `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[{"op":"replace","path":"displayName","value":"renamed"}]}`
-	rec := scimReq(t, mux, "PATCH", "/scim/v2/Groups/"+dev.ID, rename)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "mutability") {
-		t.Errorf("rename = %d %s, want 400 mutability", rec.Code, rec.Body.String())
+	const noRename = "A role's name never changes, because policies name it. For another name, create a new role in Straza, point the policies at it, move the members and delete the old role. Leave displayName out of this change."
+	for _, op := range []string{
+		`{"op":"replace","path":"displayName","value":"renamed"}`,
+		`{"op":"replace","value":{"displayName":"renamed"}}`,
+		`{"op":"add","path":"displayname","value":"renamed"}`,
+		`{"op":"remove","path":"displayName"}`,
+	} {
+		rec := scimReq(t, mux, "PATCH", "/scim/v2/Groups/"+dev.ID,
+			`{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[`+op+`]}`)
+		var out struct{ ScimType, Detail string }
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		if rec.Code != http.StatusBadRequest || out.ScimType != "mutability" || out.Detail != noRename {
+			t.Errorf("%s = %d %s, want 400 mutability with %q", op, rec.Code, rec.Body.String(), noRename)
+		}
+		if role, err := st.Roles().GetByID(ctx, dev.ID); err != nil || role.Name != "dev" {
+			t.Errorf("the role after %s = %q, %v, want its name kept", op, role.Name, err)
+		}
 	}
 	if rec := scimReq(t, mux, "GET", `/scim/v2/Groups?filter=externalId+eq+%22x%22`, ""); rec.Code != http.StatusBadRequest {
 		t.Errorf("externalId filter = %d, want 400 invalidFilter", rec.Code)

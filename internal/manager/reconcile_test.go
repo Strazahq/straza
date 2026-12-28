@@ -998,20 +998,42 @@ func TestStartMissingTakesThePauseSetAsThisReplicas(t *testing.T) {
 	}
 }
 
-// TestSecretUpdatedStartsTheRowAsStoredNow pins where the restart after a
-// secret comes from: the server's row read again under the manager's lock,
-// never the parked instance's old copy. A row as the instance started from
-// it starts with the secret, and a row that moved to another manifest, went,
-// stopped or paused leaves the parked instance for the apply that judges it.
+// TestSecretUpdatedStartsTheRowAsStoredNow pins where the start after a
+// change of a secret comes from: the server's row read again under the
+// manager's lock, never the instance's old copy. It holds for a server
+// parked for want of its secret and for a process that runs on the secret
+// the change replaced. A row the instance serves starts with the secret now
+// stored, a row whose objects block alone changed among them once this
+// replica serves that block. A row that moved to another manifest, went,
+// stopped or paused, or whose objects block this replica does not serve
+// yet, leaves the instance for the apply that judges it.
 func TestSecretUpdatedStartsTheRowAsStoredNow(t *testing.T) {
+	pinObjects := func(t *testing.T, st store.Store, row store.App) {
+		t.Helper()
+		mf := parkedManifest(t, RuntimeCommand)
+		mf.Straza.Objects = &ObjectsSpec{Type: "repo", List: ObjectListSpec{Tool: "echo"}}
+		raw, err := mf.JSON()
+		if err != nil {
+			t.Fatal(err)
+		}
+		row.Manifest = raw
+		if _, err := st.Apps().Update(context.Background(), row); err != nil {
+			t.Fatal(err)
+		}
+	}
 	cases := []struct {
 		name string
-		// turn changes the row after the instance parked, as another
-		// replica's publish or verb would.
-		turn      func(t *testing.T, st store.Store, row store.App)
+		// turn changes the row after the instance started or parked, as
+		// another replica's publish or verb would.
+		turn func(t *testing.T, st store.Store, row store.App)
+		// applied runs the apply of that change on this replica before the
+		// secret changes.
+		applied   bool
 		wantStart bool
 	}{
 		{name: "a row as the instance started from it", wantStart: true, turn: func(*testing.T, store.Store, store.App) {}},
+		{name: "a row whose objects block changed, applied here", applied: true, wantStart: true, turn: pinObjects},
+		{name: "a row whose objects block changed, not applied here yet", turn: pinObjects},
 		{name: "a row moved to another manifest", turn: func(t *testing.T, st store.Store, row store.App) {
 			mf := parkedManifest(t, RuntimeCommand)
 			mf.Straza.Runtime.Command.Env = append(mf.Straza.Runtime.Command.Env, EnvVar{Name: "MOVED", Value: "1"})
@@ -1041,29 +1063,47 @@ func TestSecretUpdatedStartsTheRowAsStoredNow(t *testing.T) {
 		}},
 	}
 	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := context.Background()
-			st := testStore(t)
-			secrets := &fakeSecrets{byApp: map[string]*Secret{}}
-			m := New(Options{Store: st, Secrets: secrets, HealthInterval: time.Hour})
-			t.Cleanup(m.stopAll)
-			row, err := m.Install(ctx, parkedManifest(t, RuntimeCommand), store.AppSourceAPI)
-			if err != nil {
-				t.Fatal(err)
-			}
-			waitStatus(t, m, "parked", StatusPending)
-			parked := instanceOf(m, "parked")
+		for _, was := range []string{StatusPending, StatusRunning} {
+			t.Run(tc.name+", "+was, func(t *testing.T) {
+				ctx := context.Background()
+				st := testStore(t)
+				secrets := &fakeSecrets{byApp: map[string]*Secret{}}
+				m := New(Options{Store: st, Secrets: secrets, HealthInterval: time.Hour})
+				t.Cleanup(m.stopAll)
+				row, err := m.Install(ctx, parkedManifest(t, RuntimeCommand), store.AppSourceAPI)
+				if err != nil {
+					t.Fatal(err)
+				}
+				waitStatus(t, m, "parked", StatusPending)
+				if was == StatusRunning {
+					secrets.set(row.ID, &Secret{ID: "cred-1", Value: "tok-before"})
+					m.SecretUpdated(ctx, row.ID)
+					waitStatus(t, m, "parked", StatusRunning)
+				}
+				before := instanceOf(m, "parked")
 
-			tc.turn(t, st, row)
-			secrets.set(row.ID, &Secret{ID: "cred-1", Value: "tok-arrived"})
-			m.SecretUpdated(ctx, row.ID)
-			if tc.wantStart {
-				waitStatus(t, m, "parked", StatusRunning)
-				return
-			}
-			if inst := instanceOf(m, "parked"); inst != parked {
-				t.Error("SecretUpdated replaced the parked instance, want it left for the apply that judges the row")
-			}
-		})
+				tc.turn(t, st, row)
+				if tc.applied {
+					if err := converge(ctx, m); err != nil {
+						t.Fatal(err)
+					}
+					if instanceOf(m, "parked") != before {
+						t.Fatal("the apply of a changed objects block replaced the instance")
+					}
+				}
+				secrets.set(row.ID, &Secret{ID: "cred-1", Value: "tok-arrived"})
+				m.SecretUpdated(ctx, row.ID)
+				if tc.wantStart {
+					waitStatus(t, m, "parked", StatusRunning)
+					if got := carried(t, m); got != "tok-arrived" {
+						t.Errorf("the process carries %q, want the secret stored now", got)
+					}
+					return
+				}
+				if inst := instanceOf(m, "parked"); inst != before {
+					t.Error("SecretUpdated replaced the instance, want it left for the apply that judges the row")
+				}
+			})
+		}
 	}
 }

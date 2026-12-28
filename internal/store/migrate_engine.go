@@ -294,7 +294,8 @@ func (e commitError) Unwrap() error { return e.err }
 // back, and so was one whose COMMIT failed on SQLite, which has no
 // connection that can break. Any other failed commit on Postgres leaves the
 // step landed or not, so the run closes its connection and says that the
-// database is at one of the two.
+// database is at one of the two. A down step that Postgres turned away as a
+// serialization failure or a deadlock met another writer.
 func (r *migrationRun) stepError(version uint, undo bool, st, next schemaState, err error) error {
 	var ce commitError
 	var pgErr *pgconn.PgError
@@ -305,6 +306,10 @@ func (r *migrationRun) stepError(version uint, undo bool, st, next schemaState, 
 	}
 	if errors.Is(err, errMoved) {
 		return movedRefusal(what)
+	}
+	if undo && isBusy(err) {
+		return fmt.Errorf("%s failed and was rolled back, so the database %s: a strazad still writes to this database. "+
+			"Stop every replica, then run the command again", what, st.at())
 	}
 	// A COMMIT that fails on SQLite did not land but can leave the
 	// transaction open, so that connection is closed too, which rolls it back.
@@ -378,19 +383,43 @@ func (r *migrationRun) down(ctx context.Context, st schemaState) (schemaState, e
 // one transaction, and creates the version table when from has none. On
 // SQLite the foreign keys are checked before the commit, so a step that
 // leaves a row pointing to no row is rolled back like a file that failed.
-// A failed COMMIT answers a commitError.
+// A step down of a store that SetStepDownRecord gave a function also writes
+// its audit record there, and one that cannot be written rolls it back. On
+// Postgres a step down reads one snapshot from its first read on, so its
+// record tells nothing that another writer did meanwhile, and lockNamed
+// goes before that read. A step up reads what is committed, because it runs
+// beside older replicas that write. A failed COMMIT answers a commitError.
 func (r *migrationRun) step(ctx context.Context, file string, from, next schemaState) error {
 	body, err := fs.ReadFile(r.s.migrations, r.s.migrationsDir+"/"+file)
 	if err != nil {
 		return err
 	}
-	tx, err := r.beginWrite(ctx)
+	level, undo := sql.LevelDefault, next.version < from.version
+	var named []string
+	if undo && r.s.d == dialectPostgres {
+		level = sql.LevelRepeatableRead
+		if named, err = r.namedTables(ctx, string(body)); err != nil {
+			return err
+		}
+	}
+	tx, err := r.beginWrite(ctx, level)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := lockNamed(ctx, tx, named); err != nil {
+		return err
+	}
 	if err := r.stillAt(ctx, tx, from); err != nil {
 		return err
+	}
+	const unrecorded = "its audit record could not be written: %w"
+	recorded := undo && r.s.stepDown != nil
+	var before holdings
+	if recorded {
+		if before, err = r.holdings(ctx, tx, string(body)); err != nil {
+			return fmt.Errorf(unrecorded, err)
+		}
 	}
 	if strings.TrimSpace(string(body)) != "" {
 		if _, err := tx.ExecContext(ctx, string(body)); err != nil {
@@ -403,6 +432,11 @@ func (r *migrationRun) step(ctx context.Context, file string, from, next schemaS
 	if r.s.d == dialectSQLite {
 		if err := foreignKeysHold(ctx, tx); err != nil {
 			return err
+		}
+	}
+	if recorded {
+		if err := r.writeStepDown(ctx, tx, string(body), from, next, before); err != nil {
+			return fmt.Errorf(unrecorded, err)
 		}
 	}
 	if err := tx.Commit(); err != nil {

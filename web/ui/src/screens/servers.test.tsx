@@ -32,7 +32,11 @@ vi.mock("@/lib/api", () => ({
   listRoles: vi.fn(),
 }));
 // The session's standing decides the page actions: null is a full grant.
-vi.mock("@/lib/session", () => ({ adminAreas: vi.fn() }));
+vi.mock("@/lib/session", () => {
+  const adminAreas = vi.fn<() => Record<string, true> | null>();
+  // An area these suites name is one the session may write too.
+  return { adminAreas, mayWrite: (area: string) => { const areas = adminAreas(); return areas === null || !!areas[area]; } };
+});
 
 // The router keeps its real addresses; only navigate is watched, so a
 // test can say where a door leads without leaving the screen.

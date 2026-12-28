@@ -19,6 +19,8 @@ const (
 		"Send it in one of those two forms"
 	managerUnknownMsg = "manager %q is not a user Straza knows, so it cannot become the sponsor of the agent %s. " +
 		"Provision the manager first, or send the manager's Straza id or userName, then send the agent again"
+	managerManyMsg = "several users are named %q in different upper and lower case, so none of them can become the sponsor of the agent %s. " +
+		"Send the manager's Straza id or the userName exactly as Straza lists it"
 	managerCheckFailedMsg = "Straza could not look up the manager, because its database did not answer, so nothing was saved. " +
 		"Send the user again. The identity manager's next reconciliation sends it again too"
 )
@@ -131,6 +133,9 @@ func (d userDocument) managerWrite() managerWrite {
 // answers false when the lookup failed, so nothing is saved on a manager it
 // could not check.
 func (s *Server) applyManager(w http.ResponseWriter, r *http.Request, u *store.User, m managerWrite) bool {
+	if m.sponsor && u.Sponsor != "" {
+		return s.spellSponsor(w, r, u)
+	}
 	if !m.named || m.sponsor || u.UserType != store.UserTypeAgent {
 		return true
 	}
@@ -144,17 +149,35 @@ func (s *Server) applyManager(w http.ResponseWriter, r *http.Request, u *store.U
 	users := s.deps.Store.Users()
 	mgr, err := users.GetByID(r.Context(), m.value)
 	if errors.Is(err, store.ErrNotFound) {
-		mgr, err = users.GetByUsername(r.Context(), m.value)
+		mgr, err = users.GetByUsernameAnyCase(r.Context(), m.value)
 	}
 	switch {
 	case errors.Is(err, store.ErrNotFound),
 		err == nil && s.deps.ProtectedUsername != "" && mgr.Username == s.deps.ProtectedUsername:
 		return s.skipManager(w, u, m, fmt.Sprintf(managerUnknownMsg, m.value, u.Username))
+	case errors.Is(err, store.ErrConflict):
+		return s.skipManager(w, u, m, fmt.Sprintf(managerManyMsg, m.value, u.Username))
 	case err != nil:
 		writeError(w, http.StatusInternalServerError, "", managerCheckFailedMsg)
 		return false
 	}
 	u.Sponsor = mgr.Username
+	return true
+}
+
+// spellSponsor gives the sponsor a write named for u the spelling the user
+// of that name is stored with, because an agent finds its sponsor by the
+// exact username. A sponsor no single user matches is stored as it was sent.
+// It writes a 500 and answers false when the lookup failed.
+func (s *Server) spellSponsor(w http.ResponseWriter, r *http.Request, u *store.User) bool {
+	sp, err := s.deps.Store.Users().GetByUsernameAnyCase(r.Context(), u.Sponsor)
+	switch {
+	case err == nil:
+		u.Sponsor = sp.Username
+	case !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusInternalServerError, "", managerCheckFailedMsg)
+		return false
+	}
 	return true
 }
 

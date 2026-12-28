@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strconv"
 	"strings"
 	"time"
@@ -41,6 +42,18 @@ func (r auditRepo) FirstSeqSince(ctx context.Context, since time.Time) (int64, e
 }
 
 func (r auditRepo) FileTypes(ctx context.Context) (int, error) {
+	// A start takes the chain's lock only when there is a record to file. It
+	// would wait for whoever holds the lock before it listens, and that can
+	// be the session of a pod whose node died.
+	var seq int64
+	var ce string
+	err := r.s.queryRow(ctx, auditUnfiledSQL, 1).Scan(&seq, &ce)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, r.s.mapErr(err)
+	}
 	total := 0
 	for {
 		n := 0
@@ -113,13 +126,9 @@ func fileUnfiled(ctx context.Context, tx *sql.Tx, s *sqlStore, limit int) (int, 
 	return n, nil
 }
 
-// lockChain takes the chain's advisory lock inside tx on Postgres, so the
-// appends and the filing of every pod run one at a time. sqlite's single
-// connection serializes them already.
+// lockChain takes the chain's advisory lock inside tx on Postgres through
+// lockTx, so the appends and the filing of every pod run one at a time.
+// sqlite's single connection serializes them already.
 func (s *sqlStore) lockChain(ctx context.Context, tx *sql.Tx) error {
-	if s.d != dialectPostgres {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, auditChainLockKey)
-	return err
+	return s.lockTx(ctx, tx, auditChainLockKey)
 }

@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/server"
 )
@@ -42,7 +43,7 @@ func (b *syncBuffer) String() string {
 // the bootstrap admin password harvested from the logs.
 func bootStrazad(t *testing.T) (string, string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,

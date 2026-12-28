@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -25,8 +26,9 @@ const (
 // from the pinned block its plural and every mark at least as strict as the
 // server's (mergeObjects). The draft is checked and stored as the drafts
 // route stores one, and its own standing rules decide who publishes it. A
-// server with no marks, not running or with broken marks answers 409, and
-// one whose pinned block already matches answers 200 with no draft.
+// server with no marks or broken marks, one that is not running and one whose
+// tool list Straza could not read answer 409, and one whose pinned block
+// already matches answers 200 with no draft.
 func (a *App) handleAppObjectsDraft(w http.ResponseWriter, r *http.Request) {
 	row, err := a.appByRef(r)
 	if err != nil {
@@ -39,6 +41,11 @@ func (a *App) handleAppObjectsDraft(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tools, err := a.manager.LiveInventory(row.Name)
+	if errors.Is(err, manager.ErrToolsUnread) {
+		// The server runs, and its own error says where the reason stands.
+		apiError(w, http.StatusConflict, err.Error())
+		return
+	}
 	if err != nil {
 		apiError(w, http.StatusConflict, fmt.Sprintf(objectsNotRunningRefusal, row.Name))
 		return

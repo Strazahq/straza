@@ -100,7 +100,7 @@ func TestGatewayStalledAgentReleasesAnswer(t *testing.T) {
 	seedGatewayUser(t, app, "kim", "dev")
 	installOneTool(t, app, "stallapi", api.URL, "/big")
 	tok, _ := gatewaySession(t, base, "kim")
-	one := answerCost(size, size, false)
+	one := answerCost(size, size, 0, false)
 	if 2*one-requestFloor <= app.mem.size {
 		t.Fatalf("two answers of %d fit the budget of %d", one, app.mem.size)
 	}
@@ -227,7 +227,7 @@ func TestGatewayAnswersThatEachFitAlone(t *testing.T) {
 	kim := seedGatewayUser(t, app, "kim", "dev")
 	api := startEachFitsAPI(t)
 	installOneTool(t, app, "eachfit", api.URL, "/big")
-	one := answerCost(eachFitsSize, eachFitsSize+2, false)
+	one := answerCost(eachFitsSize, eachFitsSize+2, 0, false)
 	if one > app.mem.size || 2*one <= app.mem.size {
 		t.Fatalf("one answer costs %d against a budget of %d, want it to fit alone and not two together", one, app.mem.size)
 	}

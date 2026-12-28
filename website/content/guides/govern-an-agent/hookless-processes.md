@@ -1,17 +1,16 @@
 ---
 title: Hookless processes
-description: A process with no hook surface runs inside the Straza sandbox image, where every command it runs meets your policy and its obvious bypasses fail.
+description: A process with no hook surface runs inside the Straza sandbox image, where every program outside the image's small allowlist meets your policy.
 summary: >-
   `straza exec` decides each command against policy before it runs, but on an open machine an
   agent can skip it. Inside the Straza sandbox image the wrapper is the only way to run a
-  program, and a service container keeps the key, so every command the process runs meets your
-  policy.
+  program outside the image's small allowlist, and a service container keeps the key.
 pagetype: how-to
 weight: 60
 draft: false
 tested:
   version: v1.1.0-117-g106081a8
-  platform: An Alpine 3.20 container against a standalone server, where the three wrapper commands ran under a headless key enrollment and again under a workstation enrollment, the staging copy ran as root without sudo, and the key revocation of the take-down ran, and its sentence that the revocation ends the running sessions and refuses the held ID token was written from the code on 2026-10-27 and not walked, while building the sandbox image and every docker run step were not run because this walk may not run docker build, so their output is the recorded walk of 2026-09-19 against the demo stack
+  platform: An Alpine 3.20 container against a standalone server, where the three wrapper commands ran under a headless key enrollment and again under a workstation enrollment, the staging copy ran as root without sudo, and the key revocation of the take-down ran, and its sentence that the revocation ends the running sessions and refuses the held ID token was written from the code on 2026-10-27 and not walked, while building the sandbox image and every docker run step were not run because this walk may not run docker build, so their output is the recorded walk of 2026-09-19 against the demo stack. On 2026-12-23 the three wrapper commands ran again under a headless key enrollment, against a standalone server that held the demo stack's guardrails
   date: 2026-10-06
   except: building the sandbox image and every docker run step, whose output comes from an earlier recorded walk
 applies_to: both
@@ -22,48 +21,48 @@ keywords: sandbox exec hookless tier 3 straza service background service
 ---
 
 
-You run a process that has no hook surface, such as a script or an agent framework without hooks, inside the Straza sandbox image. You work in a terminal with Docker on the machine that runs the process. At the end, every command the process runs is a policy decision, and you have seen its obvious bypasses fail.
+You run a process that has no hook surface, such as a script or an agent framework without hooks, inside the Straza sandbox image. You work in a terminal with Docker on the machine that runs the process. At the end, the process reaches programs only through a policy decision, except the few on the image's allowlist, and you have seen its obvious bypasses fail.
 
 
-`straza exec` decides each command against policy before the child runs. On an open machine it is exactly as advisory as a user-mode hook, because an agent that can run anything can skip the wrapper. Inside the sandbox image the wrapper becomes the process's only way to make the kernel run anything. That makes the image one of the lanes that hold at a boundary, as [the security model]({{< relref "evaluate/security-model.md#which-lanes-an-agent-cannot-get-around" >}}) explains.
+`straza exec` decides each command against policy before the child runs. On an open machine it is exactly as advisory as a user-mode hook, because an agent that can run anything can skip the wrapper. Inside the sandbox image the wrapper becomes the process's only way to run a program that is not on the image's allowlist. That makes the image one of the lanes that hold at a boundary, as [the security model]({{< relref "evaluate/security-model.md#which-lanes-an-agent-cannot-get-around" >}}) explains.
 
 ## Before you start {.nostep}
 
 
 - For the first step, the `straza` binary on your PATH, with `straza service` running and enrolled against your Straza server. A person's machine enrolls as [Enroll a machine]({{< relref "guides/govern-an-agent/enroll-a-machine.md" >}}) shows, and an AI agent enrolls with a key as [Headless agents]({{< relref "guides/govern-an-agent/headless-agents.md" >}}) shows.
 - Docker on Linux, for the image. The sandbox enrolls through a service container of its own, so it needs no enrollment from the host.
-- A role whose policy covers the commands the process runs. The example runs as the AI agent `sandbox-bot`, which holds the seeded `demo-tools-sandbox` role of the [demo stack]({{< relref "evaluate/try-it-on-the-demo-stack.md" >}}), against `http://127.0.0.1:8420`. A fresh enterprise server holds no PolicySet and denies every command that no rule allows, so an admin first sets up the role and the PolicySet of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}) and gives the agent its `developer` role. A standalone server needs no role, because its seeded `standalone-starter` PolicySet applies to every identity.
+- A role whose policy covers the commands the process runs. The example runs as the AI agent `sandbox-bot` against `http://127.0.0.1:8420`. An admin first creates it with `strazactl users create-nhi sandbox-bot --type agent`. On the [demo stack]({{< relref "evaluate/try-it-on-the-demo-stack.md" >}}) the admin assigns the seeded role with `strazactl assign demo-tools-sandbox --user sandbox-bot`. A fresh enterprise server holds no PolicySet and denies every command that no rule allows, so an admin sets up the role and the PolicySet of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}) and gives the agent its `developer` role. By default an enterprise server also refuses the image's sessions, because they reach only the attestation level `advisory`. Give the service container a managed configuration, as [Run each agent in its own pod]({{< relref "guides/operate/best-practices.md#run-each-agent-in-its-own-pod" >}}) shows. A standalone server needs no role, because its seeded `standalone-starter` PolicySet applies to every identity.
 
 ## Run a command through the wrapper
 
 
-Prefix any command with `straza exec --`. An allowed command runs with its output and exit code passed straight through. A denied one prints the reason and exits 2.
+Prefix any command with `straza exec --`. An allowed command runs with its output and exit code passed straight through. A denied one prints the reason and exits 2. The second command here is a sample that policy denies and that only prints its own words.
 
 {{< command terminal="Terminal" purpose="on the process's machine" >}}
 ```sh
 straza exec -- date
-straza exec -- rm -rf /tmp/probe
+straza exec -- echo straza-should-block-this
 straza exec -- sh -c 'echo hello; exit 7'
 ```
 {{< /command >}}
 
-{{< see >}}The date, the policy's reason for the deny, and `hello`. The `rm -rf` line exits 2, and the `echo` line exits 7, the child's own code.{{< /see >}}
+{{< see >}}The date, the policy's reason for the deny, and `hello`. The second line exits 2, and the `sh` line exits 7, the child's own code.{{< /see >}}
 
 ```text
-Sat Sep 19 10:56:46 AM UTC 2026
-Straza: destructive command denied by the agent guardrails
+Wed Dec 23 17:36:24 UTC 2026
+Straza: sample command denied by the agent guardrails
 hello
 ```
 
 That block ran under a headless enrollment with a key, and a workstation enrollment behaves the same way. A session from the wrapper checks in under the harness name `exec-wrapper`, so a PolicySet can give these processes rules of their own. On an open machine this is still advisory, and the next steps close that.
 
 
-Against a standalone server, the denied line carries the reason of the seeded `standalone-starter` PolicySet, `Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.`
+Against a standalone server, the denied line carries the reason of the seeded `standalone-starter` PolicySet, `Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.` If your own policy allows the sample command, run one that it denies.
 
 ## Build the sandbox image
 
 
-The sandbox image removes every way to run a program except the wrapper. Its PATH holds only `straza`, `wexec`, the governed shell and the agent's own interpreter. A wrapper replaces both `/bin/sh` and `/bin/bash` and routes every shell string through `straza exec`. At build time, a sweep strips execute and read from every other file and fails the build if anything unexpected stays executable.
+The sandbox image removes every way to run a program except the wrapper. Its PATH holds only `straza`, `wexec`, the governed shell and the agent's own interpreter. A wrapper replaces both `/bin/sh` and `/bin/bash` and routes every shell string through `straza exec`. At build time, a sweep strips execute and read from every other program, strips execute from the shared libraries, and fails the build if anything unexpected stays executable.
 
 Build it from the root of the Straza repository.
 
@@ -76,7 +75,7 @@ docker build -f deploy/sandbox/Dockerfile -t straza/sandbox-agent .
 ## Enroll through the service
 
 
-The process never holds a credential. A second container runs `straza service`, the Straza background service, from the same image under its own account, uid 64000. It keeps the enrollment and the key in a volume only it mounts, and every session in its memory. The process reaches it through a socket in a volume the two containers share, where the kernel names the process's uid on every call.
+The process never holds a credential. A second container runs `straza service`, the Straza background service, from the same image under its own account, uid 64000. It keeps the enrollment and the key beside the sessions and their tokens in a volume only it mounts. The process reaches it through a socket in a volume the two containers share, where the kernel names the process's uid on every call.
 
 Create the two volumes and start the service container. It uses the host network to reach a server on loopback, like the process container later.
 

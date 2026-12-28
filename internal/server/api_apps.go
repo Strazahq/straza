@@ -65,14 +65,20 @@ type appPayload struct {
 	AdminRole   string `json:"admin_role,omitempty"`
 	AdminRoleID string `json:"admin_role_id,omitempty"`
 	// MayChange says whether the caller may change this server (0.104.0,
-	// listApps only): true under an area grant, else true on the servers
-	// whose admin role the session holds. Display only.
+	// listApps only), as adminStanding.mayChange answers it. Display only.
 	MayChange *bool `json:"may_change,omitempty"`
 	// MayCoverEvery says whether the caller may make a role this server
 	// owns cover every object of its pinned type (listApps only): true
-	// under an area grant, else admin.serverAdminsCoverEvery. Display only,
-	// because the draft check's standing rule decides.
+	// under adminStanding.CoversEvery, else admin.serverAdminsCoverEvery
+	// where MayChange is true. Display only, because the draft check's
+	// standing rule decides.
 	MayCoverEvery *bool `json:"may_cover_every,omitempty"`
+	// Fingerprint is store.FingerprintApp of the stored manifest (listApps
+	// only), the value a draft item sends back as expected_base. It is made
+	// of the manifest unmasked and would confirm a guess at a masked value,
+	// so it is empty where MayChange is false. It is empty too when the
+	// stored manifest cannot be compared.
+	Fingerprint *string `json:"fingerprint,omitempty"`
 }
 
 // withAdminRole fills the payload's admin role fields from the row, with
@@ -145,6 +151,35 @@ func appPayloadFromRow(row store.App) appPayload {
 	}
 }
 
+// readerRoles answers the ids of the roles p holds when no grant of p
+// writes the apps area, and nil when p is root or holds apps:write.
+func readerRoles(p adminPrincipal) map[string]bool {
+	if p.root || p.scope.Grants["apps:write"] {
+		return nil
+	}
+	ids := make(map[string]bool, len(p.roles))
+	for _, role := range p.roles {
+		ids[role.ID] = true
+	}
+	return ids
+}
+
+// coversEvery reports whether a grant of p lets it give a role of any
+// server every object, as adminStanding.CoversEvery says.
+func coversEvery(p adminPrincipal) bool {
+	return p.root || p.scope.Grants["apps:write"] || p.scope.Grants["identity:write"]
+}
+
+// mayChange reports whether the caller may change the server row: under
+// root or apps:write every server, and otherwise the servers whose admin
+// role the caller holds, also while apps:read lists them all.
+func (st adminStanding) mayChange(row store.App) bool {
+	if st.ReaderRoles != nil {
+		return st.ReaderRoles[row.AdminRoleID]
+	}
+	return st.Full || st.Apps[row.ID]
+}
+
 // handleAppsList merges persisted rows with live manager state.
 func (a *App) handleAppsList(w http.ResponseWriter, r *http.Request) {
 	rows, err := a.store.Apps().List(r.Context())
@@ -186,8 +221,12 @@ func (a *App) handleAppsList(w http.ResponseWriter, r *http.Request) {
 		p.Manifest, p.URL = manifestFields(row.Manifest)
 		p.File, p.FileDiffers = a.fileOf(row)
 		a.withAdminRole(r.Context(), &p, row, names)
-		may, every := st.Full || st.Apps[row.ID], st.Full || a.cfg.Admin.ServerAdminsCoverEvery
-		p.MayChange, p.MayCoverEvery = &may, &every
+		may, fp := st.mayChange(row), ""
+		every := st.CoversEvery || may && a.cfg.Admin.ServerAdminsCoverEvery
+		if may {
+			fp, _ = store.FingerprintApp(row.Manifest)
+		}
+		p.MayChange, p.MayCoverEvery, p.Fingerprint = &may, &every, &fp
 		out = append(out, p)
 	}
 	writeJSON(w, http.StatusOK, out)

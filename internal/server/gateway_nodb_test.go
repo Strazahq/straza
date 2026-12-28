@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -214,6 +216,50 @@ spec:
 		t.Fatalf("approve gate did not fail closed on timeout: %v", gatedRes)
 	}
 	assertNoRepoAccess(t, cs, "approve-gated tools/call (decision lane)", before, "approvals")
+
+	// A call that joins an open request and one that uses an approval hold
+	// the stored record against the rule. The rule names the same roles as
+	// when the request opened, so the record answers both, and no role is
+	// read. The use reads one user, the account of the person who approved,
+	// because an approval ends with it.
+	claims, err := app.tokens.Verify(kimTok)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ada := seedGatewayUser(t, app, "ada", "intern")
+	for _, state := range []string{"pending", "approved"} {
+		args := `{"text":"` + state + `"}`
+		now := time.Now().UTC()
+		until := now.Add(time.Minute)
+		row := store.Approval{
+			SessionID: claims.Session, UserID: claims.Subject, Username: "kim", RuleID: "approve-gated", SetName: "mcp-nodb",
+			ArgvHash: v2Key(t, policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolMCPCall, App: "echoapp", ToolName: "gated", Args: json.RawMessage(args)}),
+			Lane:     "gateway", State: state, ApproverRoles: []string{"sec-approvers"}, CreatedAt: now, ExpiresAt: until,
+		}
+		want := "approval pending (ref "
+		if state == "approved" {
+			row.DecidedBy, row.DecidedByName, row.DecidedAt, row.GrantExpiresAt = ada.ID, "ada", &now, &until
+			want = "gated: approved"
+		}
+		if row, err = app.store.Approvals().Insert(ctx, row); err != nil {
+			t.Fatal(err)
+		}
+		if state == "pending" {
+			want += row.ID
+		}
+		before = cs.snapshot()
+		if _, res, raw := mcpCall(t, base, kimTok, "tools/call", map[string]any{"name": "echoapp__gated", "arguments": json.RawMessage(args)}); !strings.Contains(string(raw), want) {
+			t.Fatalf("a call on the %s request answered %v, want %q", state, res, want)
+		}
+		mayMove := []string{"approvals"}
+		if state == "approved" {
+			mayMove = append(mayMove, "users")
+			if n := cs.snapshot()["users"] - before["users"]; n != 1 {
+				t.Errorf("the use of an approval read %d users, want the approver's account alone", n)
+			}
+		}
+		assertNoRepoAccess(t, cs, "approve-gated tools/call on the "+state+" request", before, mayMove...)
+	}
 
 	// ---- phase 6: whoami ----
 	//

@@ -1,27 +1,36 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	"github.com/strazahq/straza/internal/store"
 )
 
 // verifyAttestation maps a check-in payload to an attestation level. No
-// measurements → none. Unmanaged installs are advisory at best:
-// their hashes are recorded but never verified. A managed claim is verified
-// against the expected-hash registry: every artifact registered for the
-// session's harness+platform must be reported with a hash from that
-// artifact's allowed set. A mismatch or a missing measurement is tamper
-// evidence and yields none; an empty relevant registry can
-// verify nothing and caps at advisory (spec/attestation).
+// measurements give none. An unmanaged install is advisory at best, because
+// its hashes are recorded and never verified, and so is a check-in under a
+// human client's name, which runs no install. A managed claim is judged by
+// the expected-hash registry: every artifact registered for the session's
+// harness and platform must be reported with a hash from that artifact's
+// allowed set, and a mismatch or a missing measurement is tamper evidence
+// and gives none. A harness whose managed configuration strazad publishes is
+// managed only when a row of its hook configuration applies, and advisory
+// without one. For any other harness nothing contradicts the claim, so it is
+// managed (spec/attestation). The client names its own harness, so the level
+// describes the install and not the program that checks in.
 func verifyAttestation(p attestationPayload, harness string, expected []store.AttestationHash) string {
 	if len(p.Hashes) == 0 {
 		return store.AttestationNone
 	}
-	if !p.Managed {
+	// The human clients pass the check-in below the minimum, so the level in
+	// their token is all that keeps them off the data plane. A browser that
+	// claims a managed install must not raise it, whatever rows exist.
+	if !p.Managed || adminHarnesses[harness] {
 		return store.AttestationAdvisory
 	}
 	allowed := map[string]map[string]bool{}
@@ -37,13 +46,17 @@ func verifyAttestation(p attestationPayload, harness string, expected []store.At
 		}
 		allowed[h.Artifact][h.Hash] = true
 	}
-	if len(allowed) == 0 {
-		return store.AttestationAdvisory
-	}
 	for artifact, set := range allowed {
 		if !set[p.Hashes[artifact]] {
 			return store.AttestationNone
 		}
+	}
+	// strazad registers the hooks of these harnesses at every boot, so no such
+	// row means that it is missing or was retired. A row for the binary or the
+	// configuration does not stand in for it, because retiring the last hooks
+	// row must not let a client in.
+	if slices.Contains(harnessCfgHarnesses, harness) && len(allowed["hooks."+harness]) == 0 {
+		return store.AttestationAdvisory
 	}
 	return store.AttestationManaged
 }
@@ -117,28 +130,47 @@ func (a *App) handleAttestationHashCreate(w http.ResponseWriter, r *http.Request
 		apiError(w, http.StatusBadRequest, "hash must match sha256:<hex> (spec/attestation)")
 		return
 	}
-	created, err := a.store.AttestationHashes().Create(r.Context(), store.AttestationHash{
-		Artifact: req.Artifact, Harness: req.Harness, Platform: req.Platform,
-		Hash: req.Hash, Note: req.Note,
-	})
-	if errors.Is(err, store.ErrConflict) {
-		apiError(w, http.StatusConflict, "this measurement is already registered")
-		return
-	}
+	row := store.AttestationHash{Artifact: req.Artifact, Harness: req.Harness, Platform: req.Platform,
+		Hash: req.Hash, Note: req.Note}
+	// Before the row and also when the row is there already, or the next
+	// start would remove what this person registered.
+	ctx := context.WithoutCancel(r.Context()) // both writes, also when the client leaves
+	lifted, err := a.liftRetirement(ctx, row)
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "create failed", err)
 		return
 	}
-	a.emitEvent(r, "straza.identity.updated", map[string]any{
-		"action": "attestation-hash.registered", "artifact": created.Artifact,
-		"harness": created.Harness, "platform": created.Platform,
-	})
+	created, err := a.store.AttestationHashes().Create(ctx, row)
+	held := errors.Is(err, store.ErrConflict)
+	if err != nil && !held {
+		a.fail(w, r, http.StatusInternalServerError, "create failed", err)
+		return
+	}
+	// A row that is there already stays because of this person when they
+	// lifted its retirement, so that is a registration too.
+	if !held || lifted {
+		a.emitEvent(r, "straza.identity.updated", map[string]any{
+			"action": "attestation-hash.registered", "artifact": row.Artifact,
+			"harness": row.Harness, "platform": row.Platform,
+		})
+	}
+	if held {
+		apiError(w, http.StatusConflict, "this measurement is already registered")
+		return
+	}
 	writeJSON(w, http.StatusCreated, a.toAttestationHashPayload(created))
 }
 
 func (a *App) handleAttestationHashDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if err := a.store.AttestationHashes().Delete(r.Context(), id); err != nil {
+	// Before the row goes, so that no start finds neither and registers the
+	// hash again.
+	ctx := context.WithoutCancel(r.Context()) // both writes, also when the client leaves
+	if err := a.rememberRetirement(ctx, id); err != nil {
+		a.fail(w, r, http.StatusInternalServerError, "delete failed", err)
+		return
+	}
+	if err := a.store.AttestationHashes().Delete(ctx, id); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			apiError(w, http.StatusNotFound, "no such attestation hash")
 			return

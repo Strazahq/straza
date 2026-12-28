@@ -53,6 +53,8 @@ func TestClassifiedTools(t *testing.T) {
 	for name, want := range map[string]string{
 		"Bash": "shell.exec", "SubagentHandback": "task.spawn", "ArtifactCheck": "net.fetch",
 		"apply_patch": "file.edit", "run_shell_command": "shell.exec", "file.read": "file.read",
+		"collaborationspawn_agent": "task.spawn", "webrun": "net.fetch", "write_stdin": "shell.exec",
+		"list_mcp_resources": "file.read", "read_mcp_resource": "file.read",
 	} {
 		if got := tools[name]; got != want {
 			t.Errorf("tools[%s] = %q, want %q", name, got, want)

@@ -68,6 +68,7 @@ type ctxKey int
 const (
 	attemptKey ctxKey = iota
 	bodyTokenKey
+	uploadKey
 )
 
 // withAttempt marks the requests of ctx as the key check-in att.
@@ -153,7 +154,11 @@ func (t *proofTransport) send(req *http.Request, getBody func() (io.ReadCloser, 
 		return nil, fmt.Errorf("sign the DPoP proof: %w", err)
 	}
 	out.Header.Set(dpop.HeaderProof, proof)
-	resp, err := t.base.RoundTrip(out)
+	base := t.base
+	if own := uploadBase(ctx); own != nil {
+		base = own
+	}
+	resp, err := base.RoundTrip(out)
 	if err == nil {
 		t.nonces.keep(resp.Header)
 	}
@@ -162,7 +167,8 @@ func (t *proofTransport) send(req *http.Request, getBody func() (io.ReadCloser, 
 
 // replayable returns a function that yields req's body for each send. A
 // body without GetBody is read into memory up to maxReplayBody. A larger
-// one comes back as once, to be sent a single time.
+// one, and one that carries files, comes back as once, to be sent a single
+// time.
 func replayable(req *http.Request) (func() (io.ReadCloser, error), io.ReadCloser, error) {
 	switch {
 	case req.Body == nil || req.Body == http.NoBody:
@@ -170,6 +176,8 @@ func replayable(req *http.Request) (func() (io.ReadCloser, error), io.ReadCloser
 	case req.GetBody != nil:
 		_ = req.Body.Close()
 		return req.GetBody, nil, nil
+	case uploadBase(req.Context()) != nil:
+		return nil, req.Body, nil
 	}
 	head, err := io.ReadAll(io.LimitReader(req.Body, maxReplayBody+1))
 	if err != nil {

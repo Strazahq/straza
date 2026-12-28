@@ -409,9 +409,9 @@ func TestPublishWritesServers(t *testing.T) {
 					t.Errorf("%d soft-deleted rows of demo, %v; want 1", gone, err)
 				}
 				o := outcomeOf(t, res, kindApp, "demo")
-				if !reflect.DeepEqual(o.LostAccess, []string{"demo-readers", "developer"}) || o.Credentials != 1 ||
+				if !reflect.DeepEqual(o.LostAccess, []string{"demo-readers", "developer"}) || len(o.Secrets) != 1 || o.Connections != 0 ||
 					o.AdminRole.Name != "mcp-admin-demo" || len(o.Removed) != 1 || subjects(o.Ended) != "u-admin" {
-					t.Errorf("the server's outcome is %+v; want lost access of demo-readers and developer, 1 credential, and the admin role ended for u-admin", o)
+					t.Errorf("the server's outcome is %+v; want lost access of demo-readers and developer, 1 stored secret, and the admin role ended for u-admin", o)
 				}
 				if r := outcomeOf(t, res, kindRole, "demo-readers"); !r.Implied || subjects(r.Ended) != "u-reader" || len(r.Removed) != 1 {
 					t.Errorf("the owned role's outcome is %+v; want implied, removed, ended for u-reader", r)
@@ -674,7 +674,7 @@ func TestPublishWritesRoles(t *testing.T) {
 					{AppID: demo2.ID, Scope: CredScopeUser, OwnerID: dev.ID},
 				} {
 					c.Kind, c.EncPayload = CredStatic, []byte("sealed")
-					row, err := s.Credentials().Put(ctx, c)
+					row, err := s.Credentials().Create(ctx, c)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -1142,8 +1142,8 @@ func TestPublishRevivesAServerWithoutWhatWasWrittenAfterItsRemoval(t *testing.T)
 		if rows, err := s.ToolBindings().ListByRole(ctx, late.ID); err != nil || len(rows) != 0 {
 			t.Errorf("the late access row reads %+v, %v; want it gone with the revival", rows, err)
 		}
-		if o := outcomeOf(t, res, kindApp, "demo"); !o.Created || o.Credentials != 1 {
-			t.Errorf("the outcome is %+v; want created, having deleted one credential row", o)
+		if o := outcomeOf(t, res, kindApp, "demo"); !o.Created || len(o.Secrets) != 0 || o.Connections != 1 {
+			t.Errorf("the outcome is %+v; want created, having deleted one connection", o)
 		}
 		if _, err := s.Credentials().Create(ctx, lateGrant); err == nil {
 			t.Errorf("a grant stored under the old id %s landed; want it refused, since no row has that id", was.ID)
@@ -1413,11 +1413,14 @@ func waitForLockWait(t *testing.T, s Store, where string) {
 	}
 }
 
-// TestPublishAnswersBusyOnADeadlock builds a deadlock on Postgres: another
-// transaction holds the generation row, the publish waits for it while it
-// holds the publish lock, and the other then asks for the publish lock.
-// The publish waited first, so its deadlock check fires first and turns it
-// away, and it must answer a busy conflict and write nothing.
+// TestPublishAnswersBusyOnADeadlock builds a deadlock on Postgres: the
+// publish holds the publish lock and waits for the generation row, and
+// another transaction holds that row and waits for the publish lock. The
+// publish must answer a busy conflict and write nothing. Postgres looks for
+// a deadlock once in each wait, deadlock_timeout after it began, and turns
+// away the side that finds one. So the publish starts the wait that closes
+// the circle, which its own check always finds, and the other side's check
+// comes too late to matter.
 func TestPublishAnswersBusyOnADeadlock(t *testing.T) {
 	forEachStore(t, func(t *testing.T, s Store) {
 		sq := s.(*sqlStore)
@@ -1432,7 +1435,20 @@ func TestPublishAnswersBusyOnADeadlock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = holder.Rollback() }()
+		if _, err := holder.ExecContext(ctx, `SET LOCAL deadlock_timeout = '10min'`); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := holder.ExecContext(ctx, `UPDATE config_generation SET generation = generation WHERE id = 1`); err != nil {
+			t.Fatal(err)
+		}
+		// The gate stops the publish between its two locks, at its read of
+		// the active snapshot, until the other side waits for the first.
+		gate, err := sq.db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = gate.Rollback() }()
+		if _, err := gate.ExecContext(ctx, `LOCK TABLE snapshots IN ACCESS EXCLUSIVE MODE`); err != nil {
 			t.Fatal(err)
 		}
 		published := make(chan error, 1)
@@ -1440,12 +1456,16 @@ func TestPublishAnswersBusyOnADeadlock(t *testing.T) {
 			_, err := s.Drafts().Publish(ctx, plan)
 			published <- err
 		}()
-		waitForLockWait(t, s, `l.locktype = 'transactionid'`)
+		waitForLockWait(t, s, `l.locktype = 'relation'`)
 		locked := make(chan error, 1)
 		go func() {
 			_, err := holder.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, draftPublishLockKey)
 			locked <- err
 		}()
+		waitForLockWait(t, s, `l.locktype = 'advisory'`)
+		if err := gate.Rollback(); err != nil {
+			t.Fatal(err)
+		}
 		var pc PublishConflict
 		if err := <-published; !errors.As(err, &pc) || !pc.Busy {
 			t.Fatalf("the publish answered %v; want a busy conflict", err)

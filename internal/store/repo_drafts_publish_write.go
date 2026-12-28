@@ -87,54 +87,46 @@ func (p *publishTx) putApp(ctx context.Context, i int) error {
 		out.AdminRole, err = p.roleByID(ctx, lo.app.AdminRoleID)
 		return err
 	}
-	id, admin, creds, err := p.reviveApp(ctx, a)
-	if err != nil {
+	if err := p.reviveApp(ctx, a, out); err != nil {
 		return err
 	}
-	out.ID, out.AdminRole, out.Created, out.Credentials = id, admin, true, creds
 	return p.dropPause(ctx, a.Name)
 }
 
 // reviveApp inserts the new row of a's name with a fresh id and a minted
 // admin role, after deleting the removed row of that name when there is
-// one, and answers the id, the admin role and how many credential rows the
+// one, and fills out with the id, the admin role and the credential rows the
 // removed row still carried. A server published again under a removed
 // name is a new server, so nothing written under the old id, a grant a
 // connect stored after the removal included, reaches it.
-func (p *publishTx) reviveApp(ctx context.Context, a App) (string, Role, int, error) {
-	apps := appRepo{p.r.s}
+func (p *publishTx) reviveApp(ctx context.Context, a App, out *ItemOutcome) error {
 	old, err := p.one(ctx, `SELECT id FROM apps WHERE name = $1 AND deleted_at IS NOT NULL`+p.forUpdate(), a.Name)
 	if err != nil {
-		return "", Role{}, 0, err
+		return err
 	}
-	var creds int64
 	if old != "" {
 		// The removal deleted every credential row it saw, so any row left
-		// on the removed server came after it. Its count is the outcome's;
-		// the row's delete takes it and the access rows with it through
+		// on the removed server came after it, and the outcome names it.
+		// The server row's delete takes its access rows with it through
 		// their foreign keys, and a write that still names the old id then
 		// meets no row.
-		res, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM credentials WHERE app_id = $1`), old)
-		if err != nil {
-			return "", Role{}, 0, p.r.s.mapErr(err)
+		if out.Secrets, out.Connections, err = p.deleteSecrets(ctx, `app_id = $1`, old); err != nil {
+			return err
 		}
-		if creds, err = res.RowsAffected(); err != nil {
-			return "", Role{}, 0, err
-		}
-		res, err = p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM apps WHERE id = $1`), old)
+		res, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM apps WHERE id = $1`), old)
 		if err := p.affectOne(res, err, ObjectRef{kindApp, a.Name}); err != nil {
-			return "", Role{}, 0, err
+			return err
 		}
 	}
-	role, err := apps.mintAdminRole(ctx, p.tx, a.Name)
+	role, err := appRepo{p.r.s}.mintAdminRole(ctx, p.tx, a.Name)
 	if err != nil {
-		return "", Role{}, 0, err
+		return err
 	}
-	id := newID()
+	out.ID, out.AdminRole, out.Created = newID(), role, true
 	_, err = p.tx.ExecContext(ctx, p.r.s.q(`INSERT INTO apps (id, name, version, manifest, runtime_kind, status, source,
 		admin_role_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9)`),
-		id, a.Name, a.Version, a.Manifest, a.RuntimeKind, a.Source, role.ID, p.r.s.tArg(p.at), p.r.s.tArg(p.at))
-	return id, role, int(creds), p.r.s.mapErr(err)
+		out.ID, a.Name, a.Version, a.Manifest, a.RuntimeKind, a.Source, role.ID, p.r.s.tArg(p.at), p.r.s.tArg(p.at))
+	return p.r.s.mapErr(err)
 }
 
 // dropPause takes name out of the pause set, as the manager does when a
@@ -308,14 +300,14 @@ func (p *publishTx) insertAccess(ctx context.Context, ref ObjectRef, roleID stri
 }
 
 // removeRole deletes a removed role, explicit or implied, and names the
-// memberships that ended with it.
+// memberships and the stored secrets that ended with it.
 func (p *publishTx) removeRole(ctx context.Context, i int) error {
 	it, lo, out := p.plan.Items[i], &p.live[i], p.outcomes[i]
 	if it.Ref.Kind != kindRole || it.Op != opRemove {
 		return nil
 	}
-	ended, err := p.endRole(ctx, *lo.role, it.Ref)
-	out.ID, out.Ended, out.Removed = lo.role.ID, ended, []Role{*lo.role}
+	ended, secrets, err := p.endRole(ctx, *lo.role, it.Ref)
+	out.ID, out.Ended, out.Removed, out.Secrets = lo.role.ID, ended, []Role{*lo.role}, secrets
 	return err
 }
 
@@ -323,18 +315,20 @@ func (p *publishTx) removeRole(ctx context.Context, i int) error {
 // foreign keys end those memberships, its edges, its access row and its
 // pack bindings. The row was locked when it was read, so no membership
 // lands between the read and the delete. The role's stored secrets name it
-// by id with no foreign key, so they are deleted here.
-func (p *publishTx) endRole(ctx context.Context, role Role, ref ObjectRef) ([]RoleAssignment, error) {
+// by id with no foreign key, so they are deleted here, on every server, and
+// answered.
+func (p *publishTx) endRole(ctx context.Context, role Role, ref ObjectRef) ([]RoleAssignment, []RemovedSecret, error) {
 	ended, err := roleRepo{p.r.s}.txAssignments(ctx, p.tx, `SELECT `+assignmentCols+` FROM role_assignments
 		WHERE role_id = $1 ORDER BY created_at`, role.ID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM credentials WHERE scope = $1 AND owner_id = $2`), CredScopeRole, role.ID); err != nil {
-		return nil, p.r.s.mapErr(err)
+	secrets, _, err := p.deleteSecrets(ctx, `scope = $1 AND owner_id = $2`, CredScopeRole, role.ID)
+	if err != nil {
+		return nil, nil, err
 	}
 	res, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM roles WHERE id = $1`), role.ID)
-	return ended, p.affectOne(res, err, ref)
+	return ended, secrets, p.affectOne(res, err, ref)
 }
 
 // removeApp removes a server: its access rows and credential rows go, the
@@ -349,26 +343,22 @@ func (p *publishTx) removeApp(ctx context.Context, i int) error {
 	if _, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM tool_bindings WHERE app_id = $1`), lo.app.ID); err != nil {
 		return p.r.s.mapErr(err)
 	}
-	res, err := p.tx.ExecContext(ctx, p.r.s.q(`DELETE FROM credentials WHERE app_id = $1`), lo.app.ID)
-	if err != nil {
-		return p.r.s.mapErr(err)
-	}
-	creds, err := res.RowsAffected()
-	if err != nil {
+	var err error
+	if out.Secrets, out.Connections, err = p.deleteSecrets(ctx, `app_id = $1`, lo.app.ID); err != nil {
 		return err
 	}
-	out.Credentials = int(creds)
-	res, err = p.tx.ExecContext(ctx, p.r.s.q(`UPDATE apps SET deleted_at = $1, status = 'stopped', updated_at = $2
+	res, err := p.tx.ExecContext(ctx, p.r.s.q(`UPDATE apps SET deleted_at = $1, status = 'stopped', updated_at = $2
 		WHERE id = $3 AND deleted_at IS NULL`), p.r.s.tArg(p.at), p.r.s.tArg(p.at), lo.app.ID)
 	if err := p.affectOne(res, err, it.Ref); err != nil {
 		return err
 	}
 	if lo.admin != nil {
-		ended, err := p.endRole(ctx, *lo.admin, it.Ref)
+		ended, elsewhere, err := p.endRole(ctx, *lo.admin, it.Ref)
 		if err != nil {
 			return err
 		}
 		out.AdminRole, out.Ended, out.Removed = *lo.admin, ended, []Role{*lo.admin}
+		out.Secrets = append(out.Secrets, elsewhere...)
 	}
 	return p.dropPause(ctx, lo.app.Name)
 }

@@ -13,6 +13,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
@@ -68,7 +69,7 @@ func TestHookHoldDenialStands(t *testing.T) {
 		t.Fatalf("Decide: %v", err)
 	}
 	standing := fmt.Sprintf("Straza: approval denied by ada (ref %s). A person denied this exact call, so it did not run, "+
-		"and the same call stays denied until %s. Change the call, or tell the user that it was denied.",
+		"and the same call stays denied until %s. Change the call, or tell the user that it was denied. Their reason: not during the freeze.",
 		ref, denied.ExpiresAt.UTC().Format(time.RFC3339))
 
 	cases := []struct {
@@ -165,7 +166,7 @@ func (holdLookupFaultApprovals) FindLatestHoldByKey(context.Context, string, str
 // approval, and the failure writes one record and one count.
 func TestHookHoldDeniedLookupFault(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,

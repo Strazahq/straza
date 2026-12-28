@@ -116,6 +116,14 @@ func TestOnlyVerifiedProofMintsCNF(t *testing.T) {
 	}
 }
 
+// unknownKeyText is what a machine reads whose key app does not know any more.
+// It names the command that enrolls the machine again, because nothing else
+// helps.
+func unknownKeyText(app *App) string {
+	return "This server no longer knows this machine's key, so the machine must be enrolled again. " +
+		"Run `straza enroll --server " + app.cfg.Server.PublicURL + "` on it, then open a new window of the coding tool."
+}
+
 // TestKeyCheckinRefusals pins each refusal of the key lane before the
 // counter: the answer, exactly one login failure with via device-key and
 // its reason, the user only once the proof key matched the device, and a
@@ -140,13 +148,13 @@ func TestKeyCheckinRefusals(t *testing.T) {
 			other := newKeyHolder(t, base)
 			other.device, other.counter = h.device, h.counter
 			return other
-		}, http.StatusForbidden, keyNotEnrolledMsg, keyNotEnrolledMsg, false},
+		}, http.StatusForbidden, unknownKeyText(app), "device not enrolled for this key", false},
 		{"a device an admin revoked", func(h *keyHolder) *keyHolder {
 			if err := app.revokeDevice(httptest.NewRequest(http.MethodDelete, "/", nil), deviceRow(t, app, h.device), "device revoked by admin", "revoked-admin"); err != nil {
 				t.Fatal(err)
 			}
 			return h
-		}, http.StatusForbidden, keyNotEnrolledMsg, keyNotEnrolledMsg, false},
+		}, http.StatusForbidden, unknownKeyText(app), "device not enrolled for this key", false},
 		{"a device on the denylist", func(h *keyHolder) *keyHolder {
 			app.denylist.RevokeDevice(h.device)
 			return h

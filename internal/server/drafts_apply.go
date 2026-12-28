@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/authn"
+	"github.com/strazahq/straza/internal/manager"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/snapshot"
 	"github.com/strazahq/straza/internal/store"
@@ -109,13 +110,15 @@ func (a *App) applyLocked(ctx context.Context, head *publishHead) (store.LiveSta
 		a.log.Error(fault, "component", "apply")
 	}
 	settled := true
-	if err := a.broker.Refresh(ctx); err != nil && a.lifetime.Err() == nil {
-		// The old cache can only keep a server parked for its credential
-		// parked, so the apply goes on and the retry refreshes again.
+	err = a.broker.Refresh(ctx)
+	a.manager.SecretsLoaded(err == nil)
+	if err != nil && a.lifetime.Err() == nil {
+		// The cache may be old or lack a secret that is stored, so no running
+		// server is judged by it. The apply goes on, and the retry refreshes
+		// again.
 		settled = false
 		a.log.Error(fmt.Sprintf("The config apply could not refresh the credential cache on this replica: %v. "+
-			"It goes on with the credentials it holds, which can only keep a server that waits for its credential waiting, "+
-			"and tries again in %s.", err, a.retryApply()), "component", "apply")
+			"It goes on with the credentials it holds and restarts no server for a changed secret, and tries again in %s.", err, a.retryApply()), "component", "apply")
 	}
 	// The rows the state lacks and the sessions of the roles it moved go
 	// before the stop, whose read can fail, so a removed server or role
@@ -139,7 +142,7 @@ func (a *App) applyLocked(ctx context.Context, head *publishHead) (store.LiveSta
 		return store.LiveState{}, a.applyFailed("the policy snapshot swap", err)
 	}
 	a.applyRoles(st)
-	a.gateway.SetBindings(bindingsOf(st.Access))
+	a.gateway.SetBindings(bindingsOf(st.Access, st.Apps))
 	a.appliedGen.Store(st.Generation)
 	if settled {
 		a.applySettled()
@@ -148,11 +151,21 @@ func (a *App) applyLocked(ctx context.Context, head *publishHead) (store.LiveSta
 }
 
 // startLive runs step 7 without a.configMu: every start the state needs,
-// each reading its row again first. announce names the servers whose start
-// emits straza.apps.deployed and whose error the caller answers with, and
-// the manager logs every other failure with the recovery it names.
+// each reading its row again first, and the new start of each server whose
+// secret changed. announce names the servers whose start emits
+// straza.apps.deployed and whose error the caller answers with, and the
+// manager logs every other failure with the recovery it names. A server that
+// still runs on an old secret, because its row could not be read, leaves the
+// apply unsettled, so the apply runs again.
 func (a *App) startLive(ctx context.Context, st store.LiveState, announce map[string]bool) map[string]error {
-	return a.manager.StartMissing(ctx, st.Apps, announce)
+	errs := a.manager.StartMissing(ctx, st.Apps, announce)
+	for _, err := range errs {
+		if manager.RestartDue(err) {
+			a.retryCredentialLoad()
+			break
+		}
+	}
+	return errs
 }
 
 // applyHead runs steps 2 to 5 from what a publish changed, before any read
@@ -266,22 +279,23 @@ type settledRoles struct {
 	hadPrev bool
 }
 
-// settleRoles resolves the roles of userID and caches the subject build
-// makes from them for sessionID, with the session facts in facts and
-// the hash of the roles' ids that the minted token carries, only once this
-// replica applied the config they come from. It reads the config
-// generation after the roles, and when the store holds one this replica has
-// not applied it applies first and resolves again. It caches only while the
-// resolution epoch it resolved in holds, because an apply bumps the epoch
-// before it drops the sessions of the roles it moved, and resolves again
-// otherwise.
+// settleRoles resolves the roles of userID from the store, never from the
+// resolver's cache, which can predate a role change another replica made,
+// and caches the subject build makes from them for sessionID, with the
+// session facts in facts and the hash of the roles' ids that the minted
+// token carries, only once this replica applied the config they come from.
+// It reads the config generation after the roles, and when the store holds
+// one this replica has not applied it applies first and resolves again. It
+// caches only while the resolution epoch it resolved in holds, because an
+// apply bumps the epoch before it drops the sessions of the roles it moved,
+// and resolves again otherwise.
 // After checkInTries tries it answers checkInRolesMoving, and a failed apply
 // answers checkInApplyFailed, each with its cause. A failed resolution
 // answers its error and no sentence.
 func (a *App) settleRoles(ctx context.Context, sessionID, userID string, facts sessionFacts, build func([]store.Role) policy.Subject) (settledRoles, string, error) {
 	for try := 1; ; try++ {
 		epoch := a.resolver.Epoch()
-		roles, until, err := a.resolver.ResolveRolesUntil(ctx, userID, a.subjects.now())
+		roles, until, err := a.resolver.ResolveRolesFresh(ctx, userID, a.subjects.now())
 		if err != nil {
 			return settledRoles{}, "", err
 		}
@@ -311,8 +325,10 @@ func (a *App) settleRoles(ctx context.Context, sessionID, userID string, facts s
 // generation this replica has not applied, as a publish whose event has not
 // arrived leaves, and answers whether it applied. A check-in on an
 // up-to-date replica takes no lock, and one that waited for the lock looks
-// again, since the apply that held it may have caught up. The servers that
-// apply would start come with the publish's own event.
+// again, since the apply that held it may have caught up. It starts no
+// server, which would hold the check-in: the publish's own event starts
+// those of the publish, and a retry that was armed stays armed, because it
+// may be all that starts a server an earlier apply could not.
 func (a *App) catchUp(ctx context.Context) (bool, error) {
 	gen, err := a.store.Drafts().Generation(ctx)
 	if err != nil {
@@ -326,8 +342,12 @@ func (a *App) catchUp(ctx context.Context) (bool, error) {
 	if gen <= a.appliedGen.Load() {
 		return false, nil
 	}
+	due := a.applyRetry != nil
 	if _, err := a.applyLocked(ctx, nil); err != nil {
 		return false, err
+	}
+	if due && a.applyRetry == nil {
+		a.retryApply()
 	}
 	return true, nil
 }
@@ -390,11 +410,12 @@ func accessKey(role, app string, matchers []string) string {
 	return role + "\x00" + app + "\x00" + strings.Join(matchers, "\x01")
 }
 
-// bindingsOf is step 6: the state's access rows as the gateway holds them.
-func bindingsOf(access []store.LiveAccess) []gwBinding {
-	out := make([]gwBinding, 0, len(access))
+// bindingsOf is step 6: the state's access rows to apps as the gateway holds
+// them.
+func bindingsOf(access []store.LiveAccess, apps []store.App) []gwBinding {
+	git, out := gitUpstreamsOf(apps), make([]gwBinding, 0, len(access))
 	for _, r := range access {
-		out = append(out, gwBinding{ID: r.ID, App: r.App, Role: r.Role, Matchers: r.Matchers, Scope: r.Scope})
+		out = append(out, gwBinding{ID: r.ID, App: r.App, Role: r.Role, Matchers: r.Matchers, Scope: r.Scope, Git: git[r.App]})
 	}
 	return out
 }

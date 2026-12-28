@@ -84,19 +84,36 @@ type DraftRevision struct {
 // names, counted across every text, and 0 when it names none. Group, on a
 // risk only, names the risks a publisher confirms together, and is empty on
 // a risk confirmed on its own and on every line of a server before 0.149.0.
+// Rules names, on a line that folds the rules of one set into one sentence,
+// those rules in the server's order, and is empty on every other line and
+// on every line of a server before 0.205.0.
 type DraftFinding struct {
-	Key      string `json:"key"`
-	Code     string `json:"code"`
-	Class    string `json:"class"`
-	Ack      string `json:"ack"`
-	Object   string `json:"object"`
-	Sentence string `json:"sentence"`
-	Fix      string `json:"fix"`
-	Before   string `json:"before"`
-	After    string `json:"after"`
-	Typed    string `json:"typed"`
-	Group    string `json:"group"`
-	Document int    `json:"document"`
+	Key      string   `json:"key"`
+	Code     string   `json:"code"`
+	Class    string   `json:"class"`
+	Ack      string   `json:"ack"`
+	Object   string   `json:"object"`
+	Sentence string   `json:"sentence"`
+	Fix      string   `json:"fix"`
+	Before   string   `json:"before"`
+	After    string   `json:"after"`
+	Typed    string   `json:"typed"`
+	Group    string   `json:"group"`
+	Document int      `json:"document"`
+	Rules    []string `json:"rules"`
+	// Files are, on server.sends-files, the tools that newly send files, and
+	// Note is what a publisher reads under them. A server before openapi
+	// 0.219.0 sends neither.
+	Files []DraftFile `json:"files"`
+	Note  string      `json:"note"`
+}
+
+// DraftFile is one tool that sends files, with the types and the largest
+// file in bytes that its document allows.
+type DraftFile struct {
+	Tool     string   `json:"tool"`
+	Types    []string `json:"types"`
+	MaxBytes int64    `json:"max_bytes"`
 }
 
 // DraftObjectName is one object of a server: the id Straza resolved and the

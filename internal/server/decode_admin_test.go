@@ -33,6 +33,7 @@ var lenientDecoders = map[string]string{
 	"handleApproverPushPut":          approverPlane,
 	"handleApproverPushDelete":       approverPlane,
 	"handleApproverDecide":           approverPlane,
+	"handleApproverDeviceVerdict":    approverPlane,
 	"handleSelfEnrollToken":          approverPlane,
 
 	"handleApproverEnrollToken": "answers 403 whatever the body holds, and reads it only to name a user in the refusal's record",

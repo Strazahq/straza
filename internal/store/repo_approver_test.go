@@ -276,13 +276,15 @@ func TestApproverDeviceTokenIDCrossing(t *testing.T) {
 // reported last. InsertDevice stores them, a device inserted without them
 // reads an empty version and build 0, SetDeviceApp replaces both, and
 // GetDevice and ListDevices read them back. A set touches no other device,
-// and a set on a device that is gone answers ErrNotFound.
+// and a set on a device that is gone or reports another build by then
+// changes nothing.
 func TestApproverDeviceAppVersion(t *testing.T) {
 	type set struct {
 		dev     int // index into the case's two devices, -1 for one that is gone
+		from    int
 		version string
 		build   int
-		wantErr error
+		won     bool
 	}
 	type app struct {
 		version string
@@ -299,15 +301,21 @@ func TestApproverDeviceAppVersion(t *testing.T) {
 		{"insert without them reads empty and 0",
 			[2]app{}, nil, [2]app{}},
 		{"SetDeviceApp changes both",
-			[2]app{{"0.1.27", 28}, {}}, []set{{0, "0.1.28", 29, nil}}, [2]app{{"0.1.28", 29}, {}}},
+			[2]app{{"0.1.27", 28}, {}}, []set{{0, 28, "0.1.28", 29, true}}, [2]app{{"0.1.28", 29}, {}}},
 		{"SetDeviceApp on a device inserted without them",
-			[2]app{}, []set{{0, "0.1.28", 29, nil}}, [2]app{{"0.1.28", 29}, {}}},
+			[2]app{}, []set{{0, 0, "0.1.28", 29, true}}, [2]app{{"0.1.28", 29}, {}}},
 		{"ListDevices carries both, and each device keeps its own",
-			[2]app{{"0.1.27", 28}, {"1.0.0", 31}}, []set{{1, "1.0.1", 32, nil}}, [2]app{{"0.1.27", 28}, {"1.0.1", 32}}},
+			[2]app{{"0.1.27", 28}, {"1.0.0", 31}}, []set{{1, 31, "1.0.1", 32, true}}, [2]app{{"0.1.27", 28}, {"1.0.1", 32}}},
 		{"the same values set again answer no error",
-			[2]app{{"0.1.27", 28}, {}}, []set{{0, "0.1.27", 28, nil}}, [2]app{{"0.1.27", 28}, {}}},
-		{"a set on a missing device answers ErrNotFound",
-			[2]app{}, []set{{-1, "0.1.28", 29, ErrNotFound}}, [2]app{}},
+			[2]app{{"0.1.27", 28}, {}}, []set{{0, 28, "0.1.27", 28, true}}, [2]app{{"0.1.27", 28}, {}}},
+		{"another version with the same build changes the version",
+			[2]app{{"0.1.27", 28}, {}}, []set{{0, 28, "0.1.27+1", 28, true}}, [2]app{{"0.1.27+1", 28}, {}}},
+		{"a set on a missing device changes nothing",
+			[2]app{}, []set{{-1, 0, "0.1.28", 29, false}}, [2]app{}},
+		{"of two sets from one build the first counts",
+			[2]app{{"0.1.31", 39}, {}}, []set{{0, 39, "0.1.30", 38, true}, {0, 39, "0.1.29", 37, false}}, [2]app{{"0.1.30", 38}, {}}},
+		{"a set from a build the row had never changes nothing",
+			[2]app{{"0.1.31", 39}, {}}, []set{{0, 38, "0.1.29", 37, false}}, [2]app{{"0.1.31", 39}, {}}},
 	}
 	forEachStore(t, func(t *testing.T, s Store) {
 		ctx := context.Background()
@@ -332,8 +340,8 @@ func TestApproverDeviceAppVersion(t *testing.T) {
 					if st.dev >= 0 {
 						id = devs[st.dev]
 					}
-					if err := s.Approvers().SetDeviceApp(ctx, id, st.version, st.build); !errors.Is(err, st.wantErr) {
-						t.Fatalf("set %d SetDeviceApp(%s, %s, %d) = %v, want %v", i, id, st.version, st.build, err, st.wantErr)
+					if won, err := s.Approvers().SetDeviceApp(ctx, id, st.from, st.version, st.build); err != nil || won != st.won {
+						t.Fatalf("set %d SetDeviceApp(%s, %d, %s, %d) = %v, %v; want %v", i, id, st.from, st.version, st.build, won, err, st.won)
 					}
 				}
 				listed, err := s.Approvers().ListDevices(ctx, user)

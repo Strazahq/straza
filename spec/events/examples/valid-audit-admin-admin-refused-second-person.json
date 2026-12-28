@@ -1,0 +1,18 @@
+{
+  "specversion": "1.0",
+  "id": "c27f0b94-5e61-4d8a-b3f2-3c4d5e6f7a83",
+  "type": "straza.audit.admin",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-23T08:20:31.950Z",
+  "data": {
+    "action": "admin.refused",
+    "actor": "alice",
+    "actorId": "0197fa3d-1111-7abc-9def-000000000001",
+    "actorVia": "session",
+    "route": "POST /v1/admin/drafts/{id}/publish",
+    "httpStatus": 409,
+    "code": "second_person",
+    "reason": "You changed this draft, and this deployment needs a second person to publish a change that widens access (admin.secondPerson). Ask another administrator with standing over every object in it to review and publish it.",
+    "target": "41"
+  }
+}

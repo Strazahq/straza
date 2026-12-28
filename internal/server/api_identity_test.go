@@ -17,6 +17,7 @@ import (
 	"github.com/strazahq/straza/internal/agentguard"
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -34,7 +35,7 @@ func testApp(t *testing.T, mutators ...func(*config.Config)) (*App, string) {
 // not be loaded at construction) without racing the Run goroutine.
 func testAppPreRun(t *testing.T, preRun []func(*App), mutators ...func(*config.Config)) (*App, string) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,
@@ -213,8 +214,8 @@ func TestEnrollAndCheckinFlow(t *testing.T) {
 	if packs, ok := checkin["knowledge_packs"].([]any); !ok || len(packs) != 0 {
 		t.Errorf("knowledge_packs = %#v, want an empty list, never null or absent", checkin["knowledge_packs"])
 	}
-	if got := checkin["start_text"]; got != agentguard.StartText("kim", true) {
-		t.Errorf("start_text = %v, want the governance paragraph for kim with the whoami sentence", got)
+	if got := checkin["start_text"]; got != agentguard.StartText {
+		t.Errorf("start_text = %v, want %q", got, agentguard.StartText)
 	}
 	if ttl := checkin["expires_in"].(float64); ttl < 250 || ttl > 300 {
 		t.Errorf("expires_in = %v, want ~300", ttl)
@@ -360,6 +361,7 @@ func TestCheckinContractFixtures(t *testing.T) {
 		{"checkin-invalid-harness-name-long.json", http.StatusBadRequest, "", fmt.Sprintf(harnessNameTooLongMsg, 257, checkinTextMax), false},
 		{"checkin-invalid-harness-name-nul.json", http.StatusBadRequest, "", fmt.Sprintf(checkinNULMsg, "harness.name", nulStepStraza), false},
 		{"checkin-valid-where.json", http.StatusOK, "none", "", false},
+		{"checkin-valid-conversation.json", http.StatusOK, "none", "", false},
 		{"checkin-invalid-folder-long.json", http.StatusBadRequest, "", fmt.Sprintf(folderTooLongMsg, 1025, checkinFolderMax), false},
 		{"checkin-valid-key.json", http.StatusUnauthorized, "", "", true},
 		{"checkin-invalid-key-counter-zero.json", http.StatusBadRequest, "", "", true},

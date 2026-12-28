@@ -192,6 +192,8 @@ type mcpAuditRecord struct {
 	event string
 	id    string
 	grant *grantMember
+	// files are the files the call sends, checked against its tool.
+	files []sentFile
 }
 
 // grantMember is the grant member of the record of an issued git grant
@@ -289,7 +291,8 @@ func (a *App) auditMCP(ctx context.Context, rec mcpAuditRecord) bool {
 // describes one records its documents masked (maskDescribedSubmit). Revision
 // 42 adds the resources.list and resources.read events, uri on the latter,
 // capped as arguments are, with uriTruncated when cut. Revision 44 adds
-// object and rolesChecked (objectRecord), and revision 48 the grant member.
+// object and rolesChecked (objectRecord), revision 48 the grant member, and
+// revision 95 the files a call sends (fileRecords).
 func (a *App) spoolMCP(ctx context.Context, rec mcpAuditRecord) error {
 	claims, ev, d, args := rec.claims, rec.ev, rec.decision, rec.args
 	data := map[string]any{
@@ -333,6 +336,9 @@ func (a *App) spoolMCP(ctx context.Context, rec mcpAuditRecord) error {
 	}
 	if rec.grant != nil {
 		data["grant"] = rec.grant.recordData()
+	}
+	if len(rec.files) > 0 {
+		data["files"] = fileRecords(rec.files)
 	}
 	if rec.uri != "" {
 		uri, cut := cappedURI(rec.uri)

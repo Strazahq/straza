@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -181,9 +182,9 @@ func redact(s string) string {
 	})
 }
 
-// httpCall sends one request and returns status and body. bearer is never
-// part of any error or log line.
-func httpCall(ctx context.Context, method, url, bearer, contentType string, body []byte) (int, []byte, error) {
+// httpCall sends one request, with the headers of extra, and returns status
+// and body. bearer is never part of any error or log line, and extra neither.
+func httpCall(ctx context.Context, method, url, bearer, contentType string, body []byte, extra ...http.Header) (int, []byte, error) {
 	var r io.Reader
 	if body != nil {
 		r = bytes.NewReader(body)
@@ -197,6 +198,9 @@ func httpCall(ctx context.Context, method, url, bearer, contentType string, body
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
+	}
+	for _, h := range extra {
+		maps.Copy(req.Header, h)
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {

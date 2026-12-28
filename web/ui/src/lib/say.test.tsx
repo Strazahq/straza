@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { ApiError } from "./api";
-import { checkFailed, refused } from "./say";
+import { checkFailed, refused, storedNotLoaded } from "./say";
+import { outageError, storedError } from "@/test/stored-fixture";
 
 describe("write failure wording", () => {
   it("does not claim a write was rolled back when its response is lost", () => {
@@ -14,6 +15,21 @@ describe("write failure wording", () => {
     const message = refused(new ApiError("role is assigned and cannot be deleted.", 409));
     expect(message).toContain("role is assigned and cannot be deleted.");
     expect(message).not.toContain("may have been saved");
+  });
+});
+
+describe("a change that landed and was not loaded", () => {
+  // Only the code tells it, never the status or the sentence.
+  it.each([
+    ["the code", storedError(), true],
+    ["another code of the same route", outageError(), false],
+    ["the sentence without the code", new ApiError(storedError().message, 503, false, 0, { error: storedError().message }), false],
+    ["a 503 with no body", new ApiError("HTTP 503", 503), false],
+    ["a 503 whose body is not an object", new ApiError("HTTP 503", 503, false, 0, "stored_not_loaded"), false],
+    ["no answer", new ApiError("unreachable", 0, true), false],
+    ["no error", null, false],
+  ])("reads %s", (_name, err, want) => {
+    expect(storedNotLoaded(err)).toBe(want);
   });
 });
 

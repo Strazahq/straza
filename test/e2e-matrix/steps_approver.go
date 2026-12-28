@@ -11,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strconv"
 	"time"
 )
@@ -68,10 +69,42 @@ func (s *scenarioRun) approverEnroll(ctx context.Context, as string, args, want 
 	return a, nil
 }
 
-// approverDecide fetches the single-use challenge the server minted for the
-// request, signs the decision and posts it. The signed string is the one
-// DecideSigned rebuilds: request id, verdict, challenge and timestamp on four
-// lines, and the hex SHA-256 of the reason on a fifth when there is one.
+// browserSession checks as in with their own login under the name of the
+// self-service page, and answers the header that carries the session. A
+// browser shows and answers a request only beside it. Each decide checks in
+// anew, because a session token lives five minutes and a scenario may take
+// longer.
+func (s *scenarioRun) browserSession(ctx context.Context, as string) (http.Header, error) {
+	login, err := s.personToken(ctx, as)
+	if err != nil {
+		return nil, err
+	}
+	body, err := json.Marshal(map[string]any{
+		"id_token": login, "harness": map[string]any{"name": "self-service", "version": "1"},
+		"attestation": map[string]any{"managed": false, "hashes": map[string]any{}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	code, raw, err := httpCall(ctx, http.MethodPost, s.stack.server.URL+"/v1/checkin", "", "application/json", body)
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		SessionToken string `json:"session_token"`
+	}
+	if err := json.Unmarshal(raw, &answer); err != nil || code != http.StatusOK || answer.SessionToken == "" {
+		return nil, fmt.Errorf("check %s in on the self-service page: status %d: %s", as, code, trim(redact(string(raw))))
+	}
+	return http.Header{"Straza-Session": {answer.SessionToken}}, nil
+}
+
+// approverDecide checks the person in, fetches the single-use challenge the
+// server minted for the request, signs the decision and posts it. The signed
+// string is the one DecideSigned rebuilds: request id, verdict, challenge and
+// timestamp on four lines, and the hex SHA-256 of the reason on a fifth when
+// there is one. signedOut leaves the session out of the decision, so a
+// scenario can assert that the browser alone decides nothing.
 func (s *scenarioRun) approverDecide(ctx context.Context, as string, args, want map[string]any) (attempt, error) {
 	dev := s.approvers[as]
 	if dev == nil {
@@ -80,12 +113,16 @@ func (s *scenarioRun) approverDecide(ctx context.Context, as string, args, want 
 	request, _ := args["request"].(string)
 	verdict, _ := args["verdict"].(string)
 	reason, _ := args["reason"].(string)
+	session, err := s.browserSession(ctx, as)
+	if err != nil {
+		return attempt{}, err
+	}
 
 	target, err := requestURL(s.stack.server.URL, "/v1/approver/pending")
 	if err != nil {
 		return attempt{}, err
 	}
-	code, raw, err := httpCall(ctx, "GET", target, dev.token, "", nil)
+	code, raw, err := httpCall(ctx, "GET", target, dev.token, "", nil, session)
 	if err != nil {
 		return attempt{}, err
 	}
@@ -125,5 +162,8 @@ func (s *scenarioRun) approverDecide(ctx context.Context, as string, args, want 
 	if reason != "" {
 		body["reason"] = reason
 	}
-	return s.httpStep(ctx, map[string]any{"method": "POST", "path": "/v1/approver/decide", "body": body}, want, dev.token)
+	if signedOut, _ := args["signedOut"].(bool); signedOut {
+		session = nil
+	}
+	return s.httpStep(ctx, map[string]any{"method": "POST", "path": "/v1/approver/decide", "body": body}, want, dev.token, session)
 }

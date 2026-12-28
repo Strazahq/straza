@@ -17,7 +17,12 @@ vi.mock("@/lib/api", async (orig) => ({
   listApps: vi.fn(), listTools: vi.fn(), listBindings: vi.fn(), listAudit: vi.fn(), listChanges: vi.fn(), listSecrets: vi.fn(), listRoles: vi.fn(), listUsers: vi.fn(),
   catalogPreview: vi.fn(), getConfig: vi.fn(), enableApp: vi.fn(), disableApp: vi.fn(),
 }));
-vi.mock("@/lib/session", () => ({ adminAreas: vi.fn() }));
+vi.mock("@/lib/session", () => {
+  const adminAreas = vi.fn<() => Record<string, true> | null>();
+  // An area these suites name is one the session may write too.
+  const mayWrite = (area: string) => { const areas = adminAreas(); return areas === null || !!areas[area]; };
+  return { adminAreas, mayWrite, mayChange: (row?: { may_change?: boolean }) => mayWrite("apps") || !!row?.may_change };
+});
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 vi.mock("@/components/origin-line", () => ({ OriginLine: () => null }));
@@ -151,8 +156,14 @@ describe("the page of a REST API server", () => {
   // offered to them, and their place says who changes them. A change of
   // straza.credential between none and one shared secret is theirs.
   const HELD = "Only a global admin changes the address, the fixed headers or the tools of a REST API server.";
-  it("holds the address and tools doors of a REST API server for its own admin, and says who changes them", async () => {
+  // ownAdmin seats the server's own admin, whose rows strazad marks as
+  // ones they may change.
+  const ownAdmin = () => {
     vi.mocked(adminAreas).mockReturnValue({});
+    vi.mocked(listApps).mockResolvedValue(APPS.map((a) => ({ ...a, may_change: true })));
+  };
+  it("holds the address and tools doors of a REST API server for its own admin, and says who changes them", async () => {
+    ownAdmin();
     const page = await opened("app-r");
     expect(doorNames()).toEqual(["Change server authentication", "Change tools and limits"]);
     expect(within(card("Connection")).getByText(HELD).getAttribute("data-held-door")).not.toBeNull();
@@ -169,7 +180,7 @@ describe("the page of a REST API server", () => {
     ["remote", "app-n"],
     ["command", "app-c"],
   ])("keeps the doors of a %s server for its own admin, with no REST line", async (_, id) => {
-    vi.mocked(adminAreas).mockReturnValue({});
+    ownAdmin();
     await opened(id);
     expect(doorNames()).toEqual(["Change connection", "Change server authentication", "Change tools and limits"]);
     expect(screen.queryByText(HELD)).toBeNull();
@@ -242,6 +253,30 @@ describe("the page of a REST API server", () => {
     expect(cells("invoices_list")[3].textContent).toBe("GET /invoices");
     expect(document.body.textContent).not.toContain("is exposed");
     expect(document.querySelector("[data-tools-head]")?.textContent).toBe("Change tools");
+  });
+
+  it("shows under a tool's request that it sends a file, with the types and the limit of its document", async () => {
+    const doc = restDoc();
+    const body = { type: "string", "x-straza-file": { types: ["application/pdf", "text/csv"], maxBytes: 20_000_000 } };
+    const tools = (doc.straza?.runtime?.rest?.tools || []).map((t) => (t.name === "invoice_send" ? { ...t, body } : t));
+    vi.mocked(listApps).mockResolvedValue([server("app-f", "invoices", "rest", { ...doc, straza: { ...doc.straza, runtime: { kind: "rest", rest: { baseUrl: BASE, tools } } } })]);
+    await opened("app-f", "tools");
+    await waitFor(() => expect(document.querySelectorAll("[data-server-tools] tbody tr").length).toBe(3));
+    const cell = document.querySelector("[data-file-pills]") as HTMLElement;
+    expect(document.querySelectorAll("[data-file-pills]")).toHaveLength(1);
+    expect(cell.closest("td")?.textContent).toBe("POST /invoices/{invoiceId}/sendsends a fileapplication/pdftext/csvat most 20 MB");
+    expect(within(cell).getByRole("button", { name: "Help: sends a file" })).toBeTruthy();
+  });
+
+  it("shows the hosts as the request of a tool that sends a file to an address", async () => {
+    const doc = restDoc();
+    const request = { method: "PUT", encoding: "raw", address: { hosts: ["*.blobstore.apple.com", "uploads.example.com"], from: { invoices_list: "data.url" } } };
+    const tools = (doc.straza?.runtime?.rest?.tools || []).map((t) => (t.name === "invoice_send" ? { ...t, request } : t));
+    vi.mocked(listApps).mockResolvedValue([server("app-f", "invoices", "rest", { ...doc, straza: { ...doc.straza, runtime: { kind: "rest", rest: { baseUrl: BASE, tools } } } })]);
+    await opened("app-f", "tools");
+    await waitFor(() => expect([...document.querySelectorAll("[data-request]")].map((r) => r.textContent)).toEqual([
+      "GET /invoices", "PUT an address at *.blobstore.apple.com, uploads.example.com", "DELETE /invoices/{invoiceId}",
+    ]));
   });
 
   // A REST API server's tools are its document, so What it does comes from

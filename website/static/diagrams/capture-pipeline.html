@@ -263,8 +263,8 @@ svg.mode-redact #n-redact .box{stroke:var(--accent);stroke-width:2;fill:var(--ac
   <p>Policy-controlled conversation capture. The client captures prompts at prompt.submit and
   reply deltas from the harness transcript at session.end. The gate is the PolicySet capture:
   block (policyset rev 2): off unless a matched set enables it, redact wins across sets,
-  verbatim is the default mode when enabled. Captured sessions are told, with a banner and
-  a one-liner in the session context. Every captured turn is hashed in full (SHA-256) before
+  verbatim is the default mode when enabled. The person sees at session start that
+  the session is recorded, and on Gemini, which shows no such line, the agent is told. Every captured turn is hashed in full (SHA-256) before
   any redaction or size cap, so the hash chain witnesses even what it did not store and a
   known-leaked value remains findable. Turns ride the normal audit lane (JSONL spool, drained by
   <code>straza service</code> to /v1/audit/batch, transactional outbox, JetStream subjects straza.audit.prompt and
@@ -286,7 +286,7 @@ var svg=document.getElementById('dia');
 var nar=document.getElementById('nar');
 var DEF='Capture is <strong>off</strong> unless a matched PolicySet enables it. Flip the gate to verbatim or redact, then send a prompt through the pipeline. Hover any node for its facts.';
 var FACTS={
- 'n-sess':'<strong>governed session</strong>. No silent surveillance: captured sessions are told, with a banner at start plus a one-liner in the session context. The IGA plane decides whose conversations are recorded.',
+ 'n-sess':'<strong>governed session</strong>. No silent surveillance: the person sees at session start that the session is recorded, and on Gemini, which shows no such line, the agent is told. The IGA plane decides whose conversations are recorded.',
  'n-prompt':'<strong>prompt.submit</strong>: already a canonical hook event (observational, never blocking); the client captures the prompt text at submit.',
  'n-reply':'<strong>reply delta</strong>: harnesses do not hand hooks the model text, so the adapter reads the transcript file named in the hook payload at session.end and extracts the delta since the last capture.',
  'n-gate':'<strong>capture gate</strong>; the PolicySet capture: block (policyset rev 2): off unless a matched set enables it; redact wins across sets; verbatim is the default mode when enabled, and the session sees the setting in its snapshot.',

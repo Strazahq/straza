@@ -56,11 +56,14 @@ type Document struct {
 }
 
 // Tool is one operation converted to a tool, with the operation's tags and
-// the notes that tell a reviewer what the conversion changed.
+// the notes that tell a reviewer what the conversion changed. Names holds,
+// by the note, the arguments or the headers that a note is about, for the
+// notes that name some.
 type Tool struct {
 	Rest  manager.RestTool
 	Tags  []string
 	Notes []string
+	Names map[string][]string
 }
 
 // LeftOut is one operation the manifest cannot express, why, and the
@@ -80,7 +83,6 @@ type Selection struct {
 
 // The reasons of a LeftOut.
 const (
-	reasonUpload   = "It uploads a file."
 	reasonXML      = "It takes an XML body."
 	reasonCookie   = "It takes a cookie parameter."
 	reasonNoText   = "It has no description and no summary."
@@ -94,7 +96,10 @@ const (
 	reasonMissing  = "It refers to %s, which the file does not hold."
 	reasonParam    = "One of its parameters has a schema that one tool cannot describe."
 	reasonNotOp    = "Its entry in the file is not an operation."
-	reasonBody     = "It takes a body that is neither JSON nor form fields."
+	reasonBody     = "It takes a body that is neither JSON, form fields nor one file."
+	reasonForm     = "It sends a list or an object in a form, and the encoding multipart sends neither."
+	reasonRelated  = "It takes a multipart/related body that is not one object and one file."
+	reasonBase64   = "It takes a file as base64 text outside a JSON body, which Straza does not send."
 )
 
 var (

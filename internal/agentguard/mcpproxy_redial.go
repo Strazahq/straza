@@ -19,11 +19,12 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"net/http"
-	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/strazahq/straza/internal/agentguard/localapi"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/version"
 )
 
@@ -53,18 +54,20 @@ const (
 // context; dialBounded guards the handshake itself. endpoint is the service
 // route to dial (gatewayEndpoint).
 func newGatewayDialer(p *mcpProxy, httpClient *http.Client, endpoint string) func(context.Context) (*mcp.ClientSession, error) {
+	client := *httpClient
+	client.Transport = ownTransport{base: client.Transport, p: p}
 	transport := &mcp.StreamableClientTransport{
 		Endpoint:   endpoint,
-		HTTPClient: httpClient,
+		HTTPClient: &client,
 	}
 	return func(ctx context.Context) (*mcp.ClientSession, error) {
-		return mcp.NewClient(&mcp.Implementation{Name: "straza-mcp", Version: version.Version},
+		return mcphold.Connect(ctx, &mcp.Implementation{Name: "straza-mcp", Version: version.Version},
 			&mcp.ClientOptions{
 				ToolListChangedHandler: func(context.Context, *mcp.ToolListChangedRequest) {
 					// Coalesced + jittered; see scheduleResync.
 					p.scheduleResync()
 				},
-			}).Connect(ctx, transport, nil)
+			}, transport)
 	}
 }
 
@@ -106,6 +109,14 @@ func (p *mcpProxy) dialBounded(ctx context.Context) (*mcp.ClientSession, error) 
 	// A caller that keeps refusals (keepingRefusals) gets the dial's too.
 	if kept := ctx.Value(keptKey{}); kept != nil {
 		dialCtx = context.WithValue(dialCtx, keptKey{}, kept)
+	}
+	// The dial names the call that waits for it (dialingFor).
+	if call := ctx.Value(dialedKey{}); call != nil {
+		dialCtx = context.WithValue(dialCtx, dialedKey{}, call)
+	}
+	// The dial of a list nobody asked for wakes no idle window either.
+	if isPeriodic(ctx) {
+		dialCtx = periodically(dialCtx)
 	}
 	// Each dial runs on its own child of that context. A dial the wait gives
 	// up on is ended with it, its request to the service included, and a
@@ -288,36 +299,23 @@ func (p *mcpProxy) note(event, msg string) {
 	}
 }
 
-// sessionDeadErr reports whether err marks the gateway client session itself
-// as a corpse: the go-sdk streamable client latches closed once its
-// standalone SSE stream exhausts reconnection, and from then on every send is
-// refused locally. This class triggers REVIVAL, which is always safe: a
-// fresh dial replays nothing by itself. An error the gateway answered is
-// never this class, whatever its text says.
-func sessionDeadErr(err error) bool {
-	// strazad passes an upstream server's failure through word for word, so
-	// its answer can carry the sdk's spellings below while the session that
-	// carried it is healthy and the call reached the gateway.
-	if err == nil || gatewayAnswered(err) != nil {
+// sessionDeadErr reports whether err, the error of a request, marks the
+// gateway client session itself as a corpse: the go-sdk streamable client
+// latches closed once its standalone SSE stream exhausts reconnection, and
+// from then on every send is refused locally. This class triggers REVIVAL,
+// which is always safe: a fresh dial replays nothing by itself. posted is the
+// request's mark (markingPosted). go-sdk gives one error for a request that it
+// refused to send and for one whose answer the session's end cut off, and only
+// the first is this class. The next request then finds the session closed. An
+// error the gateway answered is never this class, whatever its text says,
+// because strazad passes an upstream server's failure through word for word.
+func sessionDeadErr(err error, posted *atomic.Bool) bool {
+	if err == nil || gatewayAnswered(err) != nil || !errors.Is(err, mcp.ErrConnectionClosed) {
 		return false
 	}
-	if errors.Is(err, mcp.ErrConnectionClosed) {
-		return true
-	}
-	// The sdk does not wrap the sentinel on every latched path (its own
-	// tests hedge on the string), so match the latched spelling too. Pinned
-	// against the real latched client in TestMCPProxyRevivesLatchedSession.
-	return strings.Contains(err.Error(), "client is closing")
-}
-
-// neverSentErr reports whether err PROVES the failed request never left the
-// process, the pre-send refusal of a latched client. ONLY this class may be
-// replayed by the proxy: any error after a request hit the wire is
-// indeterminate (the gateway may have executed the call), and plumbing must
-// never replay a possibly-executed governed call. The indeterminate-but-dead
-// case still revives the lane; the agent is told the session recovered and
-// decides about a re-call itself, with full context. An error the gateway
-// answered proves the call arrived, so it is never this class.
-func neverSentErr(err error) bool {
-	return err != nil && gatewayAnswered(err) == nil && strings.Contains(err.Error(), "client is closing")
+	// go-sdk names what ended the session beside ErrConnectionClosed. A
+	// gateway that answers the request with -32004, that it is closing, leaves
+	// nothing beside it, and that session is dead too.
+	var cause interface{ Unwrap() []error }
+	return !posted.Load() || !errors.As(err, &cause)
 }

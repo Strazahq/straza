@@ -2,27 +2,24 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ApiError, type ApprovalRow, type SelfAnswer, type SelfDevice, selfDevices } from "@/lib/api";
+import type { ApprovalRow, SelfAnswer, SelfDevice } from "@/lib/api";
+import vectors from "../../../../pkg/api/testdata/approver-device-v1.json";
+import { WAITING_TO_BE_ALLOWED } from "@/lib/approval-words";
 import { SelfContext, type SelfState } from "./context";
 import type { CredentialRow } from "./credential-rows";
-import { READING } from "./credential-words";
 import { HomeTab } from "./home-tab";
-import { support } from "./push";
+import { exportPublicKeyB64 } from "./sign";
 import type { Enrollment } from "./store";
 import * as W from "./words";
 
-// Home's reads are the shell's, handed in through the shared state, and
-// the device list it reads itself. The queue under the cards has its own
-// suite, so here it stands in as the heading Review leads to.
-vi.mock("@/lib/api", async (orig) => ({
-  ...(await orig<typeof import("@/lib/api")>()),
-  selfDevices: vi.fn(),
+// Home's reads are the shell's, handed in through the shared state. The
+// approvals have their own suite, so here a head stands in for them.
+vi.mock("./sign", async (orig) => ({
+  ...(await orig<typeof import("./sign")>()),
+  exportPublicKeyB64: vi.fn(),
 }));
-vi.mock("./push", () => ({ support: vi.fn() }));
 vi.mock("./requests-tab", () => ({
-  RequestsTab: ({ home }: { home?: boolean }) => (
-    <section data-home-waiting data-queue={home ? "home" : "tab"}><h2>{"Waiting"}</h2></section>
-  ),
+  RequestsTab: ({ home }: { home?: boolean }) => <section data-section="approvals"><h2>{home ? "Approvals" : "the page"}</h2></section>,
 }));
 
 const at = (s: number) => new Date(Date.now() + s * 1000).toISOString();
@@ -34,47 +31,45 @@ const enrollment = {
   deviceName: "Firefox on Windows", enrolledAt: at(-86400),
 } as Enrollment;
 
-const BROWSER_ONLY: SelfAnswer = { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [] };
-const BOTH: SelfAnswer = { ...BROWSER_ONLY, enroll_channels: ["browser", "mobile"] };
-const PHONE_ONLY: SelfAnswer = { ...BROWSER_ONLY, enroll_channels: ["mobile"] };
-const NO_ROLE: SelfAnswer = { ...BROWSER_ONLY, enroll_channels: [] };
+const account = (...enroll_channels: string[]): SelfAnswer => ({ username: "alice", user_kind: "human", enroll_channels, sponsored: [] });
+const push = { id: "apr_push", state: "pending" } as ApprovalRow;
+const AGENT = "build-agent";
+const server = (app: string, fields: Partial<CredentialRow>): CredentialRow => ({ app, runtime: "remote", kind: "token", agents: "own", reached: true, connected: false, who: "", ...fields });
+const past = { connected: true, expires_at: at(-3600) };
 
-const request = (id: string, who: string, summary: string, left: number): ApprovalRow => ({
-  id, state: "pending", createdAt: at(-30), expiresAt: at(left), decidedAt: null, user: who, username: who, session: "s", rule: "r", set: "p",
-  lane: "hook", summary, justification: "", approverRoles: [], approverUsers: ["alice"], selfApproval: false, mode: "approve", decidedBy: "", decidedByName: "",
-});
-const push = request("apr_push", "altair", "shell.exec: git push origin main", 100);
-const sum = request("apr_sum", "joe-java-developer-agent", "mcp.call demo-tools:get-sum", 400);
+const iphone: SelfDevice = { id: "apd_iphone", name: "iPhone", platform: "ios", key_security_level: "hardware", attestation: "apple_app_attest", created_at: at(-864000), notifies: true, can_confirm: true, state: "allowed" };
+const waits = { state: "pending", pending_until: at(12 * 60) } as const;
 
-const server = (app: string, fields: Partial<CredentialRow>): CredentialRow => ({ app, runtime: "remote", kind: "token", reached: true, who: "", ...fields });
-
-const here: SelfDevice = { id: "apd_here", name: "Firefox on Windows", platform: "browser", key_security_level: "software", created_at: at(-86400), notifies: false };
-const iphone: SelfDevice = { id: "apd_iphone", name: "iPhone", platform: "ios", key_security_level: "hardware", attestation: "apple_app_attest", created_at: at(-864000), notifies: true };
+const key = vectors.keys.find((k) => k.name.startsWith("a new browser"))!;
 
 const setSheet = vi.fn();
-const openSignIn = vi.fn();
 const refreshSelf = vi.fn(async () => undefined);
 const readServers = vi.fn();
+const reread = vi.fn();
+const devices = (list: SelfDevice[] | null, failed = false) => ({ list, failed, reread });
 
 function shared(over: Partial<SelfState> = {}): SelfState {
   return {
-    session: { kind: "signed-in", user: "alice", grants: "", servers: 0 },
-    self: BROWSER_ONLY,
+    session: { user: "alice", grants: "", servers: 0 },
+    self: account("browser"),
     refreshSelf,
     enrollment,
+    pendingHere: null,
+    othersHere: null,
+    takeStored: async () => false,
     setEnrollment: vi.fn(),
     storage: { usable: true, outlook: "durable" },
-    openSignIn,
     signedIn: vi.fn(),
     notice: null,
     setNotice: () => undefined,
     sheets: { enable: false, phone: false },
     setSheet,
-    setCount: () => undefined,
+    devices: devices([]),
     waiting: [],
     setWaiting: () => undefined,
     servers: [],
     readServers,
+    setServers: () => undefined,
     ...over,
   };
 }
@@ -85,331 +80,124 @@ const mount = (over: Partial<SelfState> = {}) => render(
   </TooltipProvider>,
 );
 
-const SIGNED_OUT: Partial<SelfState> = { session: { kind: "signed-out" }, self: null, enrollment: null, waiting: null, servers: null };
-const card = (name: string) => document.querySelector("[data-card=" + name + "]") as HTMLElement | null;
-const lineOf = (name: string) => (card(name)!.querySelector("[data-card-line]") as HTMLElement).textContent;
-const sentenceOf = (name: string) => (card(name)!.querySelector("[data-card-sentence]") as HTMLElement | null)?.textContent ?? null;
-const buttonsOf = (name: string) => within(card(name)!).queryAllByRole("button").map((b) => b.textContent);
-const tileOf = (name: string) => card(name)!.querySelector("[data-tile]")?.getAttribute("data-tile") || card(name)!.querySelector("[data-kind-icon]")?.getAttribute("data-kind-icon");
+const heads = () => screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent!.trim());
+const section = (name: string) => document.querySelector('[data-section="' + name + '"]') as HTMLElement | null;
+const calm = () => document.querySelector("[data-calm]")?.textContent ?? null;
+const buttonsOf = (el: HTMLElement) => within(el).queryAllByRole("button").map((b) => b.textContent);
+const problem = (app: string) => document.querySelector('[data-problem="' + app + '"]') as HTMLElement;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(exportPublicKeyB64).mockResolvedValue(key.public_key);
+  window.history.replaceState(null, "", "/self-service/");
+});
 
 describe("Home", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-    vi.mocked(selfDevices).mockResolvedValue({ devices: [here] });
-    vi.mocked(support).mockReturnValue({ available: true, why: "" });
-    window.history.replaceState(null, "", "/self-service/");
+  it("draws the parts that have work, in one order, and leaves out the rest", () => {
+    const { unmount } = mount({ waiting: [push], servers: [server("jira", {})], enrollment: null });
+    expect(heads()).toEqual(["Approvals", "MCP servers 1", "Devices"]);
+    expect(calm()).toBe(null);
+    unmount();
+    mount({ waiting: [push] });
+    expect(heads()).toEqual(["Approvals"]);
+    expect(calm()).toBe(null);
   });
 
-  describe("the setup card", () => {
-    it("asks a signed-in person to set this browser up, with Add a phone for an account that may add one", async () => {
-      mount({ enrollment: null, self: BOTH });
-      const setup = document.querySelector("[data-setup-card]") as HTMLElement;
-      expect(within(setup).getByRole("heading", { name: W.SETUP_HEAD })).toBeTruthy();
-      // The title and the buttons say it all for a signed-in person.
-      expect(setup.querySelector("p")).toBeNull();
-      expect(setup.querySelector("[data-kind-icon=browser]")).not.toBeNull();
-      await userEvent.click(within(setup).getByRole("button", { name: W.SETUP_BROWSER }));
-      expect(setSheet).toHaveBeenCalledWith("enable", true);
-      await userEvent.click(within(setup).getByRole("button", { name: W.ADD_PHONE }));
-      expect(setSheet).toHaveBeenCalledWith("phone", true);
-      // The setup card stands above the three cards.
-      expect(setup.compareDocumentPosition(card("requests")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    });
-
-    it("offers no phone to an account that may set up a browser only", () => {
-      mount({ enrollment: null });
-      expect(document.querySelector("[data-setup-browser]")).not.toBeNull();
-      expect(screen.queryByRole("button", { name: W.ADD_PHONE })).toBeNull();
-    });
-
-    it("asks a signed-out visitor to sign in first", async () => {
-      mount(SIGNED_OUT);
-      const setup = document.querySelector("[data-setup-card]") as HTMLElement;
-      expect(within(setup).getByText(W.SETUP_SIGN_IN)).toBeTruthy();
-      expect(setup.querySelector("[data-setup-browser]")).toBeNull();
-      await userEvent.click(within(setup).getByRole("button", { name: W.SIGN_IN }));
-      expect(openSignIn).toHaveBeenCalledTimes(1);
-    });
-
-    it.each([
-      ["this browser is set up", {}],
-      ["the account approves from a phone only", { enrollment: null, self: PHONE_ONLY }],
-      ["the account has no role to approve", { enrollment: null, self: NO_ROLE }],
-      ["Straza has not said yet what the account may set up", { enrollment: null, self: null }],
-    ] as [string, Partial<SelfState>][])("is not drawn when %s", (_what, over) => {
-      mount(over);
-      expect(document.querySelector("[data-setup-card]")).toBeNull();
-    });
-
-    it("gives way to a red line when this browser will not keep a key", () => {
-      mount({ enrollment: null, storage: { usable: false, outlook: "unknown" } });
-      expect(screen.getByRole("alert").textContent).toBe(W.NO_STORAGE);
-      expect(document.querySelector("[data-setup-card]")).toBeNull();
-    });
-
-    it("gives way to the failed read with Try again", async () => {
-      mount({ enrollment: null, self: "error" });
-      expect(screen.getByText(W.ELIGIBILITY_UNREAD)).toBeTruthy();
-      await userEvent.click(screen.getByRole("button", { name: W.TRY_AGAIN }));
-      expect(refreshSelf).toHaveBeenCalledTimes(1);
-    });
+  it.each<[string, Partial<SelfState>, string | null]>([
+    ["nothing waits and this browser approves", {}, "Nothing to do"],
+    ["nothing waits and a phone approves", { enrollment: null, devices: devices([iphone]) }, "Nothing to do"],
+    ["nothing waits for an account that may not approve", { enrollment: null, self: account() }, "Nothing to do"],
+    ["what an agent cannot do is nothing the person can change", { servers: [server("midpoint", { kind: "oauth", who: AGENT })] }, "Nothing to do"],
+    ["the approvals are not read yet", { waiting: null }, null],
+    ["the approvals could not be read", { waiting: "error" }, null],
+    ["the servers are not read yet", { servers: null }, null],
+    ["the servers could not be read", { servers: "error" }, null],
+    ["the account is not read yet", { enrollment: null, self: null }, null],
+    ["the account could not be read", { enrollment: null, self: "error" }, null],
+    ["the devices are not read yet", { enrollment: null, devices: devices(null) }, null],
+    ["the devices could not be read", { enrollment: null, devices: devices(null, true) }, null],
+    ["this browser waits to be allowed", { enrollment: null, pendingHere: { ...enrollment, pendingUntil: at(600) } as Enrollment }, null],
+  ])("says whether there is nothing to do when %s", (_what, over, line) => {
+    mount(over);
+    expect(calm()).toBe(line);
   });
 
-  describe("the requests card", () => {
-    it("counts what waits and names the request that runs out first, with Review", () => {
-      mount({ waiting: [sum, push] });
-      expect(tileOf("requests")).toBe("warn");
-      expect(lineOf("requests")).toBe(W.waitsForYou(2));
-      expect(sentenceOf("requests")).toMatch(/^altair wants to run git push origin main\. 1 m [34]\d s left\.$/);
-      expect(buttonsOf("requests")).toEqual([W.REVIEW]);
+  describe("the MCP servers", () => {
+    it.each<[string, CredentialRow[], string, string]>([
+      ["the person has set no token", [server("github", {})], "You cannot call it.", "No token"],
+      ["the person is not signed in", [server("github", { kind: "oauth" })], "You cannot call it.", "Not signed in"],
+      ["the person's token has expired", [server("github", past)], "You cannot call it.", "Expired"],
+      ["an agent has no token", [server("github", { connected: true }), server("github", { who: AGENT })], "build-agent cannot call it.", "No token"],
+      ["an agent's token has expired", [server("github", { who: AGENT, ...past })], "build-agent cannot call it.", "Expired"],
+      ["both have none, and the person's chip stands for them", [server("github", { who: AGENT, ...past }), server("github", {})], "You and build-agent cannot call it.", "No token"],
+      ["the person's sign-in is missing and the agent runs on it", [server("github", { kind: "oauth", agents: "sponsor" }), server("github", { kind: "oauth", agents: "sponsor", who: AGENT })], "You and build-agent cannot call it.", "Not signed in"],
+      ["the person and two agents have none", [server("github", {}), server("github", { who: AGENT }), server("github", { who: "ops-agent" })], "You and 2 agents cannot call it.", "No token"],
+      ["two agents have none", [server("github", { connected: true }), server("github", { who: AGENT }), server("github", { who: "ops-agent" })], "2 agents cannot call it.", "No token"],
+    ])("says who cannot call a server when %s", (_what, servers, who, chip) => {
+      mount({ servers });
+      const row = problem("github");
+      expect((row.querySelector("[data-cannot-call]") as HTMLElement).textContent).toBe(who);
+      const said = row.querySelector("[data-account]") as HTMLElement;
+      expect([said.textContent, said.getAttribute("data-tone")]).toEqual([chip, "warn"]);
+      expect(buttonsOf(row)).toEqual(["Open"]);
     });
 
-    it("opens the one request that waits on the Requests tab on Review", async () => {
-      mount({ waiting: [push] });
-      await userEvent.click(screen.getByRole("button", { name: W.REVIEW }));
-      expect(window.location.pathname).toBe("/self-service/requests/apr_push");
+    it("draws one row for each server that waits, counts servers and not accounts, and opens the page", async () => {
+      mount({ servers: [server("jira", {}), server("github", {}), server("github", { who: AGENT }), server("sentry", { kind: "static" })] });
+      expect(heads()).toContain("MCP servers 2");
+      expect([...document.querySelectorAll("[data-problem]")].map((r) => r.getAttribute("data-problem"))).toEqual(["github", "jira"]);
+      await userEvent.click(screen.getByRole("button", { name: "Open jira" }));
+      expect(window.location.pathname).toBe("/self-service/servers");
     });
 
-    it("moves focus to the Waiting heading on Review when several wait, and stays on Home", async () => {
-      mount({ waiting: [push, sum] });
-      await userEvent.click(screen.getByRole("button", { name: W.REVIEW }));
-      expect(document.activeElement?.textContent).toBe(W.WAITING_HEAD);
-      expect(window.location.pathname).toBe("/self-service/");
-    });
-
-    it("says nothing waits in a neutral tile, with no button", () => {
-      mount();
-      expect(tileOf("requests")).toBe("plain");
-      expect(lineOf("requests")).toBe(W.NOTHING_WAITS_CARD);
-      expect(sentenceOf("requests")).toBeNull();
-      expect(buttonsOf("requests")).toEqual([]);
-    });
-
-    it("counts before setup what a device of the person could decide, and says to set one up, with no button", () => {
-      const { unmount } = mount({ enrollment: null, waiting: [push, sum] });
-      expect(tileOf("requests")).toBe("warn");
-      expect(lineOf("requests")).toBe(W.waitsForYou(2));
-      expect(sentenceOf("requests")).toBe(W.answerAfterBrowser("altair", "wants to run", "git push origin main"));
-      expect(buttonsOf("requests")).toEqual([]);
-      unmount();
-      // A phone is named only to an account that may add one.
-      mount({ enrollment: null, self: BOTH, waiting: [push, sum] });
-      expect(sentenceOf("requests")).toBe(W.answerAfterSetup("altair", "wants to run", "git push origin main"));
-    });
-
-    it.each([
-      ["a signed-in person who may set up a browser", { enrollment: null }, "hold", W.NOTHING_WAITS_CARD, W.WAITS_SHOW_HERE_BROWSER],
-      ["a signed-in person who may set up a browser or a phone", { enrollment: null, self: BOTH }, "hold", W.NOTHING_WAITS_CARD, W.WAITS_SHOW_HERE],
-      ["a person whose account Straza has not read yet", { enrollment: null, self: null }, "hold", W.NOTHING_WAITS_CARD, W.WAITS_SHOW_HERE],
-      ["a person whose account could not be read", { enrollment: null, self: "error" }, "hold", W.NOTHING_WAITS_CARD, W.WAITS_SHOW_HERE],
-      ["a signed-out visitor", SIGNED_OUT, "hold", W.SIGN_IN_FOR_REQUESTS, W.SIGN_IN_FOR_REQUESTS_BODY],
-      ["an account that approves from a phone only", { enrollment: null, self: PHONE_ONLY }, "phone", W.NOTHING_WAITS_CARD, W.WAITS_SHOW_HERE_PHONE],
-      ["an account with no role to approve", { enrollment: null, self: NO_ROLE }, "hold", W.NOTHING_WAITS_CARD, W.NOT_ENROLLED_NO_ROLE],
-    ] as [string, Partial<SelfState>, string, string, string][])("says what would be here before setup when nothing waits, for %s", (_what, over, tile, line, sentence) => {
-      mount(over);
-      expect(tileOf("requests")).toBe(tile);
-      expect(lineOf("requests")).toBe(line);
-      expect(sentenceOf("requests")).toBe(sentence);
-      expect(buttonsOf("requests")).toEqual([]);
-    });
-
-    it("says before setup to answer on a device, for a person who approves from another one", async () => {
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [iphone] });
-      const { unmount } = mount({ enrollment: null });
-      await waitFor(() => expect(sentenceOf("requests")).toBe(W.WAITS_SHOW_HERE_DEVICE));
-      expect(lineOf("requests")).toBe(W.NOTHING_WAITS_CARD);
-      expect(tileOf("requests")).toBe("hold");
-      unmount();
-      mount({ enrollment: null, waiting: [push, sum] });
-      await waitFor(() => expect(sentenceOf("requests")).toBe(W.answerOnDevice("altair", "wants to run", "git push origin main")));
-      expect(lineOf("requests")).toBe(W.waitsForYou(2));
-      expect(buttonsOf("requests")).toEqual([]);
-    });
-
-    it("says before setup to answer on the phone, or to add one, for an account that approves from a phone only", async () => {
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [iphone] });
-      const { unmount } = mount({ enrollment: null, self: PHONE_ONLY, waiting: [push, sum] });
-      await waitFor(() => expect(sentenceOf("requests")).toBe(W.answerOnPhone("altair", "wants to run", "git push origin main")));
-      unmount();
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [] });
-      mount({ enrollment: null, self: PHONE_ONLY, waiting: [push, sum] });
-      await waitFor(() => expect(sentenceOf("requests")).toBe(W.answerAfterPhone("altair", "wants to run", "git push origin main")));
-      expect(buttonsOf("requests")).toEqual([]);
-    });
-
-    it.each([
-      ["while the devices are read", () => vi.mocked(selfDevices).mockReturnValue(new Promise(() => undefined)), BROWSER_ONLY, W.WAITS_SHOW_HERE_BROWSER],
-      ["when their read failed", () => vi.mocked(selfDevices).mockRejectedValue(new ApiError("unreachable", 0, true)), BROWSER_ONLY, W.WAITS_SHOW_HERE_BROWSER],
-      ["when the list is empty", () => vi.mocked(selfDevices).mockResolvedValue({ devices: [] }), BROWSER_ONLY, W.WAITS_SHOW_HERE_BROWSER],
-      ["for an account that approves from a phone only", () => vi.mocked(selfDevices).mockResolvedValue({ devices: [iphone] }), PHONE_ONLY, W.WAITS_SHOW_HERE_PHONE],
-    ] as [string, () => void, SelfAnswer, string][])("keeps its words before setup %s", async (_what, arrange, self, sentence) => {
-      arrange();
-      mount({ enrollment: null, self });
-      await waitFor(() => expect(vi.mocked(selfDevices)).toHaveBeenCalledTimes(1));
-      await new Promise((r) => setTimeout(r, 20));
-      expect(sentenceOf("requests")).toBe(sentence);
-    });
-
-    it.each([
-      ["this browser is set up", {}],
-      ["the person is signed in, not set up", { enrollment: null }],
-      ["the account approves from a phone only", { enrollment: null, self: PHONE_ONLY }],
-      ["the account has no role to approve", { enrollment: null, self: NO_ROLE }],
-    ] as [string, Partial<SelfState>][])("says the requests could not be read, under the tile of a request, when %s", (_what, over) => {
-      mount({ ...over, waiting: "error" });
-      expect(lineOf("requests")).toBe(W.REQUESTS_UNREAD_CARD);
-      expect(sentenceOf("requests")).toBeNull();
-      expect(tileOf("requests")).toBe("hold");
-      expect(buttonsOf("requests")).toEqual([]);
-    });
-  });
-
-  describe("the credentials card", () => {
-    it("asks a signed-out visitor to sign in", async () => {
-      mount(SIGNED_OUT);
-      expect(lineOf("credentials")).toBe(W.CREDENTIALS_SIGN_IN);
-      expect(sentenceOf("credentials")).toBeNull();
-      await userEvent.click(within(card("credentials")!).getByRole("button", { name: W.SIGN_IN }));
-      expect(openSignIn).toHaveBeenCalledTimes(1);
-    });
-
-    it.each([
-      ["a token the person has not set", [server("github", { kind: "token" })], W.noTokenFromYou("github")],
-      ["a sign-in the person has not made", [server("midpoint", { kind: "oauth", provider: "keycloak" })], W.noSignInFromYou("midpoint")],
-      ["the person's expired token", [server("github", { connected: true, expires_at: at(-3600) })], W.tokenExpired("github", "")],
-      ["an agent's expired token", [server("github", { who: "altair", agents: "own", connected: true, expires_at: at(-3600) })], W.tokenExpired("github", "altair")],
-      ["an agent's missing token", [server("github", { who: "altair", agents: "own" })], W.agentNoToken("altair", "github")],
-    ] as [string, CredentialRow[], string][])("names %s, with Open Credentials", async (_what, rows, sentence) => {
-      mount({ servers: rows });
-      expect(tileOf("credentials")).toBe("warn");
-      expect(lineOf("credentials")).toBe(W.needsCredential(1));
-      expect(sentenceOf("credentials")).toBe(sentence);
-      await userEvent.click(within(card("credentials")!).getByRole("button", { name: W.OPEN_CREDENTIALS }));
-      expect(window.location.pathname).toBe("/self-service/credentials");
-    });
-
-    it("counts every row that waits and names the first in the table's order", () => {
-      mount({ servers: [server("zebra", {}), server("alpha", { who: "altair", agents: "own" }), server("demo-tools", { kind: "none" })] });
-      expect(lineOf("credentials")).toBe(W.needsCredential(2));
-      expect(sentenceOf("credentials")).toBe(W.agentNoToken("altair", "alpha"));
-    });
-
-    it.each([
-      ["no row waits", [server("demo-tools", { kind: "none" }), server("github", { connected: true })]],
-      ["there is no row", []],
-    ] as [string, CredentialRow[]][])("says no server needs a credential when %s", (_what, rows) => {
-      mount({ servers: rows });
-      expect(tileOf("credentials")).toBe("credential");
-      expect(lineOf("credentials")).toBe(W.CREDENTIALS_SET);
-      expect(buttonsOf("credentials")).toEqual([]);
-    });
-
-    it("says the read failed, with Try again", async () => {
+    it("says that they could not be read, with Try again", async () => {
       mount({ servers: "error" });
-      expect(lineOf("credentials")).toBe(W.CREDENTIALS_UNREAD);
-      await userEvent.click(within(card("credentials")!).getByRole("button", { name: W.TRY_AGAIN }));
+      expect(screen.getByRole("alert").textContent).toContain("Your MCP servers could not be read.");
+      await userEvent.click(screen.getByRole("button", { name: W.TRY_AGAIN }));
       expect(readServers).toHaveBeenCalledTimes(1);
     });
-
-    it("says it is reading while the shell's read is in flight", () => {
-      mount({ servers: null });
-      expect(lineOf("credentials")).toBe(READING);
-    });
   });
 
-  describe("the devices card", () => {
-    it("names the devices, this browser first, and which are not notified, with Manage", async () => {
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [iphone, here] });
-      mount();
-      await waitFor(() => expect(lineOf("devices")).toBe(W.approveFrom(2)));
-      expect(tileOf("devices")).toBe("phone");
-      expect(sentenceOf("devices")).toBe(W.devicesLine([W.THIS_BROWSER_NAME, "iPhone"], [W.THIS_BROWSER_NAME]));
-      await userEvent.click(within(card("devices")!).getByRole("button", { name: W.MANAGE }));
-      expect(window.location.pathname).toBe("/self-service/devices");
+  describe("the devices", () => {
+    it.each<[string, Partial<SelfState>, string[] | null]>([
+      ["who may use this browser or a phone", { self: account("browser", "mobile") }, ["Use this browser", "Add a phone"]],
+      ["who may use this browser", {}, ["Use this browser"]],
+      ["who may use a phone", { self: account("mobile") }, ["Add a phone"]],
+      ["whose only phone waits to be allowed", { devices: devices([{ ...iphone, ...waits }]) }, ["Use this browser"]],
+      ["who may not approve", { self: account() }, null],
+      ["who approves from a phone", { devices: devices([iphone]) }, null],
+    ])("asks a person to set one up %s", async (_what, over, buttons) => {
+      mount({ enrollment: null, ...over });
+      const part = section("devices");
+      if (!buttons) {
+        expect(part).toBe(null);
+        return;
+      }
+      expect(within(part!).getByText("No device to approve with")).toBeTruthy();
+      expect(buttonsOf(part!)).toEqual(buttons);
+      for (const name of buttons) await userEvent.click(within(part!).getByRole("button", { name }));
+      expect(setSheet.mock.calls).toEqual(buttons.map((b) => [b === "Add a phone" ? "phone" : "enable", true]));
     });
 
-    it("draws a browser tile when this browser is the only device", async () => {
-      mount();
-      await waitFor(() => expect(lineOf("devices")).toBe(W.approveFrom(1)));
-      expect(tileOf("devices")).toBe("browser");
-      expect(sentenceOf("devices")).toBe(W.devicesLine([W.THIS_BROWSER_NAME], [W.THIS_BROWSER_NAME]));
+    it("shows this browser while it waits, with its code, the phone that allows it and the time left", async () => {
+      mount({ enrollment: null, pendingHere: { ...enrollment, pendingUntil: at(12 * 60) } as Enrollment, devices: devices([iphone, { ...iphone, id: "apd_here", can_confirm: false, ...waits }]) });
+      const row = section("devices")!.querySelector("[data-waiting-here]") as HTMLElement;
+      expect(within(row).getByText("Firefox on Windows")).toBeTruthy();
+      expect(within(row).getByText(WAITING_TO_BE_ALLOWED).getAttribute("data-tone")).toBe("warn");
+      expect(within(row).getByText("12 min left")).toBeTruthy();
+      expect(within(row).getByText("Allow this browser in the Straza app on iPhone.")).toBeTruthy();
+      await waitFor(() => expect(row.querySelector("[data-device-code]")?.textContent).toBe(key.shown));
+      expect(within(row).queryByRole("button")).toBeNull();
     });
 
-    it("says no device yet when the list is read and empty", async () => {
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [] });
-      mount({ enrollment: null });
-      await waitFor(() => expect(lineOf("devices")).toBe(W.NO_DEVICE_YET));
-      expect(sentenceOf("devices")).toBeNull();
-      expect(buttonsOf("devices")).toEqual([]);
-    });
-
-    it.each([
-      ["an older server", () => vi.mocked(selfDevices).mockRejectedValue(new ApiError("HTTP 404", 404))],
-      ["a failed read", () => vi.mocked(selfDevices).mockRejectedValue(new ApiError("unreachable", 0, true))],
-    ])("speaks of this browser alone when the list is not read, from %s", async (_what, arrange) => {
-      arrange();
-      mount({ enrollment: { ...enrollment, push: { kind: "webpush", token_or_endpoint: "e", p256dh: "p", auth: "a" } } });
-      await waitFor(() => expect(vi.mocked(selfDevices)).toHaveBeenCalledTimes(1));
-      expect(lineOf("devices")).toBe(W.APPROVE_FROM_HERE);
-      expect(sentenceOf("devices")).toBe(W.hereLine("Firefox on Windows", "on"));
-      expect(buttonsOf("devices")).toEqual([W.MANAGE]);
-    });
-
-    it("says notifications are off, or not offered, on this browser alone", () => {
-      const { unmount } = mount({ session: { kind: "signed-out" }, self: null });
-      expect(sentenceOf("devices")).toBe(W.hereLine("Firefox on Windows", "off"));
-      unmount();
-      vi.mocked(support).mockReturnValue({ available: false, why: W.PUSH_OFF_DEPLOYMENT });
-      mount({ session: { kind: "signed-out" }, self: null });
-      expect(sentenceOf("devices")).toBe(W.hereLine("Firefox on Windows", "none"));
-    });
-
-    it("says this browser is not set up to a signed-out visitor", () => {
-      mount(SIGNED_OUT);
-      expect(lineOf("devices")).toBe(W.NOT_SET_UP);
-      expect(sentenceOf("devices")).toBeNull();
-      expect(vi.mocked(selfDevices)).not.toHaveBeenCalled();
-    });
-
-    it("offers Add a phone to an account that approves from a phone only and has none", async () => {
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [] });
-      mount({ enrollment: null, self: PHONE_ONLY });
-      await waitFor(() => expect(lineOf("devices")).toBe(W.NO_PHONE_YET));
-      expect(tileOf("devices")).toBe("phone");
-      expect(sentenceOf("devices")).toBe(W.PHONE_APPROVES);
-      await userEvent.click(within(card("devices")!).getByRole("button", { name: W.ADD_PHONE }));
-      expect(setSheet).toHaveBeenCalledWith("phone", true);
-    });
-
-    it("says how many devices are set up, not that it approves, for an account with no role to approve", async () => {
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [iphone] });
-      mount({ enrollment: null, self: NO_ROLE });
-      await waitFor(() => expect(lineOf("devices")).toBe(W.devicesSetUp(1)));
-      expect(sentenceOf("devices")).toBe(W.devicesLine(["iPhone"], []));
-      expect(buttonsOf("devices")).toEqual([W.MANAGE]);
-    });
-
-    it("is not drawn for an account with no role to approve", async () => {
-      vi.mocked(selfDevices).mockResolvedValue({ devices: [] });
-      mount({ enrollment: null, self: NO_ROLE });
-      await waitFor(() => expect(vi.mocked(selfDevices)).toHaveBeenCalledTimes(1));
-      expect(card("devices")).toBeNull();
-      expect(card("requests")).not.toBeNull();
-    });
-  });
-
-  describe("the queue under the cards", () => {
-    it.each([
-      ["this browser is set up, signed out", { session: { kind: "signed-out" }, self: null }, "home"],
-      ["the person is signed in, not set up", { enrollment: null }, "home"],
-    ] as [string, Partial<SelfState>, string][])("shows the home view when %s", (_what, over, queue) => {
-      mount(over);
-      expect(document.querySelector("[data-home-waiting]")!.getAttribute("data-queue")).toBe(queue);
-    });
-
-    it("shows nothing when neither is true, since the first card says why", () => {
-      mount(SIGNED_OUT);
-      expect(document.querySelector("[data-home-waiting]")).toBeNull();
+    it.each<[string, Partial<SelfState>, string, () => ReturnType<typeof vi.fn>]>([
+      ["account", { self: "error" }, W.ELIGIBILITY_UNREAD, () => refreshSelf],
+      ["devices", { devices: devices(null, true) }, W.DEVICES_UNREAD, () => reread],
+    ])("says that the %s could not be read, with Try again", async (_what, over, line, again) => {
+      mount({ enrollment: null, ...over });
+      expect(screen.getByRole("alert").textContent).toContain(line);
+      await userEvent.click(screen.getByRole("button", { name: W.TRY_AGAIN }));
+      expect(again()).toHaveBeenCalledTimes(1);
     });
   });
 });

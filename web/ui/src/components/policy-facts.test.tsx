@@ -29,14 +29,14 @@ const roles: RoleRow[] = [
 
 // mount renders the facts over a real document, so an edit is asserted on
 // the text that would be published rather than on the call.
-const mount = () => {
+const mount = (source = text) => {
   const edits: { touched: string; text: string }[] = [];
   const onEdit = vi.fn((touched: string, fn: (doc: Doc) => void) => {
-    const doc = openDoc(text);
+    const doc = openDoc(source);
     fn(doc);
     edits.push({ touched, text: docText(doc) });
   });
-  render(<TooltipProvider><PolicyFacts view={readSet(openDoc(text))} roles={roles} onEdit={onEdit} /></TooltipProvider>);
+  render(<TooltipProvider><PolicyFacts view={readSet(openDoc(source))} roles={roles} onEdit={onEdit} /></TooltipProvider>);
   return edits;
 };
 
@@ -53,6 +53,42 @@ describe("the three facts of a policy", () => {
     expect(fact("applies").textContent).toContain("dev-tools");
     expect(fact("recording").textContent).toContain("word for word");
     expect(fact("priority").textContent).toContain("150");
+  });
+
+  it("names each user of a policy that matches users alone with the person icon, and not Everyone", () => {
+    mount(text.replace("roles: [dev-tools]", "users: [juno, joe]"));
+    const applies = fact("applies");
+    expect([...applies.querySelectorAll("[data-applies-user]")].map((t) => [t.textContent, !!t.querySelector("svg.lucide-user-round")])).toEqual([["juno", true], ["joe", true]]);
+    expect(applies.querySelector("[data-applies]")).toBeNull();
+    expect(applies.textContent).not.toContain(EVERYONE);
+  });
+
+  it("names the roles of a policy, then its users, then each identity list", () => {
+    mount(text.replace("roles: [dev-tools]", "roles: [dev-tools]\n    users: [juno]\n    identity:\n      userType: [human]\n      swarmId: [scan-fleet-1, scan-fleet-2]"));
+    const named = [...fact("applies").querySelectorAll("[data-applies], [data-applies-user], [data-applies-identity]")].map((t) => t.textContent);
+    expect(named).toEqual(["dev-tools", "juno", "user type: human", "swarm: scan-fleet-1, scan-fleet-2"]);
+  });
+
+  it("says Everyone for a policy whose match names no role, no user and no identity list", () => {
+    mount(text.replace("  match:\n    roles: [dev-tools]\n", ""));
+    expect([...fact("applies").querySelectorAll("[data-applies]")].map((t) => t.textContent)).toEqual([EVERYONE]);
+  });
+
+  it.each([
+    ["users alone", "users: [juno, joe]"],
+    ["an identity list alone", "identity:\n      userType: [agent]"],
+  ])("opens the Applies to sheet of a policy that names %s with Everyone and every role unticked", async (_name, match) => {
+    mount(text.replace("roles: [dev-tools]", match));
+    const sheet = await openSheet("applies");
+    expect(within(sheet).getAllByRole("checkbox").map((b) => (b as HTMLInputElement).checked)).toEqual([false, false, false]);
+    expect(state(sheet)).toBe("");
+  });
+
+  it("opens the Applies to sheet of a policy whose match names nobody with Everyone ticked", async () => {
+    mount(text.replace("  match:\n    roles: [dev-tools]\n", ""));
+    const sheet = await openSheet("applies");
+    expect((within(sheet).getByRole("checkbox", { name: EVERYONE }) as HTMLInputElement).checked).toBe(true);
+    expect(state(sheet)).toBe(EVERYONE);
   });
 
   it("leads with Everyone, then every application role with its holders", async () => {

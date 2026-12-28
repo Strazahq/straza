@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -41,22 +42,22 @@ func approvalUses(t *testing.T, app *App, id string) []map[string]any {
 	return out
 }
 
-// FindConsumableHold, FindConsumableGrant and MarkConsumed extend the
+// FindConsumableHolds, FindConsumableGrants and MarkConsumed extend the
 // faultStore fixture of api_identity_outage_test.go to the use step: the
 // lookup of an approval to use faults under "approval-lookup", and the
 // atomic use write under "approval-use".
-func (a faultApprovals) FindConsumableHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time) (store.Approval, error) {
+func (a faultApprovals) FindConsumableHolds(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time, limit int) ([]store.Approval, error) {
 	if err := a.f.fault("approval-lookup"); err != nil {
-		return store.Approval{}, err
+		return nil, err
 	}
-	return a.ApprovalRepo.FindConsumableHold(ctx, userID, sessionID, setName, ruleID, argvHash, now)
+	return a.ApprovalRepo.FindConsumableHolds(ctx, userID, sessionID, setName, ruleID, argvHash, now, limit)
 }
 
-func (a faultApprovals) FindConsumableGrant(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time) (store.Approval, error) {
+func (a faultApprovals) FindConsumableGrants(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time, limit int) ([]store.Approval, error) {
 	if err := a.f.fault("approval-lookup"); err != nil {
-		return store.Approval{}, err
+		return nil, err
 	}
-	return a.ApprovalRepo.FindConsumableGrant(ctx, userID, setName, ruleID, argvHash, now)
+	return a.ApprovalRepo.FindConsumableGrants(ctx, userID, setName, ruleID, argvHash, now, limit)
 }
 
 func (a faultApprovals) MarkConsumed(ctx context.Context, id, consumedBy string, now, asOf time.Time) (bool, error) {
@@ -84,8 +85,9 @@ func TestGatewayHoldUse(t *testing.T) {
 		return approval.Record{ID: "rec-1", SessionID: "sess-1", Class: policy.ClassHold, State: approval.StateApproved, GrantExpiresAt: &deadline}
 	}
 	olderServer := approval.Record{ID: "rec-1", SessionID: "sess-1", Class: policy.ClassHold, State: approval.StateApproved}
-	ticket := approved(time.Hour)
-	ticket.Class = policy.ClassTicket
+	at := time.Now()
+	closed := approval.Record{ID: "rec-1", State: approval.StateExpired, DecidedAt: &at, ExpiresAt: at.Add(time.Minute)}
+	ranOut := approval.Record{ID: "rec-1", State: approval.StateExpired, DecidedAt: &at, ExpiresAt: at.Add(-time.Second)}
 	usedAlready := "Straza: approval rec-1 allows one run of this call, and that run already happened or its time ran out, so this call did not run. Send the call again to ask for a new approval."
 	noUseWindow := "Straza: approval rec-1 was granted on a Straza server that runs an older version, which does not record how long an approval may be used, so this server cannot use it and this call did not run. Send the call again to ask for a new approval. If this keeps happening, ask your Straza administrator to finish upgrading every Straza server to the same version."
 	cases := []struct {
@@ -119,9 +121,11 @@ func TestGatewayHoldUse(t *testing.T) {
 			func() *fakeApprovalGate { return &fakeApprovalGate{await: olderServer, heldLost: true} }, false, noUseWindow, 1, 1, 0},
 		{"a store fault on an approval an older server decided is told the same",
 			func() *fakeApprovalGate { return &fakeApprovalGate{await: olderServer, heldErr: errors.New("db down")} }, false, noUseWindow, 1, 1, 1},
-		{"a held call that waited on a ticket is told why",
-			func() *fakeApprovalGate { return &fakeApprovalGate{await: ticket, heldLost: true} }, false,
-			"Straza: approval rec-1 approved a ticket for this call, and a held call cannot use a ticket's approval, so this call did not run. This happens when the rule changed from a ticket to a hold while the ticket was open. Send the call again to ask for a new approval.", 1, 1, 0},
+		{"a held call whose request a changed rule closed is told why",
+			func() *fakeApprovalGate { return &fakeApprovalGate{await: closed} }, false, fmt.Sprintf(waitingClosedText, "rec-1"), 1, 0, 0},
+		{"a held call whose request ran out is told so",
+			func() *fakeApprovalGate { return &fakeApprovalGate{await: ranOut} }, false,
+			"Straza: approval request expired after 90s with no decision (ref rec-1)", 1, 0, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -249,7 +253,8 @@ func onePending(t *testing.T, app *App) string {
 
 // TestApprovalUseStoreDown pins fail-closed at the use step against the real
 // service on both lanes and for both classes: when the database does not
-// answer the lookup or the use write of an approval, the call is denied with
+// answer the lookup or the use write of an approval, or who may decide under
+// a rule that asks the sponsor by now, the call is denied with
 // the sentence that says what failed and what to do, one fail-closed record
 // is written, and the approval stays unused.
 func TestApprovalUseStoreDown(t *testing.T) {
@@ -264,7 +269,7 @@ func TestApprovalUseStoreDown(t *testing.T) {
 	}
 	for _, lane := range []string{"hook", "gateway"} {
 		for _, class := range []string{"hold", "ticket"} {
-			for _, fault := range []string{"approval-lookup", "approval-use"} {
+			for _, fault := range []string{"approval-lookup", "approval-use", "users"} {
 				t.Run(lane+"/"+class+"/"+fault, func(t *testing.T) {
 					t.Parallel()
 					log, buf := captureLogger()
@@ -275,9 +280,14 @@ func TestApprovalUseStoreDown(t *testing.T) {
 					ev, d := events[lane], hold
 					if class == "ticket" {
 						d = ticketDecision()
-						seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, ev)
+						seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, d.Approve.Roles, ev)
 					} else {
-						seedHoldApproval(t, app, requester.ID, d.SetName, d.RuleID, ev)
+						seedHoldApproval(t, app, requester.ID, d.SetName, d.RuleID, d.Approve.Roles, ev)
+					}
+					if fault == "users" {
+						sponsor := *d.Approve
+						sponsor.Roles, sponsor.Deciders = nil, []string{policy.DeciderSponsor}
+						d.Approve = &sponsor
 					}
 					fs.arm(fault, errors.New("db down"))
 					var reason string
@@ -306,14 +316,15 @@ func TestApprovalUseStoreDown(t *testing.T) {
 }
 
 // seedHoldApproval inserts an approved hold for (sess-1, setName, ruleID,
-// the v2 key of ev) with a use window a minute long, as a decision leaves it.
-func seedHoldApproval(t *testing.T, app *App, userID, setName, ruleID string, ev policy.Event) {
+// the v2 key of ev) with a use window a minute long, as a decision by one of
+// the approver roles leaves it.
+func seedHoldApproval(t *testing.T, app *App, userID, setName, ruleID string, roles []string, ev policy.Event) {
 	t.Helper()
 	now := time.Now().UTC()
 	deadline := now.Add(time.Minute)
 	if _, err := app.store.Approvals().Insert(context.Background(), store.Approval{
 		SessionID: "sess-1", UserID: userID, Username: "kim", RuleID: ruleID, SetName: setName, ArgvHash: v2Key(t, ev),
-		Lane: "hook", Class: "hold", State: "approved", DecidedBy: "u-appr", DecidedByName: "Ada Approver",
+		Lane: "hook", Class: "hold", State: "approved", ApproverRoles: roles, DecidedBy: adaID(t, app), DecidedByName: "Ada Approver",
 		TimeoutSeconds: 90, RetryTTLSeconds: 60, CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(time.Minute),
 		DecidedAt: &now, GrantExpiresAt: &deadline,
 	}); err != nil {

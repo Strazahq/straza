@@ -151,7 +151,7 @@ func (s *sqlStore) writeRevocation(ctx context.Context, tx *sql.Tx, kind string,
 
 // insertOutboxTx writes the outbox event ev, unpublished, inside tx, with a
 // new id when ev has none. The caller has bounded it.
-func (s *sqlStore) insertOutboxTx(ctx context.Context, tx *sql.Tx, ev OutboxEvent) error {
+func (s *sqlStore) insertOutboxTx(ctx context.Context, tx dbExec, ev OutboxEvent) error {
 	if ev.ID == "" {
 		ev.ID = newID()
 	}

@@ -17,7 +17,7 @@ func TestExternalVerifierDisabledUserError(t *testing.T) {
 	idp := newIDPFixture(t)
 	users := platformUsers(t)
 	idToken := idp.login(t, "ext-dee", "straza")
-	jit, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", users, true)
+	jit, err := newDiscovered(ctx, idp.srv.URL, "", "straza", users, true)
 	if err != nil {
 		t.Fatal(err)
 	}

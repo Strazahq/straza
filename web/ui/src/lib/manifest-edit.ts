@@ -5,9 +5,10 @@
 // was keeps its installed value, so a read then a write with no change
 // gives back the same document. No React here.
 import { PINNED_TYPE, TOOL_MARKS, marksMoved, pinnedWords } from "./access-object-words";
-import type { Credential, ManifestDoc, RestToolDoc } from "./api";
-import { HTTP_SENT, SENT_AS, scopeList } from "./manifest";
-import { GRANTS } from "./rest-wizard-words";
+import type { Credential, ManifestDoc, RestToolDoc, ServiceToken } from "./api";
+import { requestWords } from "./file-words";
+import { HTTP_SENT, SENT_AS } from "./manifest";
+import { TOKEN_LABELS, type TokenKey, type TokenValues, putToken, tokenBlock, tokenFacts, tokenFields } from "./rest-wizard-words";
 import { KIND_NAME, exposeWords, rpsWords, sentWords, timeoutWords, transportWords } from "./server-words";
 import { NONE, agentsLine } from "./words";
 
@@ -161,9 +162,8 @@ export function editConnection(doc: ManifestDoc, c: Connection): ManifestDoc {
 // variable name, the identity provider and scopes of a sign-in, and the
 // block of a server's own token. hidden names the fields of that block
 // whose stored value the server answered masked, which read as empty.
-export type CredentialEdit = {
-  kind: string; agents: string; sent: string; headerName: string; envName: string; provider: string; scopes: string;
-  grant: string; tokenUrl: string; clientId: string; tokenScopes: string; hidden: string[];
+export type CredentialEdit = TokenValues & {
+  kind: string; agents: string; sent: string; headerName: string; envName: string; provider: string; scopes: string; hidden: string[];
 };
 
 // MASK is the value a route answers in place of one it keeps secret
@@ -182,9 +182,12 @@ export function readCredential(doc: ManifestDoc): CredentialEdit {
   const cred = doc.straza?.credential;
   const inj = cred?.inject;
   const tok = cred?.serviceToken;
-  const stored = { tokenUrl: tok?.tokenUrl || "", clientId: tok?.clientId || "", tokenScopes: (tok?.scopes || []).join(" ") };
-  const hidden = (Object.keys(stored) as (keyof typeof stored)[]).filter((k) => stored[k] === MASK);
-  const shown = (k: keyof typeof stored) => (hidden.includes(k) ? "" : stored[k]);
+  const stored: Record<TokenKey, string> = {
+    tokenUrl: tok?.tokenUrl || "", clientId: tok?.clientId || "", tokenScopes: (tok?.scopes || []).join(" "),
+    keyId: tok?.keyId || "", issuer: tok?.issuer || "", subject: tok?.subject || "", audience: tok?.audience || "",
+  };
+  const hidden = (Object.keys(stored) as TokenKey[]).filter((k) => stored[k] === MASK);
+  const shown = (k: TokenKey) => (hidden.includes(k) ? "" : stored[k]);
   return {
     kind: cred?.kind || "none",
     agents: cred?.agents || "own",
@@ -197,8 +200,34 @@ export function readCredential(doc: ManifestDoc): CredentialEdit {
     tokenUrl: shown("tokenUrl"),
     clientId: shown("clientId"),
     tokenScopes: shown("tokenScopes"),
+    keyId: shown("keyId"),
+    issuer: shown("issuer"),
+    subject: shown("subject"),
+    audience: shown("audience"),
     hidden,
   };
+}
+
+// TOKEN_MEMBERS are the members of a server's own token that this console
+// knows, and memberOf the one a field writes.
+const TOKEN_MEMBERS = new Set(["grant", "tokenUrl", "clientId", "scopes", "keyId", "issuer", "subject", "audience", "claims"]);
+const memberOf = (key: TokenKey) => (key === "tokenScopes" ? "scopes" : key);
+
+// editToken writes the fields of a server's own token into its stored
+// block. Under the stored grant only a field that differs changes, so the
+// claims, a subject the form does not show and a masked value stay as they
+// are. Another grant writes its own fields and drops every other member the
+// console knows, which strazad would refuse beside it. A member this
+// console does not know stays for strazad to judge.
+function editToken(stored: ServiceToken, was: CredentialEdit, c: CredentialEdit): ServiceToken {
+  const fields = tokenFields(c.grant);
+  if (c.grant === was.grant) {
+    for (const key of fields) if (c[key] !== was[key]) putToken(stored, key, c[key]);
+    return stored;
+  }
+  const kept = Object.fromEntries(fields.filter((key) => c[key] === was[key]).map(memberOf).filter((m) => stored[m] !== undefined).map((m) => [m, stored[m]]));
+  const unknown = Object.fromEntries(Object.entries(stored).filter(([m]) => !TOKEN_MEMBERS.has(m)));
+  return { ...tokenBlock(c), ...kept, ...unknown };
 }
 
 // editCredential writes the Credential card into a copy of doc. None
@@ -206,8 +235,7 @@ export function readCredential(doc: ManifestDoc): CredentialEdit {
 // what differs. A new kind writes a fresh block in the wizard's shape. The
 // sent-as choice "keep" leaves the installed inject exactly as written,
 // and a sign-in always sends a bearer header. A server's own token writes
-// its block and no inject, and a field left as read keeps its stored
-// value, a mask included, so strazad sees no change where none was made.
+// its block and no inject (editToken).
 export function editCredential(doc: ManifestDoc, c: CredentialEdit): ManifestDoc {
   const was = readCredential(doc);
   const out = clone(doc);
@@ -224,16 +252,7 @@ export function editCredential(doc: ManifestDoc, c: CredentialEdit): ManifestDoc
     cred.oauth = scopes.length ? { provider: c.provider, scopes } : { provider: c.provider };
   }
   if (c.kind === "service_token") {
-    const stored = keep && cred.serviceToken;
-    const b = stored || { grant: c.grant, tokenUrl: c.tokenUrl.trim(), clientId: c.clientId.trim() };
-    if (stored && c.grant !== was.grant) b.grant = c.grant;
-    if (stored && c.tokenUrl !== was.tokenUrl) b.tokenUrl = c.tokenUrl.trim();
-    if (stored && c.clientId !== was.clientId) b.clientId = c.clientId.trim();
-    if (!stored || c.tokenScopes !== was.tokenScopes) {
-      const scopes = scopeList(c.tokenScopes);
-      if (scopes.length) b.scopes = scopes; else delete b.scopes;
-    }
-    cred.serviceToken = b;
+    cred.serviceToken = keep && cred.serviceToken ? editToken(cred.serviceToken, was, c) : tokenBlock(c);
     st.credential = cred;
     return out;
   }
@@ -336,8 +355,6 @@ export function editBaseUrl(doc: ManifestDoc, url: string): ManifestDoc {
 // a tool that is not there.
 type RestToolChange = { request: string; was: string | null; now: string | null };
 
-const requestWords = (t: RestToolDoc) => (t.request?.method || "") + " " + (t.request?.path || "");
-
 // canon writes v as JSON with the members of every object in name order,
 // so a tool written in another order is the same tool.
 const canon = (v: unknown): string =>
@@ -359,14 +376,14 @@ function restToolChanges(before: ManifestDoc, after: ManifestDoc): RestToolChang
     const j = was.findIndex((b, k) => !used.has(k) && same(b, t));
     if (j >= 0) { pair[i] = j; used.add(j); }
   });
-  match((b, t) => requestWords(b) === requestWords(t) && b.name === t.name);
-  match((b, t) => requestWords(b) === requestWords(t));
+  match((b, t) => requestWords(b.request) === requestWords(t.request) && b.name === t.name);
+  match((b, t) => requestWords(b.request) === requestWords(t.request));
   const out: RestToolChange[] = [];
   now.forEach((t, i) => {
     const b = pair[i] >= 0 ? was[pair[i]] : null;
-    if (!b || canon(b) !== canon(t)) out.push({ request: requestWords(t), was: b ? b.name : null, now: t.name });
+    if (!b || canon(b) !== canon(t)) out.push({ request: requestWords(t.request), was: b ? b.name : null, now: t.name });
   });
-  was.forEach((b, j) => { if (!used.has(j)) out.push({ request: requestWords(b), was: b.name, now: null }); });
+  was.forEach((b, j) => { if (!used.has(j)) out.push({ request: requestWords(b.request), was: b.name, now: null }); });
   return out;
 }
 
@@ -398,10 +415,6 @@ function headerWords(now: Headers, was?: Headers): string {
     return h.name + (old && canon(old) !== canon(h) ? " (changed)" : "");
   }).join(", ");
 }
-
-// grantWords names the proof of a server's own token as its pill says it,
-// a grant the console does not know as written, or none.
-const grantWords = (grant: string | undefined) => (grant ? GRANTS[grant]?.pill || grant : NONE);
 
 // ChangeRow is one line of "What changes": the field, its words now, its
 // words after saving, and changed for a tool that keeps its name and
@@ -451,12 +464,10 @@ export function changeRows(before: ManifestDoc, after: ManifestDoc, serverWide: 
     add("Scopes", (ca?.oauth?.scopes || []).join(" ") || NONE, (cb?.oauth?.scopes || []).join(" ") || NONE);
   }
   if (kc === "service_token") {
-    const ta = ca?.serviceToken;
-    const tb = cb?.serviceToken;
-    add("Token address", ta?.tokenUrl || NONE, tb?.tokenUrl || NONE);
-    add("Proves itself with", grantWords(ta?.grant), grantWords(tb?.grant));
-    add("Client id", ta?.clientId || NONE, tb?.clientId || NONE);
-    add("Scopes", (ta?.scopes || []).join(" ") || NONE, (tb?.scopes || []).join(" ") || NONE);
+    const was = tokenFacts(ca?.serviceToken);
+    const now = tokenFacts(cb?.serviceToken);
+    const said = (facts: typeof was, label: string) => facts.find((f) => f.label === label)?.values.join(", ") || NONE;
+    for (const label of TOKEN_LABELS) add(label, said(was, label), said(now, label));
   }
   add("Description", before.metadata?.description || NONE, after.metadata?.description || NONE);
   add("Tools exposed", exposeWords(before.straza?.exposure?.tools), exposeWords(after.straza?.exposure?.tools));

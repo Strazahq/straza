@@ -101,6 +101,9 @@ type keyCheckinBody struct {
 	Client      clientStamp            `json:"client"`
 	Host        string                 `json:"host,omitempty"`
 	Folder      string                 `json:"folder,omitempty"`
+	// Conversation is the harness's own id of the conversation the session
+	// belongs to, left out when empty.
+	Conversation string `json:"conversation,omitempty"`
 }
 
 // errStopping ends a key check-in whose answer arrived after the service
@@ -120,7 +123,8 @@ var errNoSessionToken = errors.New("the server's check-in answer carried no sess
 // arrival time until its answer. After an attempt that was sent and got no
 // answer, the key's next check-in waits until that attempt's nonce has
 // expired, and a check-in inside the wait is refused with the waiting
-// sentence. Every attempt carries folder and the service's host.
+// sentence. Every attempt carries folder, the service's host and h's
+// conversation.
 func (s *credStore) keyCheckin(ctx context.Context, a *account, h localapi.Harness, folder string) (agentguard.CheckinResponse, error) {
 	rec, api, err := a.ready()
 	if err != nil {
@@ -144,7 +148,7 @@ func (s *credStore) keyCheckin(ctx context.Context, a *account, h localapi.Harne
 		ans, err := postJSON(withAttempt(ctx, att), api, "/v1/checkin", keyCheckinBody{
 			DeviceID: rec.DeviceID, Counter: n, Harness: harnessBody{Name: h.Name, Version: h.Version},
 			Attestation: measureAttestation(h.Name), Client: clientStamp{Version: version.Version, Commit: version.Commit},
-			Host: s.host, Folder: folder,
+			Host: s.host, Folder: folder, Conversation: conversationID(h.Session),
 		})
 		if s.ctx.Err() != nil {
 			return agentguard.CheckinResponse{}, errStopping

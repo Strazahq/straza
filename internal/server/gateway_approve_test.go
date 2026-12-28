@@ -74,7 +74,7 @@ type fakeApprovalGate struct {
 	lastInput  approval.RequestInput
 }
 
-func (f *fakeApprovalGate) ConsumeHold(_ context.Context, _, _, _, _, argvHash string) (approval.Record, bool, error) {
+func (f *fakeApprovalGate) ConsumeHold(_ context.Context, _, _, _, _, argvHash string, _ policy.ApproveSpec, _ bool) (approval.Record, bool, error) {
 	f.holdUses++
 	if f.holdErr != nil {
 		return approval.Record{}, false, f.holdErr
@@ -90,7 +90,7 @@ func (f *fakeApprovalGate) ConsumeHeld(_ context.Context, _ approval.Record) (bo
 	return !f.heldLost && f.heldErr == nil, f.heldErr
 }
 
-func (f *fakeApprovalGate) ConsumeGrant(_ context.Context, _, setName, ruleID, argvHash, _ string) (approval.Record, bool, error) {
+func (f *fakeApprovalGate) ConsumeGrant(_ context.Context, _, setName, ruleID, argvHash, _ string, _ policy.ApproveSpec, _ bool) (approval.Record, bool, error) {
 	f.consumes++
 	f.grantAskedSet, f.grantAskedRule, f.grantAskedKey = setName, ruleID, argvHash
 	if (f.grantKey != "" && f.grantKey != argvHash) || (f.grantRule != "" && f.grantRule != ruleID) ||
@@ -281,7 +281,7 @@ func TestGatewayResolveApprove(t *testing.T) {
 		got := res
 		if !strings.Contains(got, "approval pending (ref rec-1)") ||
 			!strings.Contains(got, "left in the decision window") ||
-			!strings.Contains(got, "a person decides on the self-service page (/self-service/), the console, or an enrolled phone") {
+			!strings.Contains(got, "a person decides on the self-service page (/self-service/approvals), the console, or an enrolled phone") {
 			t.Errorf("pending reason = %q", got)
 		}
 		// Await-hidden arm: a bare app has no snapshot engine, so the native
@@ -312,7 +312,7 @@ func TestGatewayResolveApprove(t *testing.T) {
 			t.Fatal("a pending approval must not proceed")
 		}
 		got := res
-		if !strings.Contains(got, "a person decides on the self-service page ("+base+"/self-service/), the console, or an enrolled phone") ||
+		if !strings.Contains(got, "a person decides on the self-service page ("+base+"/self-service/approvals), the console, or an enrolled phone") ||
 			!strings.Contains(got, "Wait for the decision with the straza__approval_await tool, then retry the call") {
 			t.Errorf("await-visible pending reason = %q", got)
 		}
@@ -835,7 +835,7 @@ func TestGatewayApproveOutcome(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			o := vapp.gateApprove(ctx, row.gate, claims, sub, ev, row.d, "", nil, approval.Object{}, row.awaitListed)
+			o := vapp.gateApprove(ctx, row.gate, claims, sub, ev, row.d, "", nil, approval.Object{}, row.awaitListed, sameAccess)
 			if o.run || o.reason == "" {
 				t.Fatalf("outcome = %+v, want a refusal", o)
 			}

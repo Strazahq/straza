@@ -98,7 +98,7 @@ func TestCommandTransportClose(t *testing.T) {
 			cmd.Env = childEnv(os.Environ(), nil, spec.Env, nil)
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			s, err := newClient(false).Connect(ctx, &commandTransport{cmd: cmd}, nil)
+			s, err := connectClient(ctx, false, &commandTransport{cmd: cmd})
 			if err != nil {
 				t.Fatal(err)
 			}

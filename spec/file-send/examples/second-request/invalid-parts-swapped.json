@@ -1,0 +1,35 @@
+{
+  "provenance": "doc spec/file-send/SPEC.md 2026-12-23 (written from the text of revision 1, not captured from strazad)",
+  "description": "The part of f2 comes before the part of f1.",
+  "headers": {
+    "Content-Type": "multipart/related; boundary=straza-example-7Q2M; type=\"application/json\"",
+    "Content-Length": "698",
+    "Expect": "100-continue",
+    "Straza-Files": "1",
+    "Straza-File-Session": "0199f3a2-6c8d-7e21-9f30-4b5c6d7e8f02"
+  },
+  "files": [
+    {
+      "id": "f1",
+      "name": "log.txt",
+      "mimeType": "text/plain",
+      "size": 23,
+      "digest": {
+        "algorithm": "sha-256",
+        "value": "wgl_VfAfwpf8f0rPIUOBI-BuTUCagYUkQoU06FBkL08"
+      }
+    },
+    {
+      "id": "f2",
+      "name": "empty.txt",
+      "mimeType": "text/plain",
+      "size": 0,
+      "digest": {
+        "algorithm": "sha-256",
+        "value": "47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU"
+      }
+    }
+  ],
+  "body": "--straza-example-7Q2M\r\nContent-Type: application/json\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"tickets__files_add\",\"arguments\":{\"body\":{\"files\":[{\"data\":{\"id\":\"f1\",\"name\":\"log.txt\",\"mimeType\":\"text/plain\",\"size\":23,\"digest\":{\"algorithm\":\"sha-256\",\"value\":\"wgl_VfAfwpf8f0rPIUOBI-BuTUCagYUkQoU06FBkL08\"}}},{\"data\":{\"id\":\"f2\",\"name\":\"empty.txt\",\"mimeType\":\"text/plain\",\"size\":0,\"digest\":{\"algorithm\":\"sha-256\",\"value\":\"47DEQpj8HBSa-_TImW-5JCeuQeRkm5NMpJWZG3hSuFU\"}}}],\"ticket\":42}}}}\r\n--straza-example-7Q2M\r\nContent-ID: <f2>\r\nContent-Type: text/plain\r\n\r\n\r\n--straza-example-7Q2M\r\nContent-ID: <f1>\r\nContent-Type: text/plain\r\n\r\nfirst line\nsecond line\n\r\n--straza-example-7Q2M--\r\n",
+  "reason": "The parts do not follow in the order of the ids."
+}

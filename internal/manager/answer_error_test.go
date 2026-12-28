@@ -64,7 +64,7 @@ func rpcErrorServer(t *testing.T) string {
 // result, whatever kind of error it is: the message of a JSON-RPC error of
 // a remote and of a command server, the status line net/http quotes from a
 // remote server's malformed answer, the Content-Type the SDK quotes from a
-// connect handshake, the cause of a call that may have run, and a short
+// connect handshake, which shortErr cuts, the cause of a call that may have run, and a short
 // error of Straza's own, each with its bytes, its printed length and the
 // scan. A refusal answers ErrAnswerNoMemory, also for a call that was not
 // sent, and a small error reaches the charge with its small size.
@@ -156,13 +156,13 @@ func TestCallErrorAnswerCharge(t *testing.T) {
 			text := row.text(err)
 			if text == "" {
 				// A refused error hands no text back, so the row checks
-				// that its text was booked at its size.
-				if len(full) != 1 || full[0].answer < 60<<10 {
-					t.Errorf("the full price = %+v, want once the text of 60 KiB", full)
+				// that its text was booked at its size, which shortErr cut.
+				if len(full) != 1 || full[0].answer < connectErrorMax {
+					t.Errorf("the full price = %+v, want once the text of the cut error", full)
 				}
 				return
 			}
-			want := booking{int64(len(text)), printedLen(text), row.secret != nil}
+			want := booking{int64(len(text)), printedLen(text), 0, row.secret != nil}
 			if len(full) != 1 || full[0] != want {
 				t.Errorf("the full price = %+v, want once %+v", full, want)
 			}

@@ -8,7 +8,7 @@ import { useWizardForm } from "./use-wizard-form";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import type { ProviderRow } from "@/lib/api";
 import { EMPTY_FORM, type Form, buildManifest, manifestYAML } from "@/lib/manifest";
-import { CLIENT_ID, FROM_FILE, GRANTS, GRANT_LABEL, PROOF_SECRET, SERVICE_TOKEN, TOKEN_SCOPES, TOKEN_URL, scopeTwice } from "@/lib/rest-wizard-words";
+import { CLIENT_ID, FROM_FILE, GRANTS, GRANT_LABEL, ISSUER, KEY_ID, AUDIENCE, SUBJECT, SERVICE_TOKEN, TOKEN_SCOPES, TOKEN_URL, scopeTwice } from "@/lib/rest-wizard-words";
 import { credentialMore } from "@/lib/runtime-words";
 import {
   AGENTS_SECRET_HINT, AGENT_ROWS, BASIC_NOTE, CALLER_NOT_HERE, CHANGE_ON_PAGE, CREDENTIAL_CHOICES, CREDENTIAL_MORE, ENV_WARNING_SHORT, HOW_THIS_WORKS, NOT_AVAILABLE, NO_PROVIDER_YET,
@@ -192,6 +192,14 @@ const cases: [string, Partial<Form>, () => Promise<void>, string][] = [
     await userEvent.type(box(TOKEN_SCOPES.label), "https://www.googleapis.com/auth/cloud-platform  openid");
     fireEvent.change(screen.getByLabelText("secret"), { target: { value: "-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----\n" } });
   }, head(ON_REST) + "  credential:\n    kind: service_token\n    serviceToken:\n      grant: assertion\n      tokenUrl: https://oauth2.googleapis.com/token\n      clientId: sa@p.iam.gserviceaccount.com\n      scopes:\n        - https://www.googleapis.com/auth/cloud-platform\n        - openid\n" + TAIL],
+  ["a token the server signs itself on a REST API server", REST, async () => {
+    await userEvent.click(radio(LABEL.service_token));
+    await choose("proves itself with", GRANTS.self_signed.option);
+    await userEvent.type(box(KEY_ID.label), "2X9R4HXF34");
+    await userEvent.type(box(SUBJECT.label), "user");
+    await userEvent.type(box(AUDIENCE.label), "appstoreconnect-v1");
+    await userEvent.type(screen.getByLabelText("secret"), "not-a-real-secret");
+  }, head(ON_REST) + "  credential:\n    kind: service_token\n    serviceToken:\n      grant: self_signed\n      keyId: 2X9R4HXF34\n      subject: user\n      audience: appstoreconnect-v1\n" + TAIL],
 ];
 
 describe("the Credential step of Add MCP server", () => {
@@ -335,7 +343,7 @@ describe("the Credential step of Add MCP server", () => {
   // token or the provider's, and a pasted token is not tested.
   const callerMore: [string, Partial<Form>, string, string][] = [
     ["a token on a remote server", REMOTE, "token", CREDENTIAL_MORE.token],
-    ["a token on a REST API server", REST, "token", "Each person pastes a token the API issued to them, once, on the Credentials tab of their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it."],
+    ["a token on a REST API server", REST, "token", "Each person pastes a token the API issued to them, once, under MCP servers on their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it."],
     ["a sign-in on a remote server", REMOTE, "oauth", oauthMore("keycloak", "http://localhost:8420/v1/connect/callback", "remote")],
     ["a sign-in on a REST API server", REST, "oauth", "Each person signs in once at keycloak, an identity provider you registered a client at, and every call carries their own token, so two people are two identities at the API. The API must accept that provider's tokens. Register http://localhost:8420/v1/connect/callback at the provider."],
   ];
@@ -356,13 +364,13 @@ describe("the Credential step of Add MCP server", () => {
     expect(described(LABEL.service_token)).toBe("");
     await userEvent.click(radio(LABEL.service_token));
     expect(Object.keys(rowFields())).toEqual(["service_token"]);
-    expect(credentialSay("service_token", "")).toBe("Straza gets a token at the token address and adds it to every call.");
+    expect(credentialSay("service_token", "")).toBe("Straza adds a short-lived token to every call. It gets the token at a token address or signs it itself.");
     expect(await tipOf(rowHead("service_token"), LABEL.service_token)).toBe(credentialSay("service_token", ""));
-    expect(labels(row("service_token"))).toEqual(["Token address", "Proves itself with", "Client id", "Scopes", "Client secret", "Sent as"]);
+    expect(labels(row("service_token"))).toEqual(["Proves itself with", "Token address", "Client id", "Scopes", "Client secret", "Sent as"]);
     expect(box(TOKEN_URL.label).getAttribute("placeholder")).toBe("https://");
     // A field that is right has no line under it.
     for (const id of ["mw-token-url-say", "mw-client-id-say", "mw-token-scopes-say", "mw-grant-say", "mw-secret-say"]) expect(document.getElementById(id)).toBeNull();
-    // The proof is a picker of two, the client secret first.
+    // The proof is a picker of three, the client secret first.
     expect(screen.getByRole("combobox", { name: "proves itself with" }).textContent).toBe(GRANTS.secret.option);
     expect(screen.getByLabelText("secret").getAttribute("type")).toBe("password");
     // Optional stands beside the label of the scopes, and stored encrypted
@@ -378,7 +386,7 @@ describe("the Credential step of Add MCP server", () => {
     expect(document.querySelector("[data-sends]")).toBeNull();
 
     await choose("proves itself with", GRANTS.assertion.option);
-    expect(labels(row("service_token"))).toEqual(["Token address", "Proves itself with", "Client id", "Scopes", "Private key", "Sent as"]);
+    expect(labels(row("service_token"))).toEqual(["Proves itself with", "Token address", "Client id", "Scopes", "Private key", "Sent as"]);
     // A key is pasted into the one-line password field too, so it never
     // shows in clear.
     expect(screen.getByLabelText("secret").tagName).toBe("INPUT");
@@ -390,6 +398,38 @@ describe("the Credential step of Add MCP server", () => {
     expect(fold).toContain(credentialMore("service_token", "rest"));
   });
 
+  it("asks a token the server signs itself for its own fields, and keeps what was typed under each grant", async () => {
+    render(<Step start={REST} />);
+    await userEvent.click(radio(LABEL.service_token));
+    const proof = screen.getByRole("combobox", { name: "proves itself with" });
+    await userEvent.click(proof);
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["A client secret", "A private key", "A token Straza signs"]);
+    await userEvent.click(screen.getByRole("option", { name: "A client secret" }));
+    await userEvent.type(box(TOKEN_URL.label), "https://login.example.com/token");
+    await userEvent.type(box(CLIENT_ID.label), "invoices");
+    await choose("proves itself with", GRANTS.self_signed.option);
+    expect(labels(row("service_token"))).toEqual(["Proves itself with", "Key id", "Issuer", "Subject", "Audience", "Private key", "Sent as"]);
+    expect([KEY_ID, ISSUER, SUBJECT, AUDIENCE].map((w) => (box(w.label) as HTMLInputElement).value)).toEqual(["", "", "", ""]);
+    expect(row("service_token").textContent).not.toMatch(/client secret|token address/i);
+    await userEvent.type(box(ISSUER.label), "57246542");
+    expect(manifest()).toContain("grant: self_signed\n      issuer: \"57246542\"\n");
+    expect(manifest()).not.toMatch(/tokenUrl|clientId|scopes/);
+    await choose("proves itself with", GRANTS.assertion.option);
+    expect([TOKEN_URL, CLIENT_ID].map((w) => (box(w.label) as HTMLInputElement).value)).toEqual(["https://login.example.com/token", "invoices"]);
+    expect(manifest()).not.toContain("issuer");
+    await choose("proves itself with", GRANTS.self_signed.option);
+    expect((box(ISSUER.label) as HTMLInputElement).value).toBe("57246542");
+  });
+
+  it("takes the issuer's sentence away once a subject is typed", async () => {
+    render(<Step start={{ ...REST, cred: "service_token", grant: "self_signed", secret: "not-a-real-secret" }} />);
+    await userEvent.click(screen.getByRole("button", { name: "Check" }));
+    await waitFor(() => expect(document.getElementById("mw-issuer-say")?.textContent).toBe("Type an issuer, a subject or both."));
+    await userEvent.type(box(SUBJECT.label), "user");
+    await waitFor(() => expect(document.getElementById("mw-issuer-say")).toBeNull());
+    expect(document.querySelectorAll('[aria-invalid="true"]')).toHaveLength(0);
+  });
+
   it("offers the server's own token on a REST API server only", () => {
     render(<Step start={REMOTE} />);
     expect(screen.queryByRole("radio", { name: LABEL.service_token })).toBeNull();
@@ -399,6 +439,7 @@ describe("the Credential step of Add MCP server", () => {
   // what is wrong once the step is checked, and its sentence.
   const READY: Partial<Form> = { ...REST, cred: "service_token", tokenUrl: "https://login.example.com/oauth2/token", clientId: "invoices-client", secret: "s3cret" };
   const many = (n: number) => Array.from({ length: n }, (_, i) => "scope." + i).join(" ");
+  const SELF: Partial<Form> = { grant: "self_signed", tokenUrl: "", clientId: "", subject: "user" };
   const wrong: [string, Partial<Form>, string, string][] = [
     ["no token address", { tokenUrl: "" }, "mw-token-url-say", TOKEN_URL.empty],
     ["a token address over http", { tokenUrl: "http://login.example.com/oauth2/token" }, "mw-token-url-say", TOKEN_URL.https],
@@ -409,8 +450,16 @@ describe("the Credential step of Add MCP server", () => {
     ["33 scopes", { tokenScopes: many(33) }, "mw-token-scopes-say", TOKEN_SCOPES.many],
     ["a scope strazad would refuse", { tokenScopes: 'invoices."read"' }, "mw-token-scopes-say", TOKEN_SCOPES.bad],
     ["one scope twice", { tokenScopes: "invoices.read invoices.read" }, "mw-token-scopes-say", scopeTwice("invoices.read")],
-    ["no client secret", { secret: "" }, "mw-secret-say", PROOF_SECRET.secret.empty],
-    ["no private key", { grant: "assertion", secret: "" }, "mw-secret-say", PROOF_SECRET.assertion.empty],
+    ["no client secret", { secret: "" }, "mw-secret-say", GRANTS.secret.takes.empty],
+    ["no private key", { grant: "assertion", secret: "" }, "mw-secret-say", GRANTS.assertion.takes.empty],
+    // A token the server signs itself is not asked for the empty fields of
+    // a token address.
+    ["neither an issuer nor a subject", { ...SELF, subject: " " }, "mw-issuer-say", "Type an issuer, a subject or both."],
+    ["a key id over 256 characters", { ...SELF, keyId: "k".repeat(257) }, "mw-key-id-say", "At most 256 characters."],
+    ["an issuer over 256 characters", { ...SELF, issuer: "i".repeat(257) }, "mw-issuer-say", "At most 256 characters."],
+    ["a subject over 256 characters", { ...SELF, subject: "s".repeat(257) }, "mw-subject-say", "At most 256 characters."],
+    ["an audience over 256 characters", { ...SELF, audience: "a".repeat(257) }, "mw-audience-say", "At most 256 characters."],
+    ["no key to sign with", { ...SELF, secret: "" }, "mw-secret-say", "Paste the private key this server signs its tokens with."],
   ];
   it.each(wrong)("says under the field what is wrong with %s once the step is checked", async (_case, over, say, want) => {
     render(<Step start={{ ...READY, ...over }} />);
@@ -425,8 +474,11 @@ describe("the Credential step of Add MCP server", () => {
     expect(dangling()).toEqual([]);
   });
 
-  it("lets a server's own token with every field as strazad takes it pass the step's checks", async () => {
-    render(<Step start={{ ...READY, tokenScopes: "invoices.read invoices.write" }} />);
+  it.each<[string, Partial<Form>]>([
+    ["at a token address", { tokenScopes: "invoices.read invoices.write" }],
+    ["that it signs itself", SELF],
+  ])("lets a server's own token %s with every field as strazad takes it pass the step's checks", async (_case, over) => {
+    render(<Step start={{ ...READY, ...over }} />);
     await userEvent.click(screen.getByRole("button", { name: "Check" }));
     expect(document.getElementById("mw-token-url-say")).toBeNull();
     expect(formLines(row("service_token"))).toEqual([]);
@@ -466,7 +518,8 @@ describe("the Credential step of Add MCP server", () => {
     ["a token with the agents' shared secret", { ...REMOTE, cred: "token", agents: "shared", sentAs: "header", headerName: "X-Api-Key" }, "Each person's own tokeneach personheader X-Api-Key", "Secret for agents", AGENTS_SECRET_HINT, "X-Api-Key: <the person's token>"],
     ["one shared secret a command reads", { ...COMMAND, cred: "static", envName: "API_TOKEN" }, "One shared secretone identityvariable API_TOKEN", "Secret", SECRET_HINT, "API_TOKEN=<secret>"],
     ["a server's own token with a client secret", { ...REST, cred: "service_token", tokenUrl: "https://login.example.com/oauth2/token", clientId: "invoices-client" }, "Server's own tokenone identityAuthorization: Bearer <token>", "Client secret", SECRET_HINT, ""],
-    ["a server's own token with a private key", { ...REST, cred: "service_token", grant: "assertion", tokenUrl: "https://oauth2.googleapis.com/token", clientId: "sa@p.iam.gserviceaccount.com" }, "Server's own tokenone identityAuthorization: Bearer <token>", "Private key", PROOF_SECRET.assertion.hint, ""],
+    ["a server's own token with a private key", { ...REST, cred: "service_token", grant: "assertion", tokenUrl: "https://oauth2.googleapis.com/token", clientId: "sa@p.iam.gserviceaccount.com" }, "Server's own tokenone identityAuthorization: Bearer <token>", "Private key", GRANTS.assertion.takes.hint, ""],
+    ["a token the server signs itself", { ...REST, cred: "service_token", ...SELF }, "Server's own tokenone identityAuthorization: Bearer <token>", "Private key", GRANTS.self_signed.takes.hint, ""],
   ];
   it.each(installed)("asks only for the secret when it comes back from Check on %s", async (_case, start, facts, label, hint, sent) => {
     render(<Step start={start} installed="scout-tools" />);
@@ -525,15 +578,22 @@ describe("the Credential step of Add MCP server", () => {
     ["a server's own token with a client secret", REST, async () => {
       await userEvent.click(radio(LABEL.service_token));
     }, "service_token", [
-      [TOKEN_URL.label, [], [], TOKEN_URL.hint], [GRANT_LABEL, [], [], GRANTS.secret.hint], [CLIENT_ID.label, [], [], CLIENT_ID.hint], [TOKEN_SCOPES.label, ["optional"], [], TOKEN_SCOPES.hint],
-      [PROOF_SECRET.secret.label, [STORED_ENCRYPTED], [], SECRET_HINT], ["Sent as", [], ["Authorization: Bearer <token>"], ""],
+      [GRANT_LABEL, [], [], GRANTS.secret.hint], [TOKEN_URL.label, [], [], TOKEN_URL.hint], [CLIENT_ID.label, [], [], CLIENT_ID.hint], [TOKEN_SCOPES.label, ["optional"], [], TOKEN_SCOPES.hint],
+      [GRANTS.secret.takes.label, [STORED_ENCRYPTED], [], SECRET_HINT], ["Sent as", [], ["Authorization: Bearer <token>"], ""],
     ], []],
     ["a server's own token with a private key", REST, async () => {
       await userEvent.click(radio(LABEL.service_token));
       await choose("proves itself with", GRANTS.assertion.option);
     }, "service_token", [
-      [TOKEN_URL.label, [], [], TOKEN_URL.hint], [GRANT_LABEL, [], [], GRANTS.assertion.hint], [CLIENT_ID.label, [], [], CLIENT_ID.hint], [TOKEN_SCOPES.label, ["optional"], [], TOKEN_SCOPES.hint],
-      [PROOF_SECRET.assertion.label, [STORED_ENCRYPTED], [], PROOF_SECRET.assertion.hint], ["Sent as", [], ["Authorization: Bearer <token>"], ""],
+      [GRANT_LABEL, [], [], GRANTS.assertion.hint], [TOKEN_URL.label, [], [], TOKEN_URL.hint], [CLIENT_ID.label, [], [], CLIENT_ID.hint], [TOKEN_SCOPES.label, ["optional"], [], TOKEN_SCOPES.hint],
+      [GRANTS.assertion.takes.label, [STORED_ENCRYPTED], [], GRANTS.assertion.takes.hint], ["Sent as", [], ["Authorization: Bearer <token>"], ""],
+    ], []],
+    ["a token the server signs itself", REST, async () => {
+      await userEvent.click(radio(LABEL.service_token));
+      await choose("proves itself with", GRANTS.self_signed.option);
+    }, "service_token", [
+      [GRANT_LABEL, [], [], GRANTS.self_signed.hint], [KEY_ID.label, ["optional"], [], KEY_ID.hint], [ISSUER.label, ["this or a subject"], [], ISSUER.hint], [SUBJECT.label, ["this or an issuer"], [], SUBJECT.hint],
+      [AUDIENCE.label, ["optional"], [], AUDIENCE.hint], [GRANTS.self_signed.takes.label, [STORED_ENCRYPTED], [], GRANTS.self_signed.takes.hint], ["Sent as", [], ["Authorization: Bearer <token>"], ""],
     ], []],
   ];
   it.each(forms)("draws %s as one ruled form with each hint behind a help icon beside its label", async (_case, start, act, kind, want, lines) => {
@@ -562,7 +622,7 @@ describe("the Credential step of Add MCP server", () => {
   const says: [string, string, string][] = [
     ["None", "none", credentialSay("none", "")],
     ["One shared secret", "static", credentialSay("static", "")],
-    ["Server's own token", "service_token", "Straza gets a token at the token address and adds it to every call."],
+    ["Server's own token", "service_token", "Straza adds a short-lived token to every call. It gets the token at a token address or signs it itself."],
     ["Each person's own token", "token", credentialSay("token", "")],
     ["Each person's own sign-in", "oauth", credentialSay("oauth", "keycloak")],
   ];

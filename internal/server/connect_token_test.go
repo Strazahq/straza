@@ -372,17 +372,17 @@ func TestConnectTokenSharedAndRefusals(t *testing.T) {
 	if !up.sawAuth("Bearer " + sharedValue) {
 		t.Error("the shared secret never reached the upstream")
 	}
-	if raw := echoCall(t, base, aliceTok, "sharedapp"); !strings.Contains(raw, "MCP server sharedapp needs your own token and none is stored for you. Run straza connect sharedapp, or paste one on your credentials page at "+testConnectPage) {
+	if raw := echoCall(t, base, aliceTok, "sharedapp"); !strings.Contains(raw, "MCP server sharedapp needs your own token and none is stored for you. Run straza connect sharedapp, or paste one on your MCP servers page at "+testConnectPage) {
 		t.Fatalf("human on agents shared = %s", raw)
 	}
-	if raw := echoCall(t, base, joeTok, "ownapp"); !strings.Contains(raw, "agent joe has no token for app ownapp. Its sponsor alice sets one on their credentials page at "+testConnectPage+", or an administrator sets it with strazactl connect ownapp --user joe") {
+	if raw := echoCall(t, base, joeTok, "ownapp"); !strings.Contains(raw, "agent joe has no token for app ownapp. Its sponsor alice sets one on their MCP servers page at "+testConnectPage+", or an administrator sets it with strazactl connect ownapp --user joe") {
 		t.Fatalf("agent on agents own = %s", raw)
 	}
 	// A call refused for want of a credential never ran, so its record is a
 	// deny with the refusal as its reason and no credential fields.
 	for _, row := range []struct{ app, user, reason string }{
-		{"sharedapp", alice.ID, "MCP server sharedapp needs your own token and none is stored for you. Run straza connect sharedapp, or paste one on your credentials page at " + testConnectPage},
-		{"ownapp", joe.ID, "agent joe has no token for app ownapp. Its sponsor alice sets one on their credentials page at " + testConnectPage + ", or an administrator sets it with strazactl connect ownapp --user joe"},
+		{"sharedapp", alice.ID, "MCP server sharedapp needs your own token and none is stored for you. Run straza connect sharedapp, or paste one on your MCP servers page at " + testConnectPage},
+		{"ownapp", joe.ID, "agent joe has no token for app ownapp. Its sponsor alice sets one on their MCP servers page at " + testConnectPage + ", or an administrator sets it with strazactl connect ownapp --user joe"},
 	} {
 		recs := awaitMCPRecords(t, app, 1, func(d map[string]any) bool {
 			return d["app"] == row.app && d["user"] == row.user && d["effect"] == "deny"

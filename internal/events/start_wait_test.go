@@ -1,7 +1,6 @@
 package events
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -25,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 const (
@@ -117,7 +117,7 @@ func jetStreamDeniedNATS(t *testing.T) (*natsserver.Server, string) {
 	t.Helper()
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		Users: []*natsserver.User{{Username: "app", Password: "app-pw",
 			Permissions: &natsserver.Permissions{Publish: &natsserver.SubjectPermission{Deny: []string{"$JS.API.>"}}}}},
 	})
@@ -135,7 +135,7 @@ func jetStreamDeniedNATS(t *testing.T) (*natsserver.Server, string) {
 // warnLog answers a logger and a reader of the messages of its Warn lines.
 func warnLog(t *testing.T) (*slog.Logger, func() []string) {
 	t.Helper()
-	var buf bytes.Buffer
+	var buf syncBuffer
 	log := slog.New(slog.NewJSONHandler(&buf, nil))
 	return log, func() []string {
 		var warns []string
@@ -183,7 +183,7 @@ func TestStartWaitsForLateNATS(t *testing.T) {
 	port := freePort(t)
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: port,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		NoLog: true, NoSigs: true,
 	})
 	if err != nil {
@@ -541,7 +541,7 @@ func TestStartFailsAtOnceOnAuthorization(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			opts := tc.opts
 			opts.Host, opts.Port = "127.0.0.1", -1
-			opts.JetStream, opts.StoreDir = true, t.TempDir()
+			opts.JetStream, opts.StoreDir = true, eventstest.Dir(t)
 			opts.NoLog, opts.NoSigs = true, true
 			ns, err := natsserver.NewServer(&opts)
 			if err != nil {
@@ -630,7 +630,7 @@ func TestStartStopsOnAccountWithoutJetStream(t *testing.T) {
 	app := natsserver.NewAccount("APP")
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1, NoLog: true, NoSigs: true,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		Accounts: []*natsserver.Account{app},
 		Users:    []*natsserver.User{{Username: "app", Password: "app-pw", Account: app}},
 	})

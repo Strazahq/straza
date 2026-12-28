@@ -6,9 +6,9 @@ import { CredentialsTab } from "./credentials-tab";
 import type { SelfState } from "./context";
 import * as W from "./credential-words";
 
-// A failed read of the Credentials tab against a mocked /v1/self/servers
+// A failed read of the MCP servers page against a mocked /v1/self/servers
 // lane and a mocked shell: a whole sentence of the server is shown as it
-// is, and any other message inside the tab's own sentence.
+// is, and any other message inside the page's own sentence.
 
 const held = vi.hoisted(() => ({ state: null as unknown as SelfState }));
 vi.mock("./context", () => ({ useSelf: () => held.state }));
@@ -25,20 +25,20 @@ const SENTENCE = "Straza could not read the waiting requests, so it cannot list 
 beforeEach(() => {
   vi.clearAllMocks();
   held.state = {
-    session: { kind: "signed-in", user: "alice", grants: "", servers: 0 },
+    session: { user: "alice", grants: "", servers: 0 },
     self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [] },
-    setCount: vi.fn(),
+    readServers: vi.fn(),
+    setServers: vi.fn(),
     setNotice: vi.fn(),
-    openSignIn: vi.fn(),
   } as unknown as SelfState;
-  window.history.replaceState(null, "", "/self-service/credentials");
+  window.history.replaceState(null, "", "/self-service/servers");
 });
 
-describe("a failed read of the Credentials tab", () => {
+describe("a failed read of the MCP servers page", () => {
   it.each([
     ["a whole sentence of the server as it is", SENTENCE, SENTENCE],
-    ["a message that does not open with a capital letter inside the tab's sentence", "the store is unavailable.", W.readProblem("the store is unavailable")],
-    ["a message that does not end in a full stop inside the tab's sentence", "Service Unavailable", W.readProblem("Service Unavailable")],
+    ["a message that does not open with a capital letter inside the page's sentence", "the store is unavailable.", W.readProblem("the store is unavailable")],
+    ["a message that does not end in a full stop inside the page's sentence", "Service Unavailable", W.readProblem("Service Unavailable")],
   ])("shows %s", async (_what, message, sentence) => {
     vi.mocked(selfServers).mockRejectedValue(new ApiError(message, 500));
     render(<TooltipProvider><CredentialsTab /></TooltipProvider>);

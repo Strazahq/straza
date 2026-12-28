@@ -1,7 +1,7 @@
 package agentguard
 
 // Gateway-session revival tests. Without revival, an 8h-idle claude-code
-// session fails every straza call with "client is closing" until the
+// session fails every straza call with a closed connection until the
 // harness restarts. The latch is simulated by closing the proxy's live session:
 // the go-sdk client refuses every subsequent send exactly like one whose
 // standalone SSE stream exhausted reconnection, same closing state and same
@@ -23,6 +23,9 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/strazahq/straza/internal/agentguard/localapi"
+	"github.com/strazahq/straza/internal/agentguard/trace"
 )
 
 // countDials wraps p.dial to count revival attempts (boot already happened
@@ -57,13 +60,14 @@ func TestMCPProxyRevivesLatchedSession(t *testing.T) {
 	_ = dead.Close()
 
 	// Classification pin against the REAL closed client: the pre-send
-	// refusal must read as session-dead AND provably never-sent. If an sdk
-	// upgrade changes the spelling, this fails before any behavior does.
-	_, derr := dead.CallTool(ctx, &mcp.CallToolParams{
+	// refusal must read as session-dead, and the bridge's transport must not
+	// have marked the call as sent.
+	sendCtx, posted := markingPosted(ctx)
+	_, derr := dead.CallTool(sendCtx, &mcp.CallToolParams{
 		Name: "everything__echo", Arguments: map[string]any{"text": "x"}})
-	if derr == nil || !sessionDeadErr(derr) || !neverSentErr(derr) {
-		t.Fatalf("closed-client error classification broke: err=%v dead=%v neverSent=%v",
-			derr, sessionDeadErr(derr), neverSentErr(derr))
+	if derr == nil || !sessionDeadErr(derr, posted) || posted.Load() {
+		t.Fatalf("closed-client error classification broke: err=%v dead=%v posted=%v",
+			derr, sessionDeadErr(derr, posted), posted.Load())
 	}
 
 	// The harness call must heal transparently: revive once, replay once.
@@ -435,6 +439,343 @@ func TestMCPProxyReconnectAnswer(t *testing.T) {
 				t.Errorf("a failed reconnect must not be called a reconnect: %s", msg)
 			}
 		})
+	}
+}
+
+// scriptedAnswer writes one answer of newScriptedGateway to r.
+type scriptedAnswer func(w http.ResponseWriter, r *http.Request)
+
+// gatewayRefusal answers with status and sentence as the refusal's body, an
+// empty body when sentence is empty. marked adds the service's not-sent
+// mark, the way the service marks a refusal of its own.
+func gatewayRefusal(status int, sentence string, marked bool) scriptedAnswer {
+	return func(w http.ResponseWriter, _ *http.Request) {
+		if marked {
+			w.Header().Set(localapi.HeaderNotSent, "1")
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if sentence != "" {
+			_ = json.NewEncoder(w).Encode(localapi.Refusal{Error: sentence})
+		}
+	}
+}
+
+// afterRenewal is answer with the service's mark that it renewed the session
+// for the request and that the gateway refused the new token too.
+func afterRenewal(answer scriptedAnswer) scriptedAnswer {
+	return withMark(localapi.HeaderRenewed, localapi.RenewedRefused, answer)
+}
+
+// beforeRenewal is answer with the service's mark that it renewed the session
+// for a request that was too large to be sent again.
+func beforeRenewal(answer scriptedAnswer) scriptedAnswer {
+	return withMark(localapi.HeaderRenewed, localapi.RenewedSince, answer)
+}
+
+// withMark is answer with the header name set to value.
+func withMark(name, value string, answer scriptedAnswer) scriptedAnswer {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(name, value)
+		answer(w, r)
+	}
+}
+
+// holdCall answers nothing until the bridge gives up on the request.
+func holdCall(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() }
+
+// newScriptedGateway is a real sdk-served gateway that counts every
+// tools/call for "everything__write" it receives. It answers the n-th one
+// with calls[n-1] and runs every call past the end of calls. It answers the
+// n-th notifications/cancelled with notices[n-1], and serves every notice
+// past the end of notices.
+func newScriptedGateway(t *testing.T, calls, notices []scriptedAnswer) (*fakeGateway, *atomic.Int64) {
+	t.Helper()
+	srv := mcp.NewServer(&mcp.Implementation{Name: "gateway", Version: "1.0.0"}, nil)
+	type writeArgs struct {
+		Text string `json:"text"`
+	}
+	mcp.AddTool(srv, &mcp.Tool{Name: "everything__write", Description: "a write that is not idempotent"},
+		func(_ context.Context, _ *mcp.CallToolRequest, a writeArgs) (*mcp.CallToolResult, any, error) {
+			return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "wrote " + a.Text}}}, nil, nil
+		})
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
+
+	var received, noticed atomic.Int64
+	g := &fakeGateway{token: "ses-token-1", mcpSrv: srv}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /v1/checkin", g.handleCheckin)
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			body, _ := io.ReadAll(r.Body)
+			_ = r.Body.Close()
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			var req struct {
+				Method string `json:"method"`
+				Params struct {
+					Name string `json:"name"`
+				} `json:"params"`
+			}
+			_ = json.Unmarshal(body, &req)
+			switch {
+			case req.Method == "tools/call" && req.Params.Name == "everything__write":
+				if n := received.Add(1); n <= int64(len(calls)) {
+					calls[n-1](w, r)
+					return
+				}
+			case req.Method == "notifications/cancelled":
+				if n := noticed.Add(1); n <= int64(len(notices)) {
+					notices[n-1](w, r)
+					return
+				}
+			}
+		}
+		handler.ServeHTTP(w, r)
+	})
+	g.Server = httptest.NewServer(mux)
+	t.Cleanup(g.Close)
+	return g, &received
+}
+
+// TestMCPProxyResendsAfterStateExpired pins what the bridge does with the
+// gateway's 401 "session state expired", which the gateway answers before
+// any upstream call runs and the service passes on after its own renewal.
+// The bridge sends the call once more on the same gateway session, and the
+// agent reads the refusal only when that send is refused too. It reads the
+// bridge's sentence where the service marked that it renewed the session, and
+// the gateway's where nothing says so. No other
+// answer is sent again, and the resend's own answer words its outcome. No
+// 401 or 403 makes the bridge dial a new session. The gateway counts each
+// call it receives, so a resend that did not happen or happened twice fails,
+// and the next call must reach the gateway and succeed.
+func TestMCPProxyResendsAfterStateExpired(t *testing.T) {
+	const (
+		revoked = "Straza: this session was revoked. Start a new session"
+		failed  = "Straza: internal error"
+		renewed = "Straza: the server did not accept this session, although the client renewed it once. The call did not run. " +
+			"Try again in a minute. If it keeps failing, ask your administrator to run straza doctor on this machine."
+		unknown = ". The gateway's answer to this call did not arrive. The call may or may not have run. " +
+			"Check whether its effect happened, or ask the user, before you send the call again"
+	)
+	expired := gatewayRefusal(http.StatusUnauthorized, SessionStateExpired, false)
+	// timedOut is an ingress's 504 whose body is no refusal.
+	timedOut := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusGatewayTimeout)
+		_, _ = io.WriteString(w, "<html><body>504 Gateway Time-out</body></html>")
+	}
+	// broken is an answer that breaks after its headers, as when the
+	// gateway ran the call and its answer was lost.
+	broken := func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", "4096")
+		w.WriteHeader(http.StatusOK)
+		_, _ = io.WriteString(w, `{"jsonrpc":"2.0",`)
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}
+	rows := []struct {
+		name    string
+		calls   []scriptedAnswer // the gateway's answer to each call it receives, then it runs them
+		notices []scriptedAnswer // the gateway's answer to each cancel notice it receives
+		latch   bool             // the live gateway session is closed first
+		// cancel ends the first call from the agent's side once the gateway
+		// received it.
+		cancel bool
+		// dialFails refuses every dial of a new gateway session for the
+		// first call. The next call dials through.
+		dialFails bool
+		// want is what the agent reads on the first call, empty when it
+		// succeeds: the whole message when whole is set, else the end of the
+		// bridge's own text. code is the error's JSON-RPC code.
+		want  string
+		whole bool
+		code  int64
+		// received and dials count the calls the gateway received and the
+		// new gateway sessions the bridge dialed after the first call, and
+		// thenReceived and thenDials after the next call.
+		received, dials, thenReceived, thenDials int64
+	}{
+		{name: "a 401 state expired once is sent again on the same session",
+			calls:    []scriptedAnswer{expired},
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a 401 state expired on the call and on its resend reaches the agent once",
+			calls: []scriptedAnswer{expired, expired}, want: SessionStateExpired, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a 401 state expired on the call and on its resend, each after a renewal",
+			calls: []scriptedAnswer{afterRenewal(expired), afterRenewal(expired)}, want: renewed, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a 401 state expired whose renewal failed only on the resend",
+			calls: []scriptedAnswer{afterRenewal(expired), expired}, want: renewed, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a large call refused twice, each time renewed after it",
+			calls: []scriptedAnswer{beforeRenewal(expired), beforeRenewal(expired)}, want: renewed, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a large call refused twice, whose second renewal failed",
+			calls: []scriptedAnswer{beforeRenewal(expired), expired}, want: renewed, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a large call refused twice, renewed only after the second refusal",
+			calls: []scriptedAnswer{expired, beforeRenewal(expired)}, want: SessionStateExpired, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a call renewed for its resend alone",
+			calls: []scriptedAnswer{expired, afterRenewal(expired)}, want: renewed, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a 401 state expired after a renewal, then a 403",
+			calls: []scriptedAnswer{afterRenewal(expired), gatewayRefusal(http.StatusForbidden, revoked, false)}, want: revoked, whole: true, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a 401 state expired after a renewal, then an answer",
+			calls:    []scriptedAnswer{afterRenewal(expired)},
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a 401 with another sentence after a renewal keeps it",
+			calls: []scriptedAnswer{afterRenewal(gatewayRefusal(http.StatusUnauthorized, revoked, false))}, want: revoked, whole: true, code: sdkCodeRejected,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "a resend answered with a 504 that is no refusal has an unknown outcome",
+			calls: []scriptedAnswer{expired, timedOut}, want: "Gateway Timeout" + unknown, code: sdkCodeRejected,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a resend whose answer breaks has an unknown outcome",
+			calls: []scriptedAnswer{expired, broken}, want: unknown,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 1},
+		{name: "a 401 state expired is sent again while no new session can be dialed",
+			calls: []scriptedAnswer{expired}, dialFails: true,
+			received: 2, dials: 0, thenReceived: 3, thenDials: 0},
+		{name: "a cancelled call whose cancel notice gets the 401 state expired is not sent again",
+			calls: []scriptedAnswer{holdCall}, notices: []scriptedAnswer{expired}, cancel: true,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "a 401 with another sentence is not sent again",
+			calls: []scriptedAnswer{gatewayRefusal(http.StatusUnauthorized, revoked, false)}, want: revoked, whole: true, code: sdkCodeRejected,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "a 401 without a sentence is not sent again",
+			calls: []scriptedAnswer{gatewayRefusal(http.StatusUnauthorized, "", false)}, want: "Unauthorized" + unknown, code: sdkCodeRejected,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "the service's own 401 is not sent again",
+			calls: []scriptedAnswer{gatewayRefusal(http.StatusUnauthorized, SessionStateExpired, true)},
+			want:  SessionStateExpired, whole: true, code: sdkCodeRejected,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "a 403 with the sentence of the 401 state expired is not sent again",
+			calls: []scriptedAnswer{gatewayRefusal(http.StatusForbidden, SessionStateExpired, false)},
+			want:  SessionStateExpired, whole: true, code: sdkCodeRejected,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "a 403 is not sent again",
+			calls: []scriptedAnswer{gatewayRefusal(http.StatusForbidden, revoked, false)}, want: revoked, whole: true, code: sdkCodeRejected,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "a 500 is not sent again",
+			calls: []scriptedAnswer{gatewayRefusal(http.StatusInternalServerError, failed, false)},
+			want:  "Internal Server Error" + unknown, code: sdkCodeRejected,
+			received: 1, dials: 0, thenReceived: 2, thenDials: 0},
+		{name: "a closed connection is sent once on a new session",
+			latch:    true,
+			received: 1, dials: 1, thenReceived: 2, thenDials: 1},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			g, received := newScriptedGateway(t, row.calls, row.notices)
+			store := proxyTestStore(t, g)
+			ctx, p, harness := buildProxy(t, g, store)
+			p.jitterMax = 0 // a revive arms a resync, and this fires it at once
+			p.tr = store.Trace()
+			var failing atomic.Bool
+			failing.Store(row.dialFails)
+			orig := p.dial
+			p.dial = func(ctx context.Context) (*mcp.ClientSession, error) {
+				if failing.Load() {
+					return nil, errors.New("dial refused (test)")
+				}
+				return orig(ctx)
+			}
+			dials := countDials(p)
+			if row.latch {
+				_ = p.session().Close()
+			}
+			call := func(ctx context.Context, text string) (*mcp.CallToolResult, error) {
+				return harness.CallTool(ctx, &mcp.CallToolParams{
+					Name: "everything__write", Arguments: map[string]any{"text": text}})
+			}
+
+			if row.cancel {
+				cctx, cancel := context.WithCancel(ctx)
+				go func() {
+					defer cancel()
+					for received.Load() == 0 && cctx.Err() == nil {
+						time.Sleep(time.Millisecond)
+					}
+				}()
+				if _, err := call(cctx, "row"); !errors.Is(err, context.Canceled) {
+					t.Fatalf("the cancelled call must end with its cancel, got: %v", err)
+				}
+				// The bridge's journal record is the last step of the call, so
+				// once it is there, any reconnect for the call has been tried.
+				awaitCallRecord(t, store)
+				p.csMu.Lock()
+				fails := p.redialFails
+				p.csMu.Unlock()
+				if fails != 0 {
+					t.Errorf("the cancelled call tried %d reconnects, want none", fails)
+				}
+			} else {
+				out, err := call(ctx, "row")
+				switch {
+				case row.want == "" && err != nil:
+					t.Errorf("the first call must succeed, got: %v", err)
+				case row.want == "":
+					if txt := out.Content[0].(*mcp.TextContent).Text; txt != "wrote row" {
+						t.Errorf("result = %q, want the gateway's answer", txt)
+					}
+				default:
+					var rpcErr *jsonrpc.Error
+					if !errors.As(err, &rpcErr) {
+						t.Fatalf("the bridge must answer with a JSON-RPC error, got: %v", err)
+					}
+					msg := rpcErr.Message
+					whole := row.whole && msg == row.want
+					bridged := !row.whole && strings.HasPrefix(msg, "Straza: gateway call failed: ") && strings.HasSuffix(msg, row.want)
+					if rpcErr.Code != row.code || !whole && !bridged {
+						t.Errorf("the agent reads code %d:\n%s\nwant code %d and:\n%s", rpcErr.Code, msg, row.code, row.want)
+					}
+				}
+			}
+			if n := received.Load(); n != row.received {
+				t.Errorf("the gateway received the first call %d times, want %d", n, row.received)
+			}
+			if n := dials.Load(); n != row.dials {
+				t.Errorf("new gateway sessions dialed for the first call = %d, want %d", n, row.dials)
+			}
+
+			// The next call is sent, whatever the first one met.
+			failing.Store(false)
+			p.csMu.Lock()
+			p.redialFails, p.redialNext = 0, time.Time{}
+			p.csMu.Unlock()
+			out, err := call(ctx, "next")
+			if err != nil {
+				t.Fatalf("the next call must succeed, got: %v", err)
+			}
+			if txt := out.Content[0].(*mcp.TextContent).Text; txt != "wrote next" {
+				t.Errorf("the next call's result = %q, want the gateway's answer", txt)
+			}
+			if n := received.Load(); n != row.thenReceived {
+				t.Errorf("the gateway received %d calls after the next call, want %d", n, row.thenReceived)
+			}
+			if n := dials.Load(); n != row.thenDials {
+				t.Errorf("new gateway sessions dialed after the next call = %d, want %d", n, row.thenDials)
+			}
+		})
+	}
+}
+
+// awaitCallRecord waits until the bridge's journal holds a call record. A
+// line still being written reads as unreadable, so the wait ignores those.
+func awaitCallRecord(t *testing.T, store *Store) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		recs, _ := trace.Tail(store.stateDir(), 0)
+		if len(recordsNamed(recs, "call")) > 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the bridge wrote no journal record for the call")
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 

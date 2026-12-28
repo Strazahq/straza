@@ -20,7 +20,7 @@ services:
     restart: unless-stopped
 
   nats:
-    image: nats:2
+    image: nats:2.15.4
     command: ["-js", "-sd", "/data"]
     volumes:
       - natsdata:/data

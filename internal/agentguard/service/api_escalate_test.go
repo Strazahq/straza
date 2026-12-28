@@ -55,7 +55,7 @@ func refusedBy(status int, msg string) func(context.Context, policy.Event) (Deci
 func escalateWith(a *api, ev policy.Event, d policy.Decision) (policy.Decision, bool, localapi.Journal) {
 	var j localapi.Journal
 	req := localapi.DecideRequest{Harness: localapi.Harness{Name: "claude-code"}, Event: ev}
-	out, recorded := a.escalate(context.Background(), liveSession(), req, d, &j)
+	out, recorded := a.escalate(context.Background(), liveSession(), req, ev, d, &j)
 	return out, recorded, j
 }
 

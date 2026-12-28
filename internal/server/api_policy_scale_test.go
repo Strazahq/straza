@@ -231,8 +231,8 @@ func TestPolicyListEnvelope(t *testing.T) {
 	if env.Roles[0].Role != "*" || env.Roles[1].Role != "dev" || env.Roles[2].Role != "~" {
 		t.Errorf("facet order = %v", env.Roles)
 	}
-	if env.Roles[0].Sets != 2 || env.Roles[0].Postures["deny"] != 2 {
-		t.Errorf("facet * = %+v (scale-everyone + the starter)", env.Roles[0])
+	if env.Roles[0].Sets != 2 || env.Roles[0].Postures["deny"] != 3 {
+		t.Errorf("facet * = %+v, want 2 sets and 3 deny rules (one of scale-everyone and two of the starter)", env.Roles[0])
 	}
 	if env.Roles[2].Sets != 1 || env.Roles[2].Postures["allow"] != 1 {
 		t.Errorf("facet ~ = %+v", env.Roles[2])

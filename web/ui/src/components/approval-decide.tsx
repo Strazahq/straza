@@ -2,7 +2,7 @@ import * as React from "react";
 import type { ApiError, ApprovalRow } from "@/lib/api";
 import { notify } from "@/lib/notify";
 import { bare, refused } from "@/lib/say";
-import { type Verdict, WINDOW_CLOSED, alreadyDecided, approvedToast, deniedToast, notYours } from "@/lib/approval-words";
+import { ENDED, type Verdict, alreadyDecided, approvedToast, deniedToast, notYours } from "@/lib/approval-words";
 
 // The decision of one request, made from inside the request dialog: the
 // optional reason the agent and the audit record read, the verdict on its
@@ -23,8 +23,9 @@ export class DecideRefusal extends Error {
   }
 }
 
-// Answer is a refusal or a final answer with the verdict it answered.
-export type Answer = { verdict: Verdict; message: string };
+// Answer is a refusal or a final answer with the verdict it answered. ended
+// says that the server refused the verdict because the request had ended.
+export type Answer = { verdict: Verdict; message: string; ended?: boolean };
 
 type Lane = {
   // decide records the verdict and answers the fresh record.
@@ -91,7 +92,7 @@ export function useDecide(row: ApprovalRow, { decide: send, get, onDecided, onLa
         return;
       }
       if (err.status === 410) {
-        end(WINDOW_CLOSED);
+        setFinal({ verdict, message: ENDED, ended: true });
         return;
       }
       if (err.status === 403) {

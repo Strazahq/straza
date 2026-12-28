@@ -1,0 +1,19 @@
+# Golden scenario: the same Ingress with the annotations that the NGINX
+# ingress needs for a tool that sends files. They go onto the Ingress as they
+# stand.
+profile: standalone
+replicaCount: 1
+image:
+  repository: straza
+  tag: dev
+  pullPolicy: Never
+ingress:
+  enabled: true
+  className: nginx
+  host: straza.example.com
+  tls: true
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 200m
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"

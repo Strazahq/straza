@@ -25,9 +25,9 @@ type World struct {
 	// Windows maps a username to the direct assignments of that user that
 	// start or end after the World was read, sorted by role. A role Holders
 	// lists the user under and Windows gives no row of is held with no end,
-	// because the store keeps one row per user and role. Only the checks of
-	// the proposer's own reach and guardrail read it, at each instant the
-	// proposer's roles change.
+	// because the store keeps one row per user and role. The checks of the
+	// proposer's own reach and guardrail read it at each instant the
+	// proposer's roles change, and the risks count a role in it as held.
 	Windows map[string][]RoleWindow
 	// HolderCounts maps a role to the number of subjects that hold it
 	// through any path: its own assignments and those of every role whose
@@ -59,6 +59,9 @@ type World struct {
 	// RefuseCommand is true when this server refuses command servers, as it
 	// does under the enterprise profile.
 	RefuseCommand bool
+	// AllowLoopbackUpstreams is apps.allowLoopbackUpstreams: true lets this
+	// deployment dial a server or a token address at a loopback address.
+	AllowLoopbackUpstreams bool
 	// ServerAdminsCoverEvery is admin.serverAdminsCoverEvery: true lets a
 	// server admin make a role their server owns cover every object of the
 	// server's pinned type.
@@ -127,6 +130,11 @@ type App struct {
 	// kind.
 	TokenURL, TokenGrant string
 	TokenScopes          []string
+	// TokenKeyID, TokenIssuer, TokenSubject, TokenAudience and TokenClaims
+	// say whose token a private key signs on a service_token credential, as
+	// the document names them, empty for every other kind.
+	TokenKeyID, TokenIssuer, TokenSubject, TokenAudience string
+	TokenClaims                                          map[string]string
 	// Scopes are the OAuth scopes the credential asks for in every person's
 	// sign-in at Provider.
 	Scopes []string
@@ -134,6 +142,10 @@ type App struct {
 	Exposure []string
 	// RegistryURL is the remote URL the verbatim server block names.
 	RegistryURL string
+	// GitURL is the address agent machines send their git requests and
+	// pushes for the server to, and GitUpstream the git host whose
+	// repositories go there, both empty without a git block.
+	GitURL, GitUpstream string
 	// ReadOnly lists the offered tools whose upstream annotations say
 	// readOnlyHint.
 	ReadOnly []string
@@ -167,10 +179,21 @@ type App struct {
 // place, wire name, type, list, slashes, fixed value and allowed values in a
 // stable order, and the body schema without its descriptions and titles.
 // The key is compared and never shown, so it is the hex sha256 of that
-// encoding and does not grow with the document.
+// encoding and does not grow with the document. Files are the arguments that
+// take a file. Hosts is set on a tool that sends them to an address the API
+// handed out, whose request words name the hosts in place of a path, and From
+// says which tools hand the address out and where, sorted by tool. The key
+// leaves From out, so that a change of it has a line of its own.
 type RestTool struct {
 	Name, Access, Request, Key string
+	Files                      []RestFile
+	Hosts                      []string
+	From                       []RestSource
 }
+
+// RestSource is a tool whose answer holds an upload address, and the place of
+// the address in that answer, such as data.items[].url.
+type RestSource struct{ Tool, Place string }
 
 // MaskedParam is a rest tool's parameter, by its key, whose fixed value
 // every route masks.

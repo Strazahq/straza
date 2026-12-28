@@ -5,18 +5,18 @@ import { DraftPublish } from "./draft-publish";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError, type Draft, type DraftFinding, type DraftPublished, type DraftVerdict } from "@/lib/api";
 import { publishDraft } from "@/lib/drafts-api";
-import { changeCounts } from "@/lib/drafts-model";
-import { ACK_MISSING, AGENT_LOOSENS, AGENT_WIDENS, BLOCKED, NOT_PUBLISHED, agentWrote, goLive } from "@/lib/drafts-words";
+import { AGENT_LOOSENS, AGENT_WIDENS, BLOCKED, NOT_PUBLISHED, agentWrote } from "@/lib/drafts-words";
 import { notify } from "@/lib/notify";
 import { snapshot } from "@/lib/session";
-import { ALICE, COVERS_DETAIL, CUT_RISK, DETAIL, DRAFT_86, DRAFT_87, DRAFT_91, ELEVENLABS_TOOLS, HOST_RISK, OWN_REACH_RISK, REACH_RISK, VERDICT, oldServer, role } from "@/test/drafts-fixture";
+import { ALICE, CODEX_CALLS, COVERS_DETAIL, CUT_RISK, DETAIL, DRAFT_22, DRAFT_86, DRAFT_87, DRAFT_91, ELEVENLABS_TOOLS, GUARD_22, HOST_RISK, LOCAL_22, OWN_REACH_RISK, REACH_RISK, VERDICT, oldServer, role } from "@/test/drafts-fixture";
 
-// The publish dialog: one confirm block per kind of risk, each a title
-// unless another block has the same, the objects its lines name, the facts
-// the Checks table draws for them or the server's sentence, and its tick or
-// field, Cancel first, Publish off until every block is confirmed, the body
-// echoing each line's key and own typed text from the verdict on screen,
-// and every refusal shown as the server answered it.
+// The publish dialog: its title and the chips that count what the draft
+// does, one row per address with its field or its tick, every other line
+// once under the name of its object with the facts the Checks table draws
+// for it or the server's sentence, Cancel first, Publish off until nothing
+// is open, the body echoing each line's key and own typed text from the
+// verdict on screen, and every refusal shown as the server answered it. The
+// files a server may send and its sign-in are in draft-signin.test.tsx.
 
 vi.mock("@/lib/drafts-api", async (orig) => ({ ...(await orig<typeof import("@/lib/drafts-api")>()), publishDraft: vi.fn() }));
 vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), snapshot: vi.fn() }));
@@ -62,16 +62,19 @@ function mount(verdict: DraftVerdict = VERDICT, draft: Draft = DETAIL.draft) {
 const dialog = () => screen.getByRole("dialog");
 const publishButton = () => within(dialog()).getByRole("button", { name: "Publish" }) as HTMLButtonElement;
 const field = (name: string) => within(dialog()).getByRole("textbox", { name });
-const blockWith = (text: string) => [...document.querySelectorAll<HTMLElement>("[data-block]")].find((el) => el.textContent?.includes(text)) as HTMLElement;
-const tags = (b: HTMLElement) => [...b.querySelectorAll("[data-block-objects] > *")].map((t) => t.textContent);
+const actWith = (text: string) => [...document.querySelectorAll<HTMLElement>("[data-act]")].find((el) => el.textContent?.includes(text)) as HTMLElement;
+const address = (host: string) => (document.querySelector('[data-address="' + host + '"]') as HTMLElement).closest("[data-act]") as HTMLElement;
+// others are the parts under the addresses: the name or the heading of each,
+// and the facts its rows draw.
+const others = () => [...document.querySelectorAll<HTMLElement>("[data-other]")].map((o) => [o.querySelector("h3")?.textContent || null, [...o.querySelectorAll("[data-object] > *")].map((x) => x.textContent), facts(o)]);
 const facts = (b: HTMLElement) => [...b.querySelectorAll("[data-block-fact]")].map((f) => f.getAttribute("data-block-fact"));
-const titleOf = (b: HTMLElement) => b.querySelector("[data-block-title]")?.textContent || null;
+const ruleTags = (el: HTMLElement) => [...el.querySelectorAll("[data-rule-tag]")].map((t) => [t.textContent, t.getAttribute("title")]);
 const sign = () => document.querySelector("[data-sign]")?.textContent ?? null;
-const lead = () => document.querySelector("[data-slot=dialog-description]")?.textContent ?? null;
+const chips = () => [...document.querySelectorAll("[data-publish-chips] > *")].map((c) => c.textContent);
+const left = () => document.querySelector("[data-open]")?.textContent;
 const undo = () => document.querySelector("[data-undo]")?.textContent ?? null;
-// LEAD is what publishing the fixture's draft does to its objects, which the
-// lead says whatever its lines widen.
-const LEAD = "Publishing adds 1 MCP server, 1 role and 1 policy, changes 1 MCP server, 2 roles and 1 policy and removes 1 MCP server.";
+// CHIPS are what publishing the fixture's draft does to its objects.
+const CHIPS = ["new", "1 MCP server", "1 role", "1 policy", "changed", "1 MCP server", "2 roles", "1 policy", "removed", "1 MCP server"];
 // tickOf is the box whose label holds text, which a tick's label must say.
 const tickOf = (text: string) => within(dialog()).getByRole("checkbox", { name: (n) => n.includes(text) }) as HTMLInputElement;
 
@@ -81,20 +84,23 @@ describe("the publish dialog", () => {
     vi.mocked(snapshot).mockReturnValue({ user: "alice", roles: [], grants: "full", expiresIn: 300, sessionID: null });
   });
 
-  // An older server sends no group, so every line is its own block, and no
-  // row, so each block says its line in the server's sentence.
-  it("asks line by line on a verdict with no groups, says what publishing does, and lands its focus on Cancel", () => {
+  it("titles a draft of several objects by its number, counts what it does, shows its address once, and lands its focus on Cancel", () => {
     mount();
-    expect(within(dialog()).getByRole("heading", { name: "Publish draft 41?" })).toBeTruthy();
-    expect(lead()).toBe(LEAD);
-    expect([...(document.querySelector("[data-nobody]") as HTMLElement).children].map((t) => t.textContent)).toEqual(["github-readers", "nobody yet", "github-writers", "nobody yet"]);
-    expect(within(blockWith("github-readers")).getByRole("checkbox")).toBe(tickOf(REACH_RISK.sentence));
-    expect(blockWith("api.githubcopilot.com").textContent).toContain(HOST_RISK.sentence);
-    expect(field("Type api.githubcopilot.com to confirm").getAttribute("placeholder")).toBe("api.githubcopilot.com");
-    expect(document.querySelectorAll("[data-block]").length).toBe(2);
-    expect(document.querySelectorAll("[data-block-title]").length).toBe(0);
+    expect(within(dialog()).getByRole("heading", { level: 2 }).textContent).toBe("Publish draft 41");
+    expect(chips().slice(0, CHIPS.length)).toEqual(CHIPS);
+    expect(within(address("api.githubcopilot.com")).getByRole("textbox")).toBe(field("Type the address api.githubcopilot.com"));
+    expect(field("Type the address api.githubcopilot.com").getAttribute("placeholder")).toBe("Type the address");
+    expect(within(actWith(REACH_RISK.sentence)).getByRole("checkbox")).toBe(tickOf(REACH_RISK.sentence));
+    expect(document.querySelectorAll("[data-act]").length).toBe(2);
     expect(undo()).toBe("Publishing the old version again does not undo it.");
     expect(document.activeElement).toBe(within(dialog()).getByRole("button", { name: "Cancel" }));
+  });
+
+  // The full sentence of the address is behind the (i) of its row.
+  it("keeps the server's sentence of an address behind its help", async () => {
+    mount();
+    await userEvent.click(within(address("api.githubcopilot.com")).getByRole("button", { name: "Help: api.githubcopilot.com" }));
+    expect((await screen.findAllByText(HOST_RISK.sentence)).length).toBeGreaterThan(0);
   });
 
   // The dialog opens from a mouse press on Save and publish, and a browser
@@ -112,46 +118,68 @@ describe("the publish dialog", () => {
     expect(sign()).toBe("You sponsor joe-java-developer-agent. When second-person publishing is on, another admin must publish this.");
   });
 
-  it("keeps Publish off until every block is confirmed, says what is left and marks a match", async () => {
+  it("keeps Publish off until nothing is open, says what is left and marks a match", async () => {
     mount();
-    expect(publishButton().disabled).toBe(true);
-    expect(screen.getByText(ACK_MISSING)).toBeTruthy();
-    await userEvent.type(field("Type api.githubcopilot.com to confirm"), "API.githubcopilot.com");
-    expect(blockWith("api.githubcopilot.com").querySelector("[data-matched]")).toBeTruthy();
-    expect(publishButton().disabled).toBe(true);
-    await userEvent.click(within(blockWith("github-readers")).getByRole("checkbox"));
-    expect(publishButton().disabled).toBe(false);
-    expect(screen.queryByText(ACK_MISSING)).toBeNull();
+    expect([publishButton().disabled, left()]).toEqual([true, "1 address and 1 role are open"]);
+    await userEvent.type(field("Type the address api.githubcopilot.com"), "API.githubcopilot.com");
+    expect(address("api.githubcopilot.com").querySelector("[data-matched]")).toBeTruthy();
+    expect([publishButton().disabled, left()]).toEqual([true, "1 role is open"]);
+    await userEvent.click(tickOf(REACH_RISK.sentence));
+    expect([publishButton().disabled, left()]).toEqual([false, ""]);
   });
 
-  it("asks one tick for a lone widening line, labelled with its object and its sentence, and says publishing the old version undoes it", async () => {
+  // The address the draft holds is shown as it is, so one letter off stands
+  // out, and only that text confirms it.
+  it("shows an address that is one letter off as it is, and refuses the address the person had in mind", async () => {
+    const doc = (DETAIL.draft.items[0].doc as string).replaceAll("api.githubcopilot.com", "api.githubcopiIot.com");
+    const host = "api.githubcopiiot.com";
+    mount({ ...VERDICT, risks: [{ ...HOST_RISK, typed: host }] }, { ...DETAIL.draft, items: [{ ...DETAIL.draft.items[0], doc }] });
+    const row = address(host);
+    expect(row.querySelector("[data-host]")?.textContent).toBe(host);
+    await userEvent.type(field("Type the address " + host), "api.githubcopilot.com");
+    expect(row.querySelector("[data-typed-wrong]")?.textContent).toBe("That is not " + host + ". Type " + host + " to confirm.");
+    expect([publishButton().disabled, left()]).toEqual([true, "1 address is open"]);
+    await userEvent.click(publishButton());
+    expect(publishDraft).not.toHaveBeenCalled();
+  });
+
+  it("asks one tick for a lone widening line, labelled with its sentence under its object, and says publishing the old version undoes it", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     const line = wider("desk-sales");
     mount({ ...VERDICT, risks: [line] });
-    const b = blockWith("desk-sales");
-    expect(titleOf(b)).toBeNull();
-    expect(tags(b)).toEqual(["desk-sales"]);
-    expect(tickOf(line.sentence)).toBe(within(b).getByRole("checkbox"));
+    expect(others()).toEqual([[null, ["desk-sales"], ["role.covers-wider"]]]);
+    expect(tickOf(line.sentence).getAttribute("aria-labelledby")).toBeTruthy();
     expect(undo()).toBe("Publishing the old version again undoes it.");
     await userEvent.click(tickOf(line.sentence));
     await userEvent.click(publishButton());
     expect(publishDraft).toHaveBeenCalledWith("41", { revision: 2, risk_digest: VERDICT.risk_digest, ticked: ["k-wide-desk-sales"], typed: {} });
   });
 
+  it("keeps a line of a kind it does not know as a row with the server's sentence and its own tick", async () => {
+    const line = risk("k-future", "future.code", "App/github", { sentence: "github does something new." });
+    mount({ ...VERDICT, risks: [HOST_RISK, line] });
+    // The draft holds several servers, so the name stands above the part.
+    expect(document.querySelector("[data-server-part=github] [data-object]")?.textContent).toBe("github");
+    expect(others()).toEqual([[null, [], ["future.code"]]]);
+    expect(tickOf(line.sentence).checked).toBe(false);
+    expect(left()).toBe("1 address and 1 MCP server are open");
+  });
+
   it("types a removal by its name, a group by its count once, and ticks a widening group once", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     const roles = ["desk-a", "desk-b", "desk-c"].map(wider);
     mount({ ...VERDICT, risks: [...roles, ...SETS, REMOVAL] });
-    expect(lead()).toBe(LEAD);
-    const [rm, sets, wide] = [...document.querySelectorAll<HTMLElement>("[data-block]")];
-    expect(titleOf(rm)).toBeNull();
-    expect(tags(rm)).toEqual(["legacy-desk"]);
+    expect(chips()).toEqual(expect.arrayContaining(CHIPS));
+    const names = (list: DraftFinding[]) => list.map((f) => (f.object as string).split("/")[1]);
+    expect(others()).toEqual([
+      [null, ["legacy-desk"], ["server.removal"]],
+      ["Loosens 20 policies", names(SETS), SETS.map((f) => f.code)],
+      ["Widens 3 roles", ["desk-a", "desk-b", "desk-c"], roles.map((f) => f.code)],
+    ]);
+    const [rm, sets, wide] = [...document.querySelectorAll<HTMLElement>("[data-act]")];
     expect(rm.textContent).toContain(REMOVAL.sentence);
-    expect(rm.getAttribute("data-loud")).toBe("true");
-    expect(titleOf(sets)).toBe("Loosens 20 policies");
-    expect(tags(sets)).toEqual(SETS.map((f) => (f.object as string).slice("PolicySet/".length)));
-    expect(titleOf(wide)).toBe("Widens 3 roles");
-    expect(tags(wide)).toEqual(["desk-a", "desk-b", "desk-c"]);
+    expect([rm, sets, wide].map((a) => a.className.includes("bg-danger-bg"))).toEqual([true, false, false]);
+    expect(left()).toBe("1 MCP server, 20 policies and 3 roles are open");
 
     await userEvent.type(field("Type legacy-desk to confirm"), "legacy-desk");
     await userEvent.type(field("Type 20 to confirm"), "21");
@@ -178,12 +206,11 @@ describe("the publish dialog", () => {
 
   it("keeps Publish off for a block with a line this reader cannot read, and says who can publish", async () => {
     mount({ ...VERDICT, risks: [REACH_RISK, CUT_RISK, { ...set(2), typed: undefined }, set(3)] });
-    await userEvent.click(within(blockWith("github-readers")).getByRole("checkbox"));
+    await userEvent.click(tickOf(REACH_RISK.sentence));
     const blocked = [...document.querySelectorAll("[data-blocked]")];
     expect(blocked.map((p) => p.textContent)).toEqual([BLOCKED, BLOCKED]);
     expect(within(dialog()).queryByRole("textbox")).toBeNull();
-    expect(publishButton().disabled).toBe(true);
-    expect(screen.queryByText(ACK_MISSING)).toBeNull();
+    expect([publishButton().disabled, left()]).toEqual([true, "1 line and 2 policies are open"]);
     await userEvent.click(publishButton());
     expect(publishDraft).not.toHaveBeenCalled();
   });
@@ -191,9 +218,9 @@ describe("the publish dialog", () => {
   it("shows an agent's self-loosening loud, accepted by the set's name, and names the sponsor who accepts it", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     mount({ ...VERDICT, risks: [LOOSEN] });
-    const loud = blockWith(AGENT_LOOSENS);
-    expect(titleOf(loud)).toBe(AGENT_LOOSENS);
-    expect(loud.getAttribute("data-loud")).toBe("true");
+    const loud = actWith(AGENT_LOOSENS);
+    expect(loud.querySelector("[data-act-title]")?.textContent).toBe(AGENT_LOOSENS);
+    expect(loud.className).toContain("bg-danger-bg");
     expect(loud.textContent).toContain(agentWrote("joe-java-developer-agent"));
     expect(agentWrote("joe-java-developer-agent")).toBe("joe-java-developer-agent wrote this draft to loosen its own rules.");
     expect(loud.textContent).toContain(LOOSEN.sentence);
@@ -206,11 +233,29 @@ describe("the publish dialog", () => {
     expect(publishDraft).toHaveBeenCalledWith("41", { revision: 2, risk_digest: VERDICT.risk_digest, ticked: ["k-loosen"], typed: { "k-loosen": "agent-guardrails" } });
   });
 
+  it("follows a line that names its rules with one tag per rule titled with its calls, in the agent's block and in a tick", () => {
+    mount(DRAFT_22.verdict, DRAFT_22.draft);
+    const loud = actWith(AGENT_LOOSENS);
+    expect(loud.textContent).toContain(agentWrote("juno"));
+    expect(loud.textContent).toContain(GUARD_22.sentence);
+    expect(ruleTags(loud)).toEqual(CODEX_CALLS);
+    const ticked = actWith(LOCAL_22.sentence);
+    expect(ruleTags(ticked)).toEqual([CODEX_CALLS[0], CODEX_CALLS[1], ["codex-gone", null]]);
+    expect(tickOf(LOCAL_22.sentence)).toBe(within(ticked).getByRole("checkbox"));
+  });
+
+  it("draws a line with no rules as before, with no tag", () => {
+    mount(oldServer(DRAFT_22).verdict, DRAFT_22.draft);
+    expect(actWith(AGENT_LOOSENS).textContent).toContain(GUARD_22.sentence);
+    expect(actWith(LOCAL_22.sentence).querySelector('[data-block-fact="policy.local-allow"]')?.textContent).toBe(LOCAL_22.sentence);
+    expect(document.querySelector("[data-rule-tag]")).toBeNull();
+  });
+
   it("shows an agent's widening of its own reach loud, accepted by the server's name", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     mount({ ...VERDICT, risks: [OWN_REACH_RISK] });
-    const loud = blockWith(AGENT_WIDENS);
-    expect(loud.getAttribute("data-loud")).toBe("true");
+    const loud = actWith(AGENT_WIDENS);
+    expect(loud.className).toContain("bg-danger-bg");
     expect(loud.textContent).toContain("joe-java-developer-agent wrote this draft to widen its own reach.");
     expect(loud.textContent).toContain(OWN_REACH_RISK.sentence);
     expect(sign()).toBe("You sponsor joe-java-developer-agent. When second-person publishing is on, another admin must publish this.");
@@ -222,7 +267,7 @@ describe("the publish dialog", () => {
 
   it("never says the publisher accepted a self-loosening this reader cannot type", () => {
     mount({ ...VERDICT, risks: [{ ...LOOSEN, typed: undefined }] });
-    expect(blockWith(AGENT_LOOSENS).querySelector("[data-blocked]")).toBeTruthy();
+    expect(actWith(AGENT_LOOSENS).querySelector("[data-blocked]")).toBeTruthy();
     expect(sign()).toBe("You sponsor joe-java-developer-agent. When second-person publishing is on, another admin must publish this.");
   });
 
@@ -231,13 +276,13 @@ describe("the publish dialog", () => {
   it("names the agent that revised a person's draft and tells its sponsor", () => {
     const carol = { ...ALICE, user_id: "u-carol", username: "carol" };
     mount({ ...VERDICT, risks: [LOOSEN] }, { ...DETAIL.draft, authors: [carol, ...DETAIL.draft.authors] });
-    expect(blockWith(AGENT_LOOSENS).textContent).toContain(agentWrote("joe-java-developer-agent"));
+    expect(actWith(AGENT_LOOSENS).textContent).toContain(agentWrote("joe-java-developer-agent"));
     expect(sign()).toBe("You sponsor joe-java-developer-agent. When second-person publishing is on, another admin must publish this.");
   });
 
   it("asks for both fields of two groups with the same count", async () => {
-    const hosts = ["a", "b"].map((s) => risk("k-http-" + s, "server.plain-http", "App/desk-" + s, { ack: "typed", typed: "desk-" + s + ".example", group: "server.plain-http" }));
-    mount({ ...VERDICT, risks: [set(1), set(2), ...hosts] });
+    const wide = ["a", "b"].map((s) => risk("k-scope-" + s, "server.scopes-wider", "App/desk-" + s, { ack: "typed", typed: "desk-" + s, group: "server.scopes-wider" }));
+    mount({ ...VERDICT, risks: [set(1), set(2), ...wide] });
     const fields = within(dialog()).getAllByRole("textbox", { name: "Type 2 to confirm" });
     expect(fields.length).toBe(2);
     await userEvent.type(fields[0], "2");
@@ -258,27 +303,40 @@ describe("the publish dialog", () => {
   it("names a publisher who sponsors nobody plainly", () => {
     mount({ ...VERDICT, risks: [LOOSEN] }, { ...DETAIL.draft, authors: [ALICE] });
     expect(sign()).toBeNull();
-    expect(blockWith(AGENT_LOOSENS).textContent).toContain(agentWrote(null));
+    expect(actWith(AGENT_LOOSENS).textContent).toContain(agentWrote(null));
   });
 
-  it("leaves out that nobody holds the roles for a reader the server hid rows from", () => {
-    mount({ ...VERDICT, info: [{ code: "info.gains-hidden", class: "info", key: "k-h", sentence: "2 rows under Access after publishing are on servers you cannot read, so this view leaves them out. Ask an administrator for the scope apps:read to see them." }] });
-    expect(document.querySelector("[data-nobody]")).toBeNull();
+  it("says who holds the roles, and nothing for a reader the server hid rows from", () => {
+    const { reverdict } = mount();
+    expect(document.querySelector("[data-affected]")).toBeNull();
+    const gain = (r: string, n: number) => ({ role: r, server: "github", tool: "get_me", holders_count: n, before: "not-reachable" as const, after: "runs" as const });
+    const all = ["github-readers", "demo-tools-readers", "secret-role"];
+    reverdict({ ...VERDICT, gains: [gain(all[0], 0), gain(all[1], 3), gain(all[2], 0)] });
+    expect(document.querySelector("[data-affected]")?.textContent).toBe("3 people have the roles");
+    reverdict({ ...VERDICT, gains: [gain(all[0], 0), gain(all[1], 0), gain(all[2], 0)] });
+    expect(document.querySelector("[data-affected]")?.textContent).toBe("nobody has the roles yet");
+    reverdict({ ...VERDICT, gains: [gain(all[0], 0), gain(all[1], 3), gain(all[2], 0)], info: [{ code: "info.gains-hidden", class: "info", key: "k-h", sentence: "2 rows under Access after publishing are on servers you cannot read, so this view leaves them out. Ask an administrator for the scope apps:read to see them." }] });
+    expect(document.querySelector("[data-affected]")).toBeNull();
   });
 
-  it("says what each kind of item does when no line needs confirming, a removal never as going live", () => {
-    mount({ ...VERDICT, risks: [] }, { ...DETAIL.draft, items: [DETAIL.draft.items[6]] });
-    expect(lead()).toBe(goLive(changeCounts([DETAIL.draft.items[6]])));
-    expect(lead()).toBe("Publishing removes 1 MCP server.");
+  it("publishes a draft with no line to confirm at once, and never calls a removal live", () => {
+    mount({ ...VERDICT, risks: [], gains: [] }, { ...DETAIL.draft, items: [DETAIL.draft.items[6]] });
+    expect(chips()).toEqual(["removed", "1 MCP server"]);
     expect(dialog().textContent).not.toContain("live");
-    expect(publishButton().disabled).toBe(false);
+    expect([publishButton().disabled, left()]).toEqual([false, ""]);
+  });
+
+  it("has an empty part between the head and the buttons for a draft with nothing to say, and hides it", () => {
+    mount({ ...DRAFT_22.verdict, risks: [], gains: [] }, { ...DRAFT_22.draft, authors: [ALICE] });
+    const middle = dialog().querySelector(".overflow-y-auto") as HTMLElement;
+    expect([middle.childNodes.length, middle.className.includes("empty:hidden")]).toEqual([0, true]);
   });
 
   it("sends the revision, the digest and every key as the verdict gave them, and hands the answer on", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     const { onPublished } = mount();
-    await userEvent.type(field("Type api.githubcopilot.com to confirm"), "Api.GithubCopilot.com");
-    await userEvent.click(within(blockWith("github-readers")).getByRole("checkbox"));
+    await userEvent.type(field("Type the address api.githubcopilot.com"), "Api.GithubCopilot.com");
+    await userEvent.click(tickOf(REACH_RISK.sentence));
     await userEvent.click(publishButton());
     expect(publishDraft).toHaveBeenCalledWith("41", { revision: 2, risk_digest: VERDICT.risk_digest, ticked: ["k-host", "k-reach"], typed: { "k-host": "api.githubcopilot.com" } });
     await waitFor(() => expect(onPublished).toHaveBeenCalledWith(PUBLISHED));
@@ -293,7 +351,7 @@ describe("the publish dialog", () => {
     const sentence = (body as { error: string }).error;
     vi.mocked(publishDraft).mockRejectedValue(new ApiError(sentence, status, false, 0, body));
     const { onPublished, onRefused } = mount({ ...VERDICT, risks: [REACH_RISK] });
-    await userEvent.click(within(blockWith("github-readers")).getByRole("checkbox"));
+    await userEvent.click(tickOf(REACH_RISK.sentence));
     await userEvent.click(publishButton());
     expect((await screen.findByRole("alert")).textContent).toBe(NOT_PUBLISHED + " " + sentence);
     expect(onPublished).not.toHaveBeenCalled();
@@ -316,25 +374,26 @@ describe("the publish dialog", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(NOT_PUBLISHED + " " + sentence);
   });
 
-  // The three drafts of the fixture: a lead that counts the objects by
-  // what publishing does to them, each block a title, the objects as tags,
-  // the rows the Checks table draws for its lines and the field, and none
-  // of the server's sentences, which the rows say.
-  const mocks: [string, typeof DRAFT_91, string, [string, string[], string[]][]][] = [
-    ["91", DRAFT_91, "Publishing turns off 1 policy.", [["Loosens 1 policy", ["demo-tools-readers-access", "turned off"], []], ["Widens 2 roles", ["demo-tools-readers", "operator"], ["demo-tools/get-env", "demo-tools/get-sum"]]]],
-    ["86", DRAFT_86, "Publishing adds 1 role and 1 policy.", [["Widens access through 1 policy", ["ux-walk-audio-access"], ["elevenlabs/" + ELEVENLABS_TOOLS.join(",")]]]],
-    ["87", DRAFT_87, "Publishing changes 1 policy.", [["Loosens 1 policy", ["agent-guardrails", "applies to you"], ["deploy-ticket", "no-rm-rf"]]]],
+  // The three drafts of the fixture: the chips, each object or shared act
+  // with the rows the Checks table draws for its lines, and the server's
+  // sentence only where no row says the line, as of a policy turned off.
+  const mocks: [string, typeof DRAFT_91, string[], unknown[]][] = [
+    ["91", DRAFT_91, ["turned off", "1 policy", "demo-tools-readers", "1 holder", "operator", "2 holders"], [
+      [null, ["demo-tools-readers-access", "turned off"], ["policy.guardrail-changed"]],
+      ["Widens 2 roles", ["demo-tools-readers", "operator"], ["demo-tools/get-env", "demo-tools/get-sum", "demo-tools/get-env", "demo-tools/get-sum"]],
+    ]],
+    ["86", DRAFT_86, ["new", "1 role", "1 policy", "nobody has the role yet"], [[null, ["ux-walk-audio-access"], ["elevenlabs/" + ELEVENLABS_TOOLS.join(",")]]]],
+    ["87", DRAFT_87, ["changed", "1 policy"], [[null, ["agent-guardrails", "applies to you"], ["deploy-ticket", "no-rm-rf"]]]],
   ];
-  it.each(mocks)("draws the blocks of draft %s as a title under a lead of counts, the objects as tags, the rows of the Checks table and the field, with no sentence of the server", (_id, d, wantLead, want) => {
+  it.each(mocks)("draws the lines of draft %s as rows under the name of their object, and a sentence only where no row says it", (_id, d, wantChips, want) => {
     render(
       <TooltipProvider>
         <DraftPublish draft={d.draft} verdict={d.verdict} live={d.live} open onOpenChange={vi.fn()} onPublished={vi.fn()} />
       </TooltipProvider>,
     );
-    expect(lead()).toBe(wantLead);
-    const blocks = [...document.querySelectorAll<HTMLElement>("[data-block]")];
-    expect(blocks.map((b) => [titleOf(b), tags(b), facts(b)])).toEqual(want);
-    for (const f of d.verdict.risks) expect(dialog().textContent).not.toContain(f.sentence);
+    expect(chips()).toEqual(wantChips);
+    expect(others()).toEqual(want);
+    for (const f of d.verdict.risks) expect([f.key, dialog().textContent?.includes(f.sentence)]).toEqual([f.key, f.key === "k91-guard"]);
   });
 
   it("draws a row's outcome now and after publishing with the gate's facts, and a covers line as the objects that join", () => {
@@ -354,63 +413,55 @@ describe("the publish dialog", () => {
     expect(dialog().textContent).not.toContain(COVERS_DETAIL.verdict.risks[0].sentence);
   });
 
-  // A draft that adds one object and changes nothing else is titled by its
-  // name, over an editor's title, and has no lead. Every other draft keeps
-  // its title and a lead of counts with no tail.
+  // A draft about one server is titled by it, over an editor's title. Every
+  // other draft keeps the editor's title, or the number of the draft.
   const NEW_GITHUB = DETAIL.draft.items[0];
-  const titles: [string, Draft["items"], string | undefined, string, string | null][] = [
-    ["adds one object", [NEW_GITHUB], "Publish this change to github?", "Publish github?", null],
-    ["adds one object on the draft page", [NEW_GITHUB], undefined, "Publish github?", null],
-    ["adds one object and changes another", [NEW_GITHUB, DETAIL.draft.items[1]], "Publish this change to github?", "Publish this change to github?", "Publishing adds 1 MCP server and changes 1 MCP server."],
-    ["changes one object", [DETAIL.draft.items[1]], "Publish this change to demo-tools?", "Publish this change to demo-tools?", "Publishing changes 1 MCP server."],
-    ["removes one object", [DETAIL.draft.items[6]], undefined, "Publish draft 41?", "Publishing removes 1 MCP server."],
+  const titles: [string, Draft["items"], string | undefined, string, string[]][] = [
+    ["adds a server from an editor", [NEW_GITHUB], "Publish this change to github?", "Publish github", ["new", "1 MCP server"]],
+    ["adds a server on the draft page", [NEW_GITHUB], undefined, "Publish github", ["new", "1 MCP server"]],
+    ["changes a server", [DETAIL.draft.items[1]], undefined, "Publish demo-tools", ["changed", "1 MCP server"]],
+    ["adds a server and changes another", [NEW_GITHUB, DETAIL.draft.items[1]], "Publish this change to github?", "Publish this change to github?", ["new", "1 MCP server", "changed", "1 MCP server"]],
+    ["removes a server", [DETAIL.draft.items[6]], undefined, "Publish draft 41", ["removed", "1 MCP server"]],
+    ["changes a role alone", [DETAIL.draft.items[3]], undefined, "Publish draft 41", ["changed", "1 role"]],
+    ["changes a policy alone", [DETAIL.draft.items[5]], undefined, "Publish draft 41", ["changed", "1 policy"]],
   ];
-  it.each(titles)("titles a draft that %s and says its lead only where the title names no added object", (_name, items, title, want, wantLead) => {
+  it.each(titles)("titles a draft that %s and counts it in chips", (_name, items, title, want, wantChips) => {
     render(
       <TooltipProvider>
         <DraftPublish draft={{ ...DETAIL.draft, items }} verdict={{ ...VERDICT, risks: [], gains: [] }} open onOpenChange={vi.fn()} onPublished={vi.fn()} title={title} />
       </TooltipProvider>,
     );
     expect(within(dialog()).getByRole("heading").textContent).toBe(want);
-    expect(lead()).toBe(wantLead);
-    expect(dialog().hasAttribute("aria-describedby")).toBe(wantLead !== null);
+    expect(chips()).toEqual(wantChips);
+    expect(dialog().hasAttribute("aria-describedby")).toBe(true);
   });
 
-  // The confirm of a new server with a shared secret at a new host: each
-  // block says its own line, so the host is never typed blind, and the two
-  // lines that would both read Widens access through 1 MCP server carry no
-  // heading.
-  it("says the fact of each block of a new server, types the host beside its line and ticks the box its line labels", async () => {
+  // The two lines of a new server about one host are one row and one field,
+  // and the publish still sends the key of each.
+  it("asks once for the two lines of one address and sends both keys", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     const credential = risk("k-cred", "server.credential-host", "App/github", { ack: "typed", typed: "api.githubcopilot.com", group: "server.credential-host", sentence: "Straza will send github's secret to api.githubcopilot.com, a host github has not used before." });
     const host = risk("k-new-host", "server.new-host", "App/github", { group: "server.new-host", sentence: "github will be reached at api.githubcopilot.com, a host no server uses today." });
     mount({ ...VERDICT, risks: [credential, host], gains: [] }, { ...DETAIL.draft, items: [NEW_GITHUB] });
-    expect(within(dialog()).getByRole("heading").textContent).toBe("Publish github?");
-    expect(lead()).toBeNull();
-    const [typed, ticked] = [...document.querySelectorAll<HTMLElement>("[data-block]")];
-    expect([titleOf(typed), titleOf(ticked)]).toEqual([null, null]);
-    expect(facts(typed)).toEqual(["server.credential-host"]);
-    expect(typed.textContent).toContain(credential.sentence + "Type api.githubcopilot.com to confirm");
-    expect(tickOf(host.sentence)).toBe(within(ticked).getByRole("checkbox"));
-    expect(dialog().textContent).not.toContain("Tick the box");
+    expect(document.querySelectorAll("[data-act]").length).toBe(1);
+    expect(address("api.githubcopilot.com").querySelector("[data-goes]")?.textContent).toBe("Calls, with each person's token");
     expect(undo()).toBeNull();
-    await userEvent.type(field("Type api.githubcopilot.com to confirm"), "api.githubcopilot.com");
-    await userEvent.click(tickOf(host.sentence));
+    await userEvent.type(field("Type the address api.githubcopilot.com"), "api.githubcopilot.com");
     await userEvent.click(publishButton());
     expect(publishDraft).toHaveBeenCalledWith("41", { revision: 2, risk_digest: VERDICT.risk_digest, ticked: ["k-cred", "k-new-host"], typed: { "k-cred": "api.githubcopilot.com" } });
   });
 
-  // Two kinds of line on one role would both read Widens 1 role, so neither
-  // block shows that heading and each says its own tools row.
-  it("never shows two blocks with the same heading, and tells them apart by their rows", () => {
+  // Two kinds of line on one role stand under its name once, each with its
+  // own tools row and its own control.
+  it("puts two kinds of line of one role under its name once", () => {
     const gain = (tool: string, before: "needs-approval" | "not-reachable", after: "runs" | "needs-approval") => ({ role: "dev", server: "demo-tools", tool, holders_count: 2, before, after });
     const ungated = risk("k-ungated", "access.ungated", "Role/dev", { ack: "typed", typed: "dev", group: "access.ungated", rows: [{ server: "demo-tools", tool: "get-env" }] });
     const gated = risk("k-gated", "access.gated", "Role/dev", { group: "access.gated", rows: [{ server: "demo-tools", tool: "get-sum" }] });
     const dev = { kind: "Role" as const, name: "dev", op: "put" as const, doc: role("dev", "demo-tools", ["get-env", "get-sum"]), existed: true };
     mount({ ...VERDICT, risks: [ungated, gated], gains: [gain("get-env", "needs-approval", "runs"), gain("get-sum", "not-reachable", "needs-approval")] }, { ...DETAIL.draft, items: [dev] });
-    const blocks = [...document.querySelectorAll<HTMLElement>("[data-block]")];
-    expect(blocks.map((b) => [titleOf(b), tags(b), facts(b)])).toEqual([[null, ["dev"], ["demo-tools/get-env"]], [null, ["dev"], ["demo-tools/get-sum"]]]);
-    expect(tickOf("get-sum")).toBe(within(blocks[1]).getByRole("checkbox"));
+    expect(others()).toEqual([[null, ["dev"], ["demo-tools/get-env", "demo-tools/get-sum"]]]);
+    expect(within(actWith("get-env")).getByRole("textbox")).toBe(field("Type dev to confirm"));
+    expect(within(actWith("get-sum")).getByRole("checkbox")).toBe(tickOf("get-sum"));
     expect(dialog().textContent).not.toContain(ungated.sentence);
   });
 
@@ -468,7 +519,7 @@ describe("the publish dialog", () => {
     }
   });
 
-  it("takes an editor's title, lists the warnings under the lead, and leaves the toast to the editor when quiet", async () => {
+  it("takes an editor's title, lists the warnings, and leaves the toast to the editor when quiet", async () => {
     vi.mocked(publishDraft).mockResolvedValue(PUBLISHED);
     const onPublished = vi.fn();
     render(
@@ -501,6 +552,18 @@ describe("the publish dialog", () => {
     expect([...warned.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Warnings", ...warnings.map((f) => f.sentence)]);
     expect(errors.mock.calls.filter((c) => String(c[0]).includes("same key"))).toEqual([]);
     errors.mockRestore();
+  });
+
+  it("follows a warning that names its rules with its tags", () => {
+    const warning: DraftFinding = { ...LOCAL_22, class: "warning", ack: undefined, group: undefined };
+    render(
+      <TooltipProvider>
+        <DraftPublish draft={DRAFT_22.draft} verdict={{ ...DRAFT_22.verdict, risks: [], warnings: [warning] }} open onOpenChange={vi.fn()} onPublished={vi.fn()} warnings />
+      </TooltipProvider>,
+    );
+    const warned = dialog().querySelector("[data-warnings]") as HTMLElement;
+    expect([...warned.querySelectorAll("p")].map((p) => p.textContent)).toEqual(["Warnings", LOCAL_22.sentence + "codex-agent-discoverycodex-timecodex-gone"]);
+    expect(ruleTags(warned)).toEqual([CODEX_CALLS[0], CODEX_CALLS[1], ["codex-gone", null]]);
   });
 
   it("keeps its own title, no warnings and its own toast by default", async () => {

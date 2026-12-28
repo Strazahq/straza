@@ -4,14 +4,13 @@
 // built on its own as one classic script (vite.sw.config.ts) and served at
 // /self-service/sw.js, so its scope is the page's directory and never the
 // origin root. What it shares with the page is source the build inlines:
-// the IndexedDB record, the push wire shapes and the call summary. The
-// server's push envelope is content-free, an opaque reference and a kind,
-// so the worker asks the authenticated approver API for the redacted row
-// the reference names, best effort and hard-bounded; a push always shows a
-// notification, enriched or not, and never renders what arrived.
+// the IndexedDB record and the push wire shapes. The server's push envelope
+// is content-free, an opaque reference and a kind. The worker reads no
+// request, because it has no session and a browser shows a request only to
+// its signed-in person, so a notification says that something waits and
+// names nothing.
 import { patchRecord, readRecord } from "./idb";
 import { registrationBody, sameRegistration, subscribeOptions } from "./pushwire";
-import { type SummaryView, summaryText } from "./summary";
 
 type Client = { url?: string; focus?: () => Promise<unknown>; postMessage: (m: unknown) => void };
 type Scope = {
@@ -28,15 +27,14 @@ type PushEvent = { data?: { json: () => unknown } | null; waitUntil: (p: Promise
 type ClickEvent = { notification: { close: () => void }; waitUntil: (p: Promise<unknown>) => void };
 type ChangeEvent = { newSubscription?: PushSubscription | null; waitUntil: (p: Promise<unknown>) => void };
 type Msg = { ref: string; kind: "decide" | "status" };
-type Row = { id?: string; summary?: SummaryView; state?: string; requester?: { username?: string } };
 
 const sw = self as unknown as Scope;
 
-// LOOKUP_MS bounds the enrichment fetch: a browser that waits too long
-// shows its own "site updated in the background" instead.
-const LOOKUP_MS = 3000;
 const PAGE = "/self-service/";
 const OLD_PAGE = "/approvals/";
+// ANSWERS is where a press on a notification leads. The bare address of the
+// page takes an admin to the console after the sign-in.
+const ANSWERS = "/self-service/approvals";
 
 // A fresh worker takes over at once instead of waiting for every tab to
 // close; it owns no cache, so nothing breaks in the takeover.
@@ -51,15 +49,7 @@ async function notify(event: PushEvent): Promise<void> {
   if (!msg) {
     return show("Approval activity", "Open the self-service page to see what changed.", "");
   }
-  const row = await lookup(msg);
-  if (msg.kind === "status") {
-    return show("Your request was decided",
-      row ? summaryText(row.summary) + ": " + (row.state || "decided") : "Open the self-service page to see the outcome.",
-      msg.ref);
-  }
-  return show("Approval needed",
-    row ? summaryText(row.summary) + ", asked by " + requesterOf(row) : "Something needs your decision. Open the self-service page to approve or deny it.",
-    msg.ref);
+  return show(msg.kind === "status" ? "Your request was decided" : "Approval needed", "Open Straza to see it.", msg.ref);
 }
 
 // pingClients tells every open page that a push arrived, so an open page
@@ -90,35 +80,6 @@ function decode(event: PushEvent): Msg | null {
   return { ref, kind };
 }
 
-// lookup turns the reference into the redacted row over the approver API.
-// An expired token is not refreshed here: the refresh signs with the device
-// key, which is the page's lane.
-async function lookup(msg: Msg): Promise<Row | null> {
-  const rec = await readRecord().catch(() => undefined);
-  if (!rec || !rec.deviceToken) return null;
-  const scope = msg.kind === "status" ? "mine" : "decidable";
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), LOOKUP_MS);
-  try {
-    const resp = await fetch("/v1/approver/pending?scope=" + scope, {
-      headers: { Authorization: "Bearer " + rec.deviceToken },
-      signal: ctrl.signal,
-    });
-    if (!resp.ok) return null;
-    const rows = (await resp.json()) as unknown;
-    if (!Array.isArray(rows)) return null;
-    return (rows as Row[]).find((r) => r && r.id === msg.ref) || null;
-  } catch {
-    return null;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-function requesterOf(row: Row): string {
-  return (row && row.requester && row.requester.username) || "someone";
-}
-
 // show renders one notification; the tag is the reference, so a nudge about
 // the same request replaces the earlier one.
 function show(title: string, body: string, ref: string): Promise<void> {
@@ -131,7 +92,7 @@ sw.addEventListener("notificationclick", (event: ClickEvent) => {
 });
 
 // focusOrOpen brings the page forward if it is open anywhere, the old
-// address included, and opens the page otherwise.
+// address included, and opens its Approvals otherwise.
 async function focusOrOpen(): Promise<unknown> {
   const open = await sw.clients.matchAll({ type: "window", includeUncontrolled: true });
   for (const client of open) {
@@ -140,7 +101,7 @@ async function focusOrOpen(): Promise<unknown> {
       return client.focus ? client.focus() : null;
     }
   }
-  return sw.clients.openWindow(PAGE);
+  return sw.clients.openWindow(ANSWERS);
 }
 
 // pushsubscriptionchange fires when the browser drops or replaces this

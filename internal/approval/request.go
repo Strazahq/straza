@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
+
+	"github.com/google/uuid"
 
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/redact"
@@ -53,29 +56,29 @@ func bareApprove(in RequestInput) bool {
 		!in.Confirm && !in.Spec.SelfApproval
 }
 
+// asksSponsor reports whether the rule asks the requester's sponsor: it
+// names the sponsor as a decider, or it is a bare approve.
+func asksSponsor(in RequestInput) bool {
+	return bareApprove(in) || slices.Contains(in.Spec.Deciders, policy.DeciderSponsor)
+}
+
 // resolveDeciders materializes the record's user-scoped decide pool at
 // request time: the explicit decider KINDS (revision 13 approve.deciders,
 // today only sponsor) plus the revision 14 sponsor DEFAULT for a bare
 // approve. The sponsor decider means the person behind the agent. For a
-// requester who has a sponsor that is the sponsor, who must exist, be active,
-// not be an NHI (an agent sponsoring an agent is not accountability), and not
-// be the requester (unless selfApproval declared exactly that intent). For a
-// person with no sponsor it is the person: requesterDecides reports it, and
-// the caller turns the record into a confirm record unless roles carry it.
-// An agent with no sponsor has no person behind it. A resolution failure
-// returns the empty pool plus a cause string; the caller decides whether
-// roles still carry the record (warn-only) or nothing does (UnroutableError,
-// revision 14: deny now, never hold a doomed record). A store fault on
-// either read also returns ErrDeciderUnreadable wrapped in fault, while a
-// missing requester or sponsor is a resolution failure like the others.
+// requester who has a sponsor that is the sponsor, who must exist, be active
+// and not locked, not be an NHI (an agent sponsoring an agent is not
+// accountability), and not be the requester (unless selfApproval declared
+// exactly that intent). For a person with no sponsor it is the person:
+// requesterDecides reports it, and the caller turns the record into a confirm
+// record unless roles carry it. An agent with no sponsor has no person behind
+// it. A resolution failure returns the empty pool plus a cause string; the
+// caller decides whether roles still carry the record (warn-only) or nothing
+// does (UnroutableError, revision 14: deny now, never hold a doomed record).
+// A store fault on either read also returns ErrDeciderUnreadable wrapped in
+// fault, while a missing requester or sponsor is a resolution failure.
 func (s *Service) resolveDeciders(ctx context.Context, in RequestInput) (users []string, requesterDecides bool, cause string, fault error) {
-	wantSponsor := bareApprove(in)
-	for _, dk := range in.Spec.Deciders {
-		if dk == policy.DeciderSponsor {
-			wantSponsor = true
-		}
-	}
-	if !wantSponsor {
+	if !asksSponsor(in) {
 		return nil, false, "", nil
 	}
 	requester, err := s.st.Users().GetByID(ctx, in.UserID)
@@ -102,6 +105,9 @@ func (s *Service) resolveDeciders(ctx context.Context, in RequestInput) (users [
 	}
 	if su.Status != store.UserActive {
 		return nil, false, fmt.Sprintf("sponsor %q is not an active user", requester.Sponsor), nil
+	}
+	if s.userBlocked(su.ID) {
+		return nil, false, fmt.Sprintf("sponsor %q is locked", requester.Sponsor), nil
 	}
 	if userIsNHI(su) {
 		return nil, false, fmt.Sprintf("sponsor %q is an AI agent or a service account, not a person", requester.Sponsor), nil
@@ -150,8 +156,8 @@ func (s *Service) deciders(ctx context.Context, in RequestInput) (users []string
 }
 
 // Routable answers what Request would answer for in before it writes
-// anything, and writes nothing itself: nil when a pending record already
-// covers the call or someone could decide a new one, an *UnroutableError
+// anything, and writes nothing itself: nil when the call would join a
+// pending record or someone could decide a new one, an *UnroutableError
 // with Request's cause when nobody could, and a store error otherwise: the
 // lookup's, or ErrDeciderUnreadable wrapping the read of the requester or
 // the sponsor. A new record over the request rate answers
@@ -160,10 +166,8 @@ func (s *Service) deciders(ctx context.Context, in RequestInput) (users []string
 // later Request, because the store, the sponsor or the rate can change in
 // between.
 func (s *Service) Routable(ctx context.Context, in RequestInput) error {
-	if _, err := s.findPendingDedupe(ctx, in, in.ArgvHash); err == nil {
-		return nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return fmt.Errorf("approval request-dedupe: %w", err)
+	if _, joins, err := s.openRequest(ctx, in); joins || err != nil {
+		return err
 	}
 	if _, _, _, err := s.deciders(ctx, in); err != nil {
 		return err
@@ -177,7 +181,9 @@ func (s *Service) Routable(ctx context.Context, in RequestInput) error {
 // Request creates (or dedupes onto) a pending record, then notifies + audits.
 // The dedupe key is (rule, argvHash) among pending rows, scoped per class by
 // findPendingDedupe: session for a hold, USER for a ticket. A hit returns the
-// existing record WITHOUT re-notifying (no channel spam on retry). A new
+// existing record WITHOUT re-notifying (no channel spam on retry), while it
+// asks the people in's rule asks (joins). Any other pending record is closed
+// as expired instead, and a new one asks the people the rule asks now. A new
 // record over the request rate (rate.go) answers ErrTooManyRequests and
 // writes nothing.
 func (s *Service) Request(ctx context.Context, in RequestInput) (Record, error) {
@@ -196,11 +202,13 @@ func (s *Service) Request(ctx context.Context, in RequestInput) (Record, error) 
 	in.Summary = clampDisplay(redact.NeutralizeLine(in.Summary))
 	in.Justification = clampDisplay(redact.Neutralize(in.Justification))
 	in.ArgsPreview = redact.Neutralize(in.ArgsPreview)
-	if existing, err := s.findPendingDedupe(ctx, in, in.ArgvHash); err == nil {
-		s.log.Debug("approval request attached to pending", "component", "approval", "id", existing.ID, "rule", in.RuleID)
-		return recordFromStore(existing), nil
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return Record{}, fmt.Errorf("approval request-dedupe: %w", err) // the PEP logs once with the correlation id
+	open, joins, err := s.openRequest(ctx, in)
+	if err != nil {
+		return Record{}, err // the PEP logs once with the correlation id
+	}
+	if joins {
+		s.log.Debug("approval request attached to pending", "component", "approval", "id", open.ID, "rule", in.RuleID)
+		return *open, nil
 	}
 
 	users, requesterDecides, cause, err := s.deciders(ctx, in)
@@ -214,13 +222,15 @@ func (s *Service) Request(ctx context.Context, in RequestInput) (Record, error) 
 	}
 	// Past the dedupe, so a request that joins a pending record spends
 	// nothing, and past the routing, so a request nobody could decide
-	// spends nothing either.
+	// spends nothing either. Both come before an outdated record is closed,
+	// so it is closed only for a new one.
 	if !s.allowRequest(in) {
 		return Record{}, ErrTooManyRequests
 	}
 
 	now := s.now()
 	row := store.Approval{
+		ID:        uuid.Must(uuid.NewV7()).String(),
 		SessionID: in.SessionID, UserID: in.UserID, Username: in.Username,
 		RuleID: in.RuleID, SetName: in.SetName, ArgvHash: in.ArgvHash, Lane: in.Lane,
 		Summary: in.Summary, Justification: in.Justification,
@@ -270,37 +280,156 @@ func (s *Service) Request(ctx context.Context, in RequestInput) (Record, error) 
 	// insert is in flight could otherwise commit a pending approval that no
 	// record names and no approver hears of, while a retry can still use it.
 	ctx = context.WithoutCancel(ctx)
-	created, err := s.st.Approvals().Insert(ctx, row)
-	if err != nil {
-		if errors.Is(err, store.ErrConflict) {
-			// Lost a race on a partial unique index: idx_approvals_pending_key
-			// between two pods of one session, or idx_approvals_pending_ticket_user
-			// between two fresh sessions of one user. Either way the winner's
-			// row is the one decision that covers this call: adopt it and return it
-			// like any other dedupe hit. The loser surfaces no error and, because it
-			// returns from here, never pushes or audits a second request.
-			if existing, e2 := s.findPendingDedupe(ctx, in, in.ArgvHash); e2 == nil {
-				s.log.Debug("approval request attached to pending", "component", "approval", "id", existing.ID, "rule", in.RuleID)
-				return recordFromStore(existing), nil
-			}
-		}
+	rec, joins, err := s.insertRequest(ctx, in, row, open)
+	if err != nil || joins {
+		// Nothing opened for this call, so it spends nothing.
+		s.refundRequest(in)
 		// The PEP maps any error here to a generic client-facing deny and
 		// writes the ONE server-side record for it (a.failClosed: correlation
 		// id, lane, rule, this op-wrapped cause). Logging here too would record
 		// every fail-closed deny twice.
-		return Record{}, fmt.Errorf("approval request-insert: %w", err)
+		return rec, err
 	}
-	rec := recordFromStore(created)
 	// Debug, not Info, like every state-transition line: per-request volume, ids
 	// only, never the justification or summary text.
 	s.log.Debug("approval requested", "component", "approval", "id", rec.ID, "lane", in.Lane,
 		"rule", in.RuleID, "user", in.Username, "mode", row.Mode, "class", row.Class)
-	s.auditPhase(ctx, "request", rec)
 	// Announce on every registered channel. Only on a genuinely NEW record;
 	// the dedupe and conflict-adopt returns above never reach here, so a retry
 	// never re-notifies (the no-spam-on-retry contract, channel-agnostic).
 	s.notifyCreated(rec)
 	return rec, nil
+}
+
+// insertTries is how often insertRequest tries. A try is lost only to a
+// pending record that another caller opened first, and the next one joins or
+// closes that record. A call that loses every try, because two replicas hold
+// different policies at that moment, is denied fail-closed.
+const insertTries = 3
+
+// insertRequest inserts row, the new record of in, after closing outdated,
+// the pending record in cannot join, nil when there is none. The row and its
+// request record go in one transaction, so no pending row stands without its
+// record. joins says that the answer is a record of another caller instead,
+// which covers the call.
+func (s *Service) insertRequest(ctx context.Context, in RequestInput, row store.Approval, outdated *Record) (rec Record, joins bool, err error) {
+	ev, err := s.phaseEvent("request", recordFromStore(row), nil)
+	if err != nil {
+		return Record{}, false, fmt.Errorf("approval request-insert: %w", err)
+	}
+	for try := 1; ; try++ {
+		if outdated != nil {
+			decided, err := s.closeOutdated(ctx, *outdated, in)
+			if err != nil {
+				return Record{}, false, err
+			}
+			if decided != nil {
+				return *decided, true, nil
+			}
+		}
+		created, err := s.st.Approvals().Insert(ctx, row, ev)
+		if err == nil {
+			return recordFromStore(created), false, nil
+		}
+		if !errors.Is(err, store.ErrConflict) {
+			// The insert may have committed although its answer was lost, and
+			// a row that landed is this call's own record, which the approvers
+			// have yet to hear of.
+			rctx, cancel := afterCommit(ctx)
+			defer cancel()
+			if stored, readErr := s.st.Approvals().GetByID(rctx, row.ID); readErr == nil {
+				return recordFromStore(stored), false, nil
+			}
+		}
+		if !errors.Is(err, store.ErrConflict) || try == insertTries {
+			return Record{}, false, fmt.Errorf("approval request-insert: %w", err)
+		}
+		// Lost a race on a partial unique index: idx_approvals_pending_key
+		// between two pods of one session, or idx_approvals_pending_ticket_user
+		// between two fresh sessions of one user. Either way the winner's
+		// row is the one decision that covers this call: adopt it and return it
+		// like any other dedupe hit. The loser surfaces no error and, because
+		// Request returns then, never pushes or audits a second request. A
+		// winner of a replica that still holds the old rule is outdated too.
+		var open *Record
+		if open, joins, err = s.openRequest(ctx, in); err != nil {
+			return Record{}, false, err
+		}
+		if joins {
+			s.log.Debug("approval request attached to pending", "component", "approval", "id", open.ID, "rule", in.RuleID)
+			return *open, true, nil
+		}
+		outdated = open
+	}
+}
+
+// closeOutdated closes the pending record rec, which the rule of in moved on
+// from, as the expiry sweep closes one, and tells every other replica,
+// because a call may wait on it there and its own timer runs until the
+// record would have expired. Whoever resolved the record first keeps their
+// answer, and it comes back when it answers the call of in: a denial, which
+// blocks the call whoever the approvers are now, or an unused approval that
+// counts under the rule, so nobody is asked twice. A record of the other
+// class answers neither, because every lookup of a decision is by class.
+func (s *Service) closeOutdated(ctx context.Context, rec Record, in RequestInput) (decided *Record, err error) {
+	at := s.now()
+	won, err := s.st.Approvals().ClosePending(ctx, rec.ID, at)
+	if err != nil {
+		return nil, fmt.Errorf("approval request-close: %w", err)
+	}
+	if won {
+		s.log.Debug("approval request closed, its rule changed", "component", "approval", "id", rec.ID, "rule", rec.RuleID)
+		s.broadcast(s.expired(ctx, rec, at), string(StateExpired), at)
+		return nil, nil
+	}
+	row, err := s.st.Approvals().GetByID(ctx, rec.ID)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("approval request-close: %w", err)
+	}
+	after := recordFromStore(row)
+	answers := after.State == StateDenied
+	if after.State == StateApproved && after.ConsumedAt == nil {
+		if answers, err = s.Counts(ctx, after, in.Spec, in.Confirm); err != nil {
+			return nil, fmt.Errorf("approval request-close: %w", err)
+		}
+	}
+	if !answers || after.Class != classOf(in.Spec) {
+		return nil, nil
+	}
+	return &after, nil
+}
+
+// openRequest answers the pending record that covers the call of in, nil
+// when there is none, and whether the call joins it: it has the class of
+// in's rule, and it asks the people that rule asks.
+func (s *Service) openRequest(ctx context.Context, in RequestInput) (open *Record, joins bool, err error) {
+	row, err := s.findPendingDedupe(ctx, in, in.ArgvHash)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("approval request-dedupe: %w", err)
+	}
+	rec := recordFromStore(row)
+	if rec.Class != classOf(in.Spec) {
+		return &rec, false, nil
+	}
+	if joins, err = s.joins(ctx, rec, in.Spec, in.Confirm); err != nil {
+		return nil, false, fmt.Errorf("approval request-dedupe: %w", err)
+	}
+	return &rec, joins, nil
+}
+
+// classOf is the class of the records spec asks for, a hold unless it names
+// a ticket.
+func classOf(spec policy.ApproveSpec) string {
+	if spec.Class == policy.ClassTicket {
+		return policy.ClassTicket
+	}
+	return policy.ClassHold
 }
 
 // findPendingDedupe resolves the live pending record a repeat request must
@@ -316,10 +445,26 @@ func (s *Service) Request(ctx context.Context, in RequestInput) (Record, error) 
 // The rule is the rule in its policy set, because a rule id is unique only
 // inside one set, so a request under another set's rule of the same id
 // raises its own record before that set's approvers. ErrNotFound (nothing
-// to attach to) is the caller's signal to mint.
+// to attach to) is the caller's signal to mint. Whether the call may join
+// what this finds is openRequest's to say.
 func (s *Service) findPendingDedupe(ctx context.Context, in RequestInput, key string) (store.Approval, error) {
-	if in.Spec.Class == policy.ClassTicket {
+	ofSession := func() (store.Approval, error) {
+		return s.st.Approvals().FindPendingByKey(ctx, in.SessionID, in.SetName, in.RuleID, key)
+	}
+	ofPerson := func() (store.Approval, error) {
 		return s.st.Approvals().FindOpenTicketByUser(ctx, in.UserID, in.SetName, in.RuleID, key)
 	}
-	return s.st.Approvals().FindPendingByKey(ctx, in.SessionID, in.SetName, in.RuleID, key)
+	// A rule that went from a hold to a ticket or back left the open record
+	// in the other scope, so with nothing in its own the lookup looks there
+	// too. FindPendingByKey finds a session's row of either class, and one of
+	// the other class would refuse the new row by idx_approvals_pending_key.
+	first, second := ofSession, ofPerson
+	if classOf(in.Spec) == policy.ClassTicket {
+		first, second = ofPerson, ofSession
+	}
+	row, err := first()
+	if errors.Is(err, store.ErrNotFound) {
+		return second()
+	}
+	return row, err
 }

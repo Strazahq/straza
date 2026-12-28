@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"net/http"
 
-	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/scim"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -27,8 +26,8 @@ const (
 	actionSCIMRefused        = "scim.refused"
 )
 
-// enrollTokenRefusedReason is the reason of every enroll-token.refused
-// record.
+// enrollTokenRefusedReason is the reason of the enroll-token.refused record
+// of the admin route.
 const enrollTokenRefusedReason = "only the person enrolls their own approver phone or browser"
 
 // actorViaEnrollToken is the actorVia of the approver.enroll record: the
@@ -130,18 +129,6 @@ func (a *App) auditEnrollTokenRefused(ctx context.Context, named store.User) {
 	}
 	a.emitIdentityAudit(ctx, data)
 	refusalRecorded(ctx)
-}
-
-// auditApproverEnroll chains the approver.enroll record of a device the
-// enrol route registered. The actor is the person whose enroll token was
-// consumed, with actorVia enroll-token. The record names the device, its
-// platform and its name, never the device key or the enroll token.
-func (a *App) auditApproverEnroll(ctx context.Context, res approval.EnrollResult, platform, name string) {
-	ctx = withActor(ctx, auditActor{Name: res.Username, ID: res.UserID, Via: actorViaEnrollToken})
-	a.emitIdentityAudit(ctx, map[string]any{
-		"action": actionApproverEnroll, "target": res.DeviceID, "user": res.UserID, "username": res.Username,
-		"device": res.DeviceID, "platform": platform, "name": name,
-	})
 }
 
 // auditNHIKeySet chains the nhi-key.set record of an assertion key

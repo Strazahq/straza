@@ -19,7 +19,7 @@ import {
 } from "@/lib/drafts-words";
 import { notify } from "@/lib/notify";
 import { navigate } from "@/lib/router";
-import { COVERAGE, COVERS_DETAIL, DETAIL, PUBLISHED_DETAIL, WRITERS_SET, detailWith, readersSet, role } from "@/test/drafts-fixture";
+import { COVERAGE, COVERS_DETAIL, DETAIL, DRAFT_87, PUBLISHED_DETAIL, WRITERS_SET, detailWith, readersSet, role } from "@/test/drafts-fixture";
 
 // What changes and Access after publishing: one card per item with its
 // kind, change, View as YAML and the link to its live page, a facts grid
@@ -94,12 +94,12 @@ describe("a server's card", () => {
     mount();
     expect(fact("App/github", "Address").textContent).toBe("Addresshttps://api.githubcopilot.com/mcp/");
     expect(fact("App/github", "Tools").textContent).toBe("Tools" + TOOLS_NOT_READ);
-    expect(fact("App/github", "Rate limit").textContent).toBe("Rate limit20 calls per second, per session, the default.");
+    expect(fact("App/github", "Rate limit").textContent).toBe("Rate limit20 calls per second, per session, the default");
   });
 
   it("says the remote default unnamed when the config did not name it", () => {
     mount(DETAIL, { remoteRps: null });
-    expect(fact("App/github", "Rate limit").textContent).toBe("Rate limitThe default for a remote server.");
+    expect(fact("App/github", "Rate limit").textContent).toBe("Rate limitThe default for a remote server");
   });
 
   it("reads the tools a contact found for the document the draft holds now", () => {
@@ -111,8 +111,24 @@ describe("a server's card", () => {
   it("reads a changed server's fields as now, then after publishing, with no note under them", () => {
     mount();
     const row = fact("App/demo-tools", "Rate limit");
-    expect([row.querySelector("[data-was]")?.textContent, row.querySelector("[data-now]")?.textContent]).toEqual(["10 calls per second, per session.", "20 calls per second, per session."]);
+    expect([row.querySelector("[data-was]")?.textContent, row.querySelector("[data-now]")?.textContent]).toEqual(["10 calls per second, per session", "20 calls per second, per session"]);
     expect(card("App/demo-tools").querySelector("[data-no-other]")).toBeNull();
+  });
+
+  const desk = (...tools: [name: string, description: string, path: string][]) => JSON.stringify({ metadata: { name: "desk" }, straza: { runtime: { kind: "rest", rest: { baseUrl: "https://desk.example",
+    tools: tools.map(([name, description, path]) => ({ name, access: "write", description, request: { method: "POST", path } })) } } } });
+  it("says a changed tool that keeps its name once, with the pill of the card's title, and a renamed one as now and after", () => {
+    const item: DraftDetail["draft"]["items"][number] = { ...DETAIL.draft.items[0], kind: "App", name: "desk", op: "put", existed: true, doc: desk(["attach", "Adds a file.", "/tickets/{ticket}/attachments"], ["note_add", "Adds a note.", "/notes"], ["ping", "Pings.", "/ping"]) };
+    mount(detailWith({ draft: { items: [item] }, live: { "App/desk": { op: "put", doc: desk(["attach", "Adds one.", "/tickets/{ticket}/attachments"], ["note", "Adds a note.", "/notes"]) } } }));
+    const value = (label: string) => fact("App/desk", label).querySelector("dd") as HTMLElement;
+    expect(value("POST /tickets/{ticket}/attachments").textContent).toBe("attachchanged");
+    expect(value("POST /tickets/{ticket}/attachments").querySelector("[data-change]")?.getAttribute("data-change")).toBe("changed");
+    expect(["POST /notes", "POST /ping"].map((l) => [value(l).querySelector("[data-was]")?.textContent, value(l).querySelector("[data-now]")?.textContent, value(l).querySelector("[data-change]")]))
+      .toEqual([["note", "note_add", null], ["none", "ping", null]]);
+    // The path breaks after a slash, so a long one stays in its column.
+    const label = fact("App/desk", "POST /tickets/{ticket}/attachments").querySelector("dt") as HTMLElement;
+    expect(label.innerHTML).toBe('<span class="min-w-0">POST /<wbr>tickets/<wbr>{ticket}/<wbr>attachments</span>');
+    expect(label.className).toContain("[overflow-wrap:anywhere]");
   });
 
   it("lists what a removal takes along", () => {
@@ -265,16 +281,34 @@ describe("a role's card", () => {
 });
 
 describe("a policy set's card", () => {
-  it("says who a new set applies to and that it records nothing, then lists every policy rule", () => {
+  it("says who a new set applies to, shows no Recording row for a set that records nothing, then lists every policy rule", () => {
     mount();
     expect(fact("PolicySet/github-writers-access", "Applies to").querySelector('[data-tag="github-writers"]')).not.toBeNull();
-    expect(fact("PolicySet/github-writers-access", "Recording").textContent).toBe("Recordingno");
+    expect(fact("PolicySet/github-writers-access", "Recording")).toBeNull();
     const table = card("PolicySet/github-writers-access").querySelector("table") as HTMLElement;
     expect([...table.querySelectorAll("th")].map((th) => th.textContent)).toEqual(["Policy rule", "Calls", "Outcome"]);
     const cells = [...(table.querySelector('[data-rule="github-pr-hold"]') as HTMLElement).querySelectorAll("td")].map((td) => td.textContent);
     expect(cells).toEqual(["github-pr-hold", "githubcreate_pull_request", "needs approval"]);
     expect(table.getAttribute("style")).toContain("min-width");
     expect((table.parentElement as HTMLElement).className).toContain("overflow-x-auto");
+  });
+
+  // The widest outcome chip, needs approval, takes 144 px, and a cell 12 px
+  // on each side, so a column that shows one needs 168 px. The Now and the
+  // After columns of a changed set share what the first two leave at the
+  // table's floor.
+  it("gives every column with an outcome the room of its longest chip, at the table's floor too", () => {
+    mount();
+    const cols = (object: string) => {
+      const table = card(object).querySelector("table") as HTMLElement;
+      return { floor: parseFloat(table.style.minWidth), widths: [...table.querySelectorAll("col")].map((c) => c.style.width) };
+    };
+    const fresh = cols("PolicySet/github-writers-access");
+    expect(fresh.widths.slice(0, 2)).toEqual(["32%", ""]);
+    expect(parseFloat(fresh.widths[2])).toBeGreaterThanOrEqual(168);
+    const changed = cols("PolicySet/demo-tools-readers-access");
+    expect(changed.widths).toEqual(["26%", "18%", "", ""]);
+    expect((changed.floor * 0.56) / 2).toBeGreaterThanOrEqual(168);
   });
 
   it("labels its tables in sentence case", () => {
@@ -286,6 +320,49 @@ describe("a policy set's card", () => {
   it("says a set with no match applies to everyone", () => {
     mount(detailWith({ draft: { items: [{ kind: "PolicySet", name: "floor", op: "put", doc: WRITERS_SET.replace("  match:\n    roles: [github-writers]\n", ""), existed: false }] }, live: {} }));
     expect(fact("PolicySet/floor", "Applies to").textContent).toBe("Applies toeveryone");
+  });
+
+  // matched mounts a new set whose match is the YAML given, and answers
+  // its Applies to row: each tag's name and whether it wears the person
+  // icon, then each pill's words.
+  const matched = (match: string) => {
+    const doc = WRITERS_SET.replace("    roles: [github-writers]\n", match);
+    mount(detailWith({ draft: { items: [{ kind: "PolicySet", name: "scoped", op: "put", doc, existed: false }] }, live: {} }));
+    const row = fact("PolicySet/scoped", "Applies to");
+    const tags = [...row.querySelectorAll("dd > span.rounded-md")].map((t) => [t.textContent, !!t.querySelector("svg.lucide-user-round")]);
+    return { row, tags, pills: pills(row) };
+  };
+
+  it("names each user of a set that matches users alone with the person icon, and says neither everyone nor outside roles", () => {
+    const { row, tags, pills: said } = matched("    users: [juno, joe]\n");
+    expect(tags).toEqual([["juno", true], ["joe", true]]);
+    expect(said).toEqual([]);
+    expect(row.textContent).toBe("Applies tojunojoe");
+  });
+
+  it("names the roles of a set, then its users", () => {
+    const { tags, pills: said } = matched("    roles: [github-writers]\n    users: [juno]\n");
+    expect(tags).toEqual([["github-writers", false], ["juno", true]]);
+    expect(said).toEqual([]);
+  });
+
+  it("says each identity list of a set in its own pill after the roles, and not everyone", () => {
+    const { tags, pills: said } = matched("    roles: [github-writers]\n    identity:\n      userType: [agent, service]\n      agencyMode: [autonomous]\n      swarmId: [scan-fleet-1]\n");
+    expect(tags.map(([name]) => name)).toEqual(["github-writers"]);
+    expect(said).toEqual(["user type: agent, service", "agency mode: autonomous", "swarm: scan-fleet-1"]);
+  });
+
+  it("says an identity list alone without everyone", () => {
+    expect(matched("    identity:\n      agencyMode: [supervised]\n").pills).toEqual(["agency mode: supervised"]);
+  });
+
+  it("says everyone for an empty users list, which names no user", () => {
+    expect(matched("    users: []\n").row.textContent).toBe("Applies toeveryone");
+  });
+
+  it("shows the Recording row of a set that records, in today's words", () => {
+    mount(DRAFT_87);
+    expect(fact("PolicySet/agent-guardrails", "Recording").textContent).toBe("Recordingword for word");
   });
 
   it("shows a changed set's edited rule one line per field, its old and its new value, and a removed rule", () => {
@@ -343,7 +420,7 @@ describe("what a published draft changed", () => {
   it("reads each item from the change record", () => {
     mount(PUBLISHED_DETAIL);
     const row = fact("App/demo-tools", "Rate limit");
-    expect([row.querySelector("[data-was]")?.textContent, row.querySelector("[data-now]")?.textContent]).toEqual(["10 calls per second, per session.", "20 calls per second, per session."]);
+    expect([row.querySelector("[data-was]")?.textContent, row.querySelector("[data-now]")?.textContent]).toEqual(["10 calls per second, per session", "20 calls per second, per session"]);
     expect(card("App/demo-tools").textContent).not.toContain("30 calls");
   });
 

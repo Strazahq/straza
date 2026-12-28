@@ -28,7 +28,7 @@ A simulation asks the live engine what one call would do for one subject, withou
 ## Before you start {.nostep}
 
 
-- An administrator's console sign-in, or an admin API token for `strazactl` in `STRAZA_API_TOKEN` minted in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows. The token needs `policy:write`. A simulation changes nothing, but it is a POST to the policy area, which `policy:read` alone does not open.
+- An administrator's console sign-in, or an admin API token for `strazactl` in `STRAZA_API_TOKEN` minted in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows. The token needs `policy:write`, and `audit:read` for the step that replays a recorded call. With `config:read` the output also marks the live snapshot. A simulation changes nothing, but it is a POST to the policy area, which `policy:read` alone does not open.
 - At least one live policy set for a role, such as the ones from [Your first deny]({{< relref "guides/write-policy/first-deny.md" >}}) and [Hold a call for a person]({{< relref "guides/write-policy/hold-for-a-human.md" >}}).
 
 ## Simulate one call
@@ -39,7 +39,7 @@ A simulation asks the live engine what one call would do for one subject, withou
 
 Under Who, pick `dana`. Under What, pick **Shell command**, type `rm -rf /home/dana/work/build` under The command line, and press **Test**. The answer names the outcome, the policy rule and the policy that decided, and the roles dana holds.
 
-{{< shot name="test-answer" caption="The same sheet on a standalone server, asking about alice: the starter policy's rule denies the call." >}}
+{{< shot name="test-answer" caption="The same sheet on a standalone server, asking about alice: the starter policy's rule `block-recursive-delete` denies the call." >}}
 {{< /console >}}
 
 
@@ -65,7 +65,7 @@ note      this verdict applies once this snapshot reaches the client;
 ```
 
 
-A call that a rule holds says so in a gate line before the decided-by sentence, in plain words with the deciders named. `--roles` asks for roles instead of a person, which the console's sheet cannot do:
+A call that a rule holds says so in a gate line before the decided-by sentence, in plain words with the deciders named. `--roles` asks for roles instead of a person, which the Policies page cannot do:
 
 {{< command terminal="Terminal" purpose="administration" >}}
 ```sh
@@ -105,7 +105,7 @@ A covered call names the first role by name that covers it, such as `ghapp-write
 
 
 {{< console >}}
-Edit a policy on its page and leave the change unpublished. **Test a call** on that page then answers twice, under `Live now` and under `With your unpublished changes`, with the line `Publish the page for this to become the answer.`
+Edit a policy on its page and leave the change unpublished. **Test a call** on that page then answers twice, under `Live now` and under `With your unpublished changes`.
 
 {{< shot name="test-unpublished" caption="Two answers for dana's `git status`, under **Live now** and under **With your unpublished changes**." >}}
 {{< /console >}}
@@ -164,7 +164,7 @@ Every audit record of a tool decision carries the event that was judged.
 {{< console >}}
 {{< clicks "Audit" "rm -rf /home/dana/work/build" "Test this call" >}}
 
-The record's **Test this call** opens the Test a call sheet with that record's call already filled in. Press **Test**.
+The record's **Test this call** opens the Test a call sheet with that record's call already filled in, and it answers at once.
 
 {{< shot name="audit-test-sheet" caption="The sheet opened from a record, here alice's `rm -rf /tmp/x` on a standalone server, with its answer." >}}
 {{< /console >}}
@@ -196,7 +196,7 @@ What comes back is today's answer, against the current snapshot, and not a repla
 
 {{< clicks "Policies" "By role" >}}
 
-{{< shot name="policies-by-role" caption="The **By role** view, with `Everyone` first and a link in place of each empty count." >}}
+{{< shot name="policies-by-role" caption="The **By role** view, with `Everyone` first and a link in place of each empty `Denied` or `Needs approval` count." >}}
 
 Open the **By role** tab under the page's header. The table has one row per application role, `Everyone` above them, which applies under every role, and an `Outside roles` row below when a policy is scoped by user or identity instead. Its six columns are `Role`, `Policies`, `Denied`, `Needs approval`, `Allowed` and `Recording`. The Policies cell lists the policies that name the row as one chip each, and a chip's hover says whether it is live, live with a saved edit that waits as a draft, or off and deciding nothing.
 

@@ -36,7 +36,7 @@ The identity manager cuts an agent the way it cuts a person. Once the record is 
 ## Before you start {.nostep}
 
 
-- `strazactl` with `STRAZA_SERVER` and an admin API token in `STRAZA_API_TOKEN`, or a console session that holds the identity area. The steps mint another token, which takes `tokens:write`, a root-equivalent grant, so mint a **Full root** token for 30 days in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows, and revoke it when you are done.
+- `strazactl` with `STRAZA_SERVER` and an admin API token in `STRAZA_API_TOKEN`, or a console session that may write the identity and tokens areas. The steps mint another token, which takes `tokens:write`, a root-equivalent grant, so mint a **Full root** token for 30 days in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows, and revoke it when you are done.
 - The `straza` binary on the agent's machine.
 - An admin API token in `ADMIN_API_TOKEN`, for the SCIM request and the two admin API reads below. Mint it with `strazactl api-token create --name idm-agents --scope scim:read,scim:write,identity:read`. In the console, mint it under **Settings**, **API tokens**, **Mint a token** with the job **Custom**, **scim** set to **read and write** and **identity** set to **read**.
 
@@ -62,8 +62,6 @@ curl -s -H "Authorization: Bearer $ADMIN_API_TOKEN" -H 'Content-Type: applicatio
 ```
 
 
-Each field tells Straza something different.
-
 | Field | What Straza does with it |
 |---|---|
 | The agent schema, or `userType` `agent` | Records the identity as an AI agent. An AI agent never decides an approval, and it may sign in with a key. Either signal is enough, for a connector that cannot send the schema. |
@@ -71,7 +69,7 @@ Each field tells Straza something different.
 | `sponsor` | The username of the person behind the agent. An approval rule that names no deciders and no approver roles goes to this person, and a rule can name them beside approver roles with `deciders: [sponsor]`. |
 | `manager` of the SCIM enterprise User extension | Becomes the agent's sponsor. [Generic SCIM]({{< relref "guides/connect-identity/generic-scim.md" >}}) has the rules. |
 
-The read-only `kind` in the SCIM render is `nhi` only when the create carried the agent schema, and it never changes after creation. A row created with `userType` `agent` alone reads `kind` `human` there for good, while the admin surface and the key sign-in treat it as an agent. The mismatch stays visible to a certifier.
+For an identity created over SCIM, the read-only `kind` in the SCIM render is `nhi` only when the create carried the agent schema, and it never changes. A row created with `userType` `agent` alone reads `human` there for good, while the admin surface and the key sign-in treat it as an agent.
 
 In midPoint the persona archetype and a sponsor reference on the user produce these values, so the seeded agent `sam-sre-agent` arrives this way with no mapping of its own. The demo stack's PolicySet routes the seeded agent's gated calls with `deciders: [sponsor]`. Every identity selector a policy can use is in the [PolicySet grammar]({{< relref "reference/policyset-grammar.md#match" >}}).
 
@@ -205,7 +203,7 @@ session    none (start a harness session)
 audit      nothing waiting to upload
 ```
 
-No harness has started a session yet, so the session line says so. Once one starts, a session line names the harness window, the session id, the user, how long its token lasts and the state of its kill switch. The identity line says `AI agent, no device`, because the key mints every session token and no device exists. [Headless agents]({{< relref "guides/govern-an-agent/headless-agents.md" >}}) proves a governed call from such an agent.
+No harness has started a session yet. Once one starts, a session line names the harness window, the session id, the user, how long its token lasts and the state of its kill switch. The identity line says `AI agent, no device`, because the key mints every session token and no device exists. [Headless agents]({{< relref "guides/govern-an-agent/headless-agents.md" >}}) proves a governed call from such an agent.
 
 ## Verify
 
@@ -234,7 +232,7 @@ curl -s -H "Authorization: Bearer $ADMIN_API_TOKEN" http://localhost:8420/v1/adm
 ## Undo
 
 
-Revoking the key is the cut for the credential, and the next enrollment attempt fails at once. It also ends every session of the agent that is running. The service still holds the agent's last ID token, but the server refuses it, because that token names the removed key, so no new session starts with it. Registering a different key ends the running sessions the same way.
+Revoking the key is the cut for the credential, and the next enrollment attempt fails at once. It also ends the agent's running sessions. The service still holds the agent's last ID token, but the server refuses it, because that token names the removed key, so no new session starts with it. Registering a different key ends the running sessions the same way.
 
 {{< console >}}
 {{< clicks "Users" "scout-bot" "Devices and keys" "Revoke key" "Revoke key" >}}
@@ -269,14 +267,14 @@ straza: the identity provider refused the agent's sign-in (invalid_client): clie
 ```
 
 
-Retiring the identity is the identity manager's act. A SCIM deactivation or delete disables the account, revokes its sessions and removes its per-user grants. An administrator can also soft-delete it with `DELETE /v1/admin/users/{id}`, which answers `{"status":"deleted"}` and removes the row from `strazactl users list`. A delete the database refuses answers 500 and changes nothing. Neither the console nor `strazactl` has a delete.
+Retiring the identity is the identity manager's act. A SCIM deactivation or delete disables the account, revokes its sessions and removes its per-user grants and registered key. After reactivation, register the key again. An administrator can also soft-delete it with `DELETE /v1/admin/users/{id}`, which answers `{"status":"deleted"}` and removes the row from `strazactl users list`. If the database fails, the delete answers 500, and that server refuses the agent until a restart or `strazactl users unlock`. Run the delete again. Neither the console nor `strazactl` has a delete.
 
 ## Caveats {.nostep}
 
 
 Humans are excluded from the key grant on purpose, so a stolen key can never become a password-equivalent login for a person.
 
-In the enterprise profile an agent has a second way to sign in, the identity provider's own client-credentials grant. There the agent has a client id and secret at the identity provider, which the service reads from a file only it can read and never from the agent's environment, as [Headless agents]({{< relref "guides/govern-an-agent/headless-agents.md" >}}) describes. strazad resolves the token's subject to the provisioned identity's `externalId`. An agent with a registered key uses the key, and an agent without one uses the identity provider. A deployment that registers no keys has nothing to configure. An agent that an older Straza client enrolled with a key file or a client secret in its environment still checks in without a proof, which the server accepts. Register a new key from `straza keygen` through the service with `strazactl users nhi-key set`, and rotate every client secret that sat in an agent's environment. [Standalone and enterprise compared]({{< relref "reference/standalone-and-enterprise.md#agent-sign-in" >}}) shows both profiles.
+In the enterprise profile an agent has a second way to sign in, the identity provider's own client-credentials grant. There the agent has a client id and secret at the identity provider, which the service reads from a file only it can read and never from the agent's environment, as [Headless agents]({{< relref "guides/govern-an-agent/headless-agents.md" >}}) describes. strazad resolves the token's subject to the provisioned identity's `externalId`. An agent with a registered key uses the key, and an agent without one uses the identity provider. An agent that an older Straza client enrolled with a key file or a client secret in its environment checks in without a proof, which only a standalone server accepts. Register a new key from `straza keygen` through the service with `strazactl users nhi-key set`, and rotate every client secret that sat in an agent's environment. [Standalone and enterprise compared]({{< relref "reference/standalone-and-enterprise.md#agent-sign-in" >}}) shows both profiles.
 
 ## Next {.nostep}
 

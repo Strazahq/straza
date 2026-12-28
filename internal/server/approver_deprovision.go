@@ -8,11 +8,11 @@ import (
 )
 
 // deprovisionApproverDevices deletes every approver device of a user that
-// an admin deleted or an identity manager deactivated, emits one
-// straza.identity.updated per device, the event the admin device revoke
-// writes, with the reason, and chains one straza.audit.admin record
-// approver.revoke per device that names the device and the user. A failed
-// list or delete is logged and skipped, never returned: the user row is
+// an admin deleted or an identity manager deactivated. Each goes in one
+// transaction with one straza.identity.updated, the event the admin device
+// revoke writes, with the reason, and one straza.audit.admin record
+// approver.revoke that names the device and the user. A failed list or
+// delete is logged and skipped, never returned: the user row is
 // already deleted or disabled, so requireApprover refuses the user before
 // the device matters. A device already gone was revoked by its own lane and
 // is skipped. The caller passes a context that a client disconnect cannot
@@ -27,19 +27,21 @@ func (a *App) deprovisionApproverDevices(ctx context.Context, userID, username, 
 		return
 	}
 	for _, d := range devs {
-		err := a.store.Approvers().DeleteDevice(ctx, d.ID)
+		events, err := a.deviceEvents(ctx,
+			record{"straza.identity.updated", map[string]any{
+				"action": "approver-device-revoked", "device": d.ID, "user": userID,
+				"via": "admin", "reason": reason,
+			}},
+			record{"straza.audit.admin", approverRevokeData(d.ID, userID, username, reason)})
+		if err == nil {
+			err = a.removeDevice(ctx, d.ID, events)
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
 		if err != nil {
 			a.log.Error("deprovision: approver device delete failed", "user", userID, "reason", reason, "device", d.ID, "err", err)
-			continue
 		}
-		a.emitEventCtx(ctx, "straza.identity.updated", map[string]any{
-			"action": "approver-device-revoked", "device": d.ID, "user": userID,
-			"via": "admin", "reason": reason,
-		})
-		a.auditApproverRevoke(ctx, d.ID, userID, username, reason)
 	}
 }
 
@@ -60,12 +62,11 @@ const (
 // credential that route presents.
 const actorViaApproverToken = "approver-token"
 
-// auditApproverRevoke chains the approver.revoke record of one approver
-// device that was deleted, under the actor ctx holds. It names the device
-// as target and device, and the owner as user and username when the caller
-// read them, so an empty userID or username leaves that field out rather
-// than make it up.
-func (a *App) auditApproverRevoke(ctx context.Context, deviceID, userID, username, reason string) {
+// approverRevokeData is the data of the approver.revoke record of one
+// approver device that is removed. It names the device as target and device,
+// and the owner as user and username when the caller read them, so an empty
+// userID or username leaves that field out rather than make it up.
+func approverRevokeData(deviceID, userID, username, reason string) map[string]any {
 	data := map[string]any{"action": actionApproverRevoke, "target": deviceID, "device": deviceID, "reason": reason}
 	if userID != "" {
 		data["user"] = userID
@@ -73,5 +74,5 @@ func (a *App) auditApproverRevoke(ctx context.Context, deviceID, userID, usernam
 	if username != "" {
 		data["username"] = username
 	}
-	a.emitIdentityAudit(ctx, data)
+	return data
 }

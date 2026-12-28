@@ -19,6 +19,7 @@ import {
 } from "@/lib/rest-words";
 import { credentialMore } from "@/lib/runtime-words";
 import { HOW_THIS_WORKS } from "@/lib/words";
+import { FINISH, PLACE, RESERVE, UPLOAD, UPLOAD_KEY } from "@/test/address-fixture";
 import { importTool } from "@/test/rest-fixture";
 
 // The three Change sheets of a published REST API server: its tools, also
@@ -34,11 +35,11 @@ const save = vi.hoisted(() => ({
 }));
 vi.mock("@/components/use-draft-save", async (orig) => ({
   ...(await orig<typeof import("@/components/use-draft-save")>()),
-  useDraftSave: (o: DraftSaveOptions) => { save.opts = o; return { busy: null, note: null, saveDraft: save.draft, saveAndPublish: save.publish, dialog: null }; },
+  useDraftSave: (o: DraftSaveOptions) => { save.opts = o; return { busy: null, note: null, saveDraft: save.draft, saveAndPublish: save.publish, dialog: null, edited: () => {} }; },
   useWorkingDraft: () => null,
 }));
 vi.mock("@/lib/public", () => ({ version: vi.fn(() => Promise.resolve(null)) }));
-vi.mock("@/lib/session", () => ({ adminAreas: () => null, adminServers: () => 0 }));
+vi.mock("@/lib/session", () => ({ adminAreas: () => null, adminServers: () => 0, mayWrite: () => true }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 
 const BASE = "https://api.invoicely.example/v2";
@@ -97,7 +98,7 @@ const NEWER: OpenAPIImport = {
       tags: ["Invoices"],
     }),
   ],
-  left_out: [{ method: "POST", path: "/invoices/{id}/attachments", reason: "It uploads a file.", tags: [] }],
+  left_out: [{ method: "POST", path: "/invoices/{id}/attachments", reason: "It takes an XML body.", tags: [] }],
   incomplete: false,
 };
 
@@ -266,6 +267,46 @@ describe("the Change tools sheet of a REST API server", () => {
     await userEvent.click(primary());
     expect(save.publish).not.toHaveBeenCalled();
   }, 60000);
+});
+
+// A stored tool that sends a file to an address, beside the tool whose
+// answer holds the address.
+describe("a tool that sends a file to an address in the Change tools sheet", () => {
+  const TOOLS = [RESERVE, UPLOAD, FINISH];
+  const ASC = stored(() => TOOLS) as unknown as ManifestDoc;
+  const RESERVE_KEY = "POST /v1/appAssetLibraryImages";
+
+  it("goes back as stored after a newer file was read and another tool changed", async () => {
+    await open("tools", row(ASC));
+    await readNewer({ ...NEWER, tools: [importTool("POST", "/v1/appAssetLibraryImages", "images_create", "Creates one.", { request: RESERVE.request, body: RESERVE.body }), ...NEWER.tools] });
+    await fileRead();
+    expect(rowKeys().slice(0, 3)).toEqual([RESERVE_KEY, UPLOAD_KEY, "PATCH /v1/appAssetLibraryImages/{id}"]);
+    expect(tick(UPLOAD_KEY).checked).toBe(true);
+    await userEvent.type(descIn("PATCH /v1/appAssetLibraryImages/{id}"), " It is the last step.");
+    await accepted();
+    await userEvent.click(primary());
+    expect(published()).toEqual(stored(() => [RESERVE, UPLOAD, { ...FINISH, description: FINISH.description + " It is the last step." }]));
+  });
+
+  it("publishes the new name of the tool its address comes from in both places", async () => {
+    await open("tools", row(ASC));
+    await userEvent.clear(nameIn(RESERVE_KEY));
+    await userEvent.type(nameIn(RESERVE_KEY), "image_reserve");
+    expect(changeRows()).toEqual([[RESERVE_KEY, "asset_image_reserve", "image_reserve"], [UPLOAD_KEY, "upload_send", "upload_send [accent changed]"]]);
+    await accepted();
+    await userEvent.click(primary());
+    expect(published()).toEqual(stored(() => [{ ...RESERVE, name: "image_reserve" }, { ...UPLOAD, request: { ...UPLOAD.request, address: { hosts: ["*.blobstore.apple.com"], from: { image_reserve: PLACE } } } }, FINISH]));
+  });
+
+  it("holds the save while the tool its address comes from is not ticked, with the focus on its row", async () => {
+    await open("tools", row(ASC));
+    await userEvent.click(tick(RESERVE_KEY));
+    expect(within(toolRow(UPLOAD_KEY)).getByText("Takes its address from asset_image_reserve, which is not ticked.")).toBeTruthy();
+    await userEvent.click(primary());
+    expect(save.publish).not.toHaveBeenCalled();
+    expect(dryRunApp).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(tick(UPLOAD_KEY));
+  });
 });
 
 describe("a newer OpenAPI file in the Change tools sheet", () => {
@@ -817,7 +858,7 @@ describe("the Change server authentication sheet of a REST API server", () => {
   // under How this works, which says the API itself takes the person's
   // token or the provider's.
   const CALLERS: [string, string[], string][] = [
-    ["Each person's own token", ["sent as"], "Each person pastes a token the API issued to them, once, on the Credentials tab of their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it."],
+    ["Each person's own token", ["sent as"], "Each person pastes a token the API issued to them, once, under MCP servers on their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it."],
     ["Each person's own sign-in", ["identity provider"], "Each person signs in once at keycloak, an identity provider you registered a client at, and every call carries their own token, so two people are two identities at the API. The API must accept that provider's tokens. Register http://localhost:8420/v1/connect/callback at the provider."],
   ];
   it.each(CALLERS)("opens %s with the fields of a remote server and says how it works", async (label, combos, words) => {

@@ -17,6 +17,7 @@ type cluster struct {
 	a, b      *Service
 	st        store.Store
 	nova, kim store.User
+	res       *fakeResolver
 }
 
 // newCluster builds a cluster on driver over bus. The Postgres database is
@@ -25,7 +26,7 @@ func newCluster(t *testing.T, driver string, bus coreBus) *cluster {
 	t.Helper()
 	stA, stB := openReplicaStores(t, driver)
 	res := &fakeResolver{roles: map[string][]store.Role{}}
-	c := &cluster{a: serviceOn(stA, bus, res), b: serviceOn(stB, bus, res), st: stA}
+	c := &cluster{a: serviceOn(stA, bus, res), b: serviceOn(stB, bus, res), st: stA, res: res}
 	for _, s := range []*Service{c.a, c.b} {
 		if _, err := bus.SubscribeCore(resolvedSubjectPrefix+"*", s.handleResolved); err != nil {
 			t.Fatal(err)
@@ -100,7 +101,7 @@ func TestHeldCallRunsWhenItWakesLate(t *testing.T) {
 					t.Fatalf("held call = %v, %v, want it to run on the approval it waited for", won, err)
 				}
 				for _, s := range []*Service{holder, decider} {
-					if _, ok, err := s.ConsumeHold(ctx, c.nova.ID, "s-1", "guardrails", "r-1", "sha256:k1"); ok || err != nil {
+					if _, ok, err := s.ConsumeHold(ctx, c.nova.ID, "s-1", "guardrails", "r-1", "sha256:k1", holdSpec(), false); ok || err != nil {
 						t.Fatalf("retry after the held call = %v, %v, want no second run", ok, err)
 					}
 				}
@@ -115,10 +116,10 @@ func TestHeldCallRunsWhenItWakesLate(t *testing.T) {
 }
 
 // TestConsumeHeldRefusesOtherRecords pins that a held call uses only an
-// approved hold that carries a use deadline: a ticket its request attached
-// to after the rule changed class keeps its grant for a later call, a hold
-// an older build approved without a deadline is never used, and a pending
-// hold is not either. None of them writes a consumed record.
+// approved hold that carries a use deadline: a ticket keeps its grant for a
+// later call, a hold an older build approved without a deadline is never
+// used, and a pending hold is not either. None of them writes a consumed
+// record.
 func TestConsumeHeldRefusesOtherRecords(t *testing.T) {
 	ctx := context.Background()
 	ticket := policy.ApproveSpec{Roles: []string{"sec-approvers"}, Class: policy.ClassTicket}
@@ -127,13 +128,10 @@ func TestConsumeHeldRefusesOtherRecords(t *testing.T) {
 		record    func(h *harness, nova, kim store.User) Record
 		grantLeft bool
 	}{
-		{"a ticket the held call attached to after the rule changed class", func(h *harness, nova, kim store.User) Record {
+		{"a ticket", func(h *harness, nova, kim store.User) Record {
 			tk, err := h.svc.Request(ctx, req("s-1", nova.ID, "nova", ticket))
 			if err != nil {
 				t.Fatalf("Request ticket: %v", err)
-			}
-			if held, err := h.svc.Request(ctx, req("s-1", nova.ID, "nova", holdSpec())); err != nil || held.ID != tk.ID {
-				t.Fatalf("held call attached to %s, %v, want the pending ticket %s", held.ID, err, tk.ID)
 			}
 			out, err := h.svc.Decide(ctx, tk.ID, "approved", kim.ID, "console", "", "")
 			if err != nil {
@@ -177,7 +175,7 @@ func TestConsumeHeldRefusesOtherRecords(t *testing.T) {
 			if !tc.grantLeft {
 				return
 			}
-			if _, ok, err := h.svc.ConsumeGrant(ctx, nova.ID, "guardrails", "r-1", "sha256:k1", "s-2"); !ok || err != nil {
+			if _, ok, err := h.svc.ConsumeGrant(ctx, nova.ID, "guardrails", "r-1", "sha256:k1", "s-2", ticket, false); !ok || err != nil {
 				t.Fatalf("ticket grant after the refused held call = %v, %v, want it still usable", ok, err)
 			}
 		})
@@ -224,7 +222,7 @@ func TestUseOutlivesTheCaller(t *testing.T) {
 		use  func(ctx context.Context, s *Service, rec Record, userID string) (bool, error)
 	}{
 		{"a retry", func(ctx context.Context, s *Service, _ Record, userID string) (bool, error) {
-			_, ok, err := s.ConsumeHold(ctx, userID, "s-1", "guardrails", "r-1", "sha256:k1")
+			_, ok, err := s.ConsumeHold(ctx, userID, "s-1", "guardrails", "r-1", "sha256:k1", holdSpec(), false)
 			return ok, err
 		}},
 		{"the held call", func(ctx context.Context, s *Service, rec Record, _ string) (bool, error) {

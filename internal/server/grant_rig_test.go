@@ -20,6 +20,7 @@ import (
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/dpop"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
@@ -34,6 +35,7 @@ type gitUpstream struct {
 	mu    sync.Mutex
 	repos [][2]string // value, id
 	lists int
+	ran   int // calls of git_fetch and git_push
 }
 
 // listings answers how many times repo_list ran.
@@ -41,6 +43,25 @@ func (u *gitUpstream) listings() int {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return u.lists
+}
+
+// calls answers how many times git_fetch and git_push ran.
+func (u *gitUpstream) calls() int {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.ran
+}
+
+// recreate gives the repo named value another id at the next listing, as a
+// repo that was deleted and made again under its name has.
+func (u *gitUpstream) recreate(value, id string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	for i := range u.repos {
+		if u.repos[i][0] == value {
+			u.repos[i][1] = id
+		}
+	}
 }
 
 // add lists a new repo at the next listing.
@@ -68,6 +89,9 @@ func startGitUpstream(t *testing.T) *gitUpstream {
 			return &mcp.CallToolResult{StructuredContent: map[string]any{"objects": items}}, nil
 		})
 	done := func(_ context.Context, req *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		u.mu.Lock()
+		u.ran++
+		u.mu.Unlock()
 		return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "done " + req.Params.Name}}}, nil
 	}
 	str := map[string]any{"type": "string"}
@@ -179,11 +203,15 @@ spec:
 }
 
 // grantRigOpts shapes one rig: filter turns the catalog's policy filter on,
-// rps caps ghapp's calls, and pre runs on the App before it runs.
+// rps caps ghapp's calls, pre runs on the App before it runs, wrap, when
+// set, puts a test's own store around the rig's, and postgres, when set, is
+// the DSN of the database the rig runs on in place of SQLite.
 type grantRigOpts struct {
-	filter bool
-	rps    float64
-	pre    func(*App)
+	filter   bool
+	rps      float64
+	pre      func(*App)
+	wrap     func(store.Store) store.Store
+	postgres string
 }
 
 // grantRig is a booted strazad serving ghapp with a git block, the key
@@ -200,6 +228,8 @@ type grantRig struct {
 	users    map[string]store.User
 	checked  map[string]cachedSubject
 	approver store.User
+	// upstreams holds the MCP server behind each name of the rig.
+	upstreams map[string]*gitUpstream
 }
 
 // grantSessionT is one session of the rig: its claims, a token bound to the
@@ -238,6 +268,7 @@ func newGrantRig(t *testing.T, o grantRigOpts) *grantRig {
 	ctx := context.Background()
 	r := &grantRig{app: app, base: base, up: startGitUpstream(t), clock: clock, cs: cs, key: newProofKey(t),
 		users: map[string]store.User{}, checked: map[string]cachedSubject{}}
+	r.upstreams = map[string]*gitUpstream{"ghapp": r.up}
 	mf, err := managerParse(t, gitManifest(r.up.URL, o.rps))
 	if err != nil {
 		t.Fatal(err)
@@ -303,7 +334,7 @@ func newGrantRig(t *testing.T, o grantRigOpts) *grantRig {
 // applied before it runs.
 func bootGrantApp(t *testing.T, clock *ghClock, o grantRigOpts) (*App, string, *countingStore) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone, DataDir: dir,
 		Server: config.Server{Listen: "127.0.0.1:0"},
@@ -315,12 +346,18 @@ func bootGrantApp(t *testing.T, clock *ghClock, o grantRigOpts) (*App, string, *
 		Apps: config.Apps{PollInterval: time.Second, HealthInterval: time.Hour, AllowLoopbackUpstreams: true,
 			Catalog: config.Catalog{WarnSize: 100, PolicyFilter: o.filter}, Objects: config.AppsObjects{Enabled: true}},
 	}
+	if o.postgres != "" {
+		cfg.Store = config.Store{Driver: config.DriverPostgres, DSN: o.postgres}
+	}
 	seedStoreTemplate(t, cfg)
 	st, err := store.Open(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	cs := &countingStore{inner: st}
+	if o.wrap != nil {
+		cs.inner = o.wrap(st)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	app, err := build(ctx, cfg, logging.New(cfg.Log, io.Discard), cs)
 	if err != nil {

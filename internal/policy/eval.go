@@ -407,11 +407,16 @@ func (e *Engine) Evaluate(ev Event, sub Subject) Decision {
 			cmdForms = append(cmdForms, argv...)
 		}
 	}
-	var paths []string
+	var paths [][]string
 	if len(ev.Paths) > 0 {
-		paths = make([]string, len(ev.Paths))
+		paths = make([][]string, len(ev.Paths))
 		for i, p := range ev.Paths {
-			paths[i] = cleanPath(p, ev.Workspace)
+			paths[i] = pathForms(p, ev.Workspace)
+			if ev.Tool == ToolNetFetch {
+				// An address is no file in the working folder, so it gets
+				// no absolute name there that a folder's rule would match.
+				paths[i] = paths[i][len(paths[i])-1:]
+			}
 		}
 	}
 
@@ -556,7 +561,7 @@ func (e *Engine) Evaluate(ev Event, sub Subject) Decision {
 }
 
 // verdict computes a rule's outcome; ok=false means the rule did not fire.
-func (r *compiledRule) verdict(ev Event, sub Subject, cmdForms, paths []string) (string, bool) {
+func (r *compiledRule) verdict(ev Event, sub Subject, cmdForms []string, paths [][]string) (string, bool) {
 	if r.require != nil && !r.require.satisfiedBy(sub) {
 		return EffectDeny, true
 	}
@@ -572,7 +577,7 @@ func (r *compiledRule) verdict(ev Event, sub Subject, cmdForms, paths []string) 
 	}
 	if len(r.pathDeny) > 0 {
 		for _, p := range paths {
-			if matchAny(r.pathDeny, p) {
+			if matchAnyOf(r.pathDeny, p) {
 				return EffectDeny, true
 			}
 		}
@@ -596,7 +601,7 @@ func (r *compiledRule) verdict(ev Event, sub Subject, cmdForms, paths []string) 
 	if len(r.pathAllow) > 0 && len(paths) > 0 {
 		allIn := true
 		for _, p := range paths {
-			if !matchAny(r.pathAllow, p) {
+			if !matchAnyOf(r.pathAllow, p) {
 				allIn = false
 				break
 			}

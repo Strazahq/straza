@@ -22,17 +22,20 @@ type draftBody struct {
 	Working   bool            `json:"working"`
 }
 
-// draftBodyItem is one object of the items form. It accepts and ignores the
-// base, existed and withheld fields of an item read back from a draft,
-// because the server stamps every item it stores or checks.
+// draftBodyItem is one object of the items form. ExpectedBase is the
+// fingerprint of the live object that Doc was made from, which refuseMoved
+// compares. It accepts and ignores the base, existed and withheld fields of
+// an item read back from a draft, because the server stamps every item it
+// stores or checks.
 type draftBodyItem struct {
-	Kind     drafts.Kind `json:"kind"`
-	Name     string      `json:"name"`
-	Op       drafts.Op   `json:"op"`
-	Doc      string      `json:"doc"`
-	Base     string      `json:"base"`
-	Existed  bool        `json:"existed"`
-	Withheld string      `json:"withheld"`
+	Kind         drafts.Kind `json:"kind"`
+	Name         string      `json:"name"`
+	Op           drafts.Op   `json:"op"`
+	Doc          string      `json:"doc"`
+	ExpectedBase string      `json:"expected_base"`
+	Base         string      `json:"base"`
+	Existed      bool        `json:"existed"`
+	Withheld     string      `json:"withheld"`
 }
 
 // The sentences of a body that does not decode, one per route family.

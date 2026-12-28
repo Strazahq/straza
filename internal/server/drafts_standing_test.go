@@ -63,7 +63,7 @@ const (
 	restChange = "changing the address or the tools of a REST API server needs the scope apps:write or the role straza-global-mcp-admin, " +
 		"because the server's credential and every caller's token are sent to that address, and every tool is a request Straza makes with one of them. Ask a holder of straza-global-mcp-admin to make that change."
 	tokenChange = "changing credential.kind to or from service_token, or a field under credential.serviceToken, needs the scope apps:write or the role straza-global-mcp-admin, " +
-		"because Straza sends the server's secret, or an assertion signed with it, to the token address. Ask a holder of straza-global-mcp-admin to make that change."
+		"because these settings decide where Straza sends the server's secret, or what it signs with it. Ask a holder of straza-global-mcp-admin to make that change."
 )
 
 // appFactsOf is the facts of the App document doc, with its manifest as the

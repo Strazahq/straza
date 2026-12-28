@@ -44,12 +44,12 @@ const save = vi.hoisted(() => ({
 }));
 vi.mock("@/components/use-draft-save", async (orig) => ({
   ...(await orig<typeof import("@/components/use-draft-save")>()),
-  useDraftSave: (o: DraftSaveOptions) => { save.opts = o; return { busy: null, note: save.note, saveDraft: save.draft, saveAndPublish: save.publish, dialog: null }; },
+  useDraftSave: (o: DraftSaveOptions) => { save.opts = o; return { busy: null, note: save.note, saveDraft: save.draft, saveAndPublish: save.publish, dialog: null, edited: () => {} }; },
   useWorkingDraft: (object: string) => { save.asked = object; return save.held; },
 }));
 vi.mock("@/lib/public", () => ({ version: vi.fn() }));
 const sess = vi.hoisted(() => ({ areas: null as Record<string, true> | null }));
-vi.mock("@/lib/session", () => ({ adminAreas: () => sess.areas, adminServers: () => 0 }));
+vi.mock("@/lib/session", () => ({ adminAreas: () => sess.areas, adminServers: () => 0, mayWrite: (area: string) => sess.areas === null || !!sess.areas[area] }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 
 const SCOUT: ManifestDoc = {
@@ -399,7 +399,7 @@ describe("the Change sheets of a server's Overview", () => {
     for (const kind of ["none", "static", "token", "oauth"]) expect(credentialCard(kind).querySelector(".font-mono")).toBeNull();
     for (const value of ["own", "sponsor", "shared"]) expect(agentsRow(value).querySelector(".font-mono")).toBeNull();
     expect(paragraphs()).toEqual([
-      "Each person's calls carry their own token from now on, and a person without one is refused until they paste it on the Credentials tab of their self-service page.",
+      "Each person's calls carry their own token from now on, and a person without one is refused until they paste it under MCP servers on their self-service page.",
       "The stored shared secret stays, unused. Remove it on the Server authentication card.",
     ]);
     await userEvent.click(agentsRow("shared"));

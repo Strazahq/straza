@@ -149,9 +149,9 @@ const (
 // that replaces such a refusal keeps its number. It is 0 for every other
 // finding. Group, set on a risk only, names the risks a publisher confirms
 // together, once for the whole group; a risk with no group is confirmed on
-// its own, by name when it is typed. Rows, Rule, Server, Tools and
-// BindsProposer carry as fields what some codes also say in words, and Key
-// never covers them.
+// its own, by name when it is typed. Rows, Rule, Server, Tools, Rules,
+// BindsProposer, Files, Note and Lines carry as fields what some codes also
+// say in words, and Key never covers them.
 type Finding struct {
 	Code     string `json:"code"`
 	Class    Class  `json:"class"`
@@ -175,9 +175,35 @@ type Finding struct {
 	Rule   string   `json:"rule,omitempty"`
 	Server string   `json:"server,omitempty"`
 	Tools  []string `json:"tools,omitempty"`
+	// Rules names, on a folded line whose collapsed parts each concern one
+	// rule of the set the line's object names, those rules in the order
+	// their parts came, each once. It is absent when nothing collapsed.
+	Rules []string `json:"rules,omitempty"`
 	// BindsProposer marks a policy.guardrail-changed line of a set that
 	// applies to the draft's proposer, before or after the draft.
 	BindsProposer bool `json:"binds_proposer,omitempty"`
+	// Files are, on server.sends-files, the files that the tools send which
+	// sent none before, in the order of the document, and Note is what a
+	// publisher reads under that list.
+	Files []FileRow `json:"files,omitempty"`
+	Note  string    `json:"note,omitempty"`
+	// Lines are, on server.files-wider and server.tool-changed, the sentence
+	// tool by tool, so a reader can give each tool a line of its own, and on a
+	// server.sends-files whose files go to several places, place by place.
+	Lines []string `json:"lines,omitempty"`
+	// groupSentence and ruleID are, on a part foldRisks folds, the sentence
+	// of a line that collapses the parts of several rules and the rule this
+	// part concerns. No line foldRisks answers carries them.
+	groupSentence, ruleID string
+}
+
+// FileRow is one tool that sends files, with the types and the largest file
+// in bytes that its document allows. A tool whose arguments differ in them
+// has one row for each.
+type FileRow struct {
+	Tool     string   `json:"tool"`
+	Types    []string `json:"types"`
+	MaxBytes int64    `json:"max_bytes"`
 }
 
 // ToolRow is one tool of one server.

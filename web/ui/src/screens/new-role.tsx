@@ -9,7 +9,6 @@ import { StepStrip } from "@/components/wizard/step-strip";
 import { pinnedOf, uncovered } from "@/lib/access-covers";
 import { fileCommands } from "@/lib/access-object-words";
 import { type Plan, emptyPlan, fixedFrom, grantMatchers, rulesFor } from "@/lib/access-plan";
-import { mayWritePolicy } from "@/lib/access-read";
 import { type ApiError, type AppRow, type PreviewEntry, type RoleRow, type ToolRow, catalogPreview, exportRole, listApps, listRoles, listTools } from "@/lib/api";
 import { type GrantInput, planRows } from "@/lib/grant-commit";
 import { take } from "@/lib/handoff";
@@ -57,6 +56,7 @@ import { type RouteKey, routeByKey } from "@/lib/routes";
 import { CRUMB_NEW, NOTHING_SAVED, SAVE_DRAFT, SAVE_PUBLISH, nextTo } from "@/lib/save-words";
 import { readFailed } from "@/lib/say";
 import { cliCreateRole } from "@/lib/server-roles-words";
+import { mayWrite } from "@/lib/session";
 import { downloadText } from "@/lib/utils";
 
 // The New role wizard at roles/new: the kind, the one server an application role
@@ -419,7 +419,7 @@ export function NewRole() {
         fixed={fixed}
         approvers={(roles || []).filter((r) => r.kind === "approver")}
         roleName={roleName}
-        readOnly={!mayWritePolicy()}
+        readOnly={!mayWrite("policy")}
         missing={miss === "tools"}
         uncovered={miss === "covers"}
       />

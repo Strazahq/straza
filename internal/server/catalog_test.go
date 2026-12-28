@@ -114,10 +114,29 @@ func catRecompile(t *testing.T, app *App) {
 	}
 }
 
-// catActivate stores an active PolicySet and recompiles in one step.
+// catActivate stores an active PolicySet and recompiles in one step. It holds
+// configMu as a publish does, because the drafts checker settles a row that the
+// active snapshot does not carry yet back to what is published.
 func catActivate(t *testing.T, app *App, name, yamlSrc string) store.PolicySet {
 	t.Helper()
+	app.configMu.Lock()
+	defer app.configMu.Unlock()
 	ps := catCreatePolicy(t, app, name, yamlSrc)
+	catRecompile(t, app)
+	return ps
+}
+
+// catRepublish gives the active PolicySet ps the text yamlSrc and recompiles in
+// one step, under configMu as catActivate does.
+func catRepublish(t *testing.T, app *App, ps store.PolicySet, yamlSrc string) store.PolicySet {
+	t.Helper()
+	app.configMu.Lock()
+	defer app.configMu.Unlock()
+	ps.YAMLSource = yamlSrc
+	ps, err := app.store.Policies().Update(context.Background(), ps)
+	if err != nil {
+		t.Fatal(err)
+	}
 	catRecompile(t, app)
 	return ps
 }
@@ -377,8 +396,9 @@ func TestOverlayRoleChangeNudge(t *testing.T) {
 
 	// Roles change under kim's session, then a refresh re-resolves them.
 	catAssignRole(t, app, kim.ID, "extra")
-	if code, body := catRefreshCheckin(t, base, kimTok); code != http.StatusOK {
-		t.Fatalf("refresh check-in = %d: %v", code, body)
+	code, renewed := catRefreshCheckin(t, base, kimTok)
+	if code != http.StatusOK {
+		t.Fatalf("refresh check-in = %d: %v", code, renewed)
 	}
 
 	select {
@@ -396,8 +416,10 @@ func TestOverlayRoleChangeNudge(t *testing.T) {
 		// good: the nudge is session-scoped, no cross-session leak
 	}
 
-	// Unchanged roles on the next refresh → no nudge.
-	if code, body := catRefreshCheckin(t, base, kimTok); code != http.StatusOK {
+	// Unchanged roles on the next refresh, which renews the token the last one
+	// answered → no nudge.
+	fresh, _ := renewed["session_token"].(string)
+	if code, body := catRefreshCheckin(t, base, fresh); code != http.StatusOK {
 		t.Fatalf("second refresh check-in = %d: %v", code, body)
 	}
 	select {
@@ -405,6 +427,97 @@ func TestOverlayRoleChangeNudge(t *testing.T) {
 		t.Errorf("unchanged-role check-in still nudged: %q", line)
 	case <-time.After(1500 * time.Millisecond):
 		// good
+	}
+}
+
+// TestOverlayRoleRemovalNudge pins what a running window sees when a role is
+// taken from its user through the admin route: its stream gets list_changed
+// as soon as the session's subject is built again, by the renewal of the
+// session or by a call on the old token, and the next list lacks the role's
+// tools and holds those of a role given in its place. In between, the old
+// token lists nothing and runs nothing, so the entry that waits for its
+// rebuild never serves a request. After such a call the renewal nudges once
+// more, because its client could list nothing on the old token until then. The
+// next renewal nudges nobody.
+func TestOverlayRoleRemovalNudge(t *testing.T) {
+	t.Parallel()
+	app, base, _ := testAppCounting(t)
+	ctx := context.Background()
+	up := startGatewayUpstream(t)
+	grantAdmin(t, app, seedIdentity(t, app).ID)
+	catInstallEcho(t, app, up, "echoapp", []string{"*"})
+	swapApp := catInstallEcho(t, app, up, "swapapp", nil)
+	if _, err := app.store.Roles().Create(ctx, store.Role{Name: "swap"}); err != nil {
+		t.Fatal(err)
+	}
+	catReach(t, app, "swap", swapApp, `["*"]`)
+	adminTok, _ := checkinToken(t, app, base)
+
+	for _, tc := range []struct {
+		name string
+		swap bool // the user gets the role swap in the same go
+		call bool // a call on the old token comes before the renewal
+	}{
+		{name: "the session renews"}, {name: "a call on the old token comes first", call: true}, {name: "the role is swapped for another", swap: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			user := seedGatewayUser(t, app, fmt.Sprintf("u-%v-%v", tc.swap, tc.call), "dev")
+			tok := sessionToken(t, base, user.Username)
+			if names := toolNamesOf(t, second(mcpCall(t, base, tok, "tools/list", nil))); !slices.Contains(names, "echoapp__echo") {
+				t.Fatalf("control: the list with the role = %v, want echoapp__echo in it", names)
+			}
+			stream, resp := catOpenStream(t, base, tok)
+			defer func() { _ = resp.Body.Close() }()
+			held, err := app.store.Roles().ListAssignments(ctx, store.SubjectUser, user.ID)
+			if err != nil || len(held) != 1 {
+				t.Fatalf("assignments = %v, %v, want one", held, err)
+			}
+			if tc.swap {
+				catAssignRole(t, app, user.ID, "swap")
+			}
+			if code := adminReq(t, http.MethodDelete, base+"/v1/admin/assignments/"+held[0].ID, adminTok, nil, nil); code != http.StatusOK {
+				t.Fatalf("delete of the assignment = %d", code)
+			}
+
+			if tc.call {
+				for _, method := range []string{"tools/call", "tools/list"} {
+					code, res, raw := mcpCall(t, base, tok, method, map[string]any{"name": "echoapp__echo", "arguments": map[string]string{"text": "hi"}})
+					if code != http.StatusUnauthorized || res["result"] != nil {
+						t.Errorf("%s on the old token = %d %.300s, want the check-in-again 401", method, code, raw)
+					}
+				}
+			}
+			code, body := catRefreshCheckin(t, base, tok)
+			if code != http.StatusOK {
+				t.Fatalf("the renewal = %d: %v", code, body)
+			}
+			select {
+			case line := <-stream:
+				if !strings.Contains(line, "notifications/tools/list_changed") {
+					t.Errorf("the stream got %q, want list_changed", line)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the stream got no list_changed after a role was removed")
+			}
+			if tc.call {
+				if got := notices(stream, 300*time.Millisecond); got != 1 {
+					t.Errorf("the renewal after the call nudged %d times, want once", got)
+				}
+			}
+			fresh, _ := body["session_token"].(string)
+			names := toolNamesOf(t, second(mcpCall(t, base, fresh, "tools/list", nil)))
+			if slices.Contains(names, "echoapp__echo") || slices.Contains(names, "swapapp__echo") != tc.swap {
+				t.Errorf("the list after the removal = %v, want no tool of echoapp, and those of swapapp %v", names, tc.swap)
+			}
+			if code, body := catRefreshCheckin(t, base, fresh); code != http.StatusOK {
+				t.Fatalf("the second renewal = %d: %v", code, body)
+			}
+			select {
+			case line := <-stream:
+				t.Errorf("a renewal with the same roles nudged: %q", line)
+			case <-time.After(300 * time.Millisecond):
+			}
+		})
 	}
 }
 

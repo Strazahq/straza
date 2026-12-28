@@ -23,9 +23,13 @@ const (
 	RouteKeygen   = Prefix + "/keygen"
 	RouteSessions = Prefix + "/sessions"
 	RouteDecide   = Prefix + "/decide"
-	RouteCapture  = Prefix + "/capture"
-	RouteMCP      = Prefix + "/mcp"
-	RouteConnect  = Prefix + "/connect/"
+	// RouteDecideFile judges the read of a file that `straza mcp` sends with a
+	// call. It is a route of its own because an older service, which knows no
+	// such read, would judge it as any other and record the file's whole path.
+	RouteDecideFile = Prefix + "/decide-file"
+	RouteCapture    = Prefix + "/capture"
+	RouteMCP        = Prefix + "/mcp"
+	RouteConnect    = Prefix + "/connect/"
 )
 
 // BaseURL is the URL prefix a client puts before a route. The host is
@@ -37,6 +41,45 @@ const (
 	HeaderHarness        = "Straza-Harness"
 	HeaderHarnessVersion = "Straza-Harness-Version"
 	HeaderHarnessSession = "Straza-Harness-Session"
+)
+
+// HeaderHarnessProcess names the harness process that started `straza mcp`,
+// in the form of SessionRequest.Process, so the service finds the window that
+// process runs for a bridge that names none. The service keeps it on this
+// machine.
+const HeaderHarnessProcess = "Straza-Harness-Process"
+
+// ProcessMax is the most bytes of a process's name that the service takes. A
+// longer one counts as none.
+const ProcessMax = 64
+
+// HeaderPeriodic marks a request that the bridge sends by itself, which no
+// call and no start asked for: a list after a notice or every ten minutes, the
+// notice stream and the end of its gateway session. The service renews no
+// window for it, and keeps the mark on this machine. HeaderIdle marks the
+// answer without a body that it gets instead when the window has no usable
+// session.
+const (
+	HeaderPeriodic = "Straza-Periodic"
+	HeaderIdle     = "Straza-Idle"
+)
+
+// HeaderCall names the tool of the call that the bridge opens a new gateway
+// session for, as the gateway lists it and escaped for a URL's query. The
+// bridge sets it on the initialize of that session, because it holds the call
+// back until the session is open. The service records the call when it refuses
+// that initialize for a revoked window, and keeps the header on this machine.
+const HeaderCall = "Straza-Call"
+
+// HeaderRenewed marks strazad's 401 on a proxied route when the service got
+// the session a new token because of it. Its value is RenewedRefused when the
+// service sent the request again under that token and this is strazad's answer
+// to it, and RenewedSince when the request was too large to be sent again.
+// Only the service sets it.
+const (
+	HeaderRenewed  = "Straza-Renewed"
+	RenewedRefused = "refused"
+	RenewedSince   = "since"
 )
 
 // HeaderNotSent marks an answer on a proxied route that is the service's own
@@ -59,9 +102,11 @@ const (
 )
 
 // Harness names one harness window of the caller. Session is the harness's
-// own session id. An empty Session picks the caller's newest live session
-// of that harness, which is what `straza mcp`, `straza exec` and
-// `straza connect` send because they do not know their window.
+// own session id. An empty Session picks a live window of that harness, or
+// else the caller's session that belongs to no window, which is what
+// `straza mcp`, `straza exec` and `straza connect` send because they do not
+// know their window. `straza mcp` names its harness's process beside it
+// (HeaderHarnessProcess), and gets that process's window where one is held.
 type Harness struct {
 	Name    string `json:"name"`
 	Version string `json:"version,omitempty"`
@@ -82,6 +127,11 @@ type SessionRequest struct {
 	// directory at its start written as ~, empty when the thin client does
 	// not know it or is older. Only a start that checks in keeps it.
 	Folder string `json:"folder,omitempty"`
+	// Process is the harness process the caller runs under, as its id, an @
+	// and its start time, empty when the system does not say or the thin
+	// client is older. A window keeps the one of its last start. For a caller
+	// that names no window it picks the window of that process.
+	Process string `json:"process,omitempty"`
 }
 
 // FolderMax is the most bytes of a folder a session start and a check-in
@@ -119,7 +169,7 @@ type SessionAnswer struct {
 	ServerURL   string                  `json:"server_url"`
 	Capture     policy.CaptureDirective `json:"capture"`
 	Reused      bool                    `json:"reused,omitempty"`
-	// StartText is the governance paragraph strazad wrote at check-in, nil
+	// StartText is the sentence strazad wrote at check-in, nil
 	// when the server or the service is older and sent none.
 	StartText *string `json:"start_text,omitempty"`
 }
@@ -143,6 +193,12 @@ type DecideRequest struct {
 	// harness sent none. It rides beside the event for the audit record and
 	// the approval key, which binds its digest: no rule reads it.
 	ToolInput *ToolInput `json:"tool_input,omitempty"`
+	// SendsFile says that the event is the read of one file that `straza
+	// mcp` sends with a call of the MCP tool NativeTool. Paths are then the
+	// names of that one file, its true one first. A read that no rule speaks
+	// of is allowed, because the person's role has access to the tool. The
+	// route says it (RouteDecideFile), and the JSON does not.
+	SendsFile bool `json:"-"`
 }
 
 // ToolInput is what an audit record keeps of a classified local tool's
@@ -158,7 +214,9 @@ type ToolInput struct {
 // Journal is what the hook's decision journal records about one decision:
 // the snapshot that decided, the escalation lane that ran, the server's
 // status and correlation id, whether the audit record reached the spool,
-// and whether the deny was a fail-closed answer rather than a rule's.
+// and whether the deny was a fail-closed answer rather than a rule's. Tool
+// is the kind the snapshot's table gave a tool the hook could not classify,
+// set when that reading of the call decided.
 type Journal struct {
 	Snapshot    string `json:"snapshot,omitempty"`
 	Escalation  string `json:"escalation,omitempty"`
@@ -167,6 +225,7 @@ type Journal struct {
 	Spooled     bool   `json:"spooled,omitempty"`
 	SpoolError  string `json:"spool_error,omitempty"`
 	FailClosed  bool   `json:"fail_closed,omitempty"`
+	Tool        string `json:"tool,omitempty"`
 }
 
 // DecideAnswer is the decision, the session's capture directive and the
@@ -175,7 +234,18 @@ type DecideAnswer struct {
 	Decision policy.Decision         `json:"decision"`
 	Capture  policy.CaptureDirective `json:"capture"`
 	Journal  Journal                 `json:"journal"`
+	// FileRead is set when the service judged the event as the read of a file
+	// that a tool call sends (DecideRequest.SendsFile).
+	FileRead string `json:"file_read,omitempty"`
 }
+
+// Values of DecideAnswer.FileRead. With FileReadRefused the rule that decided
+// lets no file be sent, and the reason of the deny is the whole sentence for
+// the agent.
+const (
+	FileReadJudged  = "judged"
+	FileReadRefused = "refused"
+)
 
 // Capture kinds.
 const (
@@ -185,11 +255,15 @@ const (
 
 // CaptureRequest hands the service conversation text the thin client read
 // from the harness transcript. The service applies the capture mode
-// (redaction and the size cap) and records it.
+// (redaction and the size cap) and records it. AnswerAt is the byte offset
+// in the Text of a reply at which the turn's final answer begins, 0 when the
+// text is not split. The service reads one that is no character boundary
+// inside Text as 0.
 type CaptureRequest struct {
 	Harness   Harness `json:"harness"`
 	Kind      string  `json:"kind"`
 	Text      string  `json:"text"`
+	AnswerAt  int     `json:"answer_at,omitempty"`
 	AgentType string  `json:"agent_type,omitempty"`
 	AgentID   string  `json:"agent_id,omitempty"`
 }
@@ -285,6 +359,8 @@ type Status struct {
 // Enrollment is the caller's enrollment. MachineChanged is set when the
 // machine identity no longer matches the one the key was enrolled on, and
 // WaitUntil when a check-in with an unknown outcome holds the next one.
+// KeyRefused is the server's sentence when it answered the last check-in with
+// the key with a 403, empty once one succeeded and from an older service.
 type Enrollment struct {
 	ServerURL      string    `json:"server_url"`
 	Kind           string    `json:"kind"`
@@ -295,6 +371,7 @@ type Enrollment struct {
 	SignedInAt     time.Time `json:"signed_in_at,omitzero"`
 	MachineChanged bool      `json:"machine_changed,omitempty"`
 	WaitUntil      time.Time `json:"wait_until,omitzero"`
+	KeyRefused     string    `json:"key_refused,omitempty"`
 }
 
 // Push states of a session's revocation stream.
@@ -306,20 +383,23 @@ const (
 
 // SessionStatus is one live server session of the caller. PolicyRefused is
 // the server's sentence while it refuses to send a newer policy than the one
-// SnapshotID pins. Attestation is the level strazad gave the session at
-// the check-in that started it, and AttestedAt is when. Both are empty from
-// a service that does not report them.
+// SnapshotID pins, and PolicyDeadline is when that refusal stops the
+// window's calls. Attestation is the level strazad gave the session at the
+// check-in that started it, and AttestedAt is when. PolicyDeadline,
+// Attestation and AttestedAt are empty from a service that does not report
+// them.
 type SessionStatus struct {
-	Harness       Harness   `json:"harness"`
-	SessionID     string    `json:"session_id"`
-	User          string    `json:"user"`
-	SnapshotID    string    `json:"snapshot_id,omitempty"`
-	ExpiresAt     time.Time `json:"expires_at"`
-	Push          string    `json:"push"`
-	Revoked       string    `json:"revoked,omitempty"`
-	PolicyRefused string    `json:"policy_refused,omitempty"`
-	Attestation   string    `json:"attestation,omitempty"`
-	AttestedAt    time.Time `json:"attested_at,omitzero"`
+	Harness        Harness   `json:"harness"`
+	SessionID      string    `json:"session_id"`
+	User           string    `json:"user"`
+	SnapshotID     string    `json:"snapshot_id,omitempty"`
+	ExpiresAt      time.Time `json:"expires_at"`
+	Push           string    `json:"push"`
+	Revoked        string    `json:"revoked,omitempty"`
+	PolicyRefused  string    `json:"policy_refused,omitempty"`
+	PolicyDeadline time.Time `json:"policy_deadline,omitzero"`
+	Attestation    string    `json:"attestation,omitempty"`
+	AttestedAt     time.Time `json:"attested_at,omitzero"`
 }
 
 // SpoolStatus is the caller's audit spool.

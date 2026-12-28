@@ -358,6 +358,13 @@ describe("the stepwise grant", () => {
     }
   });
 
+  it("writes into a set whose users list is empty, which names nobody beyond its role", async () => {
+    vi.mocked(getPolicy).mockResolvedValue({ name: "dev-tools-access", status: "draft", yaml: MIXED.replace("    roles: [dev-tools]", "    roles: [dev-tools]\n    users: []") });
+    const result = await runGrant(input(), () => undefined);
+    expect(applyPolicy).toHaveBeenCalledTimes(1);
+    expect(result.rows.find((r) => r.key === "publish")?.error).toBeUndefined();
+  });
+
   it("renames the tool in a reason it wrote when the rule's tools change, and never a hand-written one", async () => {
     await runGrant(input(), () => undefined);
     const first = sent();

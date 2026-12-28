@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { EnrollSheet } from "./approver-enroll-sheet";
-import { ApiError, type EnrollTokenAnswer, type SelfAnswer, readSelf, selfEnrollToken } from "@/lib/api";
+import { ApiError, type EnrollTokenAnswer, type SelfAnswer, type SelfDevice, readSelf, selfDevices, selfEnrollToken } from "@/lib/api";
 import {
+  CAN_APPROVE,
+  CLOSE,
   CODE_SPENT,
   COPIED,
   CREATE_ANOTHER,
@@ -12,7 +14,10 @@ import {
   FOR_OTHERS_LINE,
   FOR_OTHERS_TITLE,
   MINT_VERB,
+  NOT_YOURS_ASK_ADMIN,
+  NOTHING_PAIRED,
   NO_ENROLL_ROLE,
+  PAIRED_TITLE,
   PINNED,
   PLAINTEXT,
   PUBLIC_CA,
@@ -23,6 +28,8 @@ import {
   SUBJECT_SELF,
   TRANSPORT_UNKNOWN,
   TRANSPORT_UNKNOWN_LINE,
+  WAITING_TO_BE_ALLOWED,
+  approvesAtOnce,
   codeLeft,
   plaintextLine,
   selfPhoneLine,
@@ -33,6 +40,7 @@ import { readFailed } from "@/lib/say";
 vi.mock("@/lib/api", async (orig) => ({
   ...(await orig<typeof import("@/lib/api")>()),
   readSelf: vi.fn(),
+  selfDevices: vi.fn(),
   selfEnrollToken: vi.fn(),
 }));
 vi.mock("@/lib/clipboard", () => ({ copyText: vi.fn() }));
@@ -61,6 +69,8 @@ const mount = (onMinted?: () => void) => render(<EnrollSheet open onOpenChange={
 const create = () => screen.getByRole("button", { name: CREATE_QR }) as HTMLButtonElement;
 const box = (sel: string) => document.querySelector(sel) as HTMLElement;
 const SELF_SERVICE = window.location.origin + "/self-service/";
+
+beforeEach(() => { vi.mocked(selfDevices).mockReset().mockResolvedValue({ devices: [] }); });
 
 async function mintFor(typist: ReturnType<typeof userEvent.setup>) {
   await waitFor(() => expect(create().disabled).toBe(false));
@@ -302,5 +312,209 @@ describe("Add a phone when the page is open on a phone", () => {
     mount();
     await mintFor(typist);
     expect(document.querySelector("[data-phone-paste]")).toBe(null);
+  });
+});
+
+// The devices of lena as GET /v1/self/devices answers them.
+const inMinutes = (n: number) => new Date(Date.now() + n * 60000).toISOString();
+const dev = (id: string, name: string, platform: string, extra: Partial<SelfDevice> = {}): SelfDevice =>
+  ({ id, name, platform, key_security_level: "software", created_at: inMinutes(0), notifies: false, state: "allowed", can_confirm: false, ...extra });
+const iphone = dev("apd_iphone", "iPhone 17", "ios", { can_confirm: true });
+const tablet = dev("apd_tablet", "Galaxy Tab", "android", { can_confirm: true });
+// An older app cannot confirm a device, and an older strazad says nothing of
+// it.
+const oldApp: SelfDevice = { ...iphone, can_confirm: false };
+const unsaid: SelfDevice = { ...iphone, can_confirm: undefined };
+const chrome = dev("apd_chrome", "Chrome on Windows", "browser");
+const pixel = dev("apd_pixel", "Pixel 8", "android");
+const waits = (d: SelfDevice): SelfDevice => ({ ...d, state: "pending", pending_until: inMinutes(14) });
+
+describe("what paired with the code", () => {
+  const lena = { username: "lena", mint: async () => answer({ user: { id: "usr_lena", username: "lena" } }) };
+  const lists = (devices: SelfDevice[]) => vi.mocked(selfDevices).mockResolvedValue({ devices });
+  // poll lets the sheet's next read of the devices, 3 seconds later, land.
+  const poll = (ms = 3000) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  const paired = () => document.querySelector('[data-section="' + PAIRED_TITLE + '"]') as HTMLElement;
+  const row = (id: string) => document.querySelector('[data-paired="' + id + '"]') as HTMLElement | null;
+  const open = async (before: SelfDevice[]) => {
+    lists(before);
+    render(<EnrollSheet open onOpenChange={() => {}} self={lena} />);
+    await userEvent.click(create());
+    await screen.findByText(NOTHING_PAIRED);
+  };
+
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] }); });
+  afterEach(() => vi.useRealTimers());
+
+  it("says Nothing yet and never names a device the person had before the code", async () => {
+    await open([iphone, chrome]);
+    await poll();
+    expect(within(paired()).getByText(NOTHING_PAIRED)).toBeTruthy();
+    expect(row("apd_iphone")).toBeNull();
+    expect(row("apd_chrome")).toBeNull();
+  });
+
+  it("names a device that waits, how long, and the phone that allows it, and offers no Remove", async () => {
+    await open([iphone, chrome]);
+    lists([waits(pixel), iphone, chrome]);
+    await poll();
+    const el = row("apd_pixel")!;
+    expect(within(el).getByText("Pixel 8")).toBeTruthy();
+    expect(within(el).getByText("phone · Android")).toBeTruthy();
+    expect(within(el).getByText(WAITING_TO_BE_ALLOWED).getAttribute("data-tone")).toBe("warn");
+    expect(within(el).getByText("14 min left")).toBeTruthy();
+    expect(within(el).getByText("Allow it in the Straza app on iPhone 17. Not yours? Deny it there.")).toBeTruthy();
+    expect(within(paired()).queryByRole("button")).toBeNull();
+    expect(within(paired()).queryByText(NOTHING_PAIRED)).toBeNull();
+  });
+
+  it.each<[string, SelfDevice[], string]>([
+    ["names no single phone when several can answer", [iphone, tablet], "one of your phones"],
+    ["names the one phone whose app can confirm a device", [{ ...tablet, can_confirm: false }, iphone, chrome], "iPhone 17"],
+    ["names no phone that nobody said can confirm", [unsaid], "one of your phones"],
+  ])("%s", async (_what, before, where) => {
+    await open(before);
+    lists([waits(pixel), ...before]);
+    await poll();
+    expect(within(row("apd_pixel")!).getByText("Allow it in the Straza app on " + where + ". Not yours? Deny it there.")).toBeTruthy();
+  });
+
+  it("turns to Can approve once the phone allowed it, and never says that it approved at once", async () => {
+    await open([iphone]);
+    lists([waits(pixel), iphone]);
+    await poll();
+    lists([pixel, iphone]);
+    await poll();
+    const el = row("apd_pixel")!;
+    expect(within(el).getByText(CAN_APPROVE).getAttribute("data-tone")).toBe("ok");
+    expect(within(el).getByText(NOT_YOURS_ASK_ADMIN)).toBeTruthy();
+    expect(within(el).queryByText(/min left/)).toBeNull();
+    expect(screen.queryByText(approvesAtOnce("lena"))).toBeNull();
+  });
+
+  it("drops a device that was denied", async () => {
+    await open([iphone]);
+    lists([waits(pixel), iphone]);
+    await poll();
+    lists([iphone]);
+    await poll();
+    expect(row("apd_pixel")).toBeNull();
+    expect(within(paired()).getByText(NOTHING_PAIRED)).toBeTruthy();
+  });
+
+  it.each<[string, SelfDevice[], SelfDevice, boolean]>([
+    ["the person's other phone has an older app", [oldApp], pixel, true],
+    ["the other phone has an older app and the new one can confirm", [oldApp], { ...pixel, can_confirm: true }, true],
+    ["an older strazad says of no phone whether it can confirm", [unsaid], pixel, true],
+    ["the other phone can confirm, so it allowed this one", [iphone], pixel, false],
+    ["one of the person's other phones can confirm", [oldApp, tablet], pixel, false],
+    ["it is the person's first phone", [], pixel, false],
+    ["the person has only a browser beside it", [chrome], pixel, false],
+    ["the new device is a browser", [oldApp], dev("apd_new", "Edge on Windows", "browser"), false],
+  ])("says that a new phone approves at once only when nobody could confirm it: %s", async (_what, before, fresh, said) => {
+    await open(before);
+    lists([fresh, ...before]);
+    await poll();
+    expect(within(row(fresh.id)!).getByText(CAN_APPROVE)).toBeTruthy();
+    expect(!!within(paired()).queryByText("This phone approves at once, because no other phone of lena runs an app that can confirm a device yet.")).toBe(said);
+  });
+
+  // A page that slept did not see whether the device waited, so it claims
+  // nothing about it.
+  it("does not say that a phone approves at once when the reads had a gap", async () => {
+    await open([oldApp]);
+    vi.mocked(selfDevices).mockRejectedValue(new ApiError("unreachable", 0, true));
+    await poll(12000);
+    lists([pixel, oldApp]);
+    await poll();
+    expect(within(row("apd_pixel")!).getByText(CAN_APPROVE)).toBeTruthy();
+    expect(screen.queryByText(approvesAtOnce("lena"))).toBeNull();
+  });
+
+  it("keeps the last devices on screen while a read fails", async () => {
+    await open([iphone]);
+    lists([waits(pixel), iphone]);
+    await poll();
+    vi.mocked(selfDevices).mockRejectedValue(new ApiError("unreachable", 0, true));
+    await poll();
+    expect(row("apd_pixel")).not.toBeNull();
+  });
+
+  it("says nothing of paired devices before a read answered", async () => {
+    vi.mocked(selfDevices).mockRejectedValue(new ApiError("database is down", 500));
+    render(<EnrollSheet open onOpenChange={() => {}} self={lena} />);
+    await userEvent.click(create());
+    await screen.findByText(TOKEN);
+    await poll();
+    expect(paired()).toBeNull();
+    // The first list that arrives is what the person had, as far as the
+    // sheet can tell.
+    lists([iphone]);
+    await poll();
+    expect(within(paired()).getByText(NOTHING_PAIRED)).toBeTruthy();
+  });
+
+  it("goes on for 15 minutes after the code expired, then stops asking", async () => {
+    await open([iphone]);
+    await poll(24 * 60000);
+    lists([waits(pixel), iphone]);
+    await poll();
+    expect(row("apd_pixel")).not.toBeNull();
+    await poll(2 * 60000);
+    const asked = vi.mocked(selfDevices).mock.calls.length;
+    await poll(60000);
+    expect(vi.mocked(selfDevices).mock.calls.length).toBe(asked);
+  });
+
+  it("shows the section in the console's sheet too", async () => {
+    vi.mocked(readSelf).mockReset().mockResolvedValue(alice);
+    vi.mocked(selfEnrollToken).mockReset().mockResolvedValue(answer());
+    lists([iphone]);
+    mount();
+    await waitFor(() => expect(create().disabled).toBe(false));
+    await userEvent.click(create());
+    await screen.findByText(NOTHING_PAIRED);
+    lists([waits(pixel), iphone]);
+    await poll();
+    expect(row("apd_pixel")).not.toBeNull();
+  });
+});
+
+describe("a code refused because another device waits", () => {
+  const SAID = "Straza did not make a code, because another device already waits to be allowed. If that device is not in your hand, deny it in the Straza app on your phone. You can make a new code after 2026-12-22 09:46:00 UTC.";
+  const UNTIL = "2026-12-22T09:46:00Z";
+  const refusing = { username: "lena", mint: async () => { throw new ApiError(SAID, 409, false, 0, { error: SAID, code: "device_waiting", wait_until: UNTIL }); } };
+  const held = () => document.querySelector("[data-place-held]") as HTMLElement | null;
+  const press = async (onOpenChange = () => {}) => {
+    render(<EnrollSheet open onOpenChange={onOpenChange} self={refusing} />);
+    await userEvent.click(create());
+  };
+
+  it("names the device that waits and when the place frees, with Close alone", async () => {
+    const closed = vi.fn();
+    vi.mocked(selfDevices).mockResolvedValue({ devices: [{ ...pixel, state: "pending", pending_until: UNTIL }, iphone] });
+    await press(closed);
+    await waitFor(() => expect(held()).not.toBeNull());
+    expect(within(held()!).getByText("Pixel 8 is waiting to be allowed. If it is not in your hand, deny it in the Straza app on your phone.")).toBeTruthy();
+    expect(within(held()!).getByText("Free again at 09:46 UTC")).toBeTruthy();
+    const foot = document.querySelector("[data-slot=sheet-footer]") as HTMLElement;
+    expect(within(foot).getAllByRole("button").map((b) => b.textContent)).toEqual([CLOSE]);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await userEvent.click(within(foot).getByRole("button", { name: CLOSE }));
+    expect(closed).toHaveBeenCalledWith(false);
+  });
+
+  it("says that the denied or cancelled device keeps the place when none waits", async () => {
+    vi.mocked(selfDevices).mockResolvedValue({ devices: [iphone] });
+    await press();
+    await waitFor(() => expect(held()).not.toBeNull());
+    expect(within(held()!).getByText("The device that was denied or cancelled still holds the one place for a new device.")).toBeTruthy();
+  });
+
+  it("quotes Straza's own sentence when the devices cannot be read", async () => {
+    vi.mocked(selfDevices).mockRejectedValue(new ApiError("unreachable", 0, true));
+    await press();
+    expect((await screen.findByRole("alert")).textContent).toBe(MINT_VERB + " refused. " + SAID);
+    expect(held()).toBeNull();
   });
 });

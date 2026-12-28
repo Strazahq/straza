@@ -8,6 +8,7 @@ import {
   readConnection, readCredential, readSettings, restNamesNew, restRemoves, splitArgs,
 } from "./manifest-edit";
 import { type RestToolDoc, editRestTools } from "./rest-model";
+import { PLACE, RESERVE, UPLOAD, UPLOAD_KEY } from "@/test/address-fixture";
 
 // The fixtures are stored manifests as GET /v1/admin/apps answers them:
 // the JSON of the parsed app.yaml with the server's defaults applied.
@@ -391,6 +392,19 @@ describe("the edits of a REST API server's Change sheets", () => {
     expect(changeRows(INVOICES, withTools(tools), 30, 20)).toEqual(rows);
   });
 
+  // A tool that sends a file to an address is named by its method and
+  // hosts, and a tool whose from follows a rename is changed.
+  const ADDRESS: [string, RestToolDoc[], ChangeRow[]][] = [
+    ["no change", [RESERVE, UPLOAD], []],
+    ["its description changed", [RESERVE, { ...UPLOAD, description: "Sends it." }], [[UPLOAD_KEY, "upload_send", "upload_send", true]]],
+    ["the tool it takes its address from renamed", [{ ...RESERVE, name: "reserve" }, { ...UPLOAD, request: { ...UPLOAD.request, address: { ...UPLOAD.request.address, from: { reserve: PLACE } } } }],
+      [["POST /v1/appAssetLibraryImages", "asset_image_reserve", "reserve"], [UPLOAD_KEY, "upload_send", "upload_send", true]]],
+    ["the tool removed", [RESERVE], [[UPLOAD_KEY, "upload_send", "none"]]],
+  ];
+  it.each(ADDRESS)("names a tool that sends a file to an address by its hosts, with %s", (_case, tools, rows) => {
+    expect(changeRows(withTools([RESERVE, UPLOAD]), withTools(tools), 30, 20)).toEqual(rows);
+  });
+
   it("pairs a tool with the stored tool of its request and name before another of the same request", () => {
     const twins = [{ ...LIST, name: "list_open" }, { ...LIST, name: "list_paid" }];
     expect(changeRows(withTools(twins), withTools([twins[1]]), 30, 20)).toEqual([["GET /invoices", "list_open", "none"]]);
@@ -491,8 +505,8 @@ describe("the Credential sheet's edit of a server's own token", () => {
     ["a server's own token in place of one shared secret", INVOICES, cred(INVOICES, { kind: "service_token", tokenUrl: "https://login.example.com/oauth2/token", clientId: "invoices-client" }), [
       ["Type", "One shared secret", "Server's own token"],
       ["Sent as", "Authorization: Bearer <secret>", "Authorization: Bearer <token>"],
-      ["Token address", "none", "https://login.example.com/oauth2/token"],
       ["Proves itself with", "none", "a client secret"],
+      ["Token address", "none", "https://login.example.com/oauth2/token"],
       ["Client id", "none", "invoices-client"],
     ]],
     ["the proof", PLAY, cred(PLAY, { grant: "secret" }), [["Proves itself with", "a private key", "a client secret"]]],

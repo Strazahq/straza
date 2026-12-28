@@ -1,0 +1,44 @@
+# A JSON object and a file in one body, in the encoding related (revision
+# 16). The address and the fields follow the upload of a file with its
+# metadata in the Google Drive API, and the texts are written for this
+# example. Derived from the published description, not fired.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: drive
+server:
+  name: example/drive
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://www.googleapis.com
+      tools:
+        - name: file_upload
+          access: write
+          description: Uploads a file with its name and its folder.
+          request: {method: POST, path: /upload/drive/v3/files, encoding: related}
+          params:
+            uploadType: {in: query, type: string, fixed: multipart}
+          body:
+            type: object
+            properties:
+              metadata:
+                type: object
+                description: What the file is called and where it goes.
+                properties:
+                  name: {type: string}
+                  parents: {type: array, items: {type: string}}
+              media:
+                type: string
+                description: The file.
+                x-straza-file: {types: ['*/*'], maxBytes: 5242880}
+            required: [metadata, media]
+            additionalProperties: false
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

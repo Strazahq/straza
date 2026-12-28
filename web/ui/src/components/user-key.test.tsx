@@ -58,6 +58,12 @@ describe("the assertion key", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
+  it("claims no missing key for an agent that starts its sessions without one", () => {
+    render(<UserKey id="u-nina" name="nina" posture={none} starts onRevoke={vi.fn()} onChanged={vi.fn()} />);
+    expect(document.querySelector("[data-key='no key']")).toBeTruthy();
+    expect(screen.queryByText(NO_KEY_LINE)).toBeNull();
+  });
+
   it("rotates a registered key, and shows a refusal in the form", async () => {
     vi.mocked(setKey).mockRejectedValue(Object.assign(new Error("public_key must be 32 bytes"), { status: 400, unreachable: false }));
     draw(registered);

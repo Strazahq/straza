@@ -81,6 +81,17 @@ func (l *Limiter) AllowBurst(key string, rps, burst float64) bool {
 	return b.allow(now)
 }
 
+// Refund gives the bucket of key back one event that AllowBurst allowed and
+// that did not happen, up to the bucket's burst. A key with no bucket keeps
+// none, because its next bucket is born full.
+func (l *Limiter) Refund(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if b := l.buckets[key]; b != nil {
+		b.tokens = min(b.burst, b.tokens+1)
+	}
+}
+
 // Ready reports whether AllowBurst with the same arguments would allow an
 // event on key now, and spends nothing and changes no bucket. A key with no
 // bucket is ready, because AllowBurst would create it full.

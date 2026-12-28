@@ -1,0 +1,40 @@
+# An app bundle that is the whole body of a request, in the encoding raw
+# (revision 16). The address and the parameters follow the upload of a
+# bundle in the Google Play Developer API, and the texts are written for
+# this example. The API takes bundles as application/octet-stream only, so
+# sendAs names that type, while types still holds the file to the zip
+# format. Derived from the published description, not fired.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: play
+server:
+  name: example/play
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://androidpublisher.googleapis.com
+      tools:
+        - name: bundle_upload
+          access: write
+          description: Uploads an app bundle to an open edit.
+          request: {method: POST, path: '/upload/androidpublisher/v3/applications/{packageName}/edits/{editId}/bundles', encoding: raw}
+          params:
+            packageName: {in: path, type: string, required: true, description: The package name of the app.}
+            editId: {in: path, type: string, required: true, description: The id of the edit.}
+            uploadType: {in: query, type: string, fixed: media}
+          body:
+            type: string
+            description: The app bundle.
+            x-straza-file:
+              types: [application/zip]
+              maxBytes: 200000000
+              sendAs: application/octet-stream
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

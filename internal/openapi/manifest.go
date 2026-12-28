@@ -208,7 +208,7 @@ func toolNode(t Tool) *yaml.Node {
 	if len(t.Notes) > 0 {
 		words := make([]string, len(t.Notes))
 		for i, n := range t.Notes {
-			words[i] = noteSentences[n]
+			words[i] = noteSentence(t, n)
 		}
 		name.LineComment = "# Review: " + strings.Join(words, " ")
 	}

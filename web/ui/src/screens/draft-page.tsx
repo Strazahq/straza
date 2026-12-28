@@ -3,7 +3,7 @@ import { FileXIcon, Loader2Icon } from "lucide-react";
 import { DraftBand } from "@/components/draft-band";
 import { DraftChanges } from "@/components/draft-changes";
 import { Chip, Pill, type Tone } from "@/components/chip";
-import { ChecksHead, DraftChecks } from "@/components/draft-checks";
+import { ChecksHead, DraftChecks, RuleTags } from "@/components/draft-checks";
 import { DiscardDialog, PicksDialog } from "@/components/draft-dialogs";
 import { DraftGains } from "@/components/draft-gains";
 import { DraftItems } from "@/components/draft-items";
@@ -12,15 +12,20 @@ import { DraftNote } from "@/components/draft-note";
 import { DecidedRow, ProofStrip, ReplacedStrip } from "@/components/draft-proof";
 import { DraftPublish } from "@/components/draft-publish";
 import { DraftShort } from "@/components/draft-short";
+import { useTyping } from "@/components/draft-signin";
+import type { Fill } from "@/components/draft-table";
 import { DraftYaml } from "@/components/draft-yaml";
 import { EmptyState } from "@/components/empty-state";
 import { FetchError, RefusedError } from "@/components/error-state";
 import { HelpTip } from "@/components/help-tip";
 import { PageHead } from "@/components/page-head";
 import { Button } from "@/components/ui/button";
-import { type ApiError, type AppRow, type DraftConflict, type DraftDetail, type DraftPublished, type DraftSummary, type RoleRow, getConfig, listApps, listRoles } from "@/lib/api";
+import { type ApiError, type AppRow, type DraftAnswer, type DraftConflict, type DraftDetail, type DraftPublished, type DraftSummary, type RoleRow, getConfig, listApps, listRoles } from "@/lib/api";
+import { actsOf } from "@/lib/draft-acts";
+import { errorLines } from "@/lib/draft-save";
+import { itemsWith, revisable } from "@/lib/draft-values";
 import { chipNotes, isNewRole, loosenings, objectsMove, roleHolders, roleToolsOf } from "@/lib/drafts-access";
-import { conflictsOf, contactDraftServer, getDraft, rebaseDraft, revertDraft } from "@/lib/drafts-api";
+import { conflictsOf, contactDraftServer, getDraft, rebaseDraft, revertDraft, updateDraft } from "@/lib/drafts-api";
 import { itemFacts } from "@/lib/drafts-items";
 import { STALE_CODE, type Shown, gainMark, gainStory, gainsHidden, stateOf } from "@/lib/drafts-model";
 import { readLater, replacedBy } from "@/lib/drafts-replaced";
@@ -59,7 +64,7 @@ import { notify } from "@/lib/notify";
 import { navigate } from "@/lib/router";
 import { routeByKey } from "@/lib/routes";
 import { readFailed } from "@/lib/say";
-import { snapshot } from "@/lib/session";
+import { adminServers, mayWrite, snapshot } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 // The review page of one draft: the server's title with a row of pills
@@ -88,9 +93,14 @@ type State =
 
 // Reads are what the page reads besides the draft, once per draft: the
 // registered servers, the live role list of a published draft, the draft
-// that replaced a published one, and the rate limit a remote server without
-// its own gets. Each is null while unread or where its read failed.
-type Reads = { apps: string[] | null; roles: RoleRow[] | null; successor: DraftSummary | null; remoteRps: number | null };
+// that replaced a published one, the rate limit a remote server without its
+// own gets, and whether an author of a draft may not publish what widens
+// access. Each is null while unread or where its read failed.
+type Reads = { apps: string[] | null; roles: RoleRow[] | null; successor: DraftSummary | null; remoteRps: number | null; secondPerson: boolean | null };
+
+// mayRevise says whether this session may write a revision of a draft, by
+// the grants the update route takes from a person.
+const mayRevise = () => ["drafts", "apps", "identity", "policy"].some(mayWrite) || adminServers() > 0;
 
 export function DraftPage({ id }: { id: string }) {
   const [state, setState] = React.useState<State>({ kind: "loading" });
@@ -110,11 +120,14 @@ export function DraftPage({ id }: { id: string }) {
   // the discard dialog, which gets the focus back when it closes.
   const opener = React.useRef<HTMLElement | null>(null);
   const keepOpener = () => { opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null; };
-  const [reads, setReads] = React.useState<Reads>({ apps: null, roles: null, successor: null, remoteRps: null });
+  const [reads, setReads] = React.useState<Reads>({ apps: null, roles: null, successor: null, remoteRps: null, secondPerson: null });
   // checked holds each server the publish dialog stored a value of and
   // checked: the server as its check read it, and the Next line its stored
   // secret answers.
   const [checked, setChecked] = React.useState<Record<string, { app: AppRow; answered: string | null }>>({});
+  const typing = useTyping();
+  // filled says this person saved a value of the draft from this page.
+  const [filled, setFilled] = React.useState(false);
   // first is the state of the draft the page first read. Only a draft that
   // was published when the page opened can have been replaced since.
   const first = React.useRef<string | null>(null);
@@ -150,12 +163,13 @@ export function DraftPage({ id }: { id: string }) {
     return () => { live = false; };
   }, [needsApps]);
   // A draft with a server reads the remote rate limit default from the
-  // config, so a server's facts name it as the server page does.
+  // config, so a server's facts name it as the server page does, and whether
+  // a second person has to publish.
   const hasApp = !!ready && ready.draft.items.some((it) => it.kind === "App");
   React.useEffect(() => {
     if (!hasApp) return;
     let live = true;
-    getConfig().then((c) => { if (live) setReads((r) => ({ ...r, remoteRps: c?.apps?.default_remote_rps || null })); }, () => undefined);
+    getConfig().then((c) => { if (live) setReads((r) => ({ ...r, remoteRps: c?.apps?.default_remote_rps || null, secondPerson: !!c?.admin?.second_person })); }, () => undefined);
     return () => { live = false; };
   }, [hasApp]);
   React.useEffect(() => {
@@ -224,6 +238,29 @@ export function DraftPage({ id }: { id: string }) {
     }
   };
 
+  // revised shows the answer of a revision this person wrote.
+  const revised = (a: DraftAnswer) => {
+    setFilled(true);
+    setState((s) => (s.kind === "ready" ? { ...s, detail: { ...s.detail, draft: a.draft, verdict: a.verdict } } : s));
+  };
+  // fill makes the open values fields, for a reader who may write the
+  // draft's next revision and whose copy of it is whole.
+  const fill: Fill | undefined = !open || !mayRevise() || !revisable(d) ? undefined : {
+    ...typing,
+    save: async (server, values) => {
+      try {
+        revised(await updateDraft(d.id, { revision: d.revision, items: itemsWith(d, { [server]: values }) }));
+        return "";
+      } catch (e) {
+        const err = e as ApiError;
+        if (err.status === 401) return "";
+        // Someone else changed the draft first, so the page reads it again.
+        if (err.status === 409) void load();
+        return err.unreachable ? answered(err) : errorLines(err).join(" ");
+      }
+    },
+  };
+
   const contact = async (object: string) => {
     await contactDraftServer(d.id, object);
     await load();
@@ -274,6 +311,12 @@ export function DraftPage({ id }: { id: string }) {
   });
   const gainsShown = open && (!!hidden || toolMoves || objectMoves);
   const n = d.items.length;
+  const acts = open ? actsOf(d, v.risks).length : 0;
+  // A person who filled in a value wrote a revision after the draft's first,
+  // which is not one that Check again made.
+  const me = snapshot()?.user || "";
+  const mine = (r: DraftDetail["revisions"][number]) => !!me && r.author.username === me && !r.author.agent && r.author.via !== "api-token";
+  const filledIn = filled || (detail.revisions.some((r) => r.revision > 1 && !r.mechanical && mine(r)) && !detail.revisions.some((r) => r.revision === 1 && mine(r)));
   const omit = chipNotes(detail);
 
   return (
@@ -295,7 +338,23 @@ export function DraftPage({ id }: { id: string }) {
           // own sentence never names a person.
           <div className={cn(BANNER, "max-w-[90ch] border-danger/60 border-l-danger bg-danger-bg text-body")} data-agent-loosens>
             <b className="font-semibold text-danger">{agentWrote(proposer?.username || null, loosened.map((l) => l.line))}</b>
-            {loosened.map((l) => <span key={l.line.key}>{[l.line, ...l.loses].map((f) => f.sentence).join(" ")}</span>)}
+            {loosened.map((l) => {
+              // The lines of one set run on as one sentence. Where a line
+              // names its rules, each line of the set stands on its own,
+              // with the tags of its rules under it.
+              const said = [l.line, ...l.loses];
+              if (!said.some((f) => f.rules && f.rules.length)) return <span key={l.line.key}>{said.map((f) => f.sentence).join(" ")}</span>;
+              return (
+                <React.Fragment key={l.line.key}>
+                  {said.map((f, i) => (
+                    <React.Fragment key={i}>
+                      <span>{f.sentence}</span>
+                      <RuleTags detail={detail} line={f} />
+                    </React.Fragment>
+                  ))}
+                </React.Fragment>
+              );
+            })}
           </div>
         )}
 
@@ -328,10 +387,12 @@ export function DraftPage({ id }: { id: string }) {
         {open && (
           <DraftBand
             verdict={v}
+            acts={acts}
             mayPublish={detail.may_publish}
             refusal={detail.publish_refusal}
             needs={needs}
             blocked={shown === "stale" || shown === "refused" ? shown : false}
+            another={detail.may_publish && !!reads.secondPerson && filledIn && acts > 0}
             onDiscard={() => { keepOpener(); setDiscarding(true); }}
             onPublish={() => { keepOpener(); setPublishing(true); }}
           />
@@ -348,7 +409,7 @@ export function DraftPage({ id }: { id: string }) {
             {n > 0 && <Pill data-object-count>{objectCount(n)}</Pill>}
             {open && n > 1 && <Pill>{ALL_OR_NOTHING}</Pill>}
           </div>
-          <DraftChanges detail={detail} registered={registered} holders={holders} remoteRps={reads.remoteRps} onYaml={(shown) => { keepOpener(); setYaml({ open: true, shown }); }} />
+          <DraftChanges detail={detail} registered={registered} holders={holders} remoteRps={reads.remoteRps} fill={fill} onYaml={(shown) => { keepOpener(); setYaml({ open: true, shown }); }} />
         </section>
 
         {gainsShown && (
@@ -385,6 +446,11 @@ export function DraftPage({ id }: { id: string }) {
             void load();
           }}
           onVerdict={(next) => setDetail({ ...detail, verdict: next })}
+          onRevised={(a, stays) => { revised(a); if (stays) void load(); }}
+          typing={typing}
+          onMoved={() => void load()}
+          secondPerson={!!reads.secondPerson}
+          filledIn={filledIn}
           onChecked={(name, app, answered) => setChecked((c) => ({ ...c, [name]: { app, answered: answered || (c[name] ? c[name].answered : null) } }))}
         />
       )}

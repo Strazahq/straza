@@ -58,7 +58,8 @@ var agentNameCodes = map[string]bool{"ready.tool-unknown": true, "ready.rule-nam
 
 // verdictFor is v, the verdict of draft d over live state w, as the caller
 // c may read it: the one cut every route that answers a verdict makes.
-// Every finding keeps the key it had before the cut. An agent reads the
+// Every finding keeps the key it had before the cut, but for the risk that
+// cutPrints takes a server's fingerprint from. An agent reads the
 // refusals, risks, warnings and unchecked lines ForAgent keeps, and nothing
 // else, with its lines cut as a person's are but for the lines of
 // agentNameCodes on a draft whose every revision it wrote. Anyone else
@@ -71,6 +72,7 @@ var agentNameCodes = map[string]bool{"ready.tool-unknown": true, "ready.rule-nam
 // counted for everyone. A row that stays has each side's gate and words
 // cut as cutGate says.
 func verdictFor(c draftCaller, w drafts.World, d drafts.Draft, v drafts.Verdict) verdictPayload {
+	v = c.cutPrints(v)
 	unread, objects := c.unreadServers(w, d), c.unreadObjects(w, d, v)
 	// That a set applies to the proposer says which roles the proposer
 	// holds, which the server answers to nobody else without identity:read.
@@ -283,13 +285,16 @@ func keyed(fs []drafts.Finding, unread, hidden []string) []findingPayload {
 // and objectPart instead. Every line that names a tool names the tool's
 // server too, so the servers find the tools. A typed risk
 // without its typed text cannot be acknowledged, so only a reader who may
-// read what it names publishes it. The rows, rule, server and tools of a
-// line count as its texts, and a cut line carries none of them and no
-// binds_proposer.
+// read what it names publishes it. The rows, rule, server, tools, rules and
+// files of a line count as its texts, and a cut line carries none of them,
+// no note, no lines and no binds_proposer.
 func cutFinding(f drafts.Finding, unread, hidden []string) drafts.Finding {
-	texts := append([]string{f.Object, f.Sentence, f.Fix, f.Before, f.After, f.Typed, f.Rule, f.Server}, f.Tools...)
+	texts := append(append([]string{f.Object, f.Sentence, f.Fix, f.Before, f.After, f.Typed, f.Rule, f.Server}, f.Tools...), f.Rules...)
 	for _, r := range f.Rows {
 		texts = append(texts, r.Server, r.Tool)
+	}
+	for _, r := range f.Files {
+		texts = append(texts, r.Tool)
 	}
 	line, part := cutLine, cutPart
 	if !slices.ContainsFunc(texts, func(s string) bool { return namesServer(s, unread) }) {
@@ -306,7 +311,8 @@ func cutFinding(f drafts.Finding, unread, hidden []string) drafts.Finding {
 		f.Typed = ""
 	}
 	f.Sentence, f.Fix = line, ""
-	f.Rows, f.Rule, f.Server, f.Tools, f.BindsProposer = nil, "", "", nil, false
+	f.Rows, f.Rule, f.Server, f.Tools, f.Rules, f.BindsProposer = nil, "", "", nil, nil, false
+	f.Files, f.Note, f.Lines = nil, "", nil
 	if f.Before != "" {
 		f.Before = part
 	}

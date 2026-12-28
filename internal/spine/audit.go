@@ -163,7 +163,7 @@ func (c *AuditConsumer) Run(ctx context.Context) (err error) {
 		for i, m := range msgs {
 			// An empty id is the defensive untracked path: chained, never
 			// deduped (all Straza producers set an id).
-			events[i] = store.ChainEvent{CEID: extractCEID(m.Data()), CE: chainForm(m.Data())}
+			events[i] = store.ChainEvent{CEID: audit.IDOf(m.Data()), CE: chainForm(m.Data())}
 		}
 		if _, err := c.store.Audit().AppendChained(ctx, events, audit.Genesis, audit.Link); err != nil {
 			if ctx.Err() == nil {
@@ -212,14 +212,4 @@ func chainForm(data []byte) string {
 		return string(data)
 	}
 	return string(out)
-}
-
-func extractCEID(data []byte) string {
-	var env struct {
-		ID string `json:"id"`
-	}
-	if json.Unmarshal(data, &env) != nil {
-		return ""
-	}
-	return env.ID
 }

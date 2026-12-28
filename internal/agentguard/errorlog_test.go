@@ -296,7 +296,7 @@ func TestDoctorSurfacesClientErrorsUnenrolled(t *testing.T) {
 func TestCaptureFailureIsLogged(t *testing.T) {
 	store := testErrorStore(t)
 	d := serviceDecider{store: store, svc: NewServiceClient()}
-	d.capture(Normalized{HarnessName: "codex", NativeEvent: "Stop"}, "reply", "the reply text")
+	d.capture(Normalized{HarnessName: "codex", NativeEvent: "Stop"}, "reply", "the reply text", 0)
 	errs, _ := ClientErrors(store)
 	if len(errs) != 1 || errs[0].Kind != "capture" || errs[0].Harness != "codex" ||
 		errs[0].Event != "Stop" || !strings.Contains(errs[0].Err, "isn't running") {

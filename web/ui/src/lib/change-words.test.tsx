@@ -108,7 +108,7 @@ describe("the When you publish words of a change to one shared secret", () => {
   // Agents that fall back to a shared secret saved for the other credential
   // type are refused, said in place of the line that they run on it.
   const callerDoc = (kind: string, agents?: string): ManifestDoc => ({ straza: { runtime: { kind: "rest" }, credential: { kind, ...(agents ? { agents } : {}) } } });
-  const TOKEN = "Each person's calls carry their own token from now on, and a person without one is refused until they paste it on the Credentials tab of their self-service page.";
+  const TOKEN = "Each person's calls carry their own token from now on, and a person without one is refused until they paste it under MCP servers on their self-service page.";
   const SIGN_IN = "Each person's calls carry their own sign-in from now on, and a person who has not signed in is refused until they do.";
   const AGENTS: [string, ManifestDoc, ManifestDoc, SecretRow[], string[]][] = [
     ["a server's own token turned into a token, its shared secret saved for the token address", callerDoc("service_token"), callerDoc("token", "shared"), [FETCHED],

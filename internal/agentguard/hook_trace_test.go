@@ -309,3 +309,33 @@ func TestHookTraceBestEffortIsolation(t *testing.T) {
 			gotOut, gotErr, denyCode(t, gotE), wantOut, wantErr, denyCode(t, wantE))
 	}
 }
+
+// TestHookJournalNamesTheServedKind pins the journal line of a tool the
+// client could not classify: when the service answers that the snapshot's
+// table gave the kind that decided, the line names that kind and no tool
+// name, as for a tool the client classifies, and otherwise it names other
+// and the tool.
+func TestHookJournalNamesTheServedKind(t *testing.T) {
+	const payload = `{"hook_event_name":"PreToolUse","session_id":"s1","cwd":"/work","tool_name":"NewShell","tool_input":{"command":"ls"}}`
+	for _, row := range []struct {
+		name, served string
+		want         map[string]any
+		absent       []string
+	}{
+		{"read as the served kind", "shell.exec", map[string]any{"tool": "shell.exec", "event": "tool.pre", "effect": "allow"}, []string{"tool_name"}},
+		{"read as other", "", map[string]any{"tool": "other", "tool_name": "NewShell", "effect": "allow"}, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			svc := newFakeService(t)
+			svc.journal = &localapi.Journal{Snapshot: "snap-fake", Spooled: true, Tool: row.served}
+			if _, _, err := runJournalHook(t, "claude-code", payload); err != nil {
+				t.Fatal(err)
+			}
+			recs := recordsNamed(journalRecords(t, svc.store(t)), "decision")
+			if len(recs) != 1 {
+				t.Fatalf("%d decision records, want one", len(recs))
+			}
+			assertAttrs(t, row.name, recs[0], row.want, row.absent...)
+		})
+	}
+}

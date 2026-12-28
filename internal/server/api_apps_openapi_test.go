@@ -45,7 +45,7 @@ const selectAnswer = `{
 	],
 	"left_out": [
 		{"method": "HEAD", "path": "/invoices/{id}", "reason": "It sends HEAD, which a REST API server does not run.", "tags": ["billing"]},
-		{"method": "PUT", "path": "/users", "reason": "It uploads a file.", "tags": ["users"]}
+		{"method": "PUT", "path": "/users", "reason": "It takes an XML body.", "tags": ["users"]}
 	],
 	"incomplete": false
 }`
@@ -61,6 +61,23 @@ const bearerAnswer = `{
 		"tags": [], "notes": ["credential-parameter-dropped"]}],
 	"left_out": [], "incomplete": false
 }`
+
+// namesFile is an OpenAPI file with a file that the reader has to guess and
+// a header that only the description names, and namesAnswer what the route
+// answers for it: names says which argument and which header.
+const (
+	namesFile = `{"openapi": "3.0.3", "info": {"title": "Names", "version": "1"}, "servers": [{"url": "https://api.example.com"}], "paths": {"/a": {"post": {
+		"operationId": "putA", "description": "Send the header X-Example-Token.", "requestBody": {"content": {"application/json": {"schema": {
+			"type": "object", "properties": {"content": {"type": "string", "format": "byte"}}}}}}}}}}`
+	namesAnswer = `{
+	"name": "names", "title": "Names", "version": "1", "base_url": "https://api.example.com", "servers": ["https://api.example.com"], "credential": {"kind": "none"},
+	"credential_note": "The file declares no security scheme, so the credential is none.",
+	"tools": [{"tool": {"name": "putA", "access": "write", "description": "Send the header X-Example-Token.", "request": {"method": "POST", "path": "/a", "encoding": "json"},
+		"body": {"type": "object", "properties": {"content": {"type": "string", "x-straza-file": {"as": "base64", "types": ["*/*"], "maxBytes": 100000000}}}}},
+		"tags": [], "notes": ["file-size-set", "file-guessed", "header-not-sent"], "names": {"file-guessed": ["content"], "header-not-sent": ["X-Example-Token"]}}],
+	"left_out": [], "incomplete": false
+}`
+)
 
 // emptyAnswer is the route's answer for a file of no server and no path:
 // every list is there and empty.
@@ -271,6 +288,7 @@ func TestAppsImportOpenAPIRoute(t *testing.T) {
 			status: http.StatusOK, answer: selectAnswer},
 		{name: "a file with a credential and a note, with no content type", bearer: root, body: openapiTestFile(t, "cred-bearer.yaml"), room: idle,
 			status: http.StatusOK, answer: bearerAnswer},
+		{name: "a file whose notes name an argument and a header", bearer: root, body: []byte(namesFile), room: idle, status: http.StatusOK, answer: namesAnswer},
 		{name: "a file of nothing, in JSON", bearer: root, ct: "application/json", room: idle,
 			body:   []byte(`{"openapi": "3.0.3", "info": {"title": "Empty", "version": "1"}, "paths": {}}`),
 			status: http.StatusOK, answer: emptyAnswer},

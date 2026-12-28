@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -21,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -42,9 +44,12 @@ const upstreamMarker = "MARKER-7f3a"
 type fakeMCP struct {
 	mu             sync.Mutex
 	headers        []http.Header
+	asked          []string // the method of each request, with the revision it offers
 	pages          [][]map[string]any
 	listError      bool
 	closeAfterInit bool
+	speaks         string // the revision it answers, "" for the one asked for
+	deleteStatus   int    // what it answers the close with, 0 for 200
 	onList         func()
 }
 
@@ -53,7 +58,7 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.headers = append(f.headers, r.Header.Clone())
 	f.mu.Unlock()
 	if r.Method != http.MethodPost {
-		w.WriteHeader(http.StatusOK)
+		w.WriteHeader(cmp.Or(f.deleteStatus, http.StatusOK))
 		return
 	}
 	var msg struct {
@@ -65,6 +70,9 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} `json:"params"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&msg)
+	f.mu.Lock()
+	f.asked = append(f.asked, strings.TrimSpace(msg.Method+" "+msg.Params.ProtocolVersion))
+	f.mu.Unlock()
 	answer := func(result any) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "result": result})
@@ -75,7 +83,7 @@ func (f *fakeMCP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if f.closeAfterInit {
 			w.Header().Set("Connection", "close")
 		}
-		answer(map[string]any{"protocolVersion": msg.Params.ProtocolVersion, "capabilities": map[string]any{"tools": map[string]any{}},
+		answer(map[string]any{"protocolVersion": cmp.Or(f.speaks, msg.Params.ProtocolVersion), "capabilities": map[string]any{"tools": map[string]any{}},
 			"serverInfo": map[string]any{"name": "fake", "version": "1.2.3"}})
 	case "notifications/initialized":
 		w.WriteHeader(http.StatusAccepted)
@@ -313,6 +321,39 @@ func failing(status int, ct string) http.HandlerFunc {
 		}
 		w.WriteHeader(status)
 		_, _ = w.Write([]byte("<p>" + upstreamMarker + "</p>"))
+	}
+}
+
+// TestContactRevision pins a contact with a server that speaks another MCP
+// revision than the one offered: an older one answers its tools, and a newer
+// one is a 502 whose sentence names it, also when the server refuses the
+// close that follows. The contact offers 2025-11-25 in its first request and
+// asks for no newer revision.
+func TestContactRevision(t *testing.T) {
+	t.Parallel()
+	const newer = "Straza contacted 127.0.0.1, and the server answered with the MCP revision 2026-07-28, which Straza does not speak yet. " +
+		"An administrator sets the server to speak 2025-11-25 as well, or installs a version of it that does."
+	for _, row := range []struct {
+		speaks string
+		status int
+		want   string
+	}{{"2025-06-18", 0, ""}, {"2026-07-28", 0, newer}, {"2026-07-28", http.StatusMethodNotAllowed, newer}} {
+		up := twoTools()
+		up.speaks, up.deleteStatus = row.speaks, row.status
+		srv := httptest.NewServer(up)
+		t.Cleanup(srv.Close)
+		got, fault := testDialer(nil, nil, 3*time.Second).contact(context.Background(), srv.URL)
+		switch {
+		case row.want == "" && (fault != nil || len(got.tools) != 2):
+			t.Errorf("a server that speaks %s: %d tools, %+v", row.speaks, len(got.tools), fault)
+		case row.want != "" && (fault == nil || fault.sentence != row.want || fault.status != http.StatusBadGateway || fault.outcome != outcomeFailed):
+			t.Errorf("a server that speaks %s and closes with %d: %+v, want %q", row.speaks, row.status, fault, row.want)
+		}
+		up.mu.Lock()
+		if len(up.asked) == 0 || up.asked[0] != "initialize 2025-11-25" || slices.Contains(up.asked, "server/discover") {
+			t.Errorf("a server that speaks %s was asked %q, want initialize 2025-11-25 first and no server/discover", row.speaks, up.asked)
+		}
+		up.mu.Unlock()
 	}
 }
 

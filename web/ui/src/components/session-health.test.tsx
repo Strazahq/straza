@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { SessionHealth } from "./session-health";
 import type { SessionRow } from "@/lib/api";
-import { CLIENT_ROW, HOOK_ROW, NOT_MEASURED_ROW } from "@/lib/session-words";
+import { CLIENT_ROW, HOOK_ROW, NOT_MEASURED_ROW, NO_HOOKS_ROW } from "@/lib/session-words";
 import { absTime } from "@/lib/words";
 
 const base: SessionRow = {
@@ -26,6 +26,25 @@ describe("the Health card", () => {
     render(<SessionHealth row={{ ...base, attestation: att, wiring_status: wiring }} />);
     expect(screen.getByRole("heading", { level: 2 }).textContent).toBe("Health");
     expect(rowsOf()).toEqual([[CLIENT_ROW[att].join(""), clientTone], [HOOK_ROW[wiring].join(""), hookTone]]);
+  });
+
+  it.each(["exec-wrapper/mcp", "python-sdk/0.4.0"])("draws a neutral hook row for a managed %s, which runs no hooks", (harness) => {
+    render(<SessionHealth row={{ ...base, harness, wiring_status: "unmeasured", wiring_hash: undefined }} />);
+    expect(rowsOf()).toEqual([[CLIENT_ROW.managed.join(""), "ok"], [NO_HOOKS_ROW.join(""), undefined]]);
+    const svg = document.querySelector('[data-health-row="hook-none"] svg') as SVGElement;
+    expect(svg.getAttribute("class")).toContain("text-muted-foreground");
+    expect(svg.getAttribute("aria-hidden")).toBe("true");
+  });
+
+  it.each([
+    ["a user-mode Python kit", "python-sdk/0.4.0", "advisory", "unmeasured", "unmeasured", "warn"],
+    ["an exec wrapper whose client failed", "exec-wrapper/mcp", "none", "unmeasured", "unmeasured", "warn"],
+    ["a managed exec wrapper with an unknown hook hash", "exec-wrapper/mcp", "managed", "mismatch", "mismatch", "danger"],
+    ["a managed harness with hooks", "codex/0.9.1", "managed", "unmeasured", "unmeasured", "warn"],
+    ["a managed harness the console does not know", "some-kit/1.0", "managed", "unmeasured", "unmeasured", "warn"],
+  ])("keeps the hook row of %s", (_case, harness, attestation, wiring, row, tone) => {
+    render(<SessionHealth row={{ ...base, harness, attestation, wiring_status: wiring }} />);
+    expect(rowsOf()[1]).toEqual([HOOK_ROW[row].join(""), tone]);
   });
 
   it("falls back to the failed client and the unmeasured hook configuration for a value it does not know", () => {

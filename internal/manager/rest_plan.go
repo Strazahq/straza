@@ -40,10 +40,17 @@ type restPlan struct {
 	byKey map[string]int // the index in args of each parameter key
 	path  []restSeg      // the path below the base URL, segment by segment
 	body  *restSchema    // the body's schema, nil when the tool takes none
-	enc   string         // the body's encoding: json, form or form_brackets
-	// bodyRequired holds when the body's own required list is not empty,
-	// so a call must carry a body.
+	enc   string         // the body's encoding, one of restEncodings
+	// bodyRequired holds when the body's own required list is not empty or
+	// its encoding always sends a file, so a call must carry a body.
 	bodyRequired bool
+	// files is an input schema that holds the body alone, with which a call
+	// finds its files, and nil for a tool whose body marks none.
+	files map[string]any
+	// upload is set on a tool that sends to an address the API handed out,
+	// and places on one whose answer holds such an address.
+	upload *restUpload
+	places *restPlace
 }
 
 // restArg is one compiled parameter of a tool.
@@ -88,7 +95,7 @@ func compileRest(server string, spec *RestSpec) (*restPlans, error) {
 	}
 	for i, t := range spec.Tools {
 		p, fault := compileTool(t)
-		if _, twice := plans.byName[t.Name]; twice && fault == "" {
+		if _, twice := plans.byName[t.Name]; fault == "" && (twice || !soundSources(t, spec)) {
 			fault = restCannotCompile
 		}
 		if fault != "" {
@@ -97,6 +104,7 @@ func compileRest(server string, spec *RestSpec) (*restPlans, error) {
 		plans.byName[t.Name] = p
 		plans.tools = append(plans.tools, p.announce())
 	}
+	plans.linkUploads()
 	slices.SortFunc(plans.tools, func(a, b *mcp.Tool) int { return strings.Compare(a.Name, b.Name) })
 	return plans, nil
 }
@@ -138,7 +146,11 @@ func compileTool(t RestTool) (*restPlan, string) {
 		p.byKey[k] = len(p.args)
 		p.args = append(p.args, a)
 	}
-	if fault := p.compilePath(); fault != "" {
+	if t.Request.Address != nil {
+		if !p.compileUpload() {
+			return nil, restCannotCompile
+		}
+	} else if fault := p.compilePath(); fault != "" {
 		return nil, fault
 	}
 	if t.Body != nil && !p.compileBody() {
@@ -148,8 +160,9 @@ func compileTool(t RestTool) (*restPlan, string) {
 }
 
 // compileBody compiles the body's schema and encoding, and reports whether
-// it could: a body goes with a method that carries one, and its top type is
-// object, or array with the encoding json.
+// it could: a body goes with a method that carries one, its top type is
+// object, array with the encoding json or string with raw, and its files
+// keep the rules of the parser. raw and related always need their file.
 func (p *restPlan) compileBody() bool {
 	t := p.tool
 	p.enc = t.Request.Encoding
@@ -160,13 +173,25 @@ func (p *restPlan) compileBody() bool {
 	switch {
 	case t.Request.Method == "GET":
 		return false
-	case p.enc != "json" && p.enc != "form" && p.enc != "form_brackets":
+	case !slices.Contains(restEncodings, p.enc):
 		return false
-	case top != "object" && (top != "array" || p.enc != "json"):
+	case top != "object" && (top != "array" || p.enc != "json") && p.enc != "raw":
 		return false
 	}
+	check := &restCheck{}
+	marks := check.files(&t, t.Name)
+	if check.n > 0 {
+		return false
+	}
+	if p.enc == "related" {
+		t.Body = requireFile(t.Body)
+		p.tool = t
+	}
 	s, ok := compileSchema(t.Body, 1)
-	p.body, p.bodyRequired = s, ok && len(s.required) > 0
+	p.body, p.bodyRequired = s, ok && (len(s.required) > 0 || p.enc == "raw")
+	if marks > 0 {
+		p.files = map[string]any{"properties": map[string]any{"body": t.Body}}
+	}
 	return ok
 }
 
@@ -297,7 +322,8 @@ func (p *restPlan) compilePath() string {
 
 // announce answers the tool as the server announces it: the input schema
 // holds each parameter without fixed under its key and the body under
-// body, and the hints follow the access (SPEC.md section 9.2).
+// body, with what announceFiles adds, and the hints follow the access
+// (SPEC.md section 9.2).
 func (p *restPlan) announce() *mcp.Tool {
 	props := map[string]any{}
 	var required []string
@@ -322,9 +348,16 @@ func (p *restPlan) announce() *mcp.Tool {
 	}
 	if p.body != nil {
 		props["body"] = p.tool.Body
+		if p.files != nil {
+			props["body"] = announceFiles(p.tool.Body)
+		}
 		if p.bodyRequired {
 			required = append(required, "body")
 		}
+	}
+	if p.upload != nil {
+		props[restAddressArg] = p.upload.schema()
+		required = append(required, restAddressArg)
 	}
 	schema := map[string]any{"type": "object", "properties": props, "additionalProperties": false}
 	if len(required) > 0 {

@@ -190,12 +190,12 @@ func newTokenRig(t *testing.T, st ServiceTokenSpec, base string, allow bool) *to
 	rt.AllowLoopback = allow
 	rt.withServiceToken(st, slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
 	clock := newFakeClock()
-	rt.tokens.now = clock.now
+	rt.tokens.(*restTokens).now = clock.now
 	if err := rt.Start(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(rt.Stop)
-	return &tokenRig{rt: rt, tok: rt.tokens, clock: clock, logs: logs}
+	return &tokenRig{rt: rt, tok: rt.tokens.(*restTokens), clock: clock, logs: logs}
 }
 
 // secretGrant is the grant secret of the client c1 at the token address u.

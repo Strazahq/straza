@@ -63,7 +63,7 @@ func (a *App) verifyLoginFacts(r *http.Request, rawIDToken string) (store.User, 
 			if a.denylist.userBlocked(u.ID) {
 				return store.User{}, none, lockedRefusal(u)
 			}
-			a.maybeBootstrapAdmin(r, u)
+			a.maybeBootstrapAdmin(r, u, facts.Username)
 			return u, signInFacts{LoginFacts: facts}, nil
 		}
 		if errors.Is(err, authn.ErrProtectedAccount) {
@@ -81,6 +81,14 @@ func (a *App) verifyLoginFacts(r *http.Request, rawIDToken string) (store.User, 
 		var mismatch *authn.LinkMismatchError
 		if errors.As(err, &mismatch) {
 			return store.User{}, none, linkMismatchRefusal(mismatch.User)
+		}
+		var many *authn.AmbiguousNameError
+		if errors.As(err, &many) {
+			return store.User{}, none, &loginRefusal{
+				user: many.Username, reason: "several users have this username in different upper and lower case", status: http.StatusUnauthorized,
+				sentence: "several accounts in Straza have the name " + many.Username + ", written with different capital letters, so Straza cannot tell which one is yours " +
+					"and refuses this sign-in. Ask your administrator to delete the ones you do not use.",
+			}
 		}
 		lastErr = err
 	}

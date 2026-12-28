@@ -1,6 +1,6 @@
 # Govern one agent in five minutes
 
-The standalone profile runs on one machine: one server binary with an embedded database, an embedded event broker and a built-in sign-in page. No Docker, no Postgres, no external identity provider. At the end an agent session starts with a governance line naming the person and the signed policy in force, and a destructive command is denied inside the agent before it runs. The docs page this follows is https://docs.straza.ai/evaluate/try-it-on-one-laptop/index.md.
+The standalone profile runs on one machine: one server binary with an embedded database, an embedded event broker and a built-in sign-in page. No Docker, no Postgres, no external identity provider. At the end an agent session starts with a governance line naming the person and the signed policy in force, and a sample command is denied inside the agent before it runs. The docs page this follows is https://docs.straza.ai/evaluate/try-it-on-one-laptop/index.md.
 
 You need a Linux machine with the three binaries `strazad`, `strazactl` and `straza` on the PATH, four terminals, and the agent harness on the same machine. The client starts sessions on Linux, macOS and Windows, and this quickstart uses Linux. Take them from a release archive on https://github.com/strazahq/straza/releases, or build them from a clone of the repository with Go 1.26 or newer, Git and Make; the binaries land under `bin`:
 
@@ -20,13 +20,13 @@ This step is the person's own. They run the server in the first terminal, and yo
 strazad serve --profile standalone
 ```
 
-Never run it yourself, never read its log and never ask for what it printed. The first boot prints the `admin` password and the `break-glass` password once, in that log. A log you read puts both passwords in your transcript, and either one signs in as an administrator. Tell the person to copy both passwords from the log into their password vault now, because a restart does not print them again. The first boot also seeds the starter policy and serves on `http://127.0.0.1:8420`, loopback only. State lives under `data` in the directory the server started from. A lost password means stop the server, delete `data` and start again.
+Never run it yourself, never read its log and never ask for what it printed. The first boot prints the `admin` password and the `break-glass` password once, in that log and in a block below it. A log you read puts both passwords in your transcript, and either one signs in as an administrator. Tell the person to copy both passwords from the block that starts with `First start.` into their password vault now, because a restart does not print them again. The first boot also seeds the starter policy and serves on `http://127.0.0.1:8420`, loopback only. State lives under `data` in the directory the server started from. A lost password means stop the server, delete `data` and start again.
 
 The person keeps the server running in that terminal. Once a harness is governed, a stopped server does not switch governance off: the agent keeps deciding from its last signed policy until 15 minutes after its session token expires, at most about 20 minutes, and after that every tool call is denied until the server is back. If you are the agent inside the harness being governed, say so to the person before step 6, because your own tool calls are governed from the next session on. The way out when the server is gone for good is `straza uninstall claude-code`, which the person runs in a plain shell; never run it yourself.
 
 ## 2. Sign in to the console and mint an admin token
 
-The person opens `http://127.0.0.1:8420/console/` in a browser, presses Sign in, and signs in as `admin` with the password from the log. Under Settings, API tokens, they press Mint a token, name it `admin-terminal`, pick `30 days` and the Full root job, press Mint token, and copy the token, which is shown only once. Then, in the second terminal, the one they use as the admin:
+The person opens `http://127.0.0.1:8420/console/` in a browser, presses Sign in, and signs in as `admin` with the password they saved. Under Settings, API tokens, they press Mint a token, name it `admin-terminal`, pick `30 days` and the Full root job, press Mint token, and copy the token, which is shown only once. Then, in the second terminal, the one they use as the admin:
 
 ```sh
 export STRAZA_SERVER=http://127.0.0.1:8420
@@ -51,10 +51,10 @@ A PolicySet matches application roles, which is why the kind is stated. The pass
 ```sh
 strazactl policy list
 strazactl policy show standalone-starter
-strazactl policy simulate --roles dev --tool shell.exec --command 'rm -rf /tmp/x'
+strazactl policy simulate --roles dev --tool shell.exec --command 'echo straza-should-block-this'
 ```
 
-A fresh standalone store already carries `standalone-starter`, one active set that denies recursive force-deletes with a reason. The simulation answers `This call would be denied.` and names the rule and the set. The same command with `git status` is allowed, because the standalone profile allows a local tool no rule mentions. Writing a set of the user's own is `policy.md`.
+A fresh standalone store already carries `standalone-starter`, one active set that denies recursive force-deletes and the sample command `echo straza-should-block-this`, each with a reason. The sample command only prints its own words, so it harms nothing on a machine where Straza is not in the way. The simulation answers `This call would be denied.` and names the rule and the set. The same command with `git status` is allowed, because the standalone profile allows a local tool no rule mentions. Writing a set of the user's own is `policy.md`.
 
 ## 5. Start the background service and enroll the machine as the person
 
@@ -83,10 +83,10 @@ straza install claude-code
 
 Use `codex` or `gemini` for those harnesses. The command merges the hook entries into the harness settings and registers the `straza mcp` gateway server, then prints the files it wrote. Restart the harness from a terminal that exports the same `STRAZA_HOME`, so its hooks reach the service. Codex also needs the user to open `/hooks` inside Codex and trust the Straza hooks once, and the install says so.
 
-Start a new session and ask the agent to run `rm -rf /tmp/x`. The session opens with a governance line naming the user, the role and the policy snapshot, and the command is denied before it runs, with the starter policy's reason shown to the user and to the model. `git status` passes. The same check runs without a harness by piping the harness payload into the hook:
+Start a new session and ask the agent to run `echo straza-should-block-this`. The session opens with a governance line naming the user, the role and the policy snapshot, and the command is denied before it runs, with the starter policy's reason shown to the user and to the model. `git status` passes. The same check runs without a harness by piping the harness payload into the hook:
 
 ```sh
-printf '%s' '{"hook_event_name":"PreToolUse","session_id":"first-session","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}' | straza hook --harness claude-code
+printf '%s' '{"hook_event_name":"PreToolUse","session_id":"first-session","tool_name":"Bash","tool_input":{"command":"echo straza-should-block-this"}}' | straza hook --harness claude-code
 ```
 
 A deny prints the reason and exits 2. An allow exits 0.
@@ -146,7 +146,7 @@ strazactl policy activate dev-ask-before-push
 strazactl assign straza-enroll-mobile --user alice
 ```
 
-Do not create an approver role for alice and name it in the rule: she would be its only holder, nobody may decide their own request, and the hold would expire to a deny. `examples/hold-for-approver.yaml` is the team shape. She enrolls her own phone, never you, because a phone enrolled in her name decides as her. No admin route or console screen enrolls a phone for someone else, so she does it on the self-service page while she is signed in as herself. With the role she opens `/self-service/` on the server, signs in and chooses Add a phone on the Devices tab, then scans the QR in the Straza approver app. The enroll token is single use and expires in ten minutes, so she mints it with her phone in hand. Before she scans, have her check that the servers the sheet lists name an address her phone can open, and that push is configured, or the request never reaches her phone while the app is closed. `servers.md` sections 6 and 7 cover both, the browser alternative, and what the agent sees while the call waits.
+Do not create an approver role for alice and name it in the rule: she would be its only holder, nobody may decide their own request, and the hold would expire to a deny. `examples/hold-for-approver.yaml` is the team shape. She enrolls her own phone, never you, because a phone enrolled in her name decides as her. No admin route or console screen enrolls a phone for someone else, so she does it on the self-service page while she is signed in as herself. With the role she opens `/self-service/devices` on the server, signs in and chooses Add a phone, then scans the QR in the Straza approver app. The enroll token is single use and expires in ten minutes, so she mints it with her phone in hand. Before she scans, have her check that the servers the sheet lists name an address her phone can open, and that push is configured, or the request never reaches her phone while the app is closed. `servers.md` sections 6 and 7 cover both, the browser alternative, and what the agent sees while the call waits.
 
 ## Add an MCP server
 

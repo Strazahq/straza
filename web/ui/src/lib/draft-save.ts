@@ -10,8 +10,10 @@ import { getDraft, listDrafts, refusalOf } from "./drafts-api";
 // body.
 export type SaveItem = DraftItemIn;
 
-// itemsOf answers the items as the body sends them, in the editor's order.
-export const itemsOf = (items: SaveItem[]): SaveItem[] => items.map((it) => ({ kind: it.kind, name: it.name, op: it.op, doc: it.doc || "" }));
+// itemsOf answers the items as the body sends them, in the editor's order,
+// each with the fingerprint its document was made from when it has one.
+export const itemsOf = (items: SaveItem[]): SaveItem[] =>
+  items.map((it) => ({ kind: it.kind, name: it.name, op: it.op, doc: it.doc || "", ...(it.expected_base ? { expected_base: it.expected_base } : {}) }));
 
 // sameItems reports whether two saves send the same objects and documents,
 // so a second Save and publish reopens the draft the first one made.
@@ -41,7 +43,8 @@ export function errorLines(err: ApiError): string[] {
 export type YourDraft = { id: string; changes: number };
 
 // yourDraft reads the person's working draft, null when none is open. The
-// shell loads this file on first use, so the read stays out of the entry.
+// shell loads this file when it first draws, so the read stays out of the
+// entry.
 export async function yourDraft(): Promise<YourDraft | null> {
   const d = ((await listDrafts("working=true&limit=1")).items || [])[0];
   return d ? { id: d.id, changes: d.items.length } : null;

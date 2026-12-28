@@ -146,6 +146,9 @@ func TestServiceTokenServerWithoutItsSecret(t *testing.T) {
 			api := newRestAPI(t, answerWith(200, "fine"))
 			addr := newTokenAddr(t, issueToken("the token"))
 			mgr := serviceManager(t, row.secrets, api.URL, serviceCred(row.grant, addr.url()), restOKTool)
+			if _, err := mgr.CredentialReady("api", kim); errText(err) != row.want {
+				t.Errorf("CredentialReady = %v\nwant %q", err, row.want)
+			}
 			if res, err := mgr.Credential(ctx, "api", kim); err == nil || err.Error() != row.want || res.Secret != nil {
 				t.Errorf("Credential = %v, %v\nwant %q", res, err, row.want)
 			}
@@ -262,7 +265,7 @@ func TestServiceTokenKeyLinesOncePerRow(t *testing.T) {
 	secrets := &roleSecrets{server: &Secret{ID: "row-server", Value: key}, roles: map[string]*Secret{"dev": {ID: "row-dev", Value: key}}}
 	mgr := serviceManager(t, secrets, "https://api.example.com", serviceCred("secret", addr.url()), restOKTool)
 	logs := &lockedBuffer{}
-	restRuntimeOf(t, mgr, "api").tokens.log = slog.New(slog.NewTextHandler(logs, nil))
+	restRuntimeOf(t, mgr, "api").tokens.(*restTokens).log = slog.New(slog.NewTextHandler(logs, nil))
 	ana := Caller{UserID: "u-ana", User: "ana", GrantingRole: "ops", Session: "ses-2"}
 	bob := Caller{UserID: "u-bob", User: "bob", GrantingRole: "qa", Session: "ses-3"}
 	_, own := keyRefusal("")
@@ -338,7 +341,7 @@ func TestServiceTokenKeyAsClientSecret(t *testing.T) {
 			mgr := serviceManager(t, &roleSecrets{server: &Secret{ID: "row-1", Value: row.value}}, "https://api.example.com", serviceCred("secret", addr.url()), restOKTool)
 			rt := restRuntimeOf(t, mgr, "api")
 			logs := &lockedBuffer{}
-			rt.tokens.log = slog.New(slog.NewTextHandler(logs, nil))
+			rt.tokens.(*restTokens).log = slog.New(slog.NewTextHandler(logs, nil))
 			defer func() {
 				written := strings.Join(rt.ring.Last(0), "\n") + "\n" + logs.String()
 				holdsNoValue(t, errors.New(written), row.value, row.der)
@@ -480,7 +483,7 @@ func TestServiceTokenThroughCall(t *testing.T) {
 		"{name: denied, access: read, description: Refuses., request: {method: GET, path: /denied}}",
 		"{name: clean, access: read, description: Answers., request: {method: GET, path: /clean}}")
 	clock := newFakeClock()
-	restRuntimeOf(t, mgr, "api").tokens.now = clock.now
+	restRuntimeOf(t, mgr, "api").tokens.(*restTokens).now = clock.now
 	view, _ := mgr.View("api")
 	mgr.opts.Secrets.(*fakeSecrets).set(view.ID, &Secret{ID: "row-1", Value: stored})
 	res, err := mgr.Credential(ctx, "api", kim)

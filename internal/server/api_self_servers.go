@@ -21,7 +21,7 @@ type serverRow struct {
 }
 
 // handleSelfServers answers one row per managed app the acting user reaches
-// or is connected to, in app name order, for the credentials page. An app
+// or is connected to, in app name order, for the MCP servers page. An app
 // of credential kind none lists when reached; an app that is neither
 // reached nor connected is left out. GET /v1/self/servers, with user= for
 // a sponsor or an administrator under the connect routes' rule.

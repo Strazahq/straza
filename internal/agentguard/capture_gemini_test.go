@@ -46,7 +46,7 @@ func TestGeminiSessionStateLinesAreNotReplies(t *testing.T) {
 			t.Errorf("fixture %q is not valid JSON (corrupted transcription): %v", tc.name, err)
 			continue
 		}
-		if got := assistantText([]byte(tc.line)); got != nil {
+		if got := textsOf(tc.line); got != nil {
 			t.Errorf("gemini session-state line %q captured as a reply: %q", tc.name, got)
 		}
 	}

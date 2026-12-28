@@ -98,19 +98,7 @@ func (r *RemoteRuntime) Start(context.Context) error { return nil }
 // waits for the calls on its session and then for its DELETE, and a server
 // has one session for each Straza session that calls it. It does not wait
 // for a dial in flight, which closes its own session when it ends (entry).
-func (r *RemoteRuntime) Stop() {
-	r.mu.Lock()
-	r.stopped = true
-	pool := r.pool
-	r.pool = map[poolKey]*pooled{}
-	r.mu.Unlock()
-	var wg sync.WaitGroup
-	for _, p := range pool {
-		wg.Go(func() { _ = p.s.Close() })
-	}
-	wg.Wait()
-	r.transport.CloseIdleConnections()
-}
+func (r *RemoteRuntime) Stop() { r.halt()() }
 
 // Ready is true until stopped: reachability is asserted per call and by the
 // manager's health pings, not by a supervised connection.
@@ -279,12 +267,15 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 			r.evict(key, s)
 			return nil, ErrAnswerNoMemory
 		}
-		if !errors.Is(ctx.Err(), context.Canceled) {
+		limited := ctx.Err() == nil && tr.refusedWith() == http.StatusTooManyRequests
+		if !errors.Is(ctx.Err(), context.Canceled) && !ServerAnswered(err) && !limited {
 			// Every call of this session and credential shares s. A call that
 			// left says nothing about s, and closing s would end its upstream
-			// session for every other call on it. A call that reached its own
-			// deadline still evicts s, so a session that stops answering is
-			// replaced on the next call.
+			// session for every other call on it. A JSON-RPC error and HTTP 429
+			// leave s as it was, and the server may hold the caller's state in
+			// it, such as a login. A call that reached its own deadline still
+			// evicts s, so a session that stops answering is replaced on the
+			// next call.
 			r.evict(key, s)
 		}
 		// The trace counts only while ctx lasts, since the notice that
@@ -292,7 +283,7 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 		if ctx.Err() != nil {
 			return nil, err
 		}
-		gone := errors.Is(err, mcp.ErrSessionMissing) || errors.Is(err, mcp.ErrConnectionClosed)
+		gone := tr.gone(err)
 		switch {
 		case !gone && tr.refusedWith() != 0:
 			return nil, &RefusedError{Server: r.name, Status: tr.refusedWith()}
@@ -301,7 +292,7 @@ func (r *RemoteRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolRe
 			// that Straza could read, such as a proxy's 504 or an answer
 			// that broke off, so the server may have run the call. The
 			// transport's words, which can quote the session id, stay out of
-			// the agent's text, and Manager.Call logs them.
+			// the agent's text, and Manager.Do logs them.
 			return nil, mayHaveRunErr(fmt.Sprintf("the MCP server %s took the call, but no answer Straza could read came back", r.name), err)
 		case !gone:
 			return nil, err
@@ -338,7 +329,7 @@ func (r *RemoteRuntime) Ping(ctx context.Context, secret *Secret) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for key, s := range others {
-		wg.Go(func() { _ = r.ping(pass, key, s) })
+		wg.Go(func() { _, _ = r.ping(pass, key, s) })
 	}
 	p, key, err := r.session(pass, secret)
 	if errors.Is(err, context.DeadlineExceeded) && errors.Is(pass.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
@@ -352,9 +343,9 @@ func (r *RemoteRuntime) Ping(ctx context.Context, secret *Secret) error {
 	if err != nil {
 		return err
 	}
-	err = r.ping(ctx, key, p.s)
+	gone, err := r.ping(ctx, key, p.s)
 	p.done()
-	if errors.Is(err, mcp.ErrSessionMissing) || errors.Is(err, mcp.ErrConnectionClosed) {
+	if gone {
 		// The upstream no longer knows the session, as after a restart, or a
 		// call already found that out and closed it. The MCP streamable HTTP
 		// transport asks a client to open a new session on that answer, and
@@ -364,7 +355,7 @@ func (r *RemoteRuntime) Ping(ctx context.Context, secret *Secret) error {
 		if p, key, err = r.session(pass, secret); err != nil {
 			return err
 		}
-		err = r.ping(ctx, key, p.s)
+		_, err = r.ping(ctx, key, p.s)
 		p.done()
 	}
 	return err
@@ -373,20 +364,23 @@ func (r *RemoteRuntime) Ping(ctx context.Context, secret *Secret) error {
 // ping pings one pooled session under a deadline of ConnectTimeout and
 // evicts it when the ping failed, unless only because ctx was cancelled: a
 // caller that left says nothing about the session, the rule Call follows. A
-// ping that ran out of time answers a sentence an administrator acts on.
-func (r *RemoteRuntime) ping(ctx context.Context, key poolKey, s *mcp.ClientSession) error {
+// ping that ran out of time answers a sentence an administrator acts on, and
+// the text of a long error is cut, because the health reason keeps it. gone
+// says that the ping failed because the server lost the session.
+func (r *RemoteRuntime) ping(ctx context.Context, key poolKey, s *mcp.ClientSession) (gone bool, err error) {
 	pctx, cancel := context.WithTimeout(ctx, r.ConnectTimeout)
 	defer cancel()
-	err := s.Ping(pctx, nil)
+	var tr callTrace
+	err = s.Ping(context.WithValue(pctx, traceKey{}, &tr), nil)
 	if err == nil || errors.Is(ctx.Err(), context.Canceled) {
-		return err
+		return false, err
 	}
 	r.evict(key, s)
 	if errors.Is(pctx.Err(), context.DeadlineExceeded) {
-		return fmt.Errorf("the MCP server %s did not answer a ping within %s, so Straza closed its session and opens a new one at the next health check. "+
+		return false, fmt.Errorf("the MCP server %s did not answer a ping within %s, so Straza closed its session and opens a new one at the next health check. "+
 			"An administrator checks that the server runs and answers at the address in its manifest", r.name, r.ConnectTimeout)
 	}
-	return err
+	return tr.gone(err), shortErr(err)
 }
 
 // Logs returns recent connection log lines.
@@ -429,17 +423,20 @@ func (r *RemoteRuntime) dial(ctx context.Context, secret *Secret) (*mcp.ClientSe
 // connect opens one upstream session for secret. The host of the manifest's
 // address is classed before the dial, and the dial hook classes every
 // resolved address, so a refusal from either place comes back as its own
-// sentence, the one the health loop reports.
+// sentence, the one the health loop reports. The text of a long error is
+// cut once here, because the ring, the health reason and strazad's log each
+// keep it.
 func (r *RemoteRuntime) connect(ctx context.Context, secret *Secret) (*mcp.ClientSession, error) {
 	if err := r.refuseHost(); err != nil {
 		return nil, err
 	}
-	transport := &mcp.StreamableClientTransport{
+	s, err := connectClient(ctx, r.Views, &mcp.StreamableClientTransport{
 		Endpoint:             r.spec.URL,
 		HTTPClient:           r.httpClient(secret),
 		DisableStandaloneSSE: true, // request/response only: upstream notifications are unused
-	}
-	return newClient(r.Views).Connect(ctx, transport, nil)
+		MaxEventSize:         -1,   // capAnswers bounds an event, with an error the call can name
+	})
+	return s, shortErr(err)
 }
 
 // Probe dials the upstream once with the given credential, pings it and
@@ -463,7 +460,7 @@ func (r *RemoteRuntime) Probe(ctx context.Context, secret *Secret) error {
 		return fmt.Errorf("connect %s: %w", r.shownURL(), err)
 	}
 	defer func() { _ = s.Close() }()
-	return s.Ping(cctx, nil)
+	return shortErr(s.Ping(cctx, nil))
 }
 
 // evict drops a broken session so the next call re-dials, and writes one

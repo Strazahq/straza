@@ -31,7 +31,7 @@ You connect midPoint to Straza once, as the admin of both, from a terminal that 
 
 Straza is one resource in midPoint. A person or an AI agent gets a Straza account by holding a midPoint role that carries the account. Access comes from Straza roles, which are born in Straza and imported into midPoint. Assigning an imported role in midPoint writes that role's membership over SCIM.
 
-Deactivating a user in midPoint deactivates the Straza account, revokes every session it has and removes its per-user grants on connected servers. Deleting the user deactivates the account too. Straza keeps the row, so the audit history stays whole. When Straza cannot save a deactivation, it answers 500 and the account stays active. midPoint records the operation as failed and does not retry it by itself, so the next reconciliation of the resource sends the deactivation again.
+Deactivating a user in midPoint deactivates the Straza account, revokes every session it has and removes its per-user grants on connected servers, its machine enrollments, its approver devices and, for an agent, its registered key. Deleting the user deactivates the account too. Straza keeps the row, so the audit history stays whole. When Straza cannot save a deactivation, it answers 500 and the account stays active. midPoint records the operation as failed and does not retry it by itself, so the next reconciliation of the resource sends the deactivation again.
 
 ## Before you start {.nostep}
 
@@ -106,11 +106,13 @@ A prebuilt copy sits in the repository as `deploy/compose/eval-stack/midpoint/co
 
 The objects live under `deploy/compose/eval-stack/midpoint/objects/`. Import them in this order, because each one uses what the ones before it define. The demo stack's seeder runs the same imports in the same order.
 
+If your midPoint already manages Straza with an older copy of the resource, first look for people who have a linked Straza account and no role that gives it to them. midPoint disables these accounts in Straza the next time it computes the person. Assign them the role `AR:Straza:Account` or a package that holds it, or leave them out on purpose.
+
 
 1. `schema/straza-extension.xsd`, the Straza items on users and roles. The seeder uploads it as a midPoint schema object, with the file as its definition. It must exist before any object that carries one of its items.
 2. `templates/straza-agent-template.xml`, which derives an agent's `strazaSponsor` username from the sponsor reference `strazaSponsorRef`. The two agent archetypes use it.
 3. The archetypes in `archetypes/`. The persona archetypes set a user's type and agency mode, and the role archetypes file each imported role under its kind.
-4. `roles/role-straza-metarole.xml` and `roles/role-ar-straza-account.xml`. The metarole must exist before the resource, because the resource assigns it to every role it imports.
+4. `roles/role-straza-metarole.xml`, `roles/role-ar-straza-account.xml` and `roles/role-withdraw-own-requests.xml`, which the employee and AI agent archetypes include. The metarole must exist before the resource, because the resource assigns it to every role it imports.
 5. `system/admin-gui-views.patch.xml`, if you want the Straza lists in the menu. It is a modification of the system configuration object, `00000000-0000-0000-0000-000000000001`, sent over midPoint's REST interface. It adds views and keeps the stock ones.
 6. `resources/straza-resource.xml`, with your values in three configuration properties: `baseUrl` is your strazad address, `apiToken` is the token from the first step, and `schemaFilePath` is where midPoint reads `deploy/compose/eval-stack/midpoint/straza-schema.json`.
 7. `tasks/livesync-tasks.xml`, three LiveSync tasks for accounts, roles and MCP servers. Each one reads the admin API change feed, `GET /v1/admin/changes`, every ten seconds. The feed's cursor only moves forward and delivery is at least once, so a change can arrive twice, and a reconciliation from time to time stays the safety net.
@@ -136,7 +138,7 @@ The resource's account object type maps these items. `agencyMode`, `sponsor`, `s
 | extension `strazaExternalId` | `externalId` | an agent's subject at your identity provider, sent only when the item is set |
 | extension `strazaPersona` | `kind` | read back from Straza, `human` or `nhi` |
 | extension `strazaOrigin` | `origin` | read back from Straza, `local`, `scim` or `entra` |
-| activation `administrativeStatus` | `active` | native activation, the kill switch |
+| activation `administrativeStatus` | `active` | native activation, the kill switch. The user's status while a role gives them the account, and `false` while none does |
 
 
 Certifiers read `strazaUserType` to tell an agent from a person. `kind` is fixed at the create and reads `human` for an agent sent without the agent extension, such as one typed agent only after its create.
@@ -153,7 +155,7 @@ Every Straza role arrives as one imported midPoint role. Its name is a code plus
 | approver | Straza approver role | Straza approver roles |
 | straza | Straza role | Straza roles |
 
-The labels carry the word Straza because midPoint 4.10 ships stock archetypes named Business role and Application role with lists of their own. A certifier must never confuse the two families. Four more lists read the rest of the mirror. MCP servers and MCP tools hold the catalog Straza pushes over the same resource, and AI agents holds the governed agents. BR Roles holds the access packages you build in midPoint itself.
+The labels carry the word Straza because midPoint 4.10 ships stock archetypes named Business role and Application role with lists of their own. Three more lists follow. MCP servers holds the servers midPoint reads over the same resource, each with its tools, and AI agents holds the users with the `ai-agent` archetype. BR Roles holds the access packages you build in midPoint itself.
 
 
 The role object type maps the SCIM group like this. Membership is the one attribute midPoint writes.
@@ -170,7 +172,7 @@ The role object type maps the SCIM group like this. Membership is the one attrib
 | `apps` | the association `strazaAppGrant` to each MCP server | which servers the role grants, for a certifier |
 | `role`, `plane`, `tools`, `policies` | resource attributes only | Role (raw), Plane, Tools granted and PolicySets on the shadow |
 
-A role that belongs to one MCP server says so in a column, never in its name. The Straza application roles list carries Owning MCP server, and the Straza roles list carries Administers. Read both facts on the wire to see what midPoint shows:
+A role that belongs to one MCP server says so in a column, never in its name. The Straza application roles list carries Owning MCP server, and the Straza roles list carries Administers. Copy the value of `STRAZA_API_TOKEN` into `ADMIN_API_TOKEN`, then read both facts as midPoint does:
 
 {{< command terminal="Terminal" purpose="SCIM, as midPoint reads it" >}}
 ```sh
@@ -205,7 +207,7 @@ midPoint hands out the roles Straza has, so you build the roles a job needs in S
 {{< console >}}
 {{< clicks "Roles" "New role" >}}
 
-Pick **Business role**. The wizard then walks **Kind and name**, **Compose** and **Review**, and **Review** ends with **Save draft** and **Save and publish**. On an existing business role, press **Compose a role** on its page, pick the role under **Pick a role to compose**, and press **Compose role**. The pencil beside the description, **Change the description**, edits it.
+Pick **Business role**. The wizard then walks **Kind and name**, **Compose** and **Review**, and **Review** ends with **Save draft** and **Save and publish**. On an existing business role, press **Compose a role** on its page, pick the role under **Pick a role to compose**, and press **Save and publish**. The pencil beside the description, **Change the description**, edits it.
 {{< /console >}}
 
 {{< cli >}}
@@ -352,12 +354,12 @@ demo-tools   get-env                         approve_gated  has access; demo-too
 The preview is trimmed to its first three rows, and the whole answer covers every tool of every server the role reaches. One assignment gave the agent three Straza roles, because `analyst` composes two application roles.
 
 
-midPoint is meant to be the only writer of membership for the roles it imports. A role you grant a midPoint-managed person in the Straza console or with `strazactl assign` works at once, but it is drift. The console marks it `changed here` beside "Your identity manager owns this membership and can undo it." The grant also shows up in the account's groups in midPoint, so review it there as you would any account drift.
+midPoint is meant to be the only writer of membership for the roles it imports. A role you grant a midPoint-managed person in the Straza console or with `strazactl assign` works at once, but it is drift. The console marks it `assigned here` under the line `Your identity manager owns these assignments. A change made here lasts until its next sync.` The grant also shows up in the account's groups in midPoint, so review it there as you would any account drift.
 
 ## Cut access from midPoint
 
 
-Disable dana in midPoint. The body is the same modification shape with `replace` as the modification type, the path `c:activation/c:administrativeStatus` and the value `disabled`, and midPoint answers `HTTP 204`. midPoint sends `active: false`. Straza sets the account to `disabled`, revokes its sessions, removes its per-user grants and emits the revocation on the audit stream.
+Disable dana in midPoint with a PATCH to the URL in her `Location` header. The body is the same modification shape with `replace` as the modification type, the path `c:activation/c:administrativeStatus` and the value `disabled`, and midPoint answers `HTTP 204`. midPoint sends `active: false`. Straza sets the account to `disabled`, revokes its sessions, removes its per-user grants, machine enrollments and approver devices, and emits the revocation on the audit stream.
 
 {{< console >}}
 {{< clicks "Users" "Status" "disabled" >}}
@@ -384,14 +386,14 @@ dana-kovac                disabled  scim    dana.kovac@example.com          01a0
 
 
 
-Setting the status back to `enabled` re-activates the account, and the render returns to `active: true`. Sessions revoked in between stay revoked, and the next check-in from the person's enrolled machine opens a new session with no new enrollment. A lock placed in Straza with `strazactl users lock` survives the enable on purpose. An enable from the identity manager can never lift a lock your security team placed, and midPoint sees the lock read-only in the user's extension.
+Setting the status back to `enabled` re-activates the account, and the render returns to `active: true`. Sessions revoked in between stay revoked. The deactivation also removed the person's machine enrollments, approver devices and, for an agent, its registered key, and it cleared the local password. Reactivation does not bring them back, so the person enrolls again, and an admin registers an agent's key again. A lock placed in Straza with `strazactl users lock` survives the enable on purpose. An enable from the identity manager can never lift a lock your security team placed, and midPoint sees the lock read-only in the user's extension.
 
 ## Undo
 
 
 Remove the package from nina with the same modification body and `delete` as the modification type. The agent's SCIM render then carries no `groups` at all, and its effective roles in Straza are empty. The package was the agent's only role, so its account goes with it, and Straza shows the row as `disabled`. A running session loses the removed roles within seconds, or at its next check-in when its push stream is not connected. A deactivation cuts sessions at once.
 
-Delete dana in midPoint. midPoint deprovisions her account, and Straza answers by deactivating it:
+Delete dana in midPoint, with the identifier from her `Location` header in the URL. midPoint deprovisions her account, and Straza deactivates it:
 
 {{< command terminal="Terminal" purpose="midPoint REST, as the midPoint admin" >}}
 ```sh

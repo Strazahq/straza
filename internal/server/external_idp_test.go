@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -459,6 +460,13 @@ func TestBootstrapAdminNameHints(t *testing.T) {
 		code, _ := postJSON(t, base+"/v1/enroll", map[string]any{"id_token": idToken, "client_kind": "human"})
 		return code
 	}
+	stored := func(name string) func(*testing.T, *App) {
+		return func(t *testing.T, app *App) {
+			if _, err := app.store.Users().Create(context.Background(), store.User{Username: name, Origin: store.OriginSCIM}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	adminExists := func(t *testing.T, app *App) {
 		ctx := context.Background()
 		role, err := app.store.Roles().GetByName(ctx, AdminRole)
@@ -497,6 +505,12 @@ func TestBootstrapAdminNameHints(t *testing.T) {
 			lane: enroll, wantCode: http.StatusUnauthorized, hintLines: 1},
 		{name: "an exact match with JIT off logs neither line", bootstrap: "kim",
 			lane: checkin, wantCode: http.StatusOK, wantGrant: true},
+		{name: "an exact match of a person stored in another case", bootstrap: "kim", setup: stored("Kim"),
+			lane: checkin, wantCode: http.StatusOK, wantGrant: true},
+		{name: "the stored username in another case than the identity provider's", bootstrap: "Kim", setup: stored("Kim"),
+			lane: checkin, wantCode: http.StatusOK, wantGrant: true},
+		{name: "a person stored under the setting's name in a third case", bootstrap: "KIM", setup: stored("Kim"),
+			lane: checkin, wantCode: http.StatusOK, caseLines: 1},
 		{name: "an exact match with JIT on logs neither line", bootstrap: "kim", jit: true,
 			lane: checkin, wantCode: http.StatusOK, wantGrant: true},
 		{name: "another name with JIT on logs neither line", bootstrap: "ada", jit: true,
@@ -525,7 +539,7 @@ func TestBootstrapAdminNameHints(t *testing.T) {
 			}
 
 			granted := false
-			if kim, err := platform.store.Users().GetByUsername(ctx, "kim"); err == nil {
+			if kim, err := platform.store.Users().GetByUsernameAnyCase(ctx, "kim"); err == nil {
 				role, err := platform.store.Roles().GetByName(ctx, AdminRole)
 				if err != nil {
 					t.Fatal(err)
@@ -547,7 +561,7 @@ func TestBootstrapAdminNameHints(t *testing.T) {
 				}
 				return n
 			}
-			if n := warns(caseLine); n != tc.caseLines {
+			if n := warns(strings.ReplaceAll(caseLine, `"Kim"`, strconv.Quote(tc.bootstrap))); n != tc.caseLines {
 				t.Errorf("Warn lines on the letter case = %d, want %d. Log:\n%s", n, tc.caseLines, logs)
 			}
 			if n := warns(hintLine); n != tc.hintLines {

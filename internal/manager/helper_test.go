@@ -23,6 +23,10 @@ func TestMain(m *testing.M) {
 		}
 		os.Exit(0)
 	}
+	if dir := os.Getenv("STRAZA_RAW_HELPER"); dir != "" {
+		runRawHelper(dir)
+		os.Exit(0)
+	}
 	if os.Getenv("STRAZA_MCP_HELPER") == "1" {
 		runHelperServer()
 		os.Exit(0)
@@ -55,6 +59,9 @@ func runFakeDocker(log string) error {
 				if err := os.WriteFile(os.Args[i+1], []byte("cid-fake-0001\n"), 0o600); err != nil {
 					return err
 				}
+				if ended := os.Getenv("DOCKER_FAKE_ENDED"); ended != "" {
+					go exitOnKill(ended)
+				}
 				runHelperServer()
 				return nil
 			}
@@ -77,9 +84,25 @@ func runFakeDocker(log string) error {
 			fmt.Fprintln(os.Stderr, answer)
 			os.Exit(1)
 		}
+		if ended := os.Getenv("DOCKER_FAKE_ENDED"); ended != "" {
+			return os.WriteFile(ended, nil, 0o600)
+		}
 		return nil
 	default:
 		return fmt.Errorf("unexpected fake Docker command %q", os.Args[1])
+	}
+}
+
+// exitOnKill ends a fake docker run, with the status of a killed container,
+// once a fake docker kill wrote the file ended, as the docker CLI ends with
+// its container. A file an earlier kill left is removed first.
+func exitOnKill(ended string) {
+	_ = os.Remove(ended)
+	for {
+		if _, err := os.Stat(ended); err == nil {
+			os.Exit(137)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
 
@@ -190,13 +213,15 @@ func runHelperServer() {
 
 	// STRAZA_HELPER_SLOW adds a tool that answers after ms milliseconds, or
 	// ends when its call's context does, a call still in flight when another
-	// call's answer arrives.
+	// call's answer arrives. Its line on stderr, which the server's log ring
+	// keeps, says that the process holds the call.
 	if os.Getenv("STRAZA_HELPER_SLOW") == "1" {
 		type slowArgs struct {
 			Ms int `json:"ms"`
 		}
 		mcp.AddTool(srv, &mcp.Tool{Name: "slow", Description: "answer late"},
 			func(ctx context.Context, _ *mcp.CallToolRequest, a slowArgs) (*mcp.CallToolResult, any, error) {
+				fmt.Fprintln(os.Stderr, "slow call started")
 				select {
 				case <-time.After(time.Duration(a.Ms) * time.Millisecond):
 				case <-ctx.Done():

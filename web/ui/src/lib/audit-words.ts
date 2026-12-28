@@ -44,13 +44,20 @@ const TYPE_WORD: Record<string, string> = {
 const TYPE_FAMILY: Record<string, string> = { revocation: "revocation", apps: "MCP server", session: "session", policy: "policy change" };
 export const typeWord = (short: string) => TYPE_WORD[short] || TYPE_FAMILY[short.split(".")[0]] || short;
 
+// LOSS_EVENTS are the events of a tool record that names lost audit records
+// and no call: what a client lost before its upload, and what strazad
+// refused of an upload.
+export const LOSS_EVENTS: unknown[] = ["audit.dropped", "audit.refused"];
+
 // rowType says a record's type in words: a session's end and its proof
-// read as a session, a client's lost records as audit loss, and any other
-// record by its short type.
+// read as a session, lost audit records as audit loss, a prompt that a
+// main agent wrote for a subagent as a task, and any other record by its
+// short type.
 export function rowType(r: Row): string {
   const action = r.data.action;
   if (r.type === "straza.audit.authn" && (action === "session.end" || action === "proof")) return "session";
-  if (r.type === "straza.audit.tool" && r.data.event === "audit.dropped") return "audit loss";
+  if (r.type === "straza.audit.tool" && LOSS_EVENTS.includes(r.data.event)) return "audit loss";
+  if (r.type === "straza.audit.prompt" && r.data.agentType) return "task";
   return typeWord(shortType(r.type));
 }
 
@@ -140,7 +147,8 @@ export function ceWhat(ce: CE | null): string {
 
 // approvalWhat is the sentence an auditor needs of an approval record:
 // requester, action, verdict, decider and rule, from the data the record
-// carries; the decider's name is the server's read-time enrichment.
+// carries; the decider's name is the server's read-time enrichment. An
+// expired request carries a reason only when a changed rule closed it.
 export function approvalWhat(d: Record<string, unknown>, r: AuditRow): string {
   const who = r.username || (d.user ? id8(d.user) : "");
   const decider = r.decidedByUsername || (d.decidedBy ? id8(d.decidedBy) : "");
@@ -153,7 +161,7 @@ export function approvalWhat(d: Record<string, unknown>, r: AuditRow): string {
   else if (d.phase === "decide-refused") s += " · " + (d.verdict === "denied" ? "denial" : "approval") + " by " + (d.triedBy === d.user ? who : id8(d.triedBy || "")) + " refused";
   else if (d.state === "approved") s += " approved by " + decider;
   else if (d.state === "denied") s += " denied by " + decider;
-  else if (d.state === "expired") s += " expired, nobody decided in time";
+  else if (d.state === "expired") s += " expired, " + (d.reason ? "the rule or its deciders changed before anybody decided" : "nobody decided in time");
   if (d.rule) s += " (policy rule " + String(d.rule) + ")";
   return s;
 }
@@ -182,8 +190,21 @@ export const callOutcomeTone = (o: string): "ok" | "warn" | "danger" | "plain" =
 export const callDuration = (ms: number) =>
   ms < 10000 ? ms.toLocaleString("en-US") + " ms" : (ms / 1000).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + " s";
 
-// errorClassWord says an error class with its underscores as spaces.
-export const errorClassWord = (c: string) => c.replace(/_/g, " ");
+// ERROR_CLASS are the classes of an upload that strazad broke off, each in
+// words and with the help beside it on the record sheet. The API got no
+// whole request in any of them.
+const ERROR_CLASS: Record<string, [string, string]> = {
+  file_mismatch: ["file differs", "What came was not the file that was checked, or it came in a form that Straza does not know."],
+  upload_cut: ["upload cut off", "The connection to the agent's machine broke, or Straza stopped."],
+  upload_slow: ["upload too slow", "Less than 1 MB came in a minute."],
+  access_changed: ["access changed", "The session, the role, the policy, the server, its credential or the approval no longer let the call run, or Straza could not check."],
+};
+
+// errorClassWord says an error class in its words, or with its underscores
+// as spaces, and errorClassHelp is the help beside it, "" for a class whose
+// words say enough.
+export const errorClassWord = (c: string) => ERROR_CLASS[c]?.[0] ?? c.replace(/_/g, " ");
+export const errorClassHelp = (c: string) => ERROR_CLASS[c]?.[1] ?? "";
 
 // CALL_FACT labels the record sheet's rows of a call's end, and the row of
 // an allow record that names its call's end.
@@ -375,7 +396,7 @@ export function joinCallEnds(rows: Row[]): Row[] {
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 // REFUSALS are the admin records of a change strazad refused.
-const REFUSALS = ["scim.refused", "admin.refused", "enroll-token.refused"];
+const REFUSALS = ["scim.refused", "admin.refused", "enroll-token.refused", "approver.enroll.refused", "approver.revoke.refused"];
 
 // emergencySignIn says a record is the accepted password of the break-glass
 // account, the one sign-in that succeeds with a password.
@@ -385,7 +406,7 @@ const emergencySignIn = (r: Row) => r.type === "straza.audit.authn" && r.data.ac
 // a prompt, an admin change or a sign-in. Its row sits back in the muted
 // tone, so a decision is the brightest thing in the table. A sign-in or a
 // session proof that failed, a refused admin change, a user cut off, a
-// machine key used again, a client's lost records and a call's end that did
+// machine key used again, lost audit records and a call's end that did
 // not go ok stand out.
 export function quiet(r: Row): boolean {
   if (r.sentinel || r.effect) return false;
@@ -395,7 +416,7 @@ export function quiet(r: Row): boolean {
     case "straza.audit.authn": return !((action === "login" || action === "proof") && r.data.outcome === "failure") && !emergencySignIn(r);
     case "straza.audit.admin": return !REFUSALS.includes(action);
     case "straza.audit.identity": return action !== "user.killed" && action !== "device.key.reused";
-    case "straza.audit.tool": return r.data.event !== "audit.dropped";
+    case "straza.audit.tool": return !LOSS_EVENTS.includes(r.data.event);
   }
   return true;
 }
@@ -639,7 +660,7 @@ const ACTION_LABEL: Record<string, string> = {
   "roles.implication.create": "Added a role to a business role", "roles.implication.delete": "Removed a role from a business role",
   "policy.create": "Created a policy", "policy.update": "Changed a policy", "policy.delete": "Deleted a policy",
   "policy.activate": "Turned on a policy", "policy.deactivate": "Turned off a policy",
-  "policy.updated": "Made a new policy version live",
+  "policy.updated": "Made a new policy version live", "policies.tool-names": "Updated the harness tool names",
   "signing-keys.create": "Created a signing key", "signing-keys.rotate": "Rotated a signing key",
   "signing-keys.promote": "Promoted a signing key", "signing-keys.retire": "Retired a signing key",
   "draft.create": "Created a draft", "draft.update": "Changed a draft", "draft.check": "Checked a draft",
@@ -658,12 +679,16 @@ const ACTION_LABEL: Record<string, string> = {
   "attestation-hash.registered": "Registered a hook configuration hash", "attestation-hash.removed": "Removed a hook configuration hash",
   enroll: "Enrolled a machine", renew: "Renewed a machine's credential", "breakglass.login": "Signed in with emergency access",
   "approver-enroll": "Enrolled an approver phone or browser", "approver-self-enroll-token": "Started enrolling an approver phone or browser",
-  "approver-device-revoked": "Revoked an approver phone or browser",
+  "approver-device-revoked": "Revoked an approver phone or browser", "approver-device-allowed": "Allowed a new approver phone or browser",
   "enroll-token.create": "Started enrolling an approver phone or browser", "approver.enroll": "Enrolled an approver phone or browser",
   "enroll-token.refused": "Refused enrolling an approver phone or browser for someone",
   "scim.refused": "Refused an identity manager's SCIM write",
   "admin.refused": "Refused an admin change",
   "approver.revoke": "Revoked an approver phone or browser",
+  "approver.allow": "Allowed a new approver phone or browser",
+  "approver.enroll.refused": "Refused enrolling an approver phone or browser",
+  "approver.revoke.refused": "Refused revoking an approver phone",
+  "approver.confirm-lost": "A phone can no longer confirm new devices",
   "revocation.session": "Revoked a session", "revocation.sessions": "Revoked sessions", "revocation.user": "Revoked a user's access",
   "revocation.device": "Revoked a machine", "revocation.lift": "Lifted a user's lock",
   "device.revoke": "Revoked a user's machine",
@@ -675,6 +700,8 @@ const ACTION_LABEL: Record<string, string> = {
   "entra.read.recovered": "Read Entra again", "entra.pass.held": "Held the removals of a role's group in Entra",
   "entra.pass.released": "Applied the held removals of a role's group in Entra",
   "entra.sponsor.unresolved": "Left an agent from Entra with no sponsor", "entra.sponsor.resolved": "Set the sponsor of an agent from Entra",
+  "transcripts.read": "Read a recorded conversation", "transcripts.list": "Listed recorded conversations",
+  "database.step-down": "Took the database a migration back",
 };
 
 // ACTOR_BY_ORIGIN names who acted on a record that carries no actor, by
@@ -687,7 +714,7 @@ const ACTION_NOUN: Record<string, string> = {
   apps: "MCP server", "api-token": "Admin API token", roles: "Role", policy: "Policy", "signing-keys": "Signing key",
   draft: "Draft", sessions: "Sessions", session: "Session", user: "User", identity: "User", "nhi-key": "AI agent key", sink: "Audit sink",
   oauth: "Connection", token: "Token", connection: "Connection", "attestation-hash": "Hook configuration hash", breakglass: "Emergency access",
-  revocation: "Revocation", entra: "Entra",
+  revocation: "Revocation", entra: "Entra", transcripts: "Recorded conversation", database: "Database",
 };
 
 const spaced = (s: string) => s.replace(/[-_]/g, " ");
@@ -713,9 +740,9 @@ const CALL_TYPES = ["straza.audit.tool", "straza.audit.mcp", "straza.audit.promp
 const LOGIN_LABEL: Record<string, string> = { success: "Signed in", failure: "Sign-in failed" };
 
 // EVENT_LABEL names a gateway or hook record that names no call of its own
-// by its event: a view read, a view list read, a refused request and a
-// client's lost records.
-const EVENT_LABEL: Record<string, string> = { "resources.read": "view read", "resources.list": "view list read", request: "request", "audit.dropped": "Audit records lost" };
+// by its event: a view read, a view list read, a refused request and lost
+// audit records.
+const EVENT_LABEL: Record<string, string> = { "resources.read": "view read", "resources.list": "view list read", request: "request", "audit.dropped": "Audit records lost", "audit.refused": "Audit records lost" };
 
 // rowLabel is the line a row reads as on Overview: a call exactly as
 // recorded, so a server named policy or draft never reads as an admin
@@ -727,5 +754,9 @@ export function rowLabel(r: Row): string {
   if (emergencySignIn(r)) return ACTION_LABEL["breakglass.login"];
   if (r.type === "straza.audit.authn" && r.data.action === "login") return Object.hasOwn(LOGIN_LABEL, outcome) ? LOGIN_LABEL[outcome] : "Sign-in";
   if (r.type === "straza.audit.admin" && r.data.action === "apps.install" && r.data.update === true) return "Updated an MCP server";
+  if (r.type === "straza.audit.admin" && r.data.action === "approver.allow" && r.data.decision === "deny") return "Denied a new approver phone or browser";
+  if (r.type === "straza.audit.admin" && r.data.action === "sink.replay" && outcome === "failed") return "Replay of an audit sink's undelivered events failed";
+  // A person can be refused a code for a device of their own.
+  if (r.type === "straza.audit.admin" && r.data.action === "enroll-token.refused" && r.data.user && r.data.user === r.data.actorId) return ACTION_LABEL["approver.enroll.refused"];
   return CALL_TYPES.includes(r.type) ? r.what || shortType(r.type) : actionLabel(r.what || shortType(r.type));
 }

@@ -45,10 +45,39 @@ type fakeGit struct {
 	noRoute bool
 	// grants maps each minted grant to what it opens.
 	grants map[string]fakeGrant
-	// asked holds the body of every grant request, and resolves counts
-	// the resolve requests.
+	// asked holds the body of every grant request, askedBy the id of the
+	// session it came from, and resolves counts the resolve requests. onAsk,
+	// when set, runs with the number of a grant request before its answer.
 	asked    []string
+	askedBy  []string
+	onAsk    func(n int)
 	resolves int
+	// revoked holds the ids of revoked sessions. Both routes answer them 403
+	// and a refresh 401, as the gateway and the check-in route do. stale holds
+	// the tokens from before a role change. Both routes answer them 401 and a
+	// refresh renews them.
+	revoked map[string]bool
+	stale   map[string]bool
+	// late counts the refreshes of a token too old to be renewed, each of
+	// which strazad records as a failed sign-in.
+	late int
+}
+
+// Strazad's answers to a revoked session and to a token from before a role
+// change.
+const (
+	fakeRevoked = "Straza: this session has been revoked."
+	fakeStale   = "Straza: check in again."
+)
+
+// changeRoles makes every token minted so far one from before a role change.
+func (f *fakeStrazad) changeRoles() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.git.stale = map[string]bool{}
+	for tok := range f.sessions {
+		f.git.stale[tok] = true
+	}
 }
 
 // fakeGrant is what one minted grant names.
@@ -68,6 +97,17 @@ func (f *fakeStrazad) grants(w http.ResponseWriter, r *http.Request) {
 	}
 	ses, ok := f.bound(w, r)
 	if !ok {
+		return
+	}
+	f.mu.Lock()
+	revoked, stale := f.git.revoked[ses.id], f.git.stale[strings.TrimPrefix(r.Header.Get("Authorization"), "DPoP ")]
+	f.mu.Unlock()
+	switch {
+	case revoked:
+		f.fail(w, http.StatusForbidden, fakeRevoked)
+		return
+	case stale:
+		f.fail(w, http.StatusUnauthorized, fakeStale)
 		return
 	}
 	raw, _ := io.ReadAll(r.Body)
@@ -104,12 +144,15 @@ func (f *fakeStrazad) grants(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	f.mu.Lock()
-	f.git.asked = append(f.git.asked, string(raw))
+	f.git.asked, f.git.askedBy = append(f.git.asked, string(raw)), append(f.git.askedBy, ses.id)
 	g := f.git
 	if g.pending > 0 {
 		f.git.pending--
 	}
 	f.mu.Unlock()
+	if g.onAsk != nil {
+		g.onAsk(len(g.asked))
+	}
 	switch {
 	case !listed:
 		w.Header().Set("Content-Type", "application/json")

@@ -59,6 +59,9 @@ const (
 	connectedLine = "`straza mcp` connected, and its tools are listed."
 	// gatewayText is the instructions the test gateways send.
 	gatewayText = "Call skill_list first."
+	// notReadyText is strazad's sentence of a server that waits for its secret.
+	notReadyText = "Straza: the MCP server demo has no stored secret yet, so its tools cannot be used. " +
+		"Ask an administrator to store it in the console under MCP servers, then try again."
 	// The capabilities of each bridge form's initialize answer when tools exist.
 	capsCombined = `{"logging":{},"tools":{"listChanged":true}}`
 	capsServer   = `{"extensions":{"io.modelcontextprotocol/ui":{}},"logging":{},"resources":{"listChanged":true},"tools":{"listChanged":true}}`
@@ -68,6 +71,13 @@ const (
 // status that go-sdk words as plain text.
 func plainForm(text string) string {
 	return gatewayForm + `calling "initialize": sending "initialize": ` + text
+}
+
+// initText is text without the words go-sdk puts before a refused initialize
+// on some runs: it closes the session then, and names that when the close
+// wins the race with the answer. Both forms are true.
+func initText(text string) string {
+	return strings.Replace(text, mcp.ErrConnectionClosed.Error()+`: calling "initialize"`, `calling "initialize"`, 1)
 }
 
 // capsFor is the capabilities member the bridge for server answers.
@@ -94,6 +104,39 @@ func statusAnswer(code int, marked bool, sentence string) answer {
 		if sentence != "" {
 			_ = json.NewEncoder(w).Encode(localapi.Refusal{Error: sentence})
 		}
+		return true
+	}
+}
+
+// catalogAnswer answers the JSON-RPC error -32602 with message and data, none
+// when data is empty.
+func catalogAnswer(message, data string) answer {
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		var req rpcRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		e := map[string]any{"code": -32602, "message": message}
+		if data != "" {
+			e["data"] = json.RawMessage(data)
+		}
+		writeRPC(w, req.ID, map[string]any{"error": e})
+		return true
+	}
+}
+
+// thenIdle answers first to the first request and the service's answer of an
+// idle window to the later ones, which the bridge must mark as its own.
+func thenIdle(t *testing.T, first answer) answer {
+	var n atomic.Int64
+	return func(w http.ResponseWriter, r *http.Request) bool {
+		if n.Add(1) == 1 {
+			return first(w, r)
+		}
+		if r.Header.Get(localapi.HeaderPeriodic) == "" {
+			t.Error("a later dial would renew the window's session, although nobody asked for it")
+		}
+		w.Header().Set(localapi.HeaderNotSent, "1")
+		w.Header().Set(localapi.HeaderIdle, "1")
+		w.WriteHeader(http.StatusNoContent)
 		return true
 	}
 }
@@ -447,6 +490,11 @@ func TestDialHeals(t *testing.T) {
 	rejected := &jsonrpc.Error{Code: sdkCodeRejected, Message: "rejected by transport"}
 	initialize := func(inner error) error { return fmt.Errorf(`calling "initialize": %w`, inner) }
 	missing := initialize(fmt.Errorf(`sending "initialize": failed to connect (session ID: ): %w`, mcp.ErrSessionMissing))
+	// status is the dial's error for an answer that the bridge itself turned
+	// into the request's error.
+	status := func(status int) error {
+		return initialize(fmt.Errorf(`sending "initialize": %w: %w`, rejected, &requestRefused{status: status}))
+	}
 	for _, tc := range []struct {
 		name, server string
 		err          error
@@ -462,9 +510,30 @@ func TestDialHeals(t *testing.T) {
 			&localapi.RefusalError{Status: http.StatusForbidden, Msg: refusedStart})), false},
 		{"a plain status", "", initialize(errors.New(`sending "initialize": Forbidden`)), false},
 		{"501", "", initialize(errors.New(`sending "initialize": Not Implemented`)), false},
+		{"505", "", status(505), true},
+		{"511", "", status(511), true},
+		{"520", "", status(520), true},
+		{"521", "", status(521), true},
+		{"522", "", status(522), true},
+		{"524 on one server", "demo", status(524), true},
+		{"527", "", status(527), true},
+		{"530", "", status(530), true},
+		{"599", "", status(599), true},
+		{"600, no server error", "", status(600), false},
+		{"the 401 to the notice after initialize", "", status(http.StatusUnauthorized), false},
+		{"the 403 to the notice after initialize", "", status(http.StatusForbidden), false},
+		{"a 404 to initialize", "", status(http.StatusNotFound), false},
+		{"a 404 to initialize for one server", "demo", status(http.StatusNotFound), false},
+		{"the 408 to the notice after initialize", "", status(http.StatusRequestTimeout), false},
+		{"the 413 to the notice after initialize", "", status(http.StatusRequestEntityTooLarge), false},
+		{"the 499 to the notice after initialize", "", status(499), false},
 		{"no endpoint on the combined bridge", "", missing, false},
 		{"no endpoint for one server", "demo", missing, false},
 		{"a catalog refusal", "demo", initialize(&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "no MCP server named"}), false},
+		{"a server that is not ready", "demo", initialize(&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: notReadyText, Data: json.RawMessage(`{"notReady":true}`)}), true},
+		{"a server that is not ready, with more said of it", "demo", initialize(&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: notReadyText, Data: json.RawMessage(`{"since":1,"notReady":true}`)}), true},
+		{"a catalog refusal with other data", "demo", initialize(&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "no MCP server named", Data: json.RawMessage(`{"notReady":false}`)}), false},
+		{"a catalog refusal with data that is no object", "demo", initialize(&jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "no MCP server named", Data: json.RawMessage(`"notReady"`)}), false},
 		{"another gateway answer", "", initialize(&jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: "internal"}), false},
 		{"a cancelled dial", "", context.Canceled, false},
 		{"an unknown failure", "", errors.New("something else"), false},
@@ -515,6 +584,9 @@ func TestMCPProxyStartWaitsForStraza(t *testing.T) {
 	gatewayReason := func(text string) func(string) string {
 		return func(string) string { return gatewayForm + text + " " + waitsTail }
 	}
+	proxyReason := func(server, text string) func(string) string {
+		return gatewayReason(`calling "initialize": sending "initialize": rejected by transport: Post "` + gatewayEndpoint(server) + `": ` + text + ".")
+	}
 	busyUntil := func(code int) func(<-chan struct{}) answer {
 		return func(release <-chan struct{}) answer { return until(release, statusAnswer(code, true, busy)) }
 	}
@@ -556,6 +628,16 @@ func TestMCPProxyStartWaitsForStraza(t *testing.T) {
 			reason: gatewayReason(`calling "initialize": rejected by transport: sending "initialize": Too Many Requests.`), tries: 1},
 		{name: "one server, the dial is rejected (502)", server: "demo", init: rejectUntil(http.StatusBadGateway, false),
 			reason: gatewayReason(`calling "initialize": rejected by transport: sending "initialize": Bad Gateway.`), tries: 1},
+		{name: "Cloudflare answers the dial for strazad (521)", init: rejectUntil(521, false), reason: proxyReason("", "HTTP 521"), tries: 1},
+		{name: "Cloudflare answers the dial for strazad (522)", init: rejectUntil(522, false), reason: proxyReason("", "HTTP 522"), tries: 1},
+		{name: "Cloudflare answers the dial for strazad (524)", init: rejectUntil(524, false), reason: proxyReason("", "HTTP 524"), tries: 1},
+		{name: "Cloudflare answers the dial for strazad (530)", init: rejectUntil(530, false), reason: proxyReason("", "HTTP 530"), tries: 1},
+		{name: "one server, Cloudflare answers the dial for strazad (521)", server: "demo", init: rejectUntil(521, false),
+			reason: proxyReason("demo", "HTTP 521"), tries: 1},
+		{name: "a network that wants a sign-in answers the dial (511)", init: rejectUntil(http.StatusNetworkAuthenticationRequired, false),
+			reason: proxyReason("", "Network Authentication Required"), tries: 1},
+		{name: "a proxy answers the dial with 521 and a sentence", init: sayUntil(521, false, "The origin is down."),
+			reason: said("The origin is down."), tries: 1},
 		{name: "the dial gets the service's 502 and its sentence", init: sayUntil(http.StatusBadGateway, false, serverSilent),
 			reason: said(serverSilent), tries: 1},
 		{name: "one server, the dial gets the service's 502 and its sentence", server: "demo",
@@ -566,6 +648,19 @@ func TestMCPProxyStartWaitsForStraza(t *testing.T) {
 			reason: said(checkinFailed), tries: 1},
 		{name: "the dial gets the service's 429 and its sentence", init: sayUntil(http.StatusTooManyRequests, true, busy),
 			reason: busyReason, tries: 1},
+		{name: "one server that is not ready", server: "demo", tries: 1,
+			init: func(release <-chan struct{}) answer {
+				return until(release, catalogAnswer(notReadyText, `{"notReady":true}`))
+			},
+			reason: func(string) string { return notReadyText + " " + waitsTail }},
+		{name: "one server that is not ready in a window that goes idle", server: "demo", tries: 1,
+			tune: func(p *mcpProxy, _ <-chan struct{}) {
+				p.dial = newGatewayDialer(p, fromProcess(bridgeHTTPClient(NewServiceClient(), "claude-code"), "100@1"), gatewayEndpoint(p.server))
+			},
+			init: func(release <-chan struct{}) answer {
+				return until(release, thenIdle(t, catalogAnswer(notReadyText, `{"notReady":true}`)))
+			},
+			reason: func(string) string { return notReadyText + " " + waitsTail }},
 		{name: "the dial outruns its bound", init: hang,
 			tune: func(p *mcpProxy, _ <-chan struct{}) { p.redialTimeout = 50 * time.Millisecond },
 			reason: gatewayReason("gateway handshake exceeded 50ms with the Straza server at https://straza.example. " +
@@ -622,7 +717,7 @@ func TestMCPProxyStartWaitsForStraza(t *testing.T) {
 				waitForReason(t, b.p)
 				want = tc.reason(s.home)
 			}
-			if got := callMessage(t, b.ctx, harness, "show"); got != want {
+			if got := initText(callMessage(t, b.ctx, harness, "show")); got != want {
 				t.Errorf("a call while waiting reads:\n%s\nwant:\n%s", got, want)
 			}
 
@@ -710,6 +805,7 @@ func TestMCPProxyStartExits(t *testing.T) {
 		{name: "the dial gets 405", init: statusAnswer(http.StatusMethodNotAllowed, false, ""), want: plainForm("Method Not Allowed"), dials: 1},
 		{name: "the dial gets 409", init: statusAnswer(http.StatusConflict, false, ""), want: plainForm("Conflict"), dials: 1},
 		{name: "the dial gets 422", init: statusAnswer(http.StatusUnprocessableEntity, false, ""), want: plainForm("Unprocessable Entity"), dials: 1},
+		{name: "the dial gets 499 from a proxy", init: statusAnswer(499, false, ""), want: plainForm(""), dials: 1},
 		{name: "the dial gets the service's 403 without a sentence", init: statusAnswer(http.StatusForbidden, true, ""),
 			want: plainForm("Forbidden"), dials: 1},
 		{name: "the dial gets 403 with a sentence but no mark", init: statusAnswer(http.StatusForbidden, false, refusedStart),
@@ -741,10 +837,11 @@ func TestMCPProxyStartExits(t *testing.T) {
 			defer cancel()
 			_, st := mcp.NewInMemoryTransports()
 			err := runMCPProxy(ctx, "claude-code", tc.server, st)
-			switch {
-			case err == nil:
+			if err == nil {
 				t.Fatal("the bridge must exit")
-			case tc.prefix && !strings.HasPrefix(err.Error(), tc.want), !tc.prefix && err.Error() != tc.want:
+			}
+			exit := initText(err.Error())
+			if tc.prefix && !strings.HasPrefix(exit, tc.want) || !tc.prefix && exit != tc.want {
 				t.Errorf("exit error:\n%s\nwant (prefix %v):\n%s", err, tc.prefix, tc.want)
 			}
 			if tc.is != nil && !errors.Is(err, tc.is) {
@@ -773,12 +870,20 @@ func TestMCPProxyStartExits(t *testing.T) {
 // TestMCPProxyStartExitsWhileWaiting pins that a failure that does not heal
 // ends the bridge in waiting mode too, with the same sentence.
 func TestMCPProxyStartExitsWhileWaiting(t *testing.T) {
+	noServer := `Straza: no MCP server named "demo" is in your catalog. Check the name, or ask an administrator for access to it`
 	for _, tc := range []struct {
 		name        string
+		server      string
 		start, init func(flip <-chan struct{}) answer
 		want        string
 		started     int // session starts the service answered
 	}{
+		{name: "the access to a server that is not ready is taken away", server: "demo",
+			init: func(flip <-chan struct{}) answer {
+				return switchAt(flip, catalogAnswer(notReadyText, `{"notReady":true}`), catalogAnswer(noServer+".", ""))
+			},
+			want:    noServer + `. If the server name "demo" is wrong, fix the argument after mcp in this chat app's MCP configuration, then restart the chat app`,
+			started: 1},
 		{name: "the start is refused after a busy answer",
 			start: func(flip <-chan struct{}) answer {
 				return switchAt(flip, statusAnswer(http.StatusServiceUnavailable, true, busy), statusAnswer(http.StatusForbidden, false, refusedStart))
@@ -791,7 +896,7 @@ func TestMCPProxyStartExitsWhileWaiting(t *testing.T) {
 			want: plainForm("Forbidden"), started: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newStartService(t, gatewayFor(t, ""))
+			s := newStartService(t, gatewayFor(t, tc.server))
 			flip := make(chan struct{})
 			if tc.start != nil {
 				s.answerStart(tc.start(flip))
@@ -800,11 +905,11 @@ func TestMCPProxyStartExitsWhileWaiting(t *testing.T) {
 				s.answerInit(tc.init(flip))
 			}
 			s.up(t)
-			b := runBridge(t, "", 100*time.Millisecond, nil)
+			b := runBridge(t, tc.server, 100*time.Millisecond, nil)
 			harness, _ := b.harnessSession(t)
 			waitForReason(t, b.p)
 			close(flip)
-			if err := b.result(); err == nil || err.Error() != tc.want {
+			if err := b.result(); err == nil || initText(err.Error()) != tc.want {
 				t.Errorf("exit error:\n%v\nwant:\n%s", err, tc.want)
 			}
 			ended := make(chan error, 1)
@@ -1250,10 +1355,9 @@ func TestMCPProxyWaitingStdoutPurity(t *testing.T) {
 // TestMCPProxyAbandonedDialsEnd pins that a dial the bridge stops waiting for
 // is ended, not only reaped: its requests to the service close, whether the
 // handshake outran its bound in the connect step or the caller stopped
-// waiting. Against a gateway that answers nothing, the session close that
-// go-sdk sends as a DELETE with no bound of its own ends at the bridge's
-// bound. That gateway answers go-sdk's cancel notice, which go-sdk bounds
-// itself at a fixed 5s, so the row runs fast.
+// waiting. A gateway that answers nothing gave out no session id, so go-sdk
+// sends it no DELETE to close a session. That gateway answers go-sdk's cancel
+// notice, which go-sdk bounds itself at a fixed 5s, so the row runs fast.
 func TestMCPProxyAbandonedDialsEnd(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -1325,8 +1429,8 @@ func TestMCPProxyAbandonedDialsEnd(t *testing.T) {
 			if n := open.Load(); n != 0 {
 				t.Errorf("%d requests of %d gateway handshakes stay open at the service after the bridge gave up on them", n, tries)
 			}
-			if tc.wedged && deletes.Load() == 0 {
-				t.Error("no session close reached the gateway, so the row did not test its bound")
+			if n := deletes.Load(); n != 0 {
+				t.Errorf("%d session closes reached the gateway, which gave out no session id", n)
 			}
 		})
 	}
@@ -1336,9 +1440,9 @@ func TestMCPProxyAbandonedDialsEnd(t *testing.T) {
 // as the bound of go-sdk's session close.
 func boundDeletes(p *mcpProxy, bound time.Duration) {
 	c := bridgeHTTPClient(NewServiceClient(), "claude-code")
-	nt := c.Transport.(notSentTransport)
+	nt := c.Transport.(postedTransport).base.(notSentTransport)
 	nt.deleteBound = bound
-	c.Transport = nt
+	c.Transport = postedTransport{base: nt}
 	p.dial = newGatewayDialer(p, c, gatewayEndpoint(p.server))
 }
 

@@ -24,6 +24,8 @@ type Set struct {
 	auditRefused    prometheus.Counter
 	dropped         prometheus.CounterFunc
 	lost            prometheus.CounterFunc
+	resent          prometheus.Counter
+	comparedAge     *ageGauge
 	setAside        prometheus.Counter
 	recordsLost     prometheus.Counter
 	transcriptBytes prometheus.Gauge
@@ -76,7 +78,7 @@ func New(auditDropped, auditLost func() float64) *Set {
 		}),
 		auditRefused: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "straza_audit_refused_total",
-			Help: "Client-spooled audit records that POST /v1/audit/batch refused because the session they name is not a UUID, is unknown, or belongs to another user or another device. The client deletes them once the upload is answered, so the strazad warn log line is their only trace and this counter is the alert lane.",
+			Help: "Client-spooled audit records that POST /v1/audit/batch refused because the session they name is not a UUID, is unknown, or belongs to another user or another device. The client deletes them once the upload is answered, so the audit log holds one audit.refused record for each session they name, and this counter is the alert lane.",
 		}),
 		dropped: prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "straza_audit_dropped_total",
@@ -84,8 +86,14 @@ func New(auditDropped, auditLost func() float64) *Set {
 		}, auditDropped),
 		lost: prometheus.NewCounterFunc(prometheus.CounterOpts{
 			Name: "straza_audit_lost_total",
-			Help: "Audit events the spool took in and could not confirm as written to the database: every retry failed, an attempt ended without an answer, or strazad stopped first. Each one leaves one Error log record: its own line with its type and id, or a place in the count of the one line a stop logs. The counter starts at zero in each strazad process, so the log is the only trace of a loss at stop.",
+			Help: "Audit records strazad took in and could not confirm as written to the database, and records that never reached the audit log although strazad sent them three times. A write is not confirmed when every retry failed, an attempt ended without an answer, or strazad stopped first. Each one leaves one Error log record: its own line with its type and id, or a place in the count of the one line a stop logs. The counter starts at zero in each strazad process, so the log is the only trace of a loss at stop.",
 		}, auditLost),
+		resent: prometheus.NewCounter(prometheus.CounterOpts{
+			Name: "straza_audit_resent_total",
+			Help: "Audit records that the event bus had confirmed and lost before they reached the audit log, and that strazad sent again from its database.",
+		}),
+		comparedAge: &ageGauge{desc: prometheus.NewDesc("straza_audit_compared_age_seconds",
+			"Age of the point up to which strazad has compared the audit records it sent with the audit log. It normally stays under ten minutes. While it grows, the published records in events_outbox are kept and not deleted.", nil, nil)},
 		setAside: prometheus.NewCounter(prometheus.CounterOpts{
 			Name: "straza_outbox_set_aside_total",
 			Help: "Outbox rows the relay set aside because the event bus refused them as larger than its maximum message size, max_payload, 1 MiB by default. Such a row stays in events_outbox, unpublished, and its record never reaches the audit chain or the sinks, while every later row publishes. strazad cuts every record it writes to 256 KiB, so the likely cause is an external NATS server whose max_payload is below 256 KiB: raise it. Otherwise the row was written past strazad. Each one leaves one Error log record with the row's id, subject and size and the bus's max_payload.",
@@ -146,9 +154,24 @@ func New(auditDropped, auditLost func() float64) *Set {
 	}
 	m.dataDiskFree.Set(-1)
 	reg.MustRegister(m.latency, m.decisions, m.throttled, m.withheld, m.catalogOver, m.unroutable, m.auditRefused,
-		m.dropped, m.lost, m.setAside, m.recordsLost, m.transcriptBytes, m.dataDiskFree, m.sinkParked, m.sinkDuplicates, m.sinkReplayed, m.httpErrors,
+		m.dropped, m.lost, m.resent, m.comparedAge, m.setAside, m.recordsLost, m.transcriptBytes, m.dataDiskFree, m.sinkParked, m.sinkDuplicates, m.sinkReplayed, m.httpErrors,
 		m.failClosed, m.httpRequests, m.httpLatency, m.memoryBudget, m.memoryInFlight, m.memoryRefused)
 	return m
+}
+
+// WatchIdentityProvider adds the straza_identity_provider_ready gauge, which
+// asks ready on scrape. A strazad without an external identity provider does
+// not call it, so its scrape has no such series.
+func (m *Set) WatchIdentityProvider(ready func() bool) {
+	m.registry.MustRegister(prometheus.NewGaugeFunc(prometheus.GaugeOpts{
+		Name: "straza_identity_provider_ready",
+		Help: "1 when strazad has read the sign-in settings of the identity provider that oidc.issuer names, 0 while it cannot reach it. Absent without oidc.issuer.",
+	}, func() float64 {
+		if ready() {
+			return 1
+		}
+		return 0
+	}))
 }
 
 // SetMemoryBudget sets the straza_memory_budget_bytes gauge.
@@ -198,6 +221,14 @@ func (m *Set) UnroutableInc() { m.unroutable.Inc() }
 
 // AuditRefused records n client-spooled audit records the batch route refused.
 func (m *Set) AuditRefused(n int) { m.auditRefused.Add(float64(n)) }
+
+// AuditResent counts n audit records that the event bus lost and strazad sent
+// again.
+func (m *Set) AuditResent(n int) { m.resent.Add(float64(n)) }
+
+// AuditCompared sets the point whose age straza_audit_compared_age_seconds
+// exports. The zero time takes the series off the scrape.
+func (m *Set) AuditCompared(at time.Time) { m.comparedAge.at.Store(&at) }
 
 // Observe records one PDP decision: latency by effect and the decision count.
 func (m *Set) Observe(effect string, d time.Duration) {

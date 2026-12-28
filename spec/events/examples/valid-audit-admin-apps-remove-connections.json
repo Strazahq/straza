@@ -1,0 +1,18 @@
+{
+  "specversion": "1.0",
+  "id": "63d5b1a8-0f74-4c2e-a7b9-6f7a8b9c0db6",
+  "type": "straza.audit.admin",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-23T09:15:20.412Z",
+  "data": {
+    "action": "apps.remove",
+    "actor": "alice",
+    "actorId": "0197fa3d-1111-7abc-9def-000000000001",
+    "actorVia": "session",
+    "draft": "43",
+    "app": "github",
+    "roles": ["github-readers", "github-writers"],
+    "adminRole": "mcp-admin-github",
+    "connectionsRemoved": 212
+  }
+}

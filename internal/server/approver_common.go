@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"time"
 
 	"github.com/lestrrat-go/jwx/v3/jwt"
 
+	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -64,7 +66,7 @@ func apiErrorCode(w http.ResponseWriter, status int, code, msg string) {
 // envelope plus correlation_id, and exactly one Error record carrying the
 // id (middleware.go logFailure). The app's classifier keys on `code`, which
 // is untouched; `correlation_id` is NOT the approval `request_id`.
-func (a *App) failCode(w http.ResponseWriter, r *http.Request, status int, code, msg string, err error) { //nolint:unparam // code mirrors apiErrorCode's, and today every coded 5xx is service_unavailable
+func (a *App) failCode(w http.ResponseWriter, r *http.Request, status int, code, msg string, err error) {
 	a.logFailure(r, strconv.Itoa(status), msg, err, "code", code)
 	a.countHTTPError(r, strconv.Itoa(status))
 	writeJSON(w, status, map[string]string{"error": msg, "code": code, correlationKey: reqID(r.Context())})
@@ -88,6 +90,8 @@ func (a *App) answerApproverStoreFailure(w http.ResponseWriter, r *http.Request,
 // there. Enrolment is unauthenticated (the one-time enroll token IS the
 // credential); every other approver route requires a use=approver device token
 // (requireApprover); a session/login/device/connect token is refused.
+// A device that waits to be allowed on another phone of its person reaches
+// only the routes of requireApprover, and one that stopped waiting none.
 
 // requireApprover authenticates a mobile approver device token and hands the
 // handler the (deviceID, userID) it binds. Verification is row-backed: the
@@ -97,16 +101,22 @@ func (a *App) answerApproverStoreFailure(w http.ResponseWriter, r *http.Request,
 // alone would leave a locked user's phone deciding approvals), and the token
 // must be the one the row names, when the row names one, or the replaced
 // token the row names, until the device first uses the current one. Fail
-// closed on anything else. It does not judge the app build, which
-// requireCurrentApp adds.
+// closed on anything else. It serves the routes that a device which waits
+// to be allowed and an outdated app may still call: the push routes and the
+// removal of itself. requireCurrentApp refuses both.
 func (a *App) requireApprover(next func(w http.ResponseWriter, r *http.Request, deviceID, userID string)) http.HandlerFunc {
 	return a.approverGate(next, false)
 }
 
-// approverGate is requireApprover, and requireCurrentApp when judgeApp is
-// set. Every request that passes the token, device, user and current-token
-// checks records the app version and build it reports.
-func (a *App) approverGate(next func(w http.ResponseWriter, r *http.Request, deviceID, userID string), judgeApp bool) http.HandlerFunc {
+// approverGate is requireApprover, and requireCurrentApp when queue is set.
+// With queue set, a device that is no phone also needs its person's session
+// (browserSignedIn), which is judged before anything is written for the
+// device. Every request of an allowed device that passes the token, device,
+// user, current-token and session checks records the app version and build it
+// reports. The state is judged before that, on the row the gate has read, so
+// a device that waits writes nothing to its row but the time of its first
+// call.
+func (a *App) approverGate(next func(w http.ResponseWriter, r *http.Request, deviceID, userID string), queue bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		raw := bearerToken(r)
 		if raw == "" {
@@ -146,9 +156,27 @@ func (a *App) approverGate(next func(w http.ResponseWriter, r *http.Request, dev
 			apiErrorCode(w, http.StatusUnauthorized, codeTokenExpired, approverSupersededMsg)
 			return
 		}
+		standing := approval.DeviceStanding(dev, time.Now())
+		waits := errors.Is(standing, approval.ErrDevicePending)
+		if standing != nil && !waits {
+			// The device stopped waiting without being allowed. Its row is
+			// about to go, and its key opens nothing.
+			apiErrorCode(w, http.StatusUnauthorized, codeDeviceRevoked, "approver device revoked. Re-enroll")
+			return
+		}
+		if queue && !a.browserSignedIn(w, r, dev, u, claims) {
+			return
+		}
+		dev = a.markSeen(r.Context(), dev)
+		if waits && queue {
+			a.refusePendingDevice(w, r, dev, u, claims)
+			return
+		}
 		version, build := approverAppHeaders(r)
-		a.recordDeviceApp(r.Context(), dev, version, build)
-		if judgeApp && approverAppOutdated(dev.Platform, build) {
+		if !waits {
+			a.recordDeviceApp(r.Context(), dev, u.Username, version, build)
+		}
+		if queue && approverAppOutdated(dev.Platform, build) {
 			a.refuseOutdatedApp(w, r, u, claims)
 			return
 		}
@@ -159,7 +187,11 @@ func (a *App) approverGate(next func(w http.ResponseWriter, r *http.Request, dev
 				a.log.Warn(approverGraceNotEndedLog, "user", claims.Subject, "device", dev.ID, "err", err)
 			}
 		}
-		a.approverRefused.Delete(claims.Device)
+		if !waits {
+			// A device that waits keeps its mark, or a push route it
+			// registers between two polls would let each poll write again.
+			a.approverRefused.Delete(claims.Device)
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), approverTokenKey{}, claims.JTI)), dev.ID, claims.Subject)
 	}
 }

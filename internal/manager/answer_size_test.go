@@ -55,6 +55,8 @@ func TestAnswerSize(t *testing.T) {
 	size := int64(1234)
 	ann := &mcp.Annotations{Audience: []mcp.Role{"user", "assistant"}, LastModified: "2026-01-12T15:00:58Z", Priority: 0.75}
 	meta := mcp.Meta{"ai.straza/x": "<tag>", "n": 42, "f": 1e-9, "big": 1e21, "list": []any{1.5, "a", nil, true, false}, "obj": map[string]any{}}
+	zeroPriority := &mcp.Annotations{}
+	zeroPriority.SetPriority(0)
 	empties := make([]any, 10000)
 	for i := range empties {
 		empties[i] = []any{}
@@ -72,6 +74,7 @@ func TestAnswerSize(t *testing.T) {
 		{"text that escapes", &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "<\x01\"\\\n\u2028\xff"}}}, 9},
 		{"text with _meta and annotations", &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "t", Meta: meta, Annotations: ann}}}, -1},
 		{"text with empty annotations", &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "t", Annotations: &mcp.Annotations{}}}}, 1},
+		{"text with a priority of 0", &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: "t", Annotations: zeroPriority}}}, 1},
 		{"an image", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{Data: []byte("\x00\x01\x02\x03\x04"), MIMEType: "image/png"}}}, 14},
 		{"an image with no data", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ImageContent{}}}, 0},
 		{"an audio", &mcp.CallToolResult{Content: []mcp.Content{&mcp.AudioContent{Data: []byte("abcdefg"), MIMEType: "audio/wav", Meta: meta}}}, -1},
@@ -80,15 +83,17 @@ func TestAnswerSize(t *testing.T) {
 		{"an empty resource link", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ResourceLink{}}}, 0},
 		{"an embedded text resource", &mcp.CallToolResult{Content: []mcp.Content{&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "u", MIMEType: "text/plain", Text: "body", Meta: meta}, Annotations: ann}}}, -1},
 		{"an embedded blob resource", &mcp.CallToolResult{Content: []mcp.Content{&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "u", Blob: []byte("0123456789")}}}}, 11},
+		{"an embedded resource with no text", &mcp.CallToolResult{Content: []mcp.Content{&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "u"}}}}, 1},
 		{"an embedded resource with an empty blob", &mcp.CallToolResult{Content: []mcp.Content{&mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "u", Blob: []byte{}}}}}, 1},
+		{"an embedded resource with a text beside its blob", decodedResult(t, `{"content":[{"type":"resource","resource":{"uri":"u","blob":"","text":"held"}}]}`), 5},
 		{"an embedded resource with none", &mcp.CallToolResult{Content: []mcp.Content{&mcp.EmbeddedResource{}}}, 0},
-		{"a tool use", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolUseContent{ID: "1", Name: "n", Input: nested, Meta: meta}}}, -1},
-		{"a tool use with no input", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolUseContent{}}}, 0},
-		{"a tool result", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolResultContent{ToolUseID: "1", IsError: true, StructuredContent: nested, Meta: meta,
+		{"a tool use", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolUseContent{ID: "1", Name: "n", Input: nested, Meta: meta}}}, -1}, //nolint:staticcheck // SA1019: a server on mcphold.Revision may send it
+		{"a tool use with no input", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolUseContent{}}}, 0},                                 //nolint:staticcheck // SA1019: a server on mcphold.Revision may send it
+		{"a tool result", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolResultContent{ToolUseID: "1", IsError: true, StructuredContent: nested, Meta: meta, //nolint:staticcheck // SA1019: a server on mcphold.Revision may send it
 			Content: []mcp.Content{&mcp.TextContent{}, &mcp.TextContent{Text: "<x>", Meta: meta, Annotations: ann}, &mcp.ImageContent{}, &mcp.AudioContent{Data: []byte("d"), MIMEType: "m"},
 				&mcp.ResourceLink{URI: "u", Size: &size}, &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "u", Blob: []byte("b")}}}}}}, -1},
-		{"a tool result with no content", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolResultContent{}}}, 0},
-		{"many empty texts in a tool result", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolResultContent{Content: emptyTexts(5000)}}}, 0},
+		{"a tool result with no content", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolResultContent{}}}, 0},                              //nolint:staticcheck // SA1019: a server on mcphold.Revision may send it
+		{"many empty texts in a tool result", &mcp.CallToolResult{Content: []mcp.Content{&mcp.ToolResultContent{Content: emptyTexts(5000)}}}, 0}, //nolint:staticcheck // SA1019: a server on mcphold.Revision may send it
 		{"a content type it does not know", &mcp.CallToolResult{Content: []mcp.Content{otherContent{&mcp.TextContent{Text: "<hidden>"}}}}, -1},
 		{"a nil content item", &mcp.CallToolResult{Content: []mcp.Content{nil, &mcp.TextContent{Text: "a"}}}, 1},
 		{"_meta, structured content and an error", &mcp.CallToolResult{Meta: meta, StructuredContent: nested, IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: "a"}}}, -1},
@@ -102,6 +107,11 @@ func TestAnswerSize(t *testing.T) {
 		{"numbers of each Go type", &mcp.CallToolResult{StructuredContent: map[string]any{"i": -7, "i8": int8(-8), "i16": int16(16), "i32": int32(-32), "i64": int64(-1 << 63),
 			"u": uint(7), "u8": uint8(8), "u16": uint16(16), "u32": uint32(32), "u64": uint64(1<<64 - 1), "f32": float32(3.4e38), "f32s": float32(1e-7), "n": json.Number("12.5e3"), "e": json.Number("")}}, -1},
 		{"many small numbers", &mcp.CallToolResult{StructuredContent: map[string]any{"l": zeros(10000)}}, 1},
+		{"numbers as the SDK decodes them", decodedResult(t, `{"content":[],"structuredContent":{"a":9007199254740993,"b":[1.0,1e3,-0.5]}}`), 2},
+		{"structured content of null", decodedResult(t, `{"content":[],"structuredContent":null}`), -1},
+		{"an answer that asks for input", decodedResult(t, `{"resultType":"input_required","requestState":"st<","inputRequests":{"a":{"method":"elicitation/create","params":{"message":"sure?"}}}}`), -1},
+		{"an answer that asks for nothing yet", decodedResult(t, `{"resultType":"input_required"}`), 14},
+		{"a result type of the server's own", decodedResult(t, `{"resultType":"`+strings.Repeat("x", 3000)+`","content":[{"type":"text","text":"ok"}]}`), 3002},
 		{"a rest server's result", restResult(200, false, "Response headers:\nLink: <https://x>; rel=next", `{"items":[{"id":1,"name":"<a>"}]}`), -1},
 		{"a rest server's error result", restResult(503, true, "", "The API answered HTTP 503 Service Unavailable.", "down"), -1},
 	}
@@ -110,7 +120,7 @@ func TestAnswerSize(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", row.name, err)
 		}
-		data, printed := answerSize(row.res)
+		data, printed, _ := answerSize(row.res)
 		m := int64(len(wire))
 		if printed < m || printed > m+m/10+256 {
 			t.Errorf("%s: printed length %d, want from %d to %d, json.Marshal prints\n%s", row.name, printed, m, m+m/10+256, wire)
@@ -122,6 +132,16 @@ func TestAnswerSize(t *testing.T) {
 			t.Errorf("%s: the answer's bytes %d are over its printed length %d", row.name, data, printed)
 		}
 	}
+}
+
+// decodedResult is the result of a call as the SDK decodes sent.
+func decodedResult(t *testing.T, sent string) *mcp.CallToolResult {
+	t.Helper()
+	res := new(mcp.CallToolResult)
+	if err := json.Unmarshal([]byte(sent), res); err != nil {
+		t.Fatal(err)
+	}
+	return res
 }
 
 // emptyTexts answers n empty text items.

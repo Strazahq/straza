@@ -329,14 +329,15 @@ func TestFarMarkIsSettledToItsTables(t *testing.T) {
 	}{
 		{mark: 44, tablesAt: 46, want: alike, version: 44, dirty: true},
 		{mark: 44, tablesAt: 47, want: alike, version: 44, dirty: true},
-		{mark: 50, tablesAt: 52, version: 55, logs: []string{
+		{mark: 50, tablesAt: 52, version: 60, logs: []string{
 			"WARN an earlier strazad left the database marked dirty at migration 50. Its tables match migration 52, so strazad set the database to migration 52 and went on",
-			"INFO applying migration 53 of 55", "INFO applying migration 54 of 55", "INFO applying migration 55 of 55",
+			"INFO applying migration 53 of 60", "INFO applying migration 54 of 60", "INFO applying migration 55 of 60",
+			"INFO applying migration 56 of 60", "INFO applying migration 57 of 60", "INFO applying migration 58 of 60", "INFO applying migration 59 of 60", "INFO applying migration 60 of 60",
 		}},
-		{mark: 38, tablesAt: 55, version: 55, logs: []string{
-			"WARN an earlier strazad left the database marked dirty at migration 38. Its tables match migration 55, so strazad set the database to migration 55 and went on",
+		{mark: 38, tablesAt: 60, version: 60, logs: []string{
+			"WARN an earlier strazad left the database marked dirty at migration 38. Its tables match migration 60, so strazad set the database to migration 60 and went on",
 		}},
-		{mark: 37, tablesAt: 48, version: 55},
+		{mark: 37, tablesAt: 48, version: 60},
 	}
 	for _, tc := range cases {
 		t.Run(fmt.Sprintf("mark at %d, tables at %d", tc.mark, tc.tablesAt), func(t *testing.T) {
@@ -441,9 +442,10 @@ func TestDownStepMarkIsSettledToItsTables(t *testing.T) {
 		version uint
 		dirty   bool
 	}{
-		{tablesAt: 52, mark: 51, version: 55, logs: []string{
+		{tablesAt: 52, mark: 51, version: 60, logs: []string{
 			"WARN an earlier strazad left the database marked dirty at migration 51. Its tables match migration 52, so strazad set the database to migration 52 and went on",
-			"INFO applying migration 53 of 55", "INFO applying migration 54 of 55", "INFO applying migration 55 of 55",
+			"INFO applying migration 53 of 60", "INFO applying migration 54 of 60", "INFO applying migration 55 of 60",
+			"INFO applying migration 56 of 60", "INFO applying migration 57 of 60", "INFO applying migration 58 of 60", "INFO applying migration 59 of 60", "INFO applying migration 60 of 60",
 		}},
 		{tablesAt: 52, mark: 51, command: true, answer: 51, version: 51, logs: []string{
 			"WARN an earlier strazad left the database marked dirty at migration 51. Its tables match migration 52, so strazad set the database to migration 52 and went on",
@@ -453,7 +455,7 @@ func TestDownStepMarkIsSettledToItsTables(t *testing.T) {
 		{tablesAt: 46, mark: 45, command: true, want: alike(45, "nothing changed"), answer: 45, version: 45, dirty: true},
 		{tablesAt: 47, mark: 46, want: alike(46, "did not start"), version: 46, dirty: true},
 		{tablesAt: 47, mark: 46, command: true, want: alike(46, "nothing changed"), answer: 46, version: 46, dirty: true},
-		{tablesAt: 49, mark: 48, version: 55},
+		{tablesAt: 49, mark: 48, version: 60},
 		{tablesAt: 49, mark: 48, command: true, answer: 48, version: 48},
 	}
 	for _, tc := range cases {

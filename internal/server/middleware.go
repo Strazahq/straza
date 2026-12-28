@@ -148,12 +148,22 @@ func (a *App) countHTTPError(r *http.Request, status string) {
 	}
 }
 
+// callerLeft is the log line of a request that its own caller ended, by
+// closing the window or by giving up.
+const callerLeft = "the caller ended the request before strazad answered"
+
 // logFailure writes the ONE Error record every 5xx answer owes: the message
 // as the record text, then correlation_id (from the per-request logger),
 // status, route, method, the authenticated actor when the admin plane
-// bound one, and the cause when there is one.
+// bound one, and the cause when there is one. A request that failed because
+// its own caller ended it is no fault of Straza, and nobody reads its
+// answer, so its record is a Warn with callerLeft for its text.
 func (a *App) logFailure(r *http.Request, status, msg string, err error, extra ...any) {
-	a.logFailureAt(r, slog.LevelError, status, msg, err, extra...)
+	level := slog.LevelError
+	if errors.Is(r.Context().Err(), context.Canceled) && errors.Is(err, context.Canceled) {
+		level, msg = slog.LevelWarn, callerLeft
+	}
+	a.logFailureAt(r, level, status, msg, err, extra...)
 }
 
 // logFailureAt is logFailure at level, for a request whose end its caller

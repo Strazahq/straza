@@ -401,7 +401,7 @@ func TestEnforceSpoolCapCountsOnlyRealRemovals(t *testing.T) {
 				t.Cleanup(func() { removeSpoolFile = oldRm })
 			}
 
-			enforceSpoolCap(dir, paths)
+			NewSpool(filepath.Join(dir, "spool.jsonl")).enforceSpoolCap(paths, 0, false)
 
 			var keptNames []string
 			for _, p := range paths {

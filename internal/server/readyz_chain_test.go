@@ -16,12 +16,13 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/store"
 	"github.com/strazahq/straza/internal/wire"
 )
 
 const (
-	chainDownLine = `readiness: the audit consumer has failed for 30 seconds and wrote no record to the chain, so /readyz answers 503 until it does. No new audit record reaches the chain until then. The lines that start with "audit: append batch" or "The audit consumer stopped" name the cause`
+	chainDownLine = `readiness: the audit consumer has failed for 30 seconds and wrote no record to the chain, so /readyz answers 503 until it does. No new audit record reaches the chain until then. The lines that start with "audit: append batch", "The audit consumer stopped" or "The audit consumer cannot start" name the cause`
 	chainUpLine   = `readiness: the audit consumer works again`
 )
 
@@ -176,7 +177,7 @@ func (r *chainFaultRepo) AppendChained(ctx context.Context, events []store.Chain
 // The two lines come once for each turn, although each step probes twice.
 func TestReadyzChainBooted(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,

@@ -513,8 +513,8 @@ func TestCredPushRefusedAtConnect(t *testing.T) {
 		refuse     func(f *fakeStrazad)
 		reacquires bool
 	}{
-		{"401 at connect re-acquires", func(f *fakeStrazad) { f.sessions = map[string]fakeSession{} }, true},
-		{"403 at connect records the refusal", func(f *fakeStrazad) { f.pushRefuse, f.refreshRefuse = http.StatusForbidden, deadline }, false},
+		{"a session strazad forgot re-acquires", func(f *fakeStrazad) { f.sessions = map[string]fakeSession{} }, true},
+		{"a refused enrollment records the refusal", func(f *fakeStrazad) { f.pushRefuse, f.refreshRefuse = http.StatusUnauthorized, deadline }, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -911,15 +911,13 @@ func TestCredLapsedBounceKeepsTheRefusal(t *testing.T) {
 
 // TestCredUnnamedLookupAfterARevoke pins which window a caller that names
 // no window gets, as `straza mcp`, `straza connect` and a git helper outside
-// Claude Code and Codex send: a live window first, then the newest window,
-// revoked or not. So the revoke of the window in use stays a refusal beside
-// an older window that lapsed, which every earlier conversation of the
-// harness leaves for seven days, and only a start checks in again. A live
-// window beside it is still used, a limit that stays. A named window is looked
-// up by its name alone. Windows that are not live rank by their expiry, so
-// a long conversation that is revoked still beats a short one that lapsed
-// before the revoke, and a window that was used after the revoke of another
-// comes back once it lapsed.
+// Claude Code and Codex send: a live window first, a limit that stays. With
+// none live, the revoke of a window stays a refusal beside every window that
+// started before it, which every earlier conversation of the harness leaves
+// for seven days, and only a new start ends it, a new window that has lapsed
+// since included. Where only lapsed windows are held, that caller checks in a
+// session of its own and renews none of them. A named window is looked up by
+// its name alone.
 func TestCredUnnamedLookupAfterARevoke(t *testing.T) {
 	rows := []struct {
 		name    string
@@ -932,8 +930,10 @@ func TestCredUnnamedLookupAfterARevoke(t *testing.T) {
 	}{
 		{name: "a revoked newest window beside an older lapsed one is refused",
 			steps: []string{"start w0", "lapse", "start w1", "revoke w1"}, refused: true},
-		{name: "a lapsed newest window beside an older revoked one is renewed",
-			steps: []string{"start w0", "revoke w0", "lapse", "start w1", "lapse"}, want: "w1", checkin: true},
+		{name: "a lapsed window that started after a revoke leads to a session of the lane's own",
+			steps: []string{"start w0", "revoke w0", "lapse", "start w1", "lapse"}, want: "", checkin: true},
+		{name: "a lapsed window alone leads to a session of the lane's own",
+			steps: []string{"start w0", "lapse"}, want: "", checkin: true},
 		{name: "a live older window beside a revoked newer one is used",
 			steps: []string{"start w0", "tick", "start w1", "revoke w1"}, want: "w0"},
 		{name: "two revoked windows are refused",
@@ -942,8 +942,8 @@ func TestCredUnnamedLookupAfterARevoke(t *testing.T) {
 			steps: []string{"start w0", "lapse", "start w1", "revoke w1"}, ask: "w0", want: "w0", checkin: true},
 		{name: "a long conversation that is revoked beats a later one that lapsed before the revoke",
 			steps: []string{"start w0", "tick", "start w1", "use w0", "wait", "revoke w0"}, refused: true},
-		{name: "a window used after the revoke of another is renewed once it lapsed",
-			steps: []string{"start w0", "tick", "start w1", "revoke w1", "use w0", "lapse"}, want: "w0", checkin: true},
+		{name: "a window older than a revoke that was used after it is not renewed once it lapsed",
+			steps: []string{"start w0", "tick", "start w1", "revoke w1", "use w0", "lapse"}, refused: true},
 		{name: "a window idle since before the revoke of a newer one is refused once it lapsed",
 			steps: []string{"start w0", "tick", "start w1", "revoke w1", "lapse"}, refused: true},
 		{name: "and its own hook brings it back for the caller that names no window",
@@ -993,7 +993,7 @@ func TestCredUnnamedLookupAfterARevoke(t *testing.T) {
 			after, _ := r.checkins()
 			var refused *Refused
 			if row.refused {
-				if !errors.As(err, &refused) || refused.Status != http.StatusForbidden || refused.Sentence != revokedSentence("kill-switch push from the server") {
+				if !errors.As(err, &refused) || refused.Status != http.StatusForbidden || refused.Sentence != namelessRefusal {
 					t.Fatalf("the lookup answered session %q of window %q and %v, want the revoked refusal", got.ID, got.Harness.Session, err)
 				}
 			} else if err != nil || got.Harness.Session != row.want || !got.ExpiresAt.After(r.clock.Now()) {

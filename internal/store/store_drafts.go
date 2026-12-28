@@ -239,8 +239,7 @@ type ClosedDraft struct {
 // a remove the admin role that went. Ended lists the direct memberships
 // that ended with every role a removal deleted, and Removed those roles. An
 // App remove also names in LostAccess the roles whose access row on the
-// server went. An App remove, and an App put that revives a removed row,
-// count the credential rows they deleted. An App put that pins a first
+// server went. An App put that pins a first
 // type, changes the type or unpins names in Repinned the roles with an
 // access row on the server, by id, since it changes their covers lines or
 // type in place with no access row record. A Role put names the access
@@ -257,11 +256,16 @@ type ItemOutcome struct {
 	Ended                          []RoleAssignment
 	Removed                        []Role
 	LostAccess                     []string
-	Credentials                    int
 	Repinned                       []string
 	BindingsRemoved, BindingsAdded []ToolBinding
 	ImpliesAdded, ImpliesRemoved   []string
 	TextChanged, WasOn, On         bool
+	// Secrets names the stored secrets that a Role remove, an App remove or
+	// an App put that revives a removed row deleted, each on the one outcome
+	// whose write deleted it. Connections counts the people's own
+	// connections that went with such a server.
+	Secrets     []RemovedSecret
+	Connections int
 }
 
 // PublishResult is the outcome of a committed publish and the number of

@@ -1,8 +1,9 @@
-// The sentences of the Transcripts screen and the conversation sheet.
+// The sentences of the recorded conversations that the lists, the reader
+// and the exports share.
 import type { CaptureConfig, Transcript } from "./api";
-import { absTime, dayOf } from "./words";
+import { absTime } from "./words";
 
-// captureLine is the posture line under the title, read live from the
+// captureLine is the text of the chip beside the title, read live from the
 // config. Unreadable renders as unknown, never as off.
 export function captureLine(c: CaptureConfig | null | undefined, failed: boolean): { tone: "ok" | "plain" | "unknown"; word: string; text: string } {
   if (failed) return { tone: "unknown", word: "unknown", text: "Recording settings are unavailable." };
@@ -11,59 +12,37 @@ export function captureLine(c: CaptureConfig | null | undefined, failed: boolean
   if (c.policy_sets === 0) return { tone: "plain", word: "off", text: "No live policy records sessions." };
   const hours = c.retention_hours;
   const retention = hours === undefined ? "Retention is unavailable" : "Recorded messages are deleted after " + (hours >= 48 ? Math.round(hours / 24) + " d" : hours + " h");
-  const bodies = c.body_store === "s3" ? "Message bodies are stored in S3" : c.body_store === "inline" ? "Message bodies are stored in the database" : "Message storage is unavailable";
+  const bodies = c.body_store === "s3" ? "The text is stored in S3" : c.body_store === "inline" ? "The text is stored in the database" : "Message storage is unavailable";
   const mode = c.mode === "redact" ? "secrets masked" : c.mode === "verbatim" ? "word for word" : c.mode === "mixed" ? "word for word or with secrets masked, depending on the policy" : "recording mode unavailable";
   return { tone: "ok", word: "on", text: c.policy_sets + (c.policy_sets === 1 ? " live policy records" : " live policies record") + " sessions, " + mode + ". " + retention + ". " + bodies + "." };
 }
 
 export const modeWord = (mode: string | undefined) => (mode === "verbatim" ? "word for word" : "secrets masked");
-export const kindWord = (t: { kind: string; agent_type?: string }) => (t.kind === "prompt" ? "prompt" : t.agent_type ? "reply · " + t.agent_type : "reply");
-export const speaker = (t: { kind: string; agent_type?: string }, username: string) => (t.kind === "prompt" ? username || "user" : t.agent_type ? "assistant · " + t.agent_type : "assistant");
+// taskWord names a subagent's prompt. The agent that started it wrote it,
+// so it never reads as the person's.
+const taskWord = (agentType: string) => "Task for " + agentType;
+export const speaker = (t: { kind: string; agent_type?: string }, username: string) => (t.kind === "prompt" ? (t.agent_type ? taskWord(t.agent_type) : username || "user") : t.agent_type ? "assistant · " + t.agent_type : "assistant");
 
-export const MATCH_CONTAINS = "Contains text";
-export const MATCH_EXACT = "Exact value";
-export const EXACT_HINT = "Exact value: hashed in this browser. Only the hash is sent.";
-export const CONTAINS_HINT = "Contains text: Straza scans recorded prompts and replies for the words.";
+export const EXACT_HINT = "Your browser hashes the value. Only the hash is sent.";
 export const EXACT_NEEDS_SECURE = "Exact value needs HTTPS or localhost. Open the console over HTTPS.";
 export const TYPE_WHAT = "Type what to search for.";
-// INBOX_LINE is what an empty list of recorded sessions says.
-export const INBOX_LINE = "No session is recorded yet.";
-export const hitsWords = (n: number) => (n === 1 ? "1 turn matches" : n + " turns match");
-export const loadedWords = (n: number) => n + (n === 1 ? " transcript" : " transcripts") + " loaded";
-export const GOTO_LABEL = "Go to session";
-export const EMPTY_HITS = "No recorded messages match this search.";
-export const EMPTY_TURNS = "No recorded turns: recording is off for this session's policy, or nothing was said.";
+export const EMPTY_TURNS = "Nothing is recorded. No policy records this session, or nothing was said.";
 export const BODY_UNAVAILABLE = "(body unavailable)";
 export const BODY_MISSING = "The text of this turn is missing from the message store. Its hash on the audit chain proves the loss. Check the store and its retention.";
 export const truncatedLine = (hash: string) => "Truncated. Full content hash " + hash;
 
-// What the screen and the sheet say while they are reading, and the subject
-// of the sheet's read for the sentence a failed read prints.
+// What the lists say while they are read.
 export const READING_LIST = "Reading the recorded conversations.";
 export const SEARCHING = "Searching the recorded turns.";
-export const READING_TURNS = "Reading the recorded turns of this session.";
-export const SUBJECT_TURNS = "The recorded turns";
 
 // clockTime is the wall clock part of a stamp in the active zone. A turn
 // carries the clock and the day band above it carries the day.
 export const clockTime = (iso: string) => absTime(iso).slice(11, 19);
 
-// turnsLine is the sheet's description: whose session it is, how many turns
-// were captured, and when the conversation ran. A conversation inside one
-// day names the day once and the clocks; one across midnight names both
-// stamps in full.
-export function turnsLine(username: string | undefined, n: number, from: string, to: string): string {
-  const who = (username || "The user is not named") + ". " + n + (n === 1 ? " turn" : " turns");
-  const span = dayOf(from) === dayOf(to)
-    ? " on " + dayOf(from) + " from " + clockTime(from) + " to " + clockTime(to)
-    : " from " + absTime(from).slice(0, 19) + " to " + absTime(to).slice(0, 19);
-  return who + span + ".";
-}
-
 // conversationText is the conversation as a reviewer reads it off the
 // console: a header naming the session, the user and the recording mode,
 // then one block per turn with the zone-labelled stamp and the speaker. A
-// lost body and a truncated turn say so in the sheet's words.
+// lost body and a truncated turn say so.
 export function conversationText(t: Transcript): string {
   const turns = t.turns || [];
   const first = turns[0];

@@ -1,0 +1,37 @@
+{
+  "description": "How strazad, straza mcp and the console word the size of a file and the largest file a tool takes. size rounds to one decimal, limit rounds down to one, and neither shows a decimal of 0. In apart, a file that a tool refuses stands beside the limit, in bytes where the short words would not show which is larger.",
+  "words": [
+    {"bytes": 0, "size": "0 bytes", "limit": "0 bytes"},
+    {"bytes": 1, "size": "1 byte", "limit": "1 byte"},
+    {"bytes": 2, "size": "2 bytes", "limit": "2 bytes"},
+    {"bytes": 999, "size": "999 bytes", "limit": "999 bytes"},
+    {"bytes": 1000, "size": "1 KB", "limit": "1 KB"},
+    {"bytes": 1001, "size": "1 KB", "limit": "1 KB"},
+    {"bytes": 1099, "size": "1.1 KB", "limit": "1 KB"},
+    {"bytes": 1100, "size": "1.1 KB", "limit": "1.1 KB"},
+    {"bytes": 65536, "size": "65.5 KB", "limit": "65.5 KB"},
+    {"bytes": 182000, "size": "182 KB", "limit": "182 KB"},
+    {"bytes": 999949, "size": "999.9 KB", "limit": "999.9 KB"},
+    {"bytes": 999950, "size": "1 MB", "limit": "999.9 KB"},
+    {"bytes": 1000000, "size": "1 MB", "limit": "1 MB"},
+    {"bytes": 2097152, "size": "2.1 MB", "limit": "2 MB"},
+    {"bytes": 26100000, "size": "26.1 MB", "limit": "26.1 MB"},
+    {"bytes": 200000000, "size": "200 MB", "limit": "200 MB"},
+    {"bytes": 999949999, "size": "999.9 MB", "limit": "999.9 MB"},
+    {"bytes": 999950000, "size": "1 GB", "limit": "999.9 MB"},
+    {"bytes": 1000000000, "size": "1 GB", "limit": "1 GB"},
+    {"bytes": 5368709120, "size": "5.4 GB", "limit": "5.3 GB"}
+  ],
+  "apart": [
+    {"bytes": 26100000, "of": 20000000, "size": "26.1 MB", "limit": "20 MB"},
+    {"bytes": 1000, "of": 999, "size": "1 KB", "limit": "999 bytes"},
+    {"bytes": 2097153, "of": 2097152, "size": "2.1 MB", "limit": "2 MB"},
+    {"bytes": 1001, "of": 1000, "size": "1,001 bytes", "limit": "1,000 bytes"},
+    {"bytes": 1000001, "of": 1000000, "size": "1,000,001 bytes", "limit": "1,000,000 bytes"},
+    {"bytes": 1000000001, "of": 1000000000, "size": "1,000,000,001 bytes", "limit": "1,000,000,000 bytes"},
+    {"bytes": 5, "of": 5, "size": "5 bytes", "limit": "5 bytes"},
+    {"bytes": 100000, "of": 100000, "size": "100,000 bytes", "limit": "100,000 bytes"},
+    {"bytes": 5, "of": 2000, "size": "5 bytes", "limit": "2 KB"},
+    {"bytes": 2080000, "of": 2097152, "size": "2,080,000 bytes", "limit": "2,097,152 bytes"}
+  ]
+}

@@ -2,10 +2,14 @@ package spine
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -103,6 +107,80 @@ func TestDeadLetterReplay(t *testing.T) {
 	}
 	if res.Replayed != 0 || res.Remaining != 3 || res.Stopped == "" {
 		t.Fatalf("replay 3 = %+v", res)
+	}
+}
+
+// TestReplayMeetsThePurge pins a replay that runs beside the retention pass:
+// the pass deletes the prompt that the sink has just accepted, before the
+// replay does, so the prompt is done and the replay goes on with the rest.
+func TestReplayMeetsThePurge(t *testing.T) {
+	bus, ctx := startSpineBus(t)
+	for _, kind := range []string{"prompt", "tool"} {
+		raw, err := json.Marshal(newDeadLetterRecord("es", "STRAZA_AUDIT", "straza.audit."+kind, 1, 3, "HTTP 413", []byte(`{"id":"`+kind+`"}`)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := bus.ParkDeadLetter(ctx, "es", raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rc := &receiver{statusFor: func(string) int {
+		if _, err := PurgeCapturedDeadLetters(ctx, bus, time.Now().Add(time.Hour)); err != nil {
+			t.Error(err)
+		}
+		return http.StatusOK
+	}}
+
+	res, err := ReplaySink(ctx, bus, NewWebhookSink("es", rc.start(t).URL, nil, nil), 0, nil)
+	if want := (ReplayResult{Replayed: 2}); err != nil || res != want {
+		t.Errorf("ReplaySink = %+v, %v, want %+v", res, err, want)
+	}
+	if got, want := rc.accepted(), []string{`{"id":"prompt"}`, `{"id":"tool"}`}; !slices.Equal(got, want) {
+		t.Errorf("the sink got %q, want %q", got, want)
+	}
+}
+
+// TestReplayAsksTheBusForTenSeconds pins the wait for one answer of the
+// event bus: only a bus that says nothing for the whole of it is silent, and
+// an error of the bus or the end of the caller's own time keeps its error.
+func TestReplayAsksTheBusForTenSeconds(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("no such stream")
+	for _, tc := range []struct {
+		name   string
+		time   time.Duration // the caller's own time
+		answer time.Duration // when the bus answers
+		err    error         // with what
+		want   error
+		silent bool
+		took   time.Duration
+	}{
+		{"an answer", time.Minute, 9 * time.Second, nil, nil, false, 9 * time.Second},
+		{"an error of the bus", time.Minute, time.Second, refused, refused, false, time.Second},
+		{"no answer", time.Minute, time.Hour, nil, context.DeadlineExceeded, true, 10 * time.Second},
+		{"the caller's time ends first", 4 * time.Second, time.Hour, nil, context.DeadlineExceeded, false, 4 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), tc.time)
+				defer cancel()
+				started := time.Now()
+				err := askBus(ctx, func(ctx context.Context) error {
+					select {
+					case <-time.After(tc.answer):
+						return tc.err
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				})
+				if !errors.Is(err, tc.want) || errors.Is(err, ErrReplayBusSilent) != tc.silent {
+					t.Errorf("askBus = %v, want %v and silent %t", err, tc.want, tc.silent)
+				}
+				if took := time.Since(started); took != tc.took {
+					t.Errorf("askBus took %s, want %s", took, tc.took)
+				}
+			})
+		})
 	}
 }
 

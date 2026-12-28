@@ -6,6 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/redact"
 )
 
@@ -24,6 +25,21 @@ func auditSummary(summary string) string {
 	masked := redact.Redact(strings.ReplaceAll(summary, SummaryLineMark, "\n"))
 	masked = cutBearer.ReplaceAllString(masked, redact.Mark+"${1}")
 	return strings.ReplaceAll(masked, "\n", SummaryLineMark)
+}
+
+// SummaryTool answers the MCP server and the tool that summary names, as the
+// decision record of the same call names them: the server and its tool of an
+// MCP call, the harness's own name of a tool Straza does not classify, and
+// for any other call the tool word with no server.
+func SummaryTool(summary string) (app, tool string) {
+	if name, ok := strings.CutPrefix(summary, policy.ToolOther+": "); ok {
+		return "", name
+	}
+	sv := parseSummary(summary)
+	if sv.ToolName != "" {
+		return sv.App, sv.ToolName
+	}
+	return sv.App, sv.Tool
 }
 
 // cutBearer is redact.BearerToken with a value of any length, followed by

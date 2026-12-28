@@ -184,7 +184,7 @@ export function RegistryTab() {
         <AlertDialogContent className="sm:max-w-[560px]">
           <AlertDialogHeader>
             <AlertDialogTitle className="font-mono">{retireTitle(shortHash(ask ? ask.hash : ""))}</AlertDialogTitle>
-            <AlertDialogDescription>{retireBody(ask ? ask.platforms.length : 0)}</AlertDialogDescription>
+            <AlertDialogDescription>{ask ? retireBody(ask.artifact, ask.platforms.length) : ""}</AlertDialogDescription>
           </AlertDialogHeader>
           {refusal && <RefusedError subject={RETIRE_VERB} message={refusal} />}
           <AlertDialogFooter>

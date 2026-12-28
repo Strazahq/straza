@@ -30,8 +30,9 @@ export class ApiError extends Error {
 // an RFC 6749 error body as the answer instead of throwing. timeoutMs
 // replaces the hard timeout for a call the server itself bounds longer.
 // headers is handed the headers of a JSON answer that succeeded, for the
-// one reader that needs one, the audit page's cut mark.
-export type RequestOptions = { form?: boolean; yaml?: boolean; authed?: boolean; oauth?: boolean; text?: boolean; timeoutMs?: number; headers?: (h: Headers) => void };
+// one reader that needs one, the audit page's cut mark. bearer is sent in
+// place of the session's token, and keepalive lets the call outlive the page.
+export type RequestOptions = { form?: boolean; yaml?: boolean; authed?: boolean; oauth?: boolean; text?: boolean; timeoutMs?: number; headers?: (h: Headers) => void; bearer?: string; keepalive?: boolean };
 
 // retryAfterOf reads a Retry-After header in seconds, or 0.
 function retryAfterOf(resp: Response): number {
@@ -41,7 +42,7 @@ function retryAfterOf(resp: Response): number {
 }
 
 // errorOf reads the server's error sentence from a JSON body, or "".
-function errorOf(data: unknown): string {
+export function errorOf(data: unknown): string {
   if (data && typeof data === "object" && "error" in data && typeof (data as { error: unknown }).error === "string") {
     return (data as { error: string }).error;
   }
@@ -53,7 +54,7 @@ function errorOf(data: unknown): string {
 // an authed call loses the session before the error reaches the caller.
 // text answers the body as text, for a document the server serves as a
 // file, such as a role's export.
-export async function request<T>(method: string, path: string, body?: unknown, { form = false, yaml = false, authed = true, oauth = false, text = false, timeoutMs = TIMEOUT_MS, headers: onHeaders }: RequestOptions = {}): Promise<T> {
+export async function request<T>(method: string, path: string, body?: unknown, { form = false, yaml = false, authed = true, oauth = false, text = false, timeoutMs = TIMEOUT_MS, headers: onHeaders, bearer: given, keepalive }: RequestOptions = {}): Promise<T> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   const headers: Record<string, string> = {};
@@ -68,11 +69,11 @@ export async function request<T>(method: string, path: string, body?: unknown, {
     headers["Content-Type"] = "application/json";
     payload = JSON.stringify(body);
   }
-  const bearer = token();
+  const bearer = given ?? token();
   if (authed && bearer) headers["Authorization"] = "Bearer " + bearer;
   let resp: Response;
   try {
-    resp = await fetch(path, { method, headers, body: payload, signal: ctrl.signal });
+    resp = await fetch(path, { method, headers, body: payload, signal: ctrl.signal, keepalive });
   } catch {
     throw new ApiError("unreachable", 0, true);
   } finally {
@@ -92,7 +93,8 @@ export async function request<T>(method: string, path: string, body?: unknown, {
   if (oauth && resp.status >= 400 && resp.status < 500 && error) return data as T;
   const message = error || "HTTP " + resp.status;
   if (resp.status === 401 && authed) {
-    lose(message);
+    // A call without a token says nothing about the session the tab stores.
+    if (bearer) lose(message, bearer);
     throw new ApiError(message, 401);
   }
   if (!resp.ok) throw new ApiError(message, resp.status, false, retryAfterOf(resp), data ?? undefined);
@@ -114,7 +116,22 @@ export type Credential = {
   agents?: string;
   inject?: { as?: string; name?: string; template?: string };
   oauth?: { provider?: string; scopes?: string[] };
-  serviceToken?: { grant?: string; tokenUrl?: string; clientId?: string; scopes?: string[] };
+  serviceToken?: ServiceToken;
+};
+
+// ServiceToken is the block of a server's own token. tokenUrl, clientId and
+// scopes go with the grants secret and assertion, keyId, issuer and claims
+// with self_signed, and subject and audience with assertion and self_signed.
+export type ServiceToken = {
+  grant?: string;
+  tokenUrl?: string;
+  clientId?: string;
+  scopes?: string[];
+  keyId?: string;
+  issuer?: string;
+  subject?: string;
+  audience?: string;
+  claims?: Record<string, string>;
 };
 
 export type ManifestDoc = {
@@ -141,7 +158,13 @@ export type ManifestDoc = {
 // access mark, its description and the request it makes. Every other member,
 // such as its parameters or its body, stays as stored, because an edit of
 // the document by path must not lose it.
-export type RestToolDoc = { name: string; access?: string; description?: string; request?: { method?: string; path?: string }; [k: string]: unknown };
+export type RestToolDoc = { name: string; access?: string; description?: string; request?: { method?: string; path?: string; address?: RestAddress }; [k: string]: unknown };
+
+// RestAddress stands in place of a path in a tool that sends a file to an
+// address the agent passes on: the hosts it may be at, and from, which maps
+// each tool of the server whose answer holds such an address to the place
+// of the address in that answer.
+export type RestAddress = { hosts?: string[]; from?: Record<string, string> };
 
 // ObjectsBlock is the straza.objects block of app-manifest revision 7: the
 // type of the objects a server's tools reach, its plural, the tool that
@@ -186,6 +209,10 @@ export type AppRow = {
   admin_role?: string;
   admin_role_id?: string;
   may_change?: boolean;
+  // fingerprint names the stored manifest on list rows. A save of a document
+  // made from this row sends it back as expected_base. It is empty when the
+  // session may not change the server or the manifest cannot be compared.
+  fingerprint?: string;
   // may_cover_every says on list rows whether the caller may write covers
   // every on a role this server owns. Absent from an older server.
   may_cover_every?: boolean;
@@ -272,7 +299,9 @@ export type ProviderRow = { name: string; scopes?: string[]; redirect_uri?: stri
 // AuditRow is one chain record as GET /v1/admin/audit returns it: ce is the
 // CloudEvent as a JSON string, parsed by the reader that needs it, and the
 // two usernames are read-time enrichments beside the hashed bytes.
-export type AuditRow = { seq: number; ce: string; username?: string; decidedByUsername?: string; about?: string; hash?: string; prevHash?: string };
+// AuditRow is a record of the audit log. at is when its tool call was made,
+// which only the calls of a conversation come with.
+export type AuditRow = { seq: number; ce: string; username?: string; decidedByUsername?: string; about?: string; hash?: string; prevHash?: string; at?: string };
 
 export type ChangeRow = { cursor: string; type: string; op: string; id: string; at: string };
 
@@ -391,10 +420,15 @@ export const dryRunApp = (yaml: string) => request<DryRunAnswer>("POST", "/v1/ad
 export const importServerJSON = (record: unknown) => post<ImportAnswer>("/v1/admin/apps/import", record);
 
 export const listSecrets = (id: string) => get<SecretRow[]>("/v1/admin/apps/" + enc(id) + "/secrets");
+// SECRET_TIMEOUT_MS bounds the two calls that change a secret. The server
+// answers once a command server's old process ended, after the calls it runs.
+const SECRET_TIMEOUT_MS = 60000;
 // setSecret stores the shared row when role is empty, a per-role override
 // otherwise. The value travels once, in the body.
-export const setSecret = (id: string, value: string, role = "") => post<SecretRow>("/v1/admin/apps/" + enc(id) + "/secrets", role ? { value, role } : { value });
-export const removeSecret = (id: string, role = "") => del<unknown>("/v1/admin/apps/" + enc(id) + "/secrets" + (role ? "/" + enc(role) : ""));
+export const setSecret = (id: string, value: string, role = "") =>
+  request<SecretRow>("POST", "/v1/admin/apps/" + enc(id) + "/secrets", role ? { value, role } : { value }, { timeoutMs: SECRET_TIMEOUT_MS });
+export const removeSecret = (id: string, role = "") =>
+  request<unknown>("DELETE", "/v1/admin/apps/" + enc(id) + "/secrets" + (role ? "/" + enc(role) : ""), undefined, { timeoutMs: SECRET_TIMEOUT_MS });
 
 export const listRoles = () => get<RoleRow[]>("/v1/admin/roles");
 // createRole makes a role; server and tools together make it a role that
@@ -454,6 +488,12 @@ export type DecisionBucket = { start: string; allowed: number; approval: number;
 // newest recorded reason for it and seq, the record that carries that
 // reason (openapi 0.153.0). app is "" for a hook-lane tool.
 export type StoppedRow = { app: string; tool: string; outcome: "denied" | "approval"; count: number; reason: string; seq: number };
+// ApprovedRow is one of the five tools with the most requests a person
+// approved in the window, with who approved the newest one, when and with
+// which reason, and seq, its record (openapi 0.218.0). app is "" for a tool
+// of the harness. A reader who may read neither approvals nor the audit log
+// gets no at, and then reason is "" whatever the approver wrote.
+export type ApprovedRow = { app: string; tool: string; count: number; by: string; at?: string; reason: string; seq: number };
 // ServerCalls is one of the MCP servers with the most tool calls in the
 // window. app is "" for the harness tools, which have no failed count.
 export type ServerCalls = { app: string; calls: number; denied: number; failed: number };
@@ -464,18 +504,21 @@ export type ServerCalls = { app: string; calls: number; denied: number; failed: 
 // with the current one, sent only on a read that asks for the hour window
 // (openapi 0.140.0). stopped, approvals and servers describe the asked
 // window, the last 60 minutes for the hour: stopped is at most five rows by
-// count and servers at most six. before is the period of the same length
+// count and servers at most six. approved is at most five rows beside them,
+// and approvedOther counts the approved requests of the other tools, so
+// both add up to approvals.approved. before is the period of the same length
 // before, absent for the hour and while it is not counted in full, and
 // approvalsBefore is the approvals of that period, present whenever before
 // is. counting is present while older records are still counted, oldest
-// first, up to through, which is absent until the count has stored its
-// first position. namesCut says an hour in the window had more than 500
-// names.
+// first, up to through, which is absent until the count has a position.
+// namesCut says an hour in the window had more than 500 names.
 export type DecisionsBlock = {
   since: string;
   buckets: DecisionBucket[];
   minutes?: DecisionBucket[];
   stopped: StoppedRow[];
+  approved?: ApprovedRow[];
+  approvedOther?: number;
   approvals: { approved: number; denied: number; expired: number };
   servers: ServerCalls[];
   before?: { allowed: number; approval: number; denied: number };
@@ -501,9 +544,10 @@ export type OverviewAnswer = {
   decisions?: DecisionsBlock;
 };
 // overview reads the last 24 hours. window "hour" also asks for the
-// decisions block's minutes, and "7d" and "30d" ask for the hours of 7 and
-// 30 days.
-export const overview = (window?: "hour" | "7d" | "30d") => get<OverviewAnswer>("/v1/admin/overview" + (window ? "?window=" + window : ""));
+// decisions block's minutes, "7d" and "30d" ask for the hours of 7 and 30
+// days, and a from and a to for the hours that start between them.
+export const overview = (asked?: "hour" | "7d" | "30d" | { from: string; to: string }) =>
+  get<OverviewAnswer>("/v1/admin/overview" + (!asked ? "" : typeof asked === "string" ? "?window=" + asked : "?from=" + enc(asked.from) + "&to=" + enc(asked.to)));
 // ConfigAnswer is GET /v1/admin/config, the redacted effective
 // configuration: values and presence booleans, never a connection string.
 export type ConfigAnswer = {
@@ -585,6 +629,9 @@ export type UserRow = {
   locks: LockRow[];
   last_seen?: string;
   sponsored_count: number;
+  // can_start_session says whether an agent or a service has a way to start
+  // a session. It is absent for a person and from an older server.
+  can_start_session?: boolean;
 };
 
 // UserDetail is GET /v1/admin/users/{id}: the row plus the counts and, on
@@ -640,8 +687,6 @@ export type SessionRow = {
   folder?: string;
 };
 
-export type ConversationRow = { session_id: string; user_id: string; username?: string; turns: number; first_at: string; last_at: string; preview: string };
-
 export type TurnRow = {
   at: string;
   kind: string;
@@ -656,7 +701,8 @@ export type TurnRow = {
   username?: string;
 };
 
-export type Transcript = { session_id: string; username?: string; turns: TurnRow[] };
+// more says that the session has turns past the ones the server sent.
+export type Transcript = { session_id: string; username?: string; turns: TurnRow[]; more?: boolean };
 
 export type CaptureConfig = { policy_sets?: number; mode?: string; retention_hours?: number; body_store?: string };
 
@@ -694,11 +740,6 @@ export const revokeSessions = (ids: string[]) => post<{ revoked: number }>("/v1/
 // many there are, in the same one call.
 export const revokeUserSessions = (userID: string) => post<{ revoked: number }>("/v1/admin/sessions/revoke", { user: userID });
 export const sessionTranscript = (id: string) => get<Transcript>("/v1/admin/sessions/" + enc(id) + "/transcript");
-
-export const listConversations = (limit: number) => get<ConversationRow[]>("/v1/admin/transcripts?limit=" + limit);
-// searchTurns takes q (substring) or hash (sha256:<hex> of the exact
-// content), plus user and limit, as the caller builds them.
-export const searchTurns = (q: string) => get<TurnRow[]>("/v1/admin/transcripts/search?" + q);
 export const captureConfig = () => get<{ capture?: CaptureConfig }>("/v1/admin/config");
 
 // ---- the Roles area ----
@@ -851,7 +892,12 @@ export const decideApproval = (id: string, verdict: "approve" | "deny", reason: 
 // ApproverDeviceRow is one enrolled approver device, a phone or a browser,
 // as GET /v1/admin/approvers answers it. push_routes 0 means no push
 // notification reaches it. app_version and app_build are absent until the
-// phone's app reports them, and a browser never does.
+// phone's app reports them, and a browser never does. state says whether the
+// device can approve, waits to be allowed on its person's phone, or stopped
+// waiting without it, and pending_until when a device of the last two goes
+// and frees the person's one waiting place. can_confirm says whether a new
+// device of the person can be allowed on it. An older strazad sends none of
+// the three: each of its devices can approve and none can confirm.
 export type ApproverDeviceRow = {
   id: string;
   user_id: string;
@@ -865,6 +911,9 @@ export type ApproverDeviceRow = {
   push_routes: number;
   app_version?: string;
   app_build?: number;
+  state?: "allowed" | "pending" | "ended";
+  pending_until?: string;
+  can_confirm?: boolean;
 };
 export const listApproverDevices = () => get<ApproverDeviceRow[]>("/v1/admin/approvers");
 export const revokeApproverDevice = (id: string) => del<{ status: string }>("/v1/admin/approvers/" + enc(id));
@@ -901,7 +950,10 @@ export const testChannel = (name: string) => post<ChannelTestReport>("/v1/admin/
 export type SinkStream = { stream: string; pending: number; inflight: number; delivered: number; duplicates: number; parked: number; last_error?: string; last_error_at?: string };
 export type SinkRow = { name: string; type: string; target: string; batch: number; subjects: string[]; parked: number; streams: SinkStream[] };
 export const listSinks = () => get<SinkRow[]>("/v1/admin/sinks");
-export const replaySink = (name: string) => post<unknown>("/v1/admin/sinks/" + enc(name) + "/replay");
+// REPLAY_TIMEOUT_MS is longer than strazad waits for a silent event bus and a
+// slow receiver before it answers what stopped the replay.
+const REPLAY_TIMEOUT_MS = 30000;
+export const replaySink = (name: string) => request<unknown>("POST", "/v1/admin/sinks/" + enc(name) + "/replay", undefined, { timeoutMs: REPLAY_TIMEOUT_MS });
 
 // AttestationHashRow is one registry row. current (0.102.0) is true when
 // the hash is the render this server publishes now for the artifact.
@@ -930,7 +982,10 @@ export const readSelf = () => get<SelfAnswer>("/v1/self");
 
 // SelfDevice is one of the person's own approver devices as
 // GET /v1/self/devices answers it, newest first. attestation and last_seen
-// are left out when empty.
+// are left out when empty. A device whose state is pending waits to be
+// allowed on the person's phone and goes at pending_until, and one with
+// can_confirm can allow it. An older strazad sends none of the three: each of
+// its devices can approve and none can confirm.
 export type SelfDevice = {
   id: string;
   name: string;
@@ -940,10 +995,13 @@ export type SelfDevice = {
   created_at: string;
   last_seen?: string;
   notifies: boolean;
+  state?: "allowed" | "pending";
+  pending_until?: string;
+  can_confirm?: boolean;
 };
 export const selfDevices = () => get<{ devices: SelfDevice[] }>("/v1/self/devices");
-// removeSelfDevice removes one of the person's own devices; an id that is
-// not theirs answers 404 with a sentence.
+// removeSelfDevice removes one of the person's own browsers; an id that is
+// not theirs answers 404 with a sentence, and a phone 403 remove_on_phone.
 export const removeSelfDevice = (id: string) => del<unknown>("/v1/self/devices/" + enc(id));
 // selfRequests answers the rows GET /v1/approver/pending answers for the
 // same scope, without a challenge, so nothing can be decided from them.
@@ -1001,7 +1059,8 @@ export const connectDelete = (app: string, user = "") => del<unknown>("/v1/conne
 
 // SelfEnrollToken is the mint of this person's own one-time enrol token, for
 // this browser or for a phone: the console's envelope plus the project; 429
-// is the per-user cooldown, carried as retryAfter.
+// is the per-user cooldown, carried as retryAfter, and 409 device_waiting
+// means that another new device holds the person's one waiting place.
 export type SelfEnrollToken = {
   enroll_token: string;
   expires_in: number;
@@ -1026,8 +1085,9 @@ export type DraftDoor = "console" | "strazactl" | "straza-app" | "apps-directory
 
 // DraftItem is one object a draft writes: doc is its canonical document and
 // base its fingerprint at the draft's last check, empty when it was absent.
-// base comes only to a reader who may read the object, existed to every
-// reader, and withheld says why doc and base are left out.
+// base comes only to a reader who may read the object, and a server's only
+// to one who may change it. existed comes to every reader, and withheld says
+// why doc and base are left out.
 export type DraftItem = { kind: DraftKind; name: string; op: DraftOp; doc?: string; base?: string; existed: boolean; withheld?: string };
 
 // DraftPrincipal is who wrote a revision or decided a draft. agent marks a
@@ -1087,12 +1147,21 @@ export type DraftFinding = {
   // role being its object. rule, server and tools name the policy rule of
   // a local allow or of a rule that names nothing registered.
   // binds_proposer marks a changed policy that applies to the proposer.
+  // rules names, on a folded line, the rules of the set its object names
+  // whose parts collapsed into its sentence, in order and each once.
   rows?: { server: string; tool: string }[];
   rule?: string;
   server?: string;
   tools?: string[];
   binds_proposer?: boolean;
+  rules?: string[];
+  // lines are the sentence tool by tool, for a line of its own each.
+  // files are the tools that newly send files, and note stands under them.
+  lines?: string[];
+  files?: DraftFileRow[];
+  note?: string;
 };
+export type DraftFileRow = { tool: string; types: string[]; max_bytes: number };
 
 // DraftGate is the gate on one side of a gain row: the policy rule and
 // policy that decide it, hold or ticket with its time in seconds, who
@@ -1188,7 +1257,7 @@ export type DraftSummary = {
   decided_by?: DraftPrincipal;
 };
 
-export type DraftRevision = { revision: number; author: DraftPrincipal; door: DraftDoor; digest: string; mechanical?: boolean; created_at: string };
+export type DraftRevision = { revision: number; author: DraftPrincipal; door: DraftDoor; digest?: string; mechanical?: boolean; created_at: string };
 
 // DraftChange is the published before and after of one object; implied
 // marks one a removal took along.
@@ -1225,8 +1294,10 @@ export type DraftDetail = {
 export type DraftAnswer = { draft: Draft; verdict: DraftVerdict };
 export type DraftCheckAnswer = { items: DraftItem[]; verdict: DraftVerdict };
 // DraftItemIn is an item as a body sends it: the server stamps the base and
-// reads existed from live state, so a body carries neither.
-export type DraftItemIn = Pick<DraftItem, "kind" | "name" | "op" | "doc">;
+// reads existed from live state, so a body carries neither. expected_base is
+// the fingerprint of the live object that doc was made from. strazad refuses
+// the whole request with 409 when the object has another one by then.
+export type DraftItemIn = Pick<DraftItem, "kind" | "name" | "op" | "doc"> & { expected_base?: string };
 export type DraftBody = { documents?: string[]; items?: DraftItemIn[]; note?: string; working?: boolean };
 export type DraftUpdateBody = { revision: number; documents?: string[]; items?: DraftItemIn[]; note?: string };
 export type DraftRebaseBody = { revision: number; picks?: Record<string, "draft" | "live"> };

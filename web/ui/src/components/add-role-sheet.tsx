@@ -12,7 +12,7 @@ import { YamlFold } from "@/components/yaml-fold";
 import { coversKey, coversOf, pinnedOf, uncovered } from "@/lib/access-covers";
 import { fileCommands, missingCovers } from "@/lib/access-object-words";
 import { type Plan, emptyPlan, grantMatchers, sameRules } from "@/lib/access-plan";
-import { type AccessRead, accessRead, mayWritePolicy, readSetText, retires } from "@/lib/access-read";
+import { type AccessRead, accessRead, readSetText, retires } from "@/lib/access-read";
 import { type AppRow, type BindingRow, type PreviewEntry, type RoleRow, type ToolRow, catalogPreview, listRoles } from "@/lib/api";
 import { type GrantInput, storedRules } from "@/lib/grant-commit";
 import { heldSets } from "@/lib/held-kinds";
@@ -34,6 +34,7 @@ import {
   roleNameOf,
   rolePrefix,
 } from "@/lib/server-roles-words";
+import { mayWrite } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 // The Add role sheet of a server's Roles tab:
@@ -102,7 +103,7 @@ export function AddRoleSheet({ app, tools, role, roles, binding, globalAdmin, op
   const names = tools.map((t) => t.name);
   // A session that may not publish policy picks the tools and reads the
   // Policy column; it is asked only while the sheet is open.
-  const readOnly = open && !mayWritePolicy();
+  const readOnly = open && !mayWrite("policy");
 
   // Every open starts from the role the sheet was opened over, so a
   // cancelled edit never leaves its ticks behind on the next one. An edit
@@ -118,7 +119,7 @@ export function AddRoleSheet({ app, tools, role, roles, binding, globalAdmin, op
     setDescription(role ? role.description || "" : "");
     const seed = (r: AccessRead) => {
       setRead(r);
-      setPlan(!mayWritePolicy() && r.initial.reach === "today" ? { ...r.initial, reach: "tick" } : r.initial);
+      setPlan(!mayWrite("policy") && r.initial.reach === "today" ? { ...r.initial, reach: "tick" } : r.initial);
     };
     if (!role) seed(NEW_READ);
     else {

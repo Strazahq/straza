@@ -189,6 +189,14 @@ var AdminRouteArea = map[string]string{
 	"GET /v1/admin/sessions/{id}/transcript": "transcripts",
 	"GET /v1/admin/transcripts":              "transcripts",
 	"GET /v1/admin/transcripts/search":       "transcripts",
+	// The handlers leave out what belongs to audit, sessions and identity
+	// for a caller without that area's read grant.
+	"GET /v1/admin/conversations":            "transcripts",
+	"GET /v1/admin/conversations/users":      "transcripts",
+	"GET /v1/admin/conversations/groups":     "transcripts",
+	"GET /v1/admin/conversations/values":     "transcripts",
+	"GET /v1/admin/conversations/{id}":       "transcripts",
+	"GET /v1/admin/conversations/{id}/turns": "transcripts",
 
 	// audit: decision/admin event history. Its rows hold no conversation
 	// text, and a tool record holds the tool's input.

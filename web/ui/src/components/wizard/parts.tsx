@@ -2,8 +2,9 @@ import * as React from "react";
 import { ChevronRightIcon } from "lucide-react";
 import { RadioGroup as RadioGroupPrimitive } from "radix-ui";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
-import { FetchError, RefusedError } from "@/components/error-state";
+import { FetchError, RefusedError, StoredNote } from "@/components/error-state";
 import { HelpTip } from "@/components/help-tip";
+import { NOT_CHECKED } from "@/lib/publish-words";
 import { didNotRun } from "@/lib/server-words";
 import { cn } from "@/lib/utils";
 import type { HealthRead } from "@/lib/words";
@@ -235,21 +236,22 @@ export function RadioRow({ value, label, tip, fact, line, on, off, small, childr
   );
 }
 
-export type RowState = "pending" | "running" | "done" | "failed" | "refused";
+export type RowState = "pending" | "running" | "done" | "failed" | "refused" | "skipped";
 export type Row = { key: "install" | "secret" | "listing" | "check"; label: string; state: RowState };
 
-const ROW_HUE: Record<RowState, string> = { pending: "text-muted-foreground", running: "text-muted-foreground", done: "text-ok", failed: "text-danger", refused: "text-danger" };
+const ROW_HUE: Record<RowState, string> = { pending: "text-muted-foreground", running: "text-muted-foreground", done: "text-ok", failed: "text-danger", refused: "text-danger", skipped: "text-muted-foreground" };
 
 // Landed lists the install rows: a number before they run, then the state
 // word each landed in. The number takes a narrow column, and the state
-// word one wide enough for the longest state.
+// word one wide enough for the longest state. A check that did not run has
+// no state word and says so in place of its label.
 export function Landed({ rows, numbered }: { rows: Row[]; numbered?: boolean }) {
   return (
     <ol className="m-0 flex list-none flex-col gap-1 p-0 text-dense" data-landed>
       {rows.map((r, i) => (
         <li key={r.key} className="flex items-center gap-2.5">
-          <span className={cn("shrink-0 font-mono text-caption leading-4", numbered ? "w-4 text-muted-foreground" : cn("w-16", ROW_HUE[r.state]))}>{numbered ? i + 1 : r.state}</span>
-          <span className="text-foreground">{r.label}</span>
+          <span className={cn("shrink-0 font-mono text-caption leading-4", numbered ? "w-4 text-muted-foreground" : cn("w-16", ROW_HUE[r.state]))}>{numbered ? i + 1 : r.state === "skipped" ? "" : r.state}</span>
+          <span className={r.state === "skipped" ? "text-muted-foreground" : "text-foreground"}>{r.state === "skipped" ? NOT_CHECKED : r.label}</span>
         </li>
       ))}
     </ol>
@@ -273,14 +275,16 @@ export function HealthBox({ read }: { read: HealthRead }) {
 }
 
 // Problem is a write that did not land. heading words a state that is not
-// known, where the default "<subject> did not run." would be wrong.
-export type Problem = { subject: string; text: string; unreachable: boolean; heading?: string };
+// known, where the default "<subject> did not run." would be wrong. stored
+// says the write landed after all, and text is Straza's sentence about it.
+export type Problem = { subject: string; text: string; unreachable: boolean; heading?: string; stored?: boolean };
 
 // ProblemBlock is a write that did not land: violet when it never reached
 // strazad and the state is unknown, red with the server's sentence when
-// the server refused it.
+// the server refused it, and the note when it landed after all.
 export function ProblemBlock({ problem }: { problem: Problem | null }) {
   if (!problem) return null;
+  if (problem.stored) return <StoredNote said={problem.text} />;
   return problem.unreachable
     ? <FetchError subject={problem.subject} heading={problem.heading ?? didNotRun(problem.subject)} detail={problem.text} />
     : <RefusedError subject={problem.subject} message={problem.text} />;

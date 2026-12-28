@@ -1,0 +1,82 @@
+apiVersion: straza.dev/v1beta1
+kind: Role
+metadata:
+    name: asc-alpha-release
+spec:
+    bindings:
+        - app: asc-alpha
+          tools:
+            - accessibility_declarations_list
+            - age_rating_get
+            - age_rating_update
+            - app_get
+            - app_info_localization_create
+            - app_info_localization_update
+            - app_info_localizations_list
+            - app_infos_list
+            - asset_image_commit
+            - asset_image_delete
+            - asset_image_get
+            - asset_image_reserve
+            - asset_library_get
+            - asset_ref_data_list
+            - availability_get
+            - beta_app_localizations_list
+            - beta_build_localization_create
+            - beta_build_localization_update
+            - beta_build_localizations_list
+            - beta_group_add_build
+            - beta_groups_list
+            - beta_review_submit
+            - beta_tester_invite
+            - beta_testers_list
+            - builds_list
+            - categories_list
+            - categories_update
+            - content_rights_update
+            - encryption_declarations_list
+            - export_compliance_set
+            - iap_picture_commit
+            - iap_picture_reserve
+            - iaps_list
+            - phased_release_create
+            - phased_release_delete
+            - phased_release_get
+            - phased_release_set
+            - placement_create
+            - placement_delete
+            - placements_list
+            - placements_order
+            - price_schedule_get
+            - privacy_urls_update
+            - promotional_text_update
+            - release_now
+            - review_attachment_commit
+            - review_attachment_reserve
+            - review_cancel
+            - review_detail_create
+            - review_detail_get
+            - review_detail_update
+            - review_submission_create
+            - review_submission_item_add
+            - review_submission_items_list
+            - review_submissions_list
+            - review_submit
+            - screenshot_sets_list
+            - screenshots_list
+            - territory_availabilities_list
+            - territory_availability_set
+            - upload_send
+            - version_build_get
+            - version_build_set
+            - version_create
+            - version_get
+            - version_localization_create
+            - version_localization_delete
+            - version_localization_update
+            - version_localizations_list
+            - version_update
+            - versions_list
+    description: Prepares and releases app.alpha in App Store Connect; outward steps wait for a person
+    kind: application
+    server: asc-alpha

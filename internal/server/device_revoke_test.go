@@ -98,8 +98,8 @@ func TestDeviceRevokeAdmin(t *testing.T) {
 	// the refresh dies on the in-memory denylist before any store read (it
 	// reads the device binding from the token's claims). A live session on a
 	// revoked device cannot outlast its 300 s token.
-	if code, body := key.checkin(); code != http.StatusForbidden || body["error"] != keyNotEnrolledMsg {
-		t.Errorf("key checkin after revoke = %d %v, want 403 with %q", code, body, keyNotEnrolledMsg)
+	if code, body := key.checkin(); code != http.StatusForbidden || body["error"] != unknownKeyText(app) {
+		t.Errorf("key checkin after revoke = %d %v, want 403 with %q", code, body, unknownKeyText(app))
 	}
 	if code, body := refresh(); code != http.StatusForbidden || !strings.Contains(body["error"].(string), "revoked") {
 		t.Errorf("session refresh after device revoke = %d %v, want 403 naming the revocation", code, body)

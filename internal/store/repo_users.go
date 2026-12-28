@@ -44,11 +44,18 @@ func (r userRepo) Create(ctx context.Context, u User) (User, error) {
 	if u.Attrs == "" {
 		u.Attrs = "{}"
 	}
-	_, err := r.s.exec(ctx, `INSERT INTO users (id, external_id, username, email, display, title, status, origin, password_hash, attrs, user_type, agency_mode, sponsor, swarm_id, ephemeral, entra_agent_id, created_at, updated_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
-		u.ID, u.ExternalID, u.Username, u.Email, u.Display, u.Title, u.Status, u.Origin,
-		u.PasswordHash, u.Attrs, u.UserType, u.AgencyMode, u.Sponsor, u.SwarmID, u.Ephemeral,
-		u.EntraAgentID, r.s.tArg(u.CreatedAt), r.s.tArg(u.UpdatedAt))
+	insert := r.s.q(`INSERT INTO users (id, external_id, username, email, display, title, status, origin, password_hash, attrs, user_type, agency_mode, sponsor, swarm_id, ephemeral, entra_agent_id, created_at, updated_at)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`)
+	err := r.s.tx(ctx, func(tx *sql.Tx) error {
+		if err := r.nameFree(ctx, tx, u.Username, u.ID); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, insert,
+			u.ID, u.ExternalID, u.Username, u.Email, u.Display, u.Title, u.Status, u.Origin,
+			u.PasswordHash, u.Attrs, u.UserType, u.AgencyMode, u.Sponsor, u.SwarmID, u.Ephemeral,
+			u.EntraAgentID, r.s.tArg(u.CreatedAt), r.s.tArg(u.UpdatedAt))
+		return r.s.mapErr(err)
+	})
 	if err != nil {
 		return User{}, err
 	}
@@ -58,11 +65,6 @@ func (r userRepo) Create(ctx context.Context, u User) (User, error) {
 func (r userRepo) GetByID(ctx context.Context, id string) (User, error) {
 	return scanUser(r.s.queryRow(ctx,
 		`SELECT `+userCols+` FROM users WHERE id = $1 AND deleted_at IS NULL`, id))
-}
-
-func (r userRepo) GetByUsername(ctx context.Context, username string) (User, error) {
-	return scanUser(r.s.queryRow(ctx,
-		`SELECT `+userCols+` FROM users WHERE username = $1 AND deleted_at IS NULL`, username))
 }
 
 func (r userRepo) ListByEmail(ctx context.Context, email string) ([]User, error) {
@@ -130,6 +132,11 @@ func (r userRepo) GetByIDs(ctx context.Context, ids []string) ([]User, error) {
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+func (r userRepo) Counts(ctx context.Context) (total, active int, err error) {
+	err = r.s.queryRow(ctx, `SELECT COUNT(*), COUNT(CASE WHEN status = 'active' THEN 1 END) FROM users WHERE deleted_at IS NULL`).Scan(&total, &active)
+	return total, active, r.s.mapErr(err)
 }
 
 func (r userRepo) List(ctx context.Context) ([]User, error) {
@@ -327,7 +334,7 @@ func (r userRepo) SponsoredCounts(ctx context.Context, usernames []string) (map[
 // it signs in with its key, so a write that leaves u a non-person clears
 // the hash, as a SCIM retype of a person does.
 func (r userRepo) Update(ctx context.Context, u User) (User, error) {
-	query, args := r.updateStmt(u)
+	query, args := r.updateStmt(u, now())
 	if err := mustAffect(r.s.exec(ctx, query, args...)); err != nil {
 		return User{}, err
 	}
@@ -335,8 +342,8 @@ func (r userRepo) Update(ctx context.Context, u User) (User, error) {
 }
 
 // updateStmt answers the statement that writes every column of the live
-// user u, and its arguments.
-func (r userRepo) updateStmt(u User) (string, []any) {
+// user u at the time at, and its arguments.
+func (r userRepo) updateStmt(u User, at time.Time) (string, []any) {
 	if u.IsNHI() {
 		u.PasswordHash = ""
 	}
@@ -347,7 +354,7 @@ func (r userRepo) updateStmt(u User) (string, []any) {
 	return stmt, []any{
 		u.ExternalID, u.Username, u.Email, u.Display, u.Title, u.Status, u.PasswordHash,
 		u.Attrs, u.UserType, u.AgencyMode, u.Sponsor, u.SwarmID, u.Ephemeral, u.EntraAgentID,
-		r.s.tArg(now()), u.ID,
+		r.s.tArg(at), u.ID,
 	}
 }
 

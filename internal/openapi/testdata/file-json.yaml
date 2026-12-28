@@ -1,0 +1,249 @@
+# Files as text inside a JSON body, in the shapes that published descriptions use.
+openapi: 3.1.0
+info: {title: File JSON, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /contents:
+    put:
+      operationId: putContents
+      description: Writes a file.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                message: {type: string}
+                content: {type: string, description: 'The new file content, using Base64 encoding.'}
+                sha: {type: string, description: The blob SHA of the file.}
+              required: [message, content]
+  /blobs:
+    post:
+      operationId: postBlob
+      description: Creates a blob.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content: {type: string, description: The new content.}
+                encoding: {type: string, description: 'The encoding of content. "utf-8" and "base64" are supported.'}
+  /analyses:
+    post:
+      operationId: postAnalysis
+      description: Uploads an analysis.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                report: {type: string, description: 'Required. A Base64 string representing the report file to upload. Compress it first.'}
+  /icons:
+    patch:
+      operationId: patchIcon
+      description: Changes the icon.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                icon: {type: [string, 'null'], contentEncoding: base64}
+                banner: {type: string, contentEncoding: base64, contentMediaType: image/png, maxLength: 4000}
+                splash: {type: string, contentEncoding: BASE64URL, title: Splash}
+  /mutate:
+    post:
+      operationId: mutate
+      description: Creates assets.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                operations:
+                  type: array
+                  items:
+                    type: object
+                    properties:
+                      create:
+                        type: object
+                        properties:
+                          imageAsset: {type: object, properties: {data: {type: string, format: byte, description: The raw bytes of the image.}}}
+  /album:
+    post:
+      operationId: postAlbum
+      description: Adds pictures.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pictures: {type: array, maxItems: 5, description: The pictures., items: {type: string, format: byte, description: Each at most 2 MB.}}
+  /commit:
+    post:
+      operationId: postCommit
+      description: Confirms an upload.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                encryptionKey: {type: string, format: byte}
+                fileDigest: {type: string, format: byte}
+                mac: {type: string, format: base64url}
+                initializationVector: {type: string, format: byte}
+                content_md5: {type: string, format: byte}
+                keyId: {type: string, format: byte}
+  /stdin:
+    post:
+      operationId: postStdin
+      description: Appends to stdin.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data: {type: string, format: byte, description: Base64-encoded stdin bytes.}
+  /agreement:
+    post:
+      operationId: postAgreement
+      description: Creates an agreement.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                data: {type: string, format: base64url, description: The document. Read-only.}
+  /speech:
+    post:
+      operationId: postSpeech
+      description: Creates speech.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                response_format: {type: string, enum: [mp3, wav], description: The audio format. The answer may hold base64-encoded audio.}
+                image_url: {type: string, format: uri, description: Either the URL of an image or the base64 encoded image data.}
+  /data-uri:
+    post:
+      operationId: postDataUri
+      description: Creates an emoji.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                image: {type: string, description: 'The image as a data URI, such as data:image/png;base64,AAAA.'}
+  /extra:
+    post:
+      operationId: postExtra
+      description: Sets files by name.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: {type: object, properties: {data: {type: string, format: byte}}}
+  /binary:
+    post:
+      operationId: postBinary
+      description: Sends bytes.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                file: {type: string, format: binary}
+  /offers:
+    post:
+      operationId: postOffers
+      description: Sends pictures.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                attachment: {type: string, description: The file id (not base64).}
+                avatar: {type: string, format: byte, description: Base64 of the image or a file_id.}
+                banner: {type: string, description: A data URI or an https URL of the image.}
+                icon: {type: string, description: Base64 encoded images are not supported.}
+                image: {type: string, description: URL or base64 of the image}
+                logo: {type: string, description: 'Base64-encoded PNG or JPEG. A URL is refused.'}
+  /media-lists:
+    post:
+      operationId: postMediaLists
+      description: Adds pictures.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                image: {type: string, contentEncoding: base64, contentMediaType: 'image/png, image/jpeg'}
+                table: {type: string, contentEncoding: base64, contentMediaType: 'text/csv;q=1,application/json,'}
+                broken: {type: string, contentEncoding: base64, contentMediaType: 'image/png, nope'}
+                offered: {type: string, contentEncoding: base64, contentMediaType: image/png, description: A URL or base64.}
+                tiny: {type: string, contentEncoding: base64, contentMediaType: image/png, maxLength: 3}
+  /long-lists:
+    post:
+      operationId: postLongLists
+      description: Adds files.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                full: {type: string, contentEncoding: base64, contentMediaType: 'image/x0, image/x1, image/x2, image/x3, image/x4, image/x5, image/x6, image/x7, image/x8, image/x9, image/x10, image/x11, image/x12, image/x13, image/x14, image/x15, image/x16, image/x17, image/x18, image/x19, image/x20, image/x21, image/x22, image/x23, image/x24, image/x25, image/x26, image/x27, image/x28, image/x29, image/x30, image/x31'}
+                kinds: {type: string, contentEncoding: base64, contentMediaType: 'application/x-0, application/x-1, application/x-2, application/x-3, application/x-4, application/x-5, application/x-6, application/x-7, application/x-8, application/x-9, application/x-10, application/x-11, application/x-12, application/x-13, application/x-14, application/x-15, application/x-16, application/x-17, application/x-18, application/x-19, application/x-20, application/x-21, application/x-22, application/x-23, application/x-24, application/x-25, application/x-26, application/x-27, application/x-28, application/x-29, application/x-30, application/x-31, application/x-32, application/json, image/png, image/heic, text/csv'}
+  /longest-list:
+    post:
+      operationId: postLongestList
+      description: Adds a file.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                file: {type: string, contentEncoding: base64, contentMediaType: 'k0/a, k1/a, k2/a, k3/a, k4/a, k5/a, k6/a, k7/a, k8/a, k9/a, k10/a, k11/a, k12/a, k13/a, k14/a, k15/a, k16/a, k17/a, k18/a, k19/a, k20/a, k21/a, k22/a, k23/a, k24/a, k25/a, k26/a, k27/a, k28/a, k29/a, k30/a, k31/a, k32/a'}
+  /shared:
+    post:
+      operationId: postShared
+      description: Adds a certificate.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                first: {$ref: '#/components/schemas/Bytes'}
+                second: {allOf: [{$ref: '#/components/schemas/Bytes'}], description: The second one., default: ''}
+                third: {anyOf: [{$ref: '#/components/schemas/Bytes'}, {type: 'null'}]}
+  /by-name/{name}:
+    delete:
+      operationId: deleteByName
+      description: Deletes a file.
+      parameters: [{name: name, in: path, required: true, schema: {type: string, format: byte}}]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content: {type: string, format: byte}
+components:
+  schemas:
+    Bytes: {type: string, format: byte, minLength: 4, maxLength: 8}

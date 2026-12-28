@@ -1,0 +1,290 @@
+[
+  {
+    "name": "allowed calls on both lanes",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "local-tools", "reason": "Straza: allowed by local-tools"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:20Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "", "reason": "", "role": "github-writers"}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "a call denied by a policy rule",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "deny", "ruleId": "deny-rm-rf", "reason": "Recursive force delete is refused."}}}
+    ],
+    "want": {"calls": 1, "denied": 1, "approvals": 0}
+  },
+  {
+    "name": "a call denied by default, without a rule and a reason",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "deny", "ruleId": "", "reason": "", "default": true}}}
+    ],
+    "want": {"calls": 1, "denied": 1, "approvals": 0}
+  },
+  {
+    "name": "a call of a tool no role reaches",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "", "toolName": "github__delete_branch", "effect": "deny", "ruleId": "", "reason": "unknown tool \"github__delete_branch\": no access row for this session's roles admits it"}}}
+    ],
+    "want": {"calls": 1, "denied": 1, "approvals": 0}
+  },
+  {
+    "name": "a request to the gateway denied as a whole",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "request", "tool": "", "app": "github", "toolName": "", "effect": "deny", "ruleId": "revoked", "reason": "Straza: this session was revoked."}}}
+    ],
+    "want": {"calls": 1, "denied": 1, "approvals": 0}
+  },
+  {
+    "name": "a hook record that names no effect",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "ruleId": "", "reason": ""}}}
+    ],
+    "want": {"calls": 1, "denied": 1, "approvals": 0}
+  },
+  {
+    "name": "held and approved at the hook, and the call that ran on the approval",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "deny", "ruleId": "push-needs-yes", "reason": "Straza: approval requested"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:50Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "resolution", "approvalId": "apr-1", "state": "approved", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main", "decidedBy": "u-alice"}}},
+      {"seq": 4, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:55Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "push-needs-yes", "reason": "Straza: a person approved it"}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "held and approved at the gateway",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:40Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "resolution", "approvalId": "apr-1", "state": "approved", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch", "decidedBy": "u-alice"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:41Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "delete-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "held and denied by a person at the hook",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "deny", "ruleId": "push-needs-yes", "reason": "Straza: approval requested"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:50Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "resolution", "approvalId": "apr-1", "state": "denied", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main", "decidedBy": "u-alice"}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "held and denied by a person at the gateway",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:40Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "resolution", "approvalId": "apr-1", "state": "denied", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch", "decidedBy": "u-alice"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:41Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "deny", "ruleId": "delete-needs-yes", "reason": "Straza: approval denied by alice"}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "held and expired at the hook",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "deny", "ruleId": "push-needs-yes", "reason": "Straza: approval requested"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:02:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "resolution", "approvalId": "apr-1", "state": "expired", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "held and expired at the gateway",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:02:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "resolution", "approvalId": "apr-1", "state": "expired", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:02:11Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "deny", "ruleId": "delete-needs-yes", "reason": "Straza: approval request expired"}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "a request that no decision answered yet",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "a request that ended without a decision record",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:40Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "resolution", "approvalId": "apr-1", "state": "denied", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch", "decidedBy": "u-alice"}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "two requests of one rule, and one is answered",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:20Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-2", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:30Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "delete-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 2}
+  },
+  {
+    "name": "two requests of one rule, where the first answer takes the older one",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:00Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:09:00Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-2", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:09:30Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "delete-needs-yes", "reason": ""}}},
+      {"seq": 4, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:18:00Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "delete-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 2}
+  },
+  {
+    "name": "two requests of two rules, answered in the other order",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:11Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-2", "state": "pending", "rule": "delete-needs-yes", "set": "agent-guardrails", "lane": "gateway", "summary": "mcp.call github:delete_branch"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:12Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "delete-needs-yes", "reason": ""}}},
+      {"seq": 4, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:13Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "deny", "ruleId": "push-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 2}
+  },
+  {
+    "name": "an answer at the end of the ten minutes",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:10:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "push-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "an answer after more than ten minutes",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:10:11Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "push-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "a decision dated before its request",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:09Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "push-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "a decision in the millisecond of its request",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10.000900400Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10.000100200Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "push-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "a decision of another rule leaves the request open",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:11Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "local-tools", "reason": ""}}}
+    ],
+    "want": {"calls": 2, "denied": 0, "approvals": 1}
+  },
+  {
+    "name": "a decision without an effect leaves the request open",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:11Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "ruleId": "push-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 2, "denied": 1, "approvals": 1}
+  },
+  {
+    "name": "a call the hook handed to the gateway",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "effect": "allow", "ruleId": "", "reason": "Straza: decision deferred to the gateway PEP, which evaluates current policy server-side on this call (single gate)", "app": "github", "toolName": "delete_branch"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "deny", "ruleId": "no-delete", "reason": "Deleting a branch is refused."}}}
+    ],
+    "want": {"calls": 1, "denied": 1, "approvals": 0}
+  },
+  {
+    "name": "a call the hook handed to the gateway, without the gateway's record",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "", "reason": "Straza: decision deferred to the gateway"}}}
+    ],
+    "want": {"calls": 0, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "catalog reads, allowed and denied",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tools.list", "tool": "", "app": "github", "toolName": "", "effect": "allow", "ruleId": "", "reason": "catalog served"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:11Z", "data": {"session": "ses-1", "user": "u-altair", "event": "resources.list", "tool": "", "app": "github", "toolName": "", "effect": "allow", "ruleId": "", "reason": ""}}},
+      {"seq": 3, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:12Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tools.list", "tool": "", "app": "github", "toolName": "", "effect": "deny", "ruleId": "", "reason": ""}}}
+    ],
+    "want": {"calls": 0, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "a view the gateway served",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "resources.read", "tool": "", "app": "github", "toolName": "", "effect": "allow", "ruleId": "", "reason": "", "uri": "ui://github/board"}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "a hook record that names a catalog event is a call",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tools.list", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "", "reason": ""}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "an allowed gateway call and the record of how it ended",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "", "reason": ""}}},
+      {"seq": 2, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:11Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.post", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "ruleId": "", "reason": "", "outcome": "ok", "call": "ce-1", "durationMs": 212}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "a withheld reply of the old shape is a denied call",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "allow", "ruleId": "", "reason": ""}}},
+      {"seq": 2, "ce": {"type": "straza.audit.mcp", "time": "2026-12-07T09:00:11Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.post", "tool": "mcp.call", "app": "github", "toolName": "delete_branch", "effect": "deny", "ruleId": "allow-delete", "reason": "Straza: the reply was withheld."}}}
+    ],
+    "want": {"calls": 2, "denied": 1, "approvals": 0}
+  },
+  {
+    "name": "the client's record of lost audit records",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "event": "audit.dropped", "ruleId": "", "reason": "spool full"}}}
+    ],
+    "want": {"calls": 0, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "the record of uploaded records that strazad refused",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-1", "user": "u-altair", "harness": "claude-code", "event": "audit.refused", "namedSession": "ses-0", "refusedRecords": 2, "firstRecord": "rec-1", "reason": "strazad refused these records because the session they name belongs to another user. The client has deleted them, so this record is their only trace."}}}
+    ],
+    "want": {"calls": 0, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "records of another session",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"session": "ses-2", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "", "reason": ""}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:11Z", "data": {"session": "ses-2", "user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:12Z", "data": {"session": "ses-1", "user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "push-needs-yes", "reason": ""}}}
+    ],
+    "want": {"calls": 1, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "records without a session",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.tool", "time": "2026-12-07T09:00:10Z", "data": {"user": "u-altair", "event": "tool.pre", "tool": "shell.exec", "command": "git push origin main", "effect": "allow", "ruleId": "", "reason": ""}}},
+      {"seq": 2, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:11Z", "data": {"user": "u-altair", "phase": "request", "approvalId": "apr-1", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}}
+    ],
+    "want": {"calls": 0, "denied": 0, "approvals": 0}
+  },
+  {
+    "name": "records of the other types and phases",
+    "records": [
+      {"seq": 1, "ce": {"type": "straza.audit.prompt", "time": "2026-12-07T09:00:01Z", "data": {"session": "ses-1", "user": "u-altair", "mode": "verbatim", "contentHash": "sha256:aa"}}},
+      {"seq": 2, "ce": {"type": "straza.audit.reply", "time": "2026-12-07T09:00:02Z", "data": {"session": "ses-1", "user": "u-altair", "mode": "verbatim", "contentHash": "sha256:bb"}}},
+      {"seq": 3, "ce": {"type": "straza.audit.authn", "time": "2026-12-07T09:00:03Z", "data": {"session": "ses-1", "user": "u-altair", "action": "login", "outcome": "success"}}},
+      {"seq": 4, "ce": {"type": "straza.audit.admin", "time": "2026-12-07T09:00:04Z", "data": {"session": "ses-1", "user": "u-altair", "action": "sessions.revoke", "effect": "allow"}}},
+      {"seq": 5, "ce": {"type": "straza.audit.sentinel", "time": "2026-12-07T09:00:05Z", "data": {"session": "ses-1", "user": "u-altair", "detector": "denyBurst", "severity": "warn"}}},
+      {"seq": 6, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:06Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "consumed", "approvalId": "apr-9", "state": "approved", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}},
+      {"seq": 7, "ce": {"type": "straza.audit.approval", "time": "2026-12-07T09:00:07Z", "data": {"session": "ses-1", "user": "u-altair", "phase": "decide-refused", "approvalId": "apr-9", "state": "pending", "rule": "push-needs-yes", "set": "agent-guardrails", "lane": "hook", "summary": "shell.exec: git push origin main"}}}
+    ],
+    "want": {"calls": 0, "denied": 0, "approvals": 0}
+  }
+]

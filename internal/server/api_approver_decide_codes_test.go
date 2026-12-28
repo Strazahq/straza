@@ -70,14 +70,25 @@ func TestApproverDecideError(t *testing.T) {
 // userID, and returns the private key, device id, and a live use=approver token.
 func enrollApprover(t *testing.T, app *App, userID string) (priv *ecdsa.PrivateKey, deviceID, token string) {
 	t.Helper()
+	return enrollApproverOn(t, app, userID, "android")
+}
+
+// enrollApproverOn is enrollApprover for a device of platform. The
+// self-service page removes a browser and never a phone.
+func enrollApproverOn(t *testing.T, app *App, userID, platform string) (priv *ecdsa.PrivateKey, deviceID, token string) {
+	t.Helper()
+	channel := approval.EnrollChannelMobile
+	if platform == "browser" {
+		channel = approval.EnrollChannelBrowser
+	}
 	ctx := context.Background()
 	priv, spki := genApproverKey(t)
-	grant, err := app.approval.MintEnrollToken(ctx, userID, approval.EnrollChannelMobile)
+	grant, err := app.approval.MintEnrollToken(ctx, userID, channel)
 	if err != nil {
 		t.Fatalf("mint enroll token: %v", err)
 	}
 	res, err := app.approval.Enroll(ctx, approval.EnrollInput{
-		EnrollToken: grant.Token, Name: "kim-pixel", Platform: "android",
+		EnrollToken: grant.Token, Name: "kim-pixel", Platform: platform,
 		KeyAlg: "ecdsa-p256", PublicKeyB64: spki, KeySecurityLevel: "strongbox",
 		AttestationKind: "none",
 	})
@@ -99,11 +110,12 @@ func decideBodyFor(recID, verdict, challenge, sig string, ts int64) map[string]a
 }
 
 // decidableChallenge fetches the fresh single-use challenge the decidable feed
-// minted for recID (the normal in-app path to a valid challenge).
-func decidableChallenge(t *testing.T, base, tok, recID string) string {
+// minted for recID (the normal in-app path to a valid challenge), with the
+// headers of hdr.
+func decidableChallenge(t *testing.T, base, tok, recID string, hdr ...map[string]string) string {
 	t.Helper()
 	var rows []approverRow
-	if code := adminReq(t, "GET", base+"/v1/approver/pending?scope=decidable", tok, nil, &rows); code != http.StatusOK {
+	if code := adminReq(t, "GET", base+"/v1/approver/pending?scope=decidable", tok, nil, &rows, hdr...); code != http.StatusOK {
 		t.Fatalf("pending decidable = %d", code)
 	}
 	for _, row := range rows {

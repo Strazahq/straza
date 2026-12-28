@@ -3,6 +3,8 @@ package spine
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -38,13 +40,89 @@ func TestConversationParseCutKeepsValidUTF8(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			turn, ok := c.parse(captureCE("ce-"+tc.name, tc.content))
+			turn, ok := c.parse(captureCE("ce-"+tc.name, tc.content), time.Now())
 			if !ok || !turn.Truncated {
 				t.Fatalf("parse ok=%v truncated=%v, want a truncated turn", ok, turn.Truncated)
 			}
 			if len(turn.Content) != tc.wantLen || !utf8.ValidString(turn.Content) || !strings.HasPrefix(tc.content, turn.Content) {
 				t.Fatalf("content len=%d valid=%v prefix=%v, want len %d of valid prefix",
 					len(turn.Content), utf8.ValidString(turn.Content), strings.HasPrefix(tc.content, turn.Content), tc.wantLen)
+			}
+		})
+	}
+}
+
+// TestConversationParseContentHash pins which content hash of a record the
+// read model keeps. The client chooses the value, and Postgres refuses an
+// index entry over 2704 bytes, so anything but a SHA-256 is replaced by the
+// hash of the content and one record cannot hold up everyone's transcripts.
+func TestConversationParseContentHash(t *testing.T) {
+	sum := sha256.Sum256([]byte("hello"))
+	own := "sha256:" + hex.EncodeToString(sum[:])
+	full := "sha256:" + strings.Repeat("a", 64)
+	cases := []struct{ name, sent, want string }{
+		{"none", "", own},
+		{"a SHA-256 is kept", full, full},
+		{"over the index limit", "sha256:" + strings.Repeat("a", 4000), own},
+		{"one digit short", full[:len(full)-1], own},
+		{"one digit long", full + "a", own},
+		{"uppercase digits", "sha256:" + strings.Repeat("A", 64), own},
+		{"another object path", "sha256:" + strings.Repeat("../", 21) + "x", own},
+		{"no algorithm", strings.Repeat("a", 64), own},
+	}
+	c := &ConversationConsumer{log: slog.New(slog.DiscardHandler)}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ce, err := json.Marshal(map[string]any{
+				"id": "ce-1", "type": "straza.audit.prompt",
+				"data": map[string]any{"session": "sess-1", "content": "hello", "contentHash": tc.sent},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, ok := c.parse(ce, time.Now())
+			if !ok || turn.ContentHash != tc.want {
+				t.Fatalf("parse ok=%v hash=%.80q, want %q", ok, turn.ContentHash, tc.want)
+			}
+		})
+	}
+}
+
+// TestConversationParseTime pins the time of a turn: the client's own, unless
+// no clock near strazad's can show it. A year that JSON or sqlite cannot hold
+// would stop everyone's transcripts, and a turn in the future would outlive
+// its retention.
+func TestConversationParseTime(t *testing.T) {
+	took := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name, sent string
+		want       time.Time
+	}{
+		{"now", "2026-12-22T12:00:00Z", took},
+		{"another zone", "2026-12-22T13:59:00+02:00", took.Add(-time.Minute)},
+		{"a clock half an hour ahead", "2026-12-22T12:30:00Z", took.Add(30 * time.Minute)},
+		{"an hour ahead", "2026-12-22T13:00:00Z", took.Add(time.Hour)},
+		{"over an hour ahead", "2026-12-22T13:00:01Z", took},
+		{"the next century", "2126-12-22T12:00:00Z", took},
+		{"the year 10000 in UTC", "9999-12-31T23:59:59-01:00", took},
+		{"a month offline", "2026-11-22T12:00:00Z", took.Add(-30 * 24 * time.Hour)},
+		{"seventy days offline", "2026-10-13T12:00:00Z", took.Add(-70 * 24 * time.Hour)},
+		{"a clock that was never set", "1970-01-01T00:00:00Z", time.Unix(0, 0)},
+		{"before 1970", "1969-12-31T23:59:59Z", took},
+		{"before the year 0 in UTC", "0000-01-01T00:00:00+14:00", took},
+		{"no time", "", time.Time{}},
+		{"no RFC3339 time", "yesterday", time.Time{}},
+	}
+	c := &ConversationConsumer{log: slog.New(slog.DiscardHandler)}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ce, err := json.Marshal(map[string]any{"id": "ce-1", "type": "straza.audit.reply", "time": tc.sent, "data": map[string]any{"session": "sess-1", "content": "hello"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			turn, ok := c.parse(ce, took)
+			if !ok || !turn.At.Equal(tc.want) || turn.At.Location() != time.UTC {
+				t.Fatalf("parse ok=%v at=%v, want %v", ok, turn.At, tc.want)
 			}
 		})
 	}

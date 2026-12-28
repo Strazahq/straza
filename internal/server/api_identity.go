@@ -54,12 +54,13 @@ func (a *App) handleIdPDiscovery(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, doc)
 }
 
-// managedInstallStep is the next step of every refusal of an attestation
-// level below governance.minAttestation, at check-in, at /v1/decide and at
-// the gateway. The managed install refuses to run without --server, and it
-// uses the system binary that the Straza package puts in place.
+// managedInstallStep is the next step of a refusal of an attestation level
+// below governance.minAttestation, at /v1/decide, at the gateway and at a
+// check-in that attestationStep has no closer step for. It takes the name of
+// the session's harness. The managed install refuses to run without --server,
+// and it uses the system binary that the Straza package puts in place.
 const managedInstallStep = "An administrator installs the Straza package for this system, then runs " +
-	"`straza install --managed --server <server-url> <harness>` with sudo, or as an administrator on Windows."
+	"`straza install --managed --server <server-url> %s` with sudo, or as an administrator on Windows."
 
 type attestationPayload struct {
 	Managed bool `json:"managed"`
@@ -98,6 +99,11 @@ type checkinRequest struct {
 	// verified, never read by a decision, and ignored on a refresh.
 	Host   string `json:"host,omitempty"`
 	Folder string `json:"folder,omitempty"`
+	// Conversation is the coding tool's own id of the conversation the
+	// session belongs to, kept as host and folder are. It is raw, because a
+	// value outside the rules counts as absent (keptConversation), also one
+	// that is not a string.
+	Conversation json.RawMessage `json:"conversation,omitempty"`
 }
 
 type clientInfo struct {
@@ -137,7 +143,7 @@ type checkinResponse struct {
 	// GitUpstreams lists the git hosts servers serve git for (gitUpstreams).
 	// straza service writes its git host file from it. Additive.
 	GitUpstreams []string `json:"git_upstreams,omitempty"`
-	// StartText is the governance paragraph the agent reads at session
+	// StartText is the sentence the agent reads at session
 	// start, which the client injects in place of its own copy. Additive.
 	StartText *string `json:"start_text,omitempty"`
 }
@@ -195,8 +201,9 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	var (
 		u         store.User
 		sessionID string
-		cnf       string // the key thumbprint the minted token is bound to, "" for a bearer token
-		keyStamp  string // the agent key an id-token check-in's ID token names, "" when none
+		cnf       string       // the key thumbprint the minted token is bound to, "" for a bearer token
+		keyStamp  string       // the agent key an id-token check-in's ID token names, "" when none
+		held      authn.Claims // the token a refresh renews, zero on any other lane
 	)
 	// Device binding and attestation are session-scoped: fixed at
 	// session start, never re-derived from a refresh payload. A refresh
@@ -221,9 +228,10 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		via = "session-token"
 		var ses store.Session
 		var ok bool
-		if u, ses, cnf, ok = a.refreshSession(w, r, req); !ok {
+		if u, ses, held, ok = a.refreshSession(w, r, req); !ok {
 			return
 		}
+		cnf = held.CNF
 		sessionID = ses.ID
 		deviceID = ses.DeviceID
 		attLevel = ses.AttestationLevel
@@ -349,13 +357,17 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		attLevel = verifyAttestation(req.Attestation, req.Harness.Name, expected)
 	}
 
-	if no := a.attestationRefusal(door, attLevel); no.code != 0 {
+	// Only a session start judges the claim. On a refresh the level comes
+	// from the session row, and the request's claim says nothing about it.
+	started := sessionID == ""
+	claimed := started && req.Attestation.Managed && len(req.Attestation.Hashes) > 0
+	if no := a.attestationRefusal(door, attLevel, claimed); no.code != 0 {
 		a.answerGate(w, r, "device checkin", no)
 		return
 	}
 	hashesJSON, _ := json.Marshal(req.Attestation.Hashes)
 
-	if sessionID == "" {
+	if started {
 		ses, err := a.store.Sessions().Create(r.Context(), store.Session{
 			UserID: u.ID, DeviceID: deviceID,
 			HarnessName: req.Harness.Name, HarnessVersion: req.Harness.Version,
@@ -363,6 +375,7 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 			ClientCommit:     req.Client.Commit,
 			Host:             req.Host,
 			Folder:           req.Folder,
+			Conversation:     keptConversation(req.Conversation),
 			AttestationLevel: attLevel, AttestationHashes: string(hashesJSON),
 		})
 		if err != nil {
@@ -408,15 +421,16 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 	for i, role := range roles {
 		roleIDs[i] = role.ID
 	}
+	rolesHash := authn.RolesHash(roleIDs)
 	roleNames := newSubject.Roles
-	a.relistOnChange(sessionID, settled)
+	a.relistOnChange(u.ID, sessionID, settled, started, held.RolesHash != "" && held.RolesHash != rolesHash)
 
 	snapshotID := a.snapshots.Current().ID
 
 	token, claims, err := a.tokens.Mint(authn.Claims{
 		Subject: u.ID, Session: sessionID, Device: deviceID,
 		Harness:     joinHarness(gateHarness, gateVersion),
-		Attestation: attLevel, RolesHash: authn.RolesHash(roleIDs), Snapshot: snapshotID, CNF: cnf,
+		Attestation: attLevel, RolesHash: rolesHash, Snapshot: snapshotID, CNF: cnf,
 		EntraAgentID: u.EntraAgentID,
 	})
 	if err != nil {
@@ -430,7 +444,7 @@ func (a *App) handleCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	startText := agentguard.StartText(u.Username, a.whoamiOffered(newSubject))
+	startText := agentguard.StartText
 	writeJSON(w, http.StatusOK, checkinResponse{
 		SessionID:    sessionID,
 		SessionToken: token,
@@ -485,25 +499,24 @@ func (a *App) settleSession(ctx context.Context, sessionID string, u store.User,
 	})
 }
 
-// relistOnChange nudges the session's live MCP stream to re-list when the
-// subject settled differs from the one it replaced. The prior subject was
-// captured before the new one replaced it: a refresh that re-resolves
-// different roles (an IdM change reached the PDP mid session) must nudge
-// THIS session's stream, because the gateway's per-session catalog overlay
-// is keyed on the subject digest. The first check-in (no prior) never
-// nudges: there is nothing stale to drop. A sponsor change nudges too, so a
+// relistOnChange tells the clients of the session's user to list their tools
+// again (relist) when the subject settled differs from the one it replaced.
+// The prior subject was captured before the new one replaced it: a refresh
+// that re-resolves different roles (an IdM change reached the PDP mid
+// session) must tell the client, because the gateway's per-session catalog
+// overlay is keyed on the subject digest. moved says that the token a refresh
+// renews was minted for other roles, which tells whatever this server knew of
+// the session: with several servers the prior subject here can be missing, or
+// older than the token, and even equal to the new one. started says that the
+// session starts here. A role given while the user had no session is seen
+// first there, and the client may still hold the stream and the tool list of
+// the session before it. A sponsor change tells the client too, so a
 // re-sponsored agent stops riding the old sponsor's connection at its next
 // refresh.
-func (a *App) relistOnChange(sessionID string, s settledRoles) {
+func (a *App) relistOnChange(userID, sessionID string, s settledRoles, started, moved bool) {
 	prev, next := s.prev, s.subject
-	if s.hadPrev && a.gateway != nil &&
-		(!sameStringSet(prev.Roles, next.Roles) ||
-			prev.UserType != next.UserType ||
-			prev.AgencyMode != next.AgencyMode ||
-			prev.SwarmID != next.SwarmID ||
-			prev.SponsorID != next.SponsorID) {
-		a.gateway.dropOverlay(sessionID)
-		a.gateway.streams.notifySession(sessionID, listChangedNotification)
+	if a.gateway != nil && (started || moved || s.hadPrev && toolView(prev) != toolView(next)) {
+		a.relist(relistMsg{Session: sessionID, User: userID, View: toolView(next), Started: started})
 	}
 }
 

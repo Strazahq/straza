@@ -11,7 +11,7 @@ export const HOUR_MS = 3600000;
 export const MINUTE_MS = 60000;
 
 // ChartKind is what one bar is: a minute of the hour, an hour of the 24
-// hours, an hour of the 7 days, or a day of the 30 days.
+// hours or of one day, an hour of up to 7 days, or a day of a longer period.
 export type ChartKind = "minute" | "hour" | "week" | "day";
 
 // decisionHour prints a bucket boundary in UTC, including a midnight
@@ -91,6 +91,8 @@ type ChartProps = {
   // counted is how many bars from the oldest are drawn. The bars after it
   // are hatched while the server counts older records.
   counted?: number;
+  // own says the hours are a day the reader chose and not the last 24.
+  own?: boolean;
 };
 
 // DecisionChart shows the actual buckets, the minutes of the last hour, the
@@ -99,7 +101,7 @@ type ChartProps = {
 // and its counts say so. The focused bar and the open sheet are held by
 // their start, so they stay with their bucket when a refresh moves the
 // window on.
-export function DecisionChart({ buckets, kind, zone, counted }: ChartProps) {
+export function DecisionChart({ buckets, kind, zone, counted, own }: ChartProps) {
   const byMinute = kind === "minute";
   const step = byMinute ? MINUTE_MS : HOUR_MS;
   const n = buckets.length;
@@ -175,7 +177,7 @@ export function DecisionChart({ buckets, kind, zone, counted }: ChartProps) {
   const tip = point && spanOf(point);
   const sheet = shown && spanOf(shown);
   return <>
-    <div className="overview-chart" data-minutes={byMinute || undefined} data-dense={kind === "week" || undefined} role="group" aria-label={byMinute ? MINUTES_ALT : kind === "hour" ? DECIDED_ALT : caption}>
+    <div className="overview-chart" data-minutes={byMinute || undefined} data-dense={kind === "week" || undefined} role="group" aria-label={byMinute ? MINUTES_ALT : kind === "hour" && !own ? DECIDED_ALT : caption}>
       <div className="chart-caption"><span>{caption}</span><span>{kind === "day" ? ZONE_WORD[zone] : ZONE_WORD.utc}</span></div>
       <div className="chart-plot">
         <div className="chart-y" aria-hidden="true"><span>{axisNumber(ceiling)}</span><span style={{ top: middleTop }}>{axisNumber(middle)}</span><span>0</span></div>

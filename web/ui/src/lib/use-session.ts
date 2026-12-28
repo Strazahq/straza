@@ -3,7 +3,7 @@
 // and sign-out. The token itself stays inside the session module.
 import * as React from "react";
 import { ApiError } from "./api";
-import { type CheckinResponse, SIGNIN_PATH, logout, onAuthLost, refresh, resume, revokeSelf } from "./session";
+import { type CheckinResponse, SIGNIN_PATH, followStored, logout, onAuthLost, refresh, resume, revokeSelf, token } from "./session";
 
 // SignedOutReason says why the tab has no session, so the sign-in card can
 // word its notice: none is a fresh tab, lost carries the server's sentence,
@@ -38,6 +38,27 @@ export function useSession({ adminOnly = true }: { adminOnly?: boolean } = {}): 
   const [state, setState] = React.useState<SessionState>({ kind: "booting" });
 
   React.useEffect(() => onAuthLost((reason) => setState(signedOut("lost", reason))), []);
+
+  // A page that comes back from the back-forward cache shows what it showed.
+  // It goes on with the tab's session while that is the same person's. When
+  // the tab signed out or changed its person meanwhile, the page drops all of
+  // it at once and starts over as a page load does.
+  const [starts, setStarts] = React.useState(0);
+  React.useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (!e.persisted) return;
+      const now = followStored();
+      if (now === "kept") return;
+      if (now === "dropped") {
+        setState({ kind: "booting" });
+        setStarts((n) => n + 1);
+        return;
+      }
+      setState((s) => (s.kind === "signed-in" ? { ...s, ...now } : s));
+    };
+    window.addEventListener("pageshow", onShow);
+    return () => window.removeEventListener("pageshow", onShow);
+  }, []);
 
   // Resume on load: a page refresh re-checks in with the per-tab stored token
   // instead of demanding a fresh device flow. A refusal falls through to the
@@ -77,7 +98,7 @@ export function useSession({ adminOnly = true }: { adminOnly?: boolean } = {}): 
     return () => {
       alive = false;
     };
-  }, [adminOnly]);
+  }, [adminOnly, starts]);
 
   // Refresh cycle: re-check in at sixty seconds remaining. A transport blip
   // retries next tick; a refusal fires onAuthLost through refresh.
@@ -91,8 +112,10 @@ export function useSession({ adminOnly = true }: { adminOnly?: boolean } = {}): 
       try {
         const r = await refresh();
         // A refresh is a fresh check-in, so the standing it answers is the
-        // current one: a role granted since the sign-in shows up here.
-        setState((s) => (s.kind === "signed-in"
+        // current one: a role granted since the sign-in shows up here. The
+        // answer about a session the page holds no more is left aside.
+        const current = r.session_token === token();
+        setState((s) => (current && s.kind === "signed-in"
           ? { ...s, grants: r.admin_grants || "", servers: r.admin_servers || 0, expiresAt: Date.now() + (r.expires_in || 300) * 1000 }
           : s));
       } catch {
@@ -105,20 +128,23 @@ export function useSession({ adminOnly = true }: { adminOnly?: boolean } = {}): 
 
   const signedIn = React.useCallback((resp: CheckinResponse) => setState(stateFrom(resp)), []);
 
-  // Sign out revokes server-side first and drops the token second, so a
-  // delivered revoke is never followed by a still-usable session. A 401 from
-  // the revoke means the session was already gone server-side, which is the
-  // success outcome. The state set here lands after onAuthLost's generic one,
-  // so it is the one the card words.
+  // Sign out clears the page and drops the token first, so that a strazad
+  // which does not answer leaves nothing on the screen, and then revokes with
+  // the token the tab held. The card says nothing until the revoke is
+  // answered. A 401 from the revoke means the session was already gone
+  // server-side, which is the success outcome. The state set here lands after
+  // onAuthLost's generic one, so it is the one the card words.
   const signOut = React.useCallback(async () => {
+    const held = token();
+    logout();
+    setState(signedOut("none"));
     let revoked = true;
     try {
-      await revokeSelf();
+      if (held) await revokeSelf(held);
     } catch (e) {
       if (!(e instanceof ApiError) || e.status !== 401) revoked = false;
     }
-    logout();
-    setState(signedOut(revoked ? "signed-out" : "unconfirmed"));
+    setState((s) => (s.kind === "signed-out" ? signedOut(revoked ? "signed-out" : "unconfirmed") : s));
   }, []);
 
   return { state, signedIn, signOut };

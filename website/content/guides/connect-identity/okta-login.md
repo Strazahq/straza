@@ -29,7 +29,7 @@ No step on this page has been fired against a real Okta org yet. The Okta settin
 ## Before you start {.nostep}
 
 - Okta administration for app integrations and for the authorization server you sign in at.
-- Access to strazad's configuration, and a person's Linux machine with the `straza` package, as [Enroll a machine]({{< relref "guides/govern-an-agent/enroll-a-machine.md" >}}) describes.
+- Access to strazad's configuration, and a person's Linux, macOS or Windows machine with Straza installed, as [Enroll a machine]({{< relref "guides/govern-an-agent/enroll-a-machine.md" >}}) describes.
 - An identity manager that provisions people into Straza over SCIM, because the enterprise profile creates no user at sign-in. Okta can do that itself, as [Okta]({{< relref "guides/connect-identity/okta.md" >}}) shows.
 - A free port from 1024 to 65535 on people's machines for the sign-in answer. The examples use 8765.
 
@@ -57,7 +57,7 @@ Open Security, then API, pick the authorization server you sign in at, and open 
 ## Add the console address
 
 
-The console and the self-service page sign in within the browser tab, and Okta sends the tab back to the address people open the console at, normally your strazad public URL, followed by `/console/signin`. Because the tab builds that address from its own origin, a server that people open under two addresses needs both. On the Straza app's **General** tab, add that address under **Sign-in redirect URIs**, such as `https://straza.example.com/console/signin`, next to the loopback redirect, and save. Add one address for each address people open the console at, on each Straza server.
+The console and the self-service page sign in within the browser tab, and Okta sends the tab back to the address people open the console at, normally your strazad public URL, followed by `/console/signin`. On the Straza app's **General** tab, add that address under **Sign-in redirect URIs**, such as `https://straza.example.com/console/signin`, next to the loopback redirect, and save. The tab builds that address from its own origin, so add one for each address people use, on each Straza server.
 
 The tab then redeems the code at Okta from the page, so Okta must trust the console's origin. Open Security, then API, then **Trusted Origins**, and press **Add Origin**. Enter the origin people open the console at, such as `https://straza.example.com`, tick **CORS**, and save. Add one origin for each such address.
 
@@ -74,19 +74,19 @@ oidc:
   jitProvision: false
 ```
 
-Write the issuer exactly as the authorization server shows it, because it must equal the issuer in Okta's ID tokens. strazad reads the discovery document there when it starts and refuses to start when it cannot reach it. Restart strazad after the change. Okta documents `auth_time` among the claims of its ID tokens, and Straza needs that claim to accept a browser sign-in for a machine.
+Write the issuer exactly as the authorization server shows it, because it must equal the issuer in Okta's ID tokens. strazad reads the discovery document there when it starts. When Okta does not answer, strazad starts anyway, logs a warning and asks again by itself, and nobody can sign in through Okta until it answers. Restart strazad after the change. Okta documents `auth_time` among the claims of its ID tokens, and Straza needs that claim to accept a browser sign-in for a machine.
 
 Okta's documentation reads as accepting a loopback redirect only with the exact port it has registered, which is not yet confirmed against a real Okta org, so `oidc.loopbackPort`, or `STRAZA_OIDC_LOOPBACK_PORT`, carries the same port as the app's sign-in redirect. strazad publishes it in `/.well-known/straza/idp.json`, and `straza service` then listens there on 127.0.0.1 for the one answer of each sign-in. Pick a port no other program on people's machines uses, because a sign-in that finds it taken stops with the sentence below.
 
 {{< fails >}}
-``Straza could not wait for the sign-in answer on port 8765, because another program uses it. Wait a minute and run `straza enroll` again, or ask your Straza admin to change oidc.loopbackPort.``
+``Straza could not wait for the sign-in answer on port 8765, because another program uses it. Wait a minute and run `straza enroll --server https://straza.example.com` again, or ask your Straza admin to change oidc.loopbackPort.``
 : Another program on the machine holds the port, often a sign-in that still waits. Wait for it, or change the port at Okta and in `oidc.loopbackPort` together.
 {{< /fails >}}
 
 ## Allow sign-in with a code
 
 
-Skip this step unless people need it. A machine with no display enrolls with `straza enroll --use-device-code`, which needs the **Device Authorization** grant type ticked on the app and allowed in the access policy rule of your authorization server. A machine enrolled with a code is still refused while `governance.minSignIn` is `browser`, the enterprise default.
+Skip this step unless people need it. A machine with no display enrolls with `straza enroll --server https://straza.example.com --use-device-code`, which needs the **Device Authorization** grant type ticked on the app and allowed in the access policy rule of your authorization server. While `governance.minSignIn` is `browser`, the enterprise default, Straza refuses the code and every machine enrolled with one. Lower it to `code` only when you accept a sign-in that cannot show which machine it was approved for.
 
 ## How a token finds its account {.nostep}
 
@@ -131,7 +131,7 @@ A console sentence that starts `Your identity provider at` and goes on `did not 
 
 
 
-Deactivating a person in Okta stops new sign-ins and enrollments. Okta's SCIM deactivation, when Okta provisions Straza, also cuts the person's running Straza sessions and refuses every check-in from their machines until Okta reactivates them. While Okta cannot sign anyone in, the break-glass admin still signs in through **Emergency sign-in** on the console's sign-in card, which opens Straza's own sign-in page, and mints a token there when strazactl is needed.
+Deactivating a person in Okta stops new sign-ins and enrollments. Okta's SCIM deactivation, when Okta provisions Straza, also cuts the person's running Straza sessions and removes their machine enrollments and approver devices. A reactivation does not bring them back, so the person enrolls again. While Okta cannot sign anyone in, the break-glass admin still signs in through **Emergency sign-in** on the console's sign-in card, which opens Straza's own sign-in page, and mints a token there when strazactl is needed.
 
 ## Next {.nostep}
 

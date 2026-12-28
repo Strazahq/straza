@@ -71,10 +71,12 @@ import {
 import { ASSERTION_PURPOSE, type SigningKeyRow, entraBlueprints, listSigningKeys, usesEntra } from "@/lib/keys-api";
 import { SUBJECT_KEYS } from "@/lib/keys-words";
 import { SUBJECT_ENTRA } from "@/lib/entra-words";
+import { addressOf, answersOwn, isOwn, ownDays, ownSpan, ownTrouble, windowAt } from "@/lib/own-period";
 import { version as readVersion } from "@/lib/public";
 import { routeByKey } from "@/lib/routes";
 import { readFailed } from "@/lib/say";
 import { adminAreas } from "@/lib/session";
+import { type Zone, timeZone, useTimeZone } from "@/lib/timezone";
 import { relTimeText } from "@/lib/words";
 
 // waitingOf reads one page of the open drafts as the attention line's
@@ -94,9 +96,9 @@ const route = routeByKey("overview");
 // The page re-reads every 30 s, the interval the head's line names.
 const POLL_MS = 30000;
 // A window other than the 24 hours re-reads on its own while it is on
-// screen: the minutes of the last hour every 5 s, 7 and 30 days every 30 s
-// like the page.
-const WINDOW_POLL_MS: Record<ViewWindow, number> = { hour: 5000, "7d": POLL_MS, "30d": POLL_MS };
+// screen: the minutes of the last hour every 5 s, every other one every
+// 30 s like the page.
+const HOUR_POLL_MS = 5000;
 // The chain window this browser re-hashes on every read. The Audit tile's
 // sentence names the same 25 records.
 const CHAIN_WINDOW = 25;
@@ -237,11 +239,15 @@ type ViewState = { win: ViewWindow; block: DecisionsBlock | null; why: Shown["wh
 
 const viewStart = (win: ViewWindow): ViewState => ({ win, block: null, why: "reading", problem: "", at: null });
 
+// viewAt is the lane of a window, null for the 24 hours.
+const viewAt = (win: DecisionWindow): ViewState | null => (win === "day" ? null : viewStart(win));
+
 // counts says whether an answer counts the window it was asked for: the
-// minutes for the hour, and more than the 24 hours for 7 and 30 days. A
-// Straza that knows no window answers the 24 hours alone.
-const counts = (win: ViewWindow, block: DecisionsBlock | undefined): block is DecisionsBlock =>
-  !!block && (win === "hour" ? !!block.minutes : block.buckets.length > 24);
+// minutes for the hour, more than the 24 hours for 7 and 30 days, and the
+// first hour of a period of the reader's own. A Straza that knows no window
+// answers the 24 hours alone.
+const counts = (win: ViewWindow, zone: Zone, block: DecisionsBlock | undefined): block is DecisionsBlock =>
+  !!block && (win === "hour" ? !!block.minutes : isOwn(win) ? answersOwn(block.since, win, zone) : block.buckets.length > 24);
 
 export function Overview() {
   const [state, setState] = React.useState<State>(START);
@@ -249,7 +255,7 @@ export function Overview() {
   const [rolesProblem, setRolesProblem] = React.useState("");
   const [follow, setFollow] = React.useState<boolean>(readFollow);
   const [live, setLive] = React.useState<LiveState>(LIVE_START);
-  const [view, setView] = React.useState<ViewState | null>(null);
+  const [view, setView] = React.useState<ViewState | null>(() => viewAt(windowAt(window.location.search)));
   const [serverCommit, setServerCommit] = React.useState("");
   const [tick, setTick] = React.useState(0);
   const [tab, setTab] = React.useState("summary");
@@ -388,14 +394,18 @@ export function Overview() {
     if (!on) setLive(LIVE_START);
   };
 
-  // readView asks for the window's block. An answer that lands after the
-  // switch moved to another window is dropped, a failed refresh keeps the
-  // block on screen, and a seat that may not read drops it.
-  const readView = React.useCallback(async (win: ViewWindow) => {
-    const mine = (prev: ViewState | null) => prev !== null && prev.win === win;
+  // readView asks for the window's block, a period of the reader's own by
+  // the instants its days have in zone. Days strazad would refuse are not
+  // asked for: their fields say why. An answer that lands after the switch
+  // moved to another window or the header to another zone is dropped, a
+  // failed refresh keeps the block on screen, and a seat that may not read
+  // drops it.
+  const readView = React.useCallback(async (win: ViewWindow, zone: Zone) => {
+    if (isOwn(win) && ownTrouble(ownDays(win).first, ownDays(win).last, zone)) return;
+    const mine = (prev: ViewState | null) => prev !== null && prev.win === win && (!isOwn(win) || timeZone() === zone);
     try {
-      const block = (await overview(win)).decisions;
-      setView((prev) => !mine(prev) ? prev : counts(win, block) ? { win, block, why: "", problem: "", at: new Date() } : { ...viewStart(win), why: "unsupported" });
+      const block = (await overview(isOwn(win) ? ownSpan(win, zone) : win)).decisions;
+      setView((prev) => !mine(prev) ? prev : counts(win, zone, block) ? { win, block, why: "", problem: "", at: new Date() } : { ...viewStart(win), why: "unsupported" });
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 401) return;
@@ -409,13 +419,20 @@ export function Overview() {
   // interval, which ends when the window or its tab goes and skips a
   // hidden page.
   const viewWin = view !== null && tab === "summary" ? view.win : null;
+  const zone = useTimeZone();
+  // The zone moves the hours of a period of the reader's own alone.
+  const viewZone = viewWin && isOwn(viewWin) ? zone : "utc";
   React.useEffect(() => {
     if (!viewWin) return;
-    void readView(viewWin);
-    const t = setInterval(() => { if (!document.hidden) void readView(viewWin); }, WINDOW_POLL_MS[viewWin]);
+    void readView(viewWin, viewZone);
+    const t = setInterval(() => { if (!document.hidden) void readView(viewWin, viewZone); }, viewWin === "hour" ? HOUR_POLL_MS : POLL_MS);
     return () => clearInterval(t);
-  }, [viewWin, readView]);
-  const onWindow = (win: DecisionWindow) => setView((prev) => (win === "day" ? null : prev?.win === win ? prev : viewStart(win)));
+  }, [viewWin, viewZone, readView]);
+  // The address names the window, so a reload and a link show it again.
+  const onWindow = (win: DecisionWindow) => {
+    window.history.replaceState(window.history.state, "", window.location.pathname + addressOf(win));
+    setView((prev) => (prev?.win === win ? prev : viewAt(win)));
+  };
 
   const answer = state.answer;
   const rows = state.config ? configRows(state.config) : null;

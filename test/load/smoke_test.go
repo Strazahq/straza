@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 // TestHarnessSmoke runs every probe at toy scale and asserts the harness
@@ -20,7 +22,7 @@ func TestHarnessSmoke(t *testing.T) {
 	if testing.Short() {
 		t.Skip("perf smoke is not a -short test")
 	}
-	tmp := t.TempDir()
+	tmp := eventstest.Dir(t)
 	oldTempDir := tempDir
 	tempDir = func(name string) string {
 		dir := filepath.Join(tmp, name)
@@ -112,7 +114,7 @@ func TestFleetMultiPodSmoke(t *testing.T) {
 	if os.Getenv("STRAZA_TEST_POSTGRES_DSN") == "" {
 		t.Skip("multi-pod fleet needs STRAZA_TEST_POSTGRES_DSN")
 	}
-	tmp := t.TempDir()
+	tmp := eventstest.Dir(t)
 	oldTempDir := tempDir
 	tempDir = func(name string) string {
 		dir := filepath.Join(tmp, name)

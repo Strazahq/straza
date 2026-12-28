@@ -105,6 +105,7 @@ export function SessionPage({ id }: { id: string }) {
           waiting={row.waiting || 0}
           denied={whole ? countOf(whole, "denied") : null}
           turns={turns ? (turns.turns || []).length : null}
+          moreTurns={turns?.more}
           onFilter={setFilter}
           onTurns={() => navigate("transcripts", [id])}
         />

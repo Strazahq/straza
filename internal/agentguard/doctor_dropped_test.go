@@ -11,8 +11,10 @@ import (
 // TestDoctorSpoolChecks drives the doctor's audit rows through the spool
 // states the Straza background service reports. No drop means no
 // audit-dropped line (loss is the exception, not a routine row), and a drop
-// is a loud FAIL naming the count and the marker an administrator removes. A backlog warns with its size, the last
-// successful upload and the last upload error.
+// is a loud FAIL naming the count and the causes, none of which claims that
+// an upload failed, because a machine with no live session tries none. A
+// backlog warns with its size, the last successful upload and the last
+// upload error.
 func TestDoctorSpoolChecks(t *testing.T) {
 	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
 	tests := []struct {
@@ -58,6 +60,8 @@ func TestDoctorSpoolChecks(t *testing.T) {
 				t.Fatalf("audit-dropped line with nothing dropped: %+v", d)
 			case tt.wantDropped != "" && (d == nil || d.Status != tt.wantDropped || d.Hint == "" ||
 				!strings.Contains(d.Detail, tt.droppedDetail) ||
+				!strings.HasPrefix(d.Hint, "the audit spool on this machine was at its limit of 32 MiB while records could not be uploaded, ") ||
+				strings.Contains(d.Hint, "uploads failed") ||
 				!strings.Contains(d.Hint, "or the service could not write to its spool") ||
 				!strings.Contains(d.Hint, "reports this loss to strazad with its next upload")):
 				t.Fatalf("audit-dropped = %+v, want a %s naming %q, the causes and the report to strazad", d, tt.wantDropped, tt.droppedDetail)

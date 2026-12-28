@@ -56,12 +56,13 @@ type kindCounts struct {
 
 // writeUsersPage answers the paged users lane: the rows enriched
 // with effective roles from the same resolver every admin request runs,
-// the lock rows the kill-switch lanes write, the last seen stamp and the
-// sponsored count, each from one batched read, then the cursor for the row
-// the page ends on and kinds, the counts store.UserRepo.KindCounts read.
-// A store fault must not render a locked user as unlocked or a sponsor as
-// sponsoring nobody, so these lanes fail the read rather than degrade to
-// absent. The legacy bare-array lane stays byte-identical.
+// the lock rows the kill-switch lanes write, the last seen stamp, the
+// sponsored count and can_start_session, each from one batched read, then
+// the cursor for the row the page ends on and kinds, the counts
+// store.UserRepo.KindCounts read. A store fault must not render a locked
+// user as unlocked, a sponsor as sponsoring nobody or an agent as governed,
+// so these lanes fail the read rather than degrade to absent. The legacy
+// bare-array lane stays byte-identical.
 func (a *App) writeUsersPage(w http.ResponseWriter, r *http.Request, p pageParams, users []store.User, after *store.User, kinds map[string]int) {
 	ids := make([]string, len(users))
 	names := make([]string, len(users))
@@ -83,9 +84,14 @@ func (a *App) writeUsersPage(w http.ResponseWriter, r *http.Request, p pageParam
 		a.fail(w, r, http.StatusInternalServerError, "sponsored-count lookup failed", err)
 		return
 	}
+	canStart, err := a.canStartSession(r.Context(), users)
+	if err != nil {
+		a.fail(w, r, http.StatusInternalServerError, "key and machine lookup failed", err)
+		return
+	}
 	out := make([]pagedUserPayload, len(users))
 	for i, u := range users {
-		out[i] = pagedUserPayload{userPayload: toUserPayload(u), EffectiveRoles: []string{}, Locks: []lockPayload{}, SponsoredCount: sponsored[u.Username]}
+		out[i] = pagedUserPayload{userPayload: toUserPayload(u), EffectiveRoles: []string{}, Locks: []lockPayload{}, SponsoredCount: sponsored[u.Username], CanStart: canStart[u.ID]}
 		for _, rv := range locks[u.ID] {
 			out[i].Locks = append(out[i].Locks, lockPayload{Origin: rv.Origin, Reason: rv.Reason, CreatedAt: rv.CreatedAt})
 		}

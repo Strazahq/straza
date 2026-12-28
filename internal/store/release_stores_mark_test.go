@@ -19,7 +19,8 @@ import (
 // an older binary made. Migration 47 changes only rows, so the tables of
 // 2.3.0, which ends at 47, fit 46 and 47 alike, and a mark at either is
 // refused. This binary has no migration 36, so a mark there on 1.1.2 is
-// refused too.
+// refused too, and so is a mark past the head on the store of a release
+// that ends at the head.
 func TestReleaseStoresSettleAMark(t *testing.T) {
 	head := headMigration(t)
 	refused := map[[2]int64]string{
@@ -50,7 +51,11 @@ func TestReleaseStoresSettleAMark(t *testing.T) {
 					var log bytes.Buffer
 					SetLogger(s, slog.New(slog.NewTextHandler(&log, nil)))
 					err := s.Migrate(context.Background())
-					if want, ok := refused[[2]int64{rs.migration, c.mark}]; ok {
+					want, ok := refused[[2]int64{rs.migration, c.mark}]
+					if c.mark > head {
+						want, ok = fmt.Sprintf("this strazad has no migration %d", c.mark), true
+					}
+					if ok {
 						if err == nil || !strings.Contains(err.Error(), want) {
 							t.Fatalf("Migrate with a mark at migration %d answered %v, want a refusal that says %q", c.mark, err, want)
 						}

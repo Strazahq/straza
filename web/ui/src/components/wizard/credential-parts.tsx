@@ -1,4 +1,4 @@
-import type * as React from "react";
+import * as React from "react";
 import { BanIcon } from "lucide-react";
 import { Pill } from "@/components/chip";
 import { HelpTip } from "@/components/help-tip";
@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import type { ProviderRow } from "@/lib/api";
 import { SENT_AS } from "@/lib/manifest";
-import { CLIENT_ID, FROM_FILE, GRANTS, GRANT_LABEL, HIDDEN, SERVICE_TOKEN, TOKEN_SCOPES, TOKEN_URL } from "@/lib/rest-wizard-words";
+import { AUDIENCE, CLIENT_ID, FROM_FILE, GRANTS, GRANT_LABEL, HIDDEN, ISSUER, KEY_ID, SERVICE_TOKEN, SUBJECT, TOKEN_SCOPES, TOKEN_URL, type TokenKey, proofOf, tokenFields } from "@/lib/rest-wizard-words";
 import { sentWords } from "@/lib/server-words";
 import {
   AGENT_ROWS, BASIC_NOTE, CALLER_NOT_HERE, CREDENTIAL_CHOICES, ENV_WAY, NOT_AVAILABLE, NO_PROVIDER_YET, PROVIDERS_UNREAD, credentialSay, sendsWhat,
@@ -140,17 +140,15 @@ export function AgentsPicker({ kind, value, onPick, lineOf }: AgentsProps) {
   );
 }
 
-// TokenKey names a text field of a server's own token, as the wizard's
-// form and the sheet's edit model both call it.
-export type TokenKey = "tokenUrl" | "clientId" | "tokenScopes";
 type TokenProps = {
   // id prefixes each field's id, and its line's id with -say after it.
   id: string;
-  // inputs carry each text field's value and its handlers.
-  inputs: Record<TokenKey, React.ComponentProps<"input">>;
+  // input answers a text field's value and its handlers, and error what is
+  // wrong with it. Both are asked for the fields of the picked grant only.
+  input: (key: TokenKey) => React.ComponentProps<"input">;
   grant: string;
   onGrant: (grant: string) => void;
-  errors: Partial<Record<TokenKey, string>>;
+  error: (key: TokenKey) => string | undefined;
   // hidden names the fields whose stored value the server answered
   // masked and that are still empty.
   hidden?: string[];
@@ -159,40 +157,49 @@ type TokenProps = {
   secret?: React.ReactNode;
 };
 
-const TOKEN_FIELDS: [TokenKey, string, { label: string; hint: string; placeholder?: string; pill?: string }][] = [
-  ["tokenUrl", "token-url", TOKEN_URL],
-  ["clientId", "client-id", CLIENT_ID],
-  ["tokenScopes", "token-scopes", TOKEN_SCOPES],
-];
+// TOKEN_ROWS holds the end of each field's id and its words.
+const TOKEN_ROWS: Record<TokenKey, [slug: string, words: { label: string; hint: string; placeholder?: string; pill?: string }]> = {
+  tokenUrl: ["token-url", TOKEN_URL],
+  clientId: ["client-id", CLIENT_ID],
+  tokenScopes: ["token-scopes", TOKEN_SCOPES],
+  keyId: ["key-id", KEY_ID],
+  issuer: ["issuer", ISSUER],
+  subject: ["subject", SUBJECT],
+  audience: ["audience", AUDIENCE],
+};
+// tokenRowId is the id of a field of a server's own token under the id its
+// form gives.
+export const tokenRowId = (id: string, key: TokenKey) => id + "-" + TOKEN_ROWS[key][0];
 
-// ServiceTokenFields is the rows of a server's own token: the token
-// address, the proof as a picker, the client id and the scopes, each with
-// its hint behind the help icon beside its label and what is wrong with it
-// under it, then the wizard's secret row and how the token travels, as a
-// fact.
-export function ServiceTokenFields({ id, inputs, grant, onGrant, errors, hidden = [], readOnly, secret }: TokenProps) {
-  const text = ([key, slug, words]: (typeof TOKEN_FIELDS)[number]) => {
-    const fid = id + "-" + slug;
-    const error = errors[key];
-    const pills = <>{words.pill && <Pill>{words.pill}</Pill>}{hidden.includes(key) && <Pill data-hidden-field={words.label}>{HIDDEN}</Pill>}</>;
-    return (
-      <FormRow id={fid} label={words.label} pills={pills} tip={words.hint} error={error}>
-        <Input id={fid} placeholder={words.placeholder} spellCheck={false} autoComplete="off" className="font-mono" readOnly={readOnly}
-          aria-invalid={!!error || undefined} aria-describedby={error ? fid + "-say" : undefined} {...inputs[key]} />
-      </FormRow>
-    );
-  };
+// ServiceTokenFields is the rows of a server's own token: the grant as a
+// picker, because the fields depend on it, then the fields of the picked
+// grant, each with its hint behind the help icon beside its label and what
+// is wrong with it under it, then the wizard's secret row and how the token
+// travels, as a fact. The picker offers a stored grant this console does
+// not know as it is written, and draws no field for it.
+export function ServiceTokenFields({ id, input, grant, onGrant, error, hidden = [], readOnly, secret }: TokenProps) {
+  const [first] = React.useState(grant);
+  const grants = [...new Set([...Object.keys(GRANTS), first, grant])];
   return (
     <>
-      {text(TOKEN_FIELDS[0])}
-      <FormRow label={GRANT_LABEL} tip={GRANTS[grant]?.hint}>
+      <FormRow label={GRANT_LABEL} tip={proofOf(grant).hint}>
         <Select value={grant} onValueChange={onGrant} disabled={readOnly}>
           <SelectTrigger aria-label="proves itself with" className="w-full"><SelectValue /></SelectTrigger>
-          <SelectContent>{Object.entries(GRANTS).map(([k, g]) => <SelectItem key={k} value={k}>{g.option}</SelectItem>)}</SelectContent>
+          <SelectContent>{grants.map((g) => <SelectItem key={g} value={g}>{proofOf(g).option}</SelectItem>)}</SelectContent>
         </Select>
       </FormRow>
-      {text(TOKEN_FIELDS[1])}
-      {text(TOKEN_FIELDS[2])}
+      {tokenFields(grant).map((key) => {
+        const fid = tokenRowId(id, key);
+        const words = TOKEN_ROWS[key][1];
+        const wrong = error(key);
+        const pills = <>{words.pill && <Pill>{words.pill}</Pill>}{hidden.includes(key) && <Pill data-hidden-field={words.label}>{HIDDEN}</Pill>}</>;
+        return (
+          <FormRow key={key} id={fid} label={words.label} pills={pills} tip={words.hint} error={wrong}>
+            <Input id={fid} placeholder={words.placeholder} spellCheck={false} autoComplete="off" className="font-mono" readOnly={readOnly}
+              aria-invalid={!!wrong || undefined} aria-describedby={wrong ? fid + "-say" : undefined} {...input(key)} />
+          </FormRow>
+        );
+      })}
       {secret}
       <FormRow label="Sent as">
         <div><code className={CODE}>{sentWords({ kind: "service_token" })}</code></div>

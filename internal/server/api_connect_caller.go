@@ -131,7 +131,7 @@ func (a *App) connectTarget(w http.ResponseWriter, r *http.Request, c connectCal
 
 // tokenSignInRefusal is the sentence for an admin API token that starts a
 // provider sign-in for target. A sign-in is stored only for the person who
-// finishes it in a browser, so a person signs in on the Credentials tab, and
+// finishes it in a browser, so a person signs in on the MCP servers page, and
 // an agent target gets agentSignInRefusal.
 func (a *App) tokenSignInRefusal(target store.User, server, provider string) string {
 	if !personUser(target) {
@@ -139,7 +139,7 @@ func (a *App) tokenSignInRefusal(target store.User, server, provider string) str
 	}
 	page := strings.TrimRight(a.cfg.Server.PublicURL, "/") + connectPagePath
 	return fmt.Sprintf("a sign-in at %s is stored only for the person who finishes it in a browser, so an admin API token cannot start one for %s. "+
-		"%s signs in on the Credentials tab of the self-service page: %s", provider, target.Username, target.Username, page)
+		"%s signs in under MCP servers on the self-service page: %s", provider, target.Username, target.Username, page)
 }
 
 // probeWord is the value of probe in the answer and the record of a pasted

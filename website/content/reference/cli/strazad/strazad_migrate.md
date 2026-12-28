@@ -16,7 +16,8 @@ keywords: strazad, migrate
 Move the database schema up or down to one migration version with the
 migrations this strazad carries, then exit without serving. A move down goes
 one migration per run, because each down step can drop tables and the rows
-they hold.
+they hold. Each step down also stores a record of what it deleted, which
+reaches the audit log when a strazad next starts on the database.
 
 A rollback to an older strazad release runs this command with the newer
 binary first, since only the newer binary has the steps that undo its own

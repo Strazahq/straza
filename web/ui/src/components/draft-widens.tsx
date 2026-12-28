@@ -23,8 +23,8 @@ import { cn } from "@/lib/utils";
 // lines name, then one table per kind of row, each row one tool and change
 // with the roles it changes for, a policy rule a changed policy loosens, or
 // the objects a role comes to cover. The lines no row can say follow in
-// the server's words, then how the publish dialog asks to confirm them,
-// once per block, and whether publishing the old version undoes them, once,
+// the server's words, then what no row says of how the publish dialog asks
+// to confirm them, and whether publishing the old version undoes them, once,
 // for a draft that changes or removes an object that exists today.
 // Details holds the versions the lines name and the check codes, the one
 // place a fingerprint shows. Below the 3xl container width every row is a
@@ -228,18 +228,21 @@ export function Ack({ b }: { b: ConfirmBlock }) {
 
 // Confirm says once per block how the publish dialog asks to confirm it,
 // the agent's lines left to their own line, then once whether publishing
-// the old version undoes them where undo says the draft has one.
-function Confirm({ blocks, undo }: { blocks: ConfirmBlock[]; undo: boolean }) {
+// the old version undoes them where undo says the draft has one. Under rows
+// a tick and a typed name repeat the head of the section and the row, so
+// only a count to type and a block this reader cannot confirm stay.
+function Confirm({ blocks, rows, undo }: { blocks: ConfirmBlock[]; rows: boolean; undo: boolean }) {
   const said = new Set<string>();
   const shown = blocks.filter((b) => {
-    if (b.lines.some(agentAccepts)) return false;
+    if (b.lines.some(agentAccepts) || (rows && !b.blocked && b.kind !== "count")) return false;
     const key = ackWords(b).join(" ");
     if (said.has(key)) return false;
     said.add(key);
     return true;
   });
+  if (!shown.length && !undo) return null;
   return (
-    <div className="flex flex-col gap-1 bg-secondary/40 px-3.5 py-2.5 text-dense leading-relaxed text-text-2" data-confirm>
+    <div className={cn("flex flex-col gap-1 bg-secondary/40 px-3.5 py-2.5 text-dense leading-relaxed text-text-2", LINE)} data-confirm>
       {shown.map((b) => {
         const Icon = b.blocked ? null : b.kind === "tick" ? CheckIcon : PencilIcon;
         return (
@@ -272,7 +275,7 @@ function codesOf(lines: DraftFinding[]): { code: string; objects: string[] }[] {
 
 function Details({ w }: { w: Widens }) {
   return (
-    <details className="group border-t border-border" data-widens-details>
+    <details className="group" data-widens-details>
       <summary className="flex cursor-pointer list-none items-center gap-1 px-3.5 py-2 text-dense text-link [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-4 transition-transform group-open:rotate-90" aria-hidden="true" />
         {DETAILS}
@@ -305,6 +308,7 @@ export function WidensBody({ detail, w, blocks, children }: { detail: DraftDetai
   const kindOf = roleKindOf(detail);
   const proposer = detail.draft.authors[0]?.username || "";
   const me = snapshot()?.user || "";
+  const rows = w.tools.length + w.covers.length + w.rules.length + w.lines.length > 0;
   return (
     <div className="@container" data-widens>
       {w.causes.length > 0 && <Causes w={w} kindOf={kindOf} proposer={proposer === me ? null : proposer} />}
@@ -313,7 +317,7 @@ export function WidensBody({ detail, w, blocks, children }: { detail: DraftDetai
       {w.rules.length > 0 && <RuleRows marks={w.rules} />}
       {children}
       {/* A draft that only adds objects has no old version to publish again. */}
-      <Confirm blocks={blocks} undo={detail.draft.items.some((it) => it.existed)} />
+      <Confirm blocks={blocks} rows={rows} undo={detail.draft.items.some((it) => it.existed)} />
       <Details w={w} />
     </div>
   );

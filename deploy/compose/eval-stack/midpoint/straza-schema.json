@@ -134,7 +134,7 @@
       "operationHints": {
         "create": "Roles are born in Straza, and the identity manager imports them and assigns membership.",
         "delete": "Roles are deleted in Straza, and the identity manager drops the membership it assigned.",
-        "rename": "Roles are renamed in Straza, and the new name arrives with the next import."
+        "rename": "A role's name never changes, because policies name it. For another name, create a new role in Straza, point the policies at it, move the members and delete the old role."
       },
       "endpoints": {
         "list": "/Groups",

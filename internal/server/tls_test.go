@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 )
 
@@ -68,7 +69,7 @@ func selfSignedCert(t *testing.T) (certFile, keyFile string, pool *x509.CertPool
 func TestServeTLS(t *testing.T) {
 	t.Parallel()
 	certFile, keyFile, pool := selfSignedCert(t)
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,

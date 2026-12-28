@@ -160,6 +160,8 @@ func approverDecideError(err error) (status int, code string) {
 		return http.StatusUnauthorized, codeChallengeRejected
 	case errors.Is(err, approval.ErrDeviceRevoked):
 		return http.StatusUnauthorized, codeDeviceRevoked
+	case errors.Is(err, approval.ErrDevicePending):
+		return http.StatusForbidden, codeDevicePending
 	case errors.Is(err, approval.ErrSelfApproval),
 		errors.Is(err, approval.ErrNotApprover),
 		errors.Is(err, approval.ErrNotRequester),

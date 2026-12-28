@@ -1,10 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { accessRead, mayWritePolicy, retires } from "./access-read";
+import { accessRead, mayEditAccess, retires } from "./access-read";
 import { withChoice } from "./access-plan";
 import type { BindingRow, PreviewEntry } from "./api";
 
 const sess = vi.hoisted(() => ({ grants: "full" }));
-vi.mock("./session", () => ({ snapshot: () => ({ user: "alice", roles: [], grants: sess.grants, expiresIn: 300, sessionID: "s1" }) }));
+vi.mock("./session", () => {
+  const mayWrite = (area: string) => sess.grants === "full" || sess.grants.split(",").includes(area + ":write");
+  return { mayWrite, mayChange: (row?: { may_change?: boolean }) => mayWrite("apps") || !!row?.may_change };
+});
 
 const NAMES = ["echo", "get-env", "get-sum"];
 const row: BindingRow = { id: "b-1", app: "demo-tools", role: "readers", tools: ["*"] };
@@ -108,17 +111,23 @@ describe("what a door reads before the editor opens", () => {
     expect(retires(read, withChoice(read.initial, "get-env", "allow"), "demo-tools", NAMES, "readers")).toBe(want);
   });
 
-  // Each case is a session's admin grants and whether it may change what
-  // a call does.
-  const grants: [string, boolean][] = [
-    ["full", true],
-    ["policy:read,policy:write", true],
-    ["apps:read,apps:write", false],
-    ["policy:read", false],
-    ["", false],
+  // Each case is a session's admin grants, may_change of the server's row,
+  // and whether Edit access saves something on a role with a row and on one
+  // with none.
+  const grants: [string, boolean, boolean, boolean][] = [
+    ["full", false, true, true],
+    ["apps:read,apps:write", false, true, true],
+    ["policy:read,policy:write", false, true, false],
+    ["apps:read,policy:read", false, false, false],
+    ["identity:write", false, false, false],
+    ["", true, true, true],
+    ["", false, false, false],
   ];
-  it.each(grants)("reads the grants %j as may write policy: %s", (g, want) => {
+  it.each(grants)("edits access under the grants %j with may_change %s: %s with a row, %s without", (g, may_change, held, bare) => {
     sess.grants = g;
-    expect(mayWritePolicy()).toBe(want);
+    const app = { id: "app-1", name: "demo-tools", runtime: "remote", status: "running", reached_by: [], may_change };
+    expect([mayEditAccess(app, true), mayEditAccess(app, false)]).toEqual([held, bare]);
+    // A server that is not in the list leaves the grants alone to decide.
+    expect(mayEditAccess(undefined, false)).toBe(bare && !may_change);
   });
 });

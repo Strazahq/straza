@@ -24,6 +24,7 @@ import (
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/manager"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -75,6 +76,9 @@ func TestCallOutcome(t *testing.T) {
 		{"the server ended its session while the call ran", alive, nil,
 			fmt.Errorf("the MCP server pg ended its session while the call ran, so %w", manager.ErrMayHaveRun), "unknown", "no_answer"},
 		{"the session runs a call on each of its connections", alive, nil, &manager.BusyError{Server: "pg"}, "error", "busy"},
+		{"the server speaks a newer revision", alive, nil, &mcphold.RevisionError{Answered: "2026-07-28"}, "error", "upstream_failed"},
+		{"the server asked for more input", alive, nil, &mcphold.InputRequiredError{Server: "pg"}, "error", "upstream_failed"},
+		{"the server asked for more input as the call's time ran out", expired, nil, &mcphold.InputRequiredError{Server: "pg"}, "error", "upstream_failed"},
 		{"the call ran out of time", expired, nil, context.DeadlineExceeded, "timeout", ""},
 		{"the caller left", left, nil, context.Canceled, "unknown", "cancelled"},
 		{"the server refused the credential", alive, nil, refusal(http.StatusUnauthorized), "error", "credential_rejected"},
@@ -84,6 +88,8 @@ func TestCallOutcome(t *testing.T) {
 		{"the server refused with 404", alive, nil, refusal(http.StatusNotFound), "error", "refused"},
 		{"the server is not running", alive, nil,
 			fmt.Errorf("pg was not called because %w. An administrator reads the reason with strazactl apps show pg", manager.ErrNotReady), "error", "not_running"},
+		{"the server's secret changed while the call was on its way", alive, nil, &manager.SecretChangedError{Server: "pg"}, "error", "not_running"},
+		{"the server's secret changed and the call's time ran out", expired, nil, &manager.SecretChangedError{Server: "pg"}, "error", "not_running"},
 		{"the server sent a JSON-RPC error", alive, nil,
 			fmt.Errorf("calling \"tools/call\": %w", &jsonrpc.Error{Code: -32000, Message: serverWords}), "error", "rpc_error"},
 		{"the client closed, which no server sent", alive, nil,

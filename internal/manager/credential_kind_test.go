@@ -29,8 +29,8 @@ func TestStoredRowOfAnotherKind(t *testing.T) {
 		used          string // the refusal of a row the call reads, empty when the call runs
 	}{
 		{name: "a static server", cred: func(string) string { return restBearer }, caller: kim, reads: CredentialStatic, other: CredentialServiceToken,
-			onRole: "MCP server api sends a stored secret, and the one stored for the role dev, which lets you call this tool, was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set api --role dev, which asks for the value at a hidden prompt",
-			onApp:  "MCP server api sends a stored secret, and the one stored for the server was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set api, which asks for the value at a hidden prompt"},
+			onRole: "MCP server api sends a stored secret, and the one stored for the role dev, which lets you call this tool, was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set api --role dev, which asks for the value at a hidden prompt",
+			onApp:  "MCP server api sends a stored secret, and the one stored for the server was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set api, which asks for the value at a hidden prompt"},
 		{name: "a server with a client secret", cred: func(u string) string { return serviceCred("secret", u) }, caller: kim, reads: CredentialServiceToken, other: CredentialStatic,
 			onRole: "MCP server api gets its own token with a client secret, and the secret stored for the role dev, which lets you call this tool, was saved to be sent as it is, so Straza does not use it at the token address. An administrator stores the client secret again with strazactl apps secret set api --role dev, which asks for the value at a hidden prompt",
 			onApp:  "MCP server api gets its own token with a client secret, and the secret stored for the server was saved to be sent as it is, so Straza does not use it at the token address. An administrator stores the client secret again with strazactl apps secret set api, which asks for the value at a hidden prompt"},
@@ -39,13 +39,13 @@ func TestStoredRowOfAnotherKind(t *testing.T) {
 			onApp:  `MCP server api gets its own token with a private key, and the secret stored for the server was saved to be sent as it is, so Straza does not sign with it. An administrator pastes the key on the server's page in the console, or sets it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set api`,
 			used:   fmt.Sprintf(tokenKey, "api", "api")},
 		{name: "an agent on a token server's shared secret", cred: func(string) string { return "{kind: token, agents: shared, " + header + "}" }, caller: agent, reads: CredentialStatic, other: CredentialServiceToken,
-			onRole: "agent joe has no token for app api, and the secret stored for the role dev, which lets it call this tool, was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set api --role dev, which asks for the value at a hidden prompt",
-			onApp:  "agent joe has no token for app api, and the shared secret stored for the server was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set api, which asks for the value at a hidden prompt"},
+			onRole: "agent joe has no token for app api, and the secret stored for the role dev, which lets it call this tool, was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set api --role dev, which asks for the value at a hidden prompt",
+			onApp:  "agent joe has no token for app api, and the shared secret stored for the server was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set api, which asks for the value at a hidden prompt"},
 		{name: "an agent on an oauth server's shared secret", cred: func(string) string {
 			return "{kind: oauth, agents: shared, oauth: {provider: keycloak}, " + header + "}"
 		}, caller: agent, reads: CredentialStatic, other: CredentialServiceToken,
-			onRole: "agent joe has no api sign-in of its own, and the secret stored for the role dev, which lets it call this tool, was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set api --role dev, which asks for the value at a hidden prompt",
-			onApp:  "agent joe has no api sign-in of its own, and the shared secret stored for the server was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set api, which asks for the value at a hidden prompt"},
+			onRole: "agent joe has no api sign-in of its own, and the secret stored for the role dev, which lets it call this tool, was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set api --role dev, which asks for the value at a hidden prompt",
+			onApp:  "agent joe has no api sign-in of its own, and the shared secret stored for the server was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set api, which asks for the value at a hidden prompt"},
 	}
 	// Each setup names the rows by their scope, the role's name or "" for
 	// the server's, and whether each was saved for the kind the server
@@ -84,11 +84,16 @@ func TestStoredRowOfAnotherKind(t *testing.T) {
 				}
 				addr := newTokenAddr(t, issueToken("the token"))
 				mgr := serviceManager(t, secrets, "https://api.example.com", srv.cred(addr.url()), restOKTool)
-				res, err := mgr.Credential(context.Background(), "api", srv.caller)
 				refusal := map[string]string{"role": srv.onRole, "app": srv.onApp}[su.want]
+				// A stored key that cannot be read is found only when it signs the
+				// request of a token, so CredentialReady does not name it.
+				if ready, err := mgr.CredentialReady("api", srv.caller); errText(err) != refusal || ready.Secret != nil || addr.count() != 0 {
+					t.Errorf("CredentialReady = %+v, %v after %d token requests\nwant %q and no request", ready, err, addr.count(), refusal)
+				}
 				if refusal == "" {
 					refusal = srv.used
 				}
+				res, err := mgr.Credential(context.Background(), "api", srv.caller)
 				switch {
 				case refusal != "":
 					if err == nil || err.Error() != refusal || res.Secret != nil {

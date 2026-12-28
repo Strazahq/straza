@@ -119,7 +119,7 @@ func TestSponsorRoutedPendingReasonNamesSponsor(t *testing.T) {
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("sponsor resolve = %+v id=%q, want deny + pending record", dec, id)
 	}
-	want := "Straza: approval requested (notified grace); a person decides on the self-service page (" + base + "/self-service/), the console, or an enrolled phone. Retry this exact call after approval (ref " + id + ")"
+	want := "Straza: approval requested (notified grace); a person decides on the self-service page (" + base + "/self-service/approvals), the console, or an enrolled phone. Retry this exact call after approval (ref " + id + ")"
 	if dec.Reason != want {
 		t.Errorf("reason = %q, want %q", dec.Reason, want)
 	}
@@ -152,7 +152,7 @@ func TestSponsorlessPersonGetsAConfirmHold(t *testing.T) {
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("resolve = %+v id=%q, want a deny that carries a record", dec, id)
 	}
-	for _, want := range []string{"this call needs the requester's confirmation", "Requests on the self-service page", "(ref " + id + ")"} {
+	for _, want := range []string{"this call needs the requester's confirmation", "Approvals on the self-service page", "(ref " + id + ")"} {
 		if !strings.Contains(dec.Reason, want) {
 			t.Errorf("hold reason %q missing %q", dec.Reason, want)
 		}
@@ -175,7 +175,7 @@ func TestSponsorlessPersonGetsAConfirmHold(t *testing.T) {
 	if dec2.Effect != policy.EffectDeny || id2 == "" {
 		t.Fatalf("ticket resolve = %+v id=%q, want a deny that carries a ticket", dec2, id2)
 	}
-	if !strings.Contains(dec2.Reason, "Requests on the self-service page") || strings.Contains(dec2.Reason, "the console") {
-		t.Errorf("ticket reason %q must name Requests on the self-service page and leave the console out", dec2.Reason)
+	if !strings.Contains(dec2.Reason, "Approvals on the self-service page") || strings.Contains(dec2.Reason, "the console") {
+		t.Errorf("ticket reason %q must name Approvals on the self-service page and leave the console out", dec2.Reason)
 	}
 }

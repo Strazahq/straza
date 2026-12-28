@@ -1,12 +1,15 @@
 // What a draft does to access as the review page reads it from the verdict:
 // the objects each role covers on a server that pins an object type, now
 // and after publishing, the groups of Access after publishing, who holds
-// each role, and the lines of an agent's self-loosening. Every noun comes
-// from the coverage entry's own type and plural. No React and no sentence
-// here: drafts-words.ts words what this file answers.
+// each role, the lines of an agent's self-loosening, and the policy rules a
+// folded line names. Every noun comes from the coverage entry's own type
+// and plural. No React and no sentence here: drafts-words.ts words what
+// this file answers.
 import type { DraftCoverage, DraftDetail, DraftFinding, DraftGain, DraftObjectName, DraftVerdict } from "./api";
-import { agentAccepts, gainGroups, gainMark, roleOf } from "./drafts-model";
+import { agentAccepts, gainGroups, gainMark, objectOf, roleOf } from "./drafts-model";
+import { setReading } from "./drafts-rules";
 import { type Nouns, nounsOf } from "./object-words";
+import type { RuleView } from "./policy-model";
 
 // GUARDRAIL_CHANGED_CODE is the risk of a gate that stops applying, the line
 // that says what an agent's self-loosening takes away.
@@ -133,4 +136,15 @@ export type Loosening = { line: DraftFinding; loses: DraftFinding[] };
 export function loosenings(v: DraftVerdict): Loosening[] {
   const risks = v.risks || [];
   return risks.filter(agentAccepts).map((line) => ({ line, loses: line.object ? risks.filter((f) => f.code === GUARDRAIL_CHANGED_CODE && f.object === line.object) : [] }));
+}
+
+// ruleOfLine answers a policy rule a folded line names by its id, read the
+// way the set card reads it: from the document after publishing of the set
+// the line's object names. It answers null for a rule that document does
+// not hold, and for every rule of a set the draft removes.
+export function ruleOfLine(d: DraftDetail, f: DraftFinding): (id: string) => RuleView | null {
+  const it = f.object ? d.draft.items.find((x) => objectOf(x) === f.object) : undefined;
+  const s = it ? setReading(d, it) : null;
+  const rules = s && s.what !== "removed" ? s.set.rules : [];
+  return (id) => rules.find((r) => r.id === id) || null;
 }

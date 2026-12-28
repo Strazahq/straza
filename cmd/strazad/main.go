@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/term"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/logging"
@@ -144,6 +145,11 @@ func serveCmd() *cobra.Command {
 			app, err := server.New(ctx, cfg, log)
 			if err != nil {
 				return err
+			}
+			// The log goes to standard error too, so a person who watches it
+			// there reads the passwords below the log line that says it serves.
+			if term.IsTerminal(int(os.Stderr.Fd())) {
+				app.ShowFirstStart(os.Stderr)
 			}
 			return app.Run(ctx)
 		},

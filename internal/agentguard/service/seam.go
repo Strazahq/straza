@@ -41,10 +41,15 @@ type Options struct {
 // Caller is the peer of one local API connection, read from the socket.
 // UID names the caller's OS account: the decimal uid on Linux and macOS,
 // and the account's SID on Windows. It names the caller's folder in the state
-// directory, so its Linux spelling never changes.
+// directory, so its Linux spelling never changes. Process and Periodic are
+// what a session start or a bridge says of itself, and the kernel did not
+// check them: the harness process it runs under, empty when it names none,
+// and whether the bridge sends this by itself (localapi.HeaderPeriodic).
 type Caller struct {
-	UID string
-	PID int32
+	UID      string
+	PID      int32
+	Process  string
+	Periodic bool
 }
 
 // RenewalClass is what the last renewal of a session observed. The zero
@@ -86,12 +91,32 @@ type Session struct {
 	PolicyDeadline time.Time
 	Renewal        Renewal
 	Reused         bool
-	// StartText is the governance paragraph the server wrote at check-in,
+	// Nameless is set when the caller this copy went to named no window, and
+	// CallerVersion is the harness version it named. Such a caller never
+	// renews a window it was given.
+	Nameless      bool
+	CallerVersion string
+	// ByProcess is set when the caller this copy went to named no window and
+	// got the window of its harness process. It renews that window as a caller
+	// that named it does, and reads the refusals of one that named none.
+	ByProcess bool
+	// Periodic is set for what the bridge sends by itself on that window. It
+	// uses the session as it is and renews nothing.
+	Periodic bool
+	// StartText is the sentence the server wrote at check-in,
 	// nil when the server sent none.
 	StartText *string
 	// Folder is the folder the window that started the session started in,
 	// as its session start named it, empty when it named none.
 	Folder string
+}
+
+// caller is the harness as the caller of the lookup named it.
+func (s Session) caller() localapi.Harness {
+	if s.Nameless {
+		return localapi.Harness{Name: s.Harness.Name, Version: s.CallerVersion}
+	}
+	return s.Harness
 }
 
 // Subject builds the policy subject of the session, the same way strazad
@@ -153,22 +178,35 @@ type credentials interface {
 	// seconds or less left, re-acquires once through the enrollment on a
 	// 401 (D30), and reports that renewal on Session.Renewal. With start
 	// set it checks in when h has no live session. An empty h.Session
-	// picks c's newest live session of h.Name. Failures are *Refused. The
+	// picks a live window of h.Name, which it never renews, or else the
+	// nameless session, unless one was revoked since. Failures are *Refused. The
 	// refusal of a window the server revoked comes with the revoked
 	// session, and every other failure with none. A check-in for a window c
-	// still holds, revoked or lapsed, sends that window's folder.
+	// still holds, revoked or lapsed, sends that window's folder. With an
+	// empty h.Session and a c.Process that runs a window of h.Name, it answers
+	// for that window, and start never starts a revoked one again. When c is
+	// Periodic, that window is not renewed, and one with no usable session
+	// answers errWindowIdle.
 	Session(ctx context.Context, c Caller, h localapi.Harness, start bool) (Session, error)
 	// Start is Session with start set, for a session start that names
 	// folder, the folder the window started in. A session it checks in for
 	// h keeps folder and sends it with the check-in. A live session it
-	// reuses keeps its own folder. An empty folder is Session's case.
+	// reuses keeps its own folder. An empty folder is Session's case. The
+	// window keeps c.Process either way.
 	Start(ctx context.Context, c Caller, h localapi.Harness, folder string) (Session, error)
-	// Policy returns the verified engine of the session's current snapshot
+	// Policy returns the verified policy of the session's current snapshot
 	// pin, the snapshot's maxAge in seconds and the id of the snapshot it
 	// used, fetching the snapshot when the service does not hold it. The
 	// audit record names that id, never the pin of an older Session copy.
 	// A failure's text is the deny sentence.
-	Policy(ctx context.Context, s Session) (eng *policy.Engine, maxAge int64, snapshotID string, err error)
+	Policy(ctx context.Context, s Session) (pol *snapshotPolicy, maxAge int64, snapshotID string, err error)
+	// NoteTools keeps names, the tools of one answer of strazad to a tools/list
+	// that a bridge of c sent for harness, as listed to c.Process.
+	NoteTools(c Caller, harness string, names []string)
+	// ToolListed reports whether strazad listed the tool of an event with app
+	// and toolName to the window of s, so that a call of it reaches the
+	// gateway.
+	ToolListed(s Session, app, toolName string) bool
 	// Decide asks strazad's /v1/decide for s. A 401 bounces once through a
 	// renewal, and a 429 is asked again at most twice with no renewal.
 	// input is a classified tool's input for strazad's record, nil when the
@@ -185,6 +223,16 @@ type credentials interface {
 	// a fresh proof, renewing the token first when it is near expiry. The
 	// API half sets the request's URL to strazad's.
 	Transport(s Session) http.RoundTripper
+	// UploadTransport is Transport for one request whose body carries files.
+	// It sends the body once, as it comes, over a connection of its own, and
+	// renews what a 401 names before it returns that 401, because only the
+	// caller can send the files again.
+	UploadTransport(s Session) http.RoundTripper
+	// FileSession returns c's session of h with the id that strazad named when
+	// it asked for the files of a call, as Session would give it to c, and
+	// false when the service holds no such session. UploadTransport refuses a
+	// revoked one.
+	FileSession(c Caller, h localapi.Harness, id string) (Session, bool)
 	// GitResolve asks s's strazad whether it serves git for upstream, the
 	// URL git gave the helper. Failures are *Refused.
 	GitResolve(ctx context.Context, s Session, upstream string) (bool, error)
@@ -192,8 +240,9 @@ type credentials interface {
 	// holds it for s's uid and the helper run opID until it expires. It
 	// never returns the grant. While an approval is open it asks again until
 	// the approval ends, calling wait on the caller's goroutine with the
-	// sentence for the person at once and then at least every 5 seconds.
-	// Failures are *Refused.
+	// sentence for the person at once and then at least every 5 seconds. It
+	// asks on the session the approval is open for, whose token it refreshes
+	// for itself alone when s's caller named no window. Failures are *Refused.
 	GitGrant(ctx context.Context, s Session, opID, upstream string, req localapi.GitGrantRequest, wait func(sentence string)) error
 	// GitSend sends in, one smart HTTP request of the helper run opID, to
 	// the resource server under the grant that run holds for route, with a

@@ -121,12 +121,14 @@ type fakeStrazad struct {
 	decideMsg    string
 	// decideBusy is how many more bound /v1/decide requests get a 429 with
 	// busyMsg as its sentence, or no body when busyMsg is empty, and
-	// busyAfter as its Retry-After when set. decideAt is the arrival time of
-	// every bound /v1/decide request.
-	decideBusy int
-	busyMsg    string
-	busyAfter  string
-	decideAt   []time.Time
+	// busyAfter as its Retry-After when set. With busyExpires strazad forgets
+	// every session token as it answers one, so the ask after it gets a 401.
+	// decideAt is the arrival time of every bound /v1/decide request.
+	decideBusy  int
+	busyMsg     string
+	busyAfter   string
+	busyExpires bool
+	decideAt    []time.Time
 	// checkinRefuse, when set, is the 403 sentence every key check-in gets
 	// after its proof, before the counter, as the sign-in deadline is.
 	checkinRefuse string
@@ -159,6 +161,12 @@ type fakeStrazad struct {
 	// git is the git grant side: the repos it lists, the grants it minted
 	// and the git_upstreams of every check-in answer.
 	git fakeGit
+	// names is the table of tool names of every snapshot activate makes.
+	names policy.ToolNames
+	// lanes is the audit upload and the push stream.
+	lanes fakeLanes
+	// gateway is the MCP route.
+	gateway fakeMCP
 }
 
 type fakeDevice struct {
@@ -356,12 +364,12 @@ func (f *fakeStrazad) activate(t *testing.T, maxAge int64) {
 // activateAt is activate for a snapshot compiled at created.
 func (f *fakeStrazad) activateAt(t *testing.T, maxAge, created int64) {
 	t.Helper()
-	snap, err := policy.Compile(policy.CompileInput{LocalDefault: policy.EffectAllow, MaxAge: maxAge, CreatedUnix: created})
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	snap, err := policy.Compile(policy.CompileInput{LocalDefault: policy.EffectAllow, MaxAge: maxAge, CreatedUnix: created, ToolNames: f.names})
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
 	if f.snap, _, err = snap.Sign("k1", f.snapPriv); err != nil {
 		t.Fatal(err)
 	}
@@ -397,6 +405,9 @@ func (f *fakeStrazad) bound(w http.ResponseWriter, r *http.Request) (fakeSession
 }
 
 func (f *fakeStrazad) serve(w http.ResponseWriter, r *http.Request) {
+	if f.refusedInFront(w, r) {
+		return
+	}
 	w.Header().Set(dpop.HeaderNonce, f.nonce(f.clock.Now()))
 	switch r.URL.Path {
 	case "/.well-known/straza/idp.json":
@@ -495,6 +506,9 @@ func (f *fakeStrazad) serve(w http.ResponseWriter, r *http.Request) {
 		busy, busyMsg, after := f.decideBusy > 0, f.busyMsg, f.busyAfter
 		if busy {
 			f.decideBusy--
+			if f.busyExpires {
+				f.sessions = map[string]fakeSession{}
+			}
 		}
 		f.mu.Unlock()
 		if busy && after != "" {
@@ -512,50 +526,12 @@ func (f *fakeStrazad) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.ok(w, map[string]any{"effect": "allow", "ruleId": "r1"})
+	case "/mcp", "/mcp/demo-tools":
+		f.serveMCP(w, r)
 	case "/v1/audit/batch":
-		f.mu.Lock()
-		fail := f.auditFail
-		f.mu.Unlock()
-		if fail != 0 {
-			f.fail(w, fail, "the audit store is down")
-			return
-		}
-		if _, ok := f.bound(w, r); ok {
-			var body struct {
-				Events []json.RawMessage `json:"events"`
-			}
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			f.mu.Lock()
-			f.batches += len(body.Events)
-			f.mu.Unlock()
-			f.ok(w, map[string]int{"accepted": len(body.Events)})
-		}
+		f.auditBatch(w, r)
 	case "/v1/push":
-		f.mu.Lock()
-		refuse := f.pushRefuse
-		f.mu.Unlock()
-		if refuse != 0 {
-			f.fail(w, refuse, "session revoked")
-			return
-		}
-		if _, ok := f.bound(w, r); ok {
-			w.Header().Set("Content-Type", "text/event-stream")
-			_, _ = io.WriteString(w, "event: ready\ndata: {}\n\n")
-			w.(http.Flusher).Flush()
-			select {
-			case ev := <-f.pushEvents:
-				if ev == "close" {
-					return
-				}
-				for _, e := range strings.Split(ev, ",") {
-					_, _ = io.WriteString(w, "event: "+e+"\ndata: {}\n\n")
-				}
-				w.(http.Flusher).Flush()
-			case <-r.Context().Done():
-				return
-			}
-			<-r.Context().Done()
-		}
+		f.push(w, r)
 	default:
 		http.NotFound(w, r)
 	}

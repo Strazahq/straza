@@ -3,7 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Attention, attentionItems } from "./overview-attention";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { type AppRow, type RoleRow, type SinkRow, replaySink } from "@/lib/api";
+import { type AppRow, type EntraStatus, type RoleRow, type SinkRow, replaySink } from "@/lib/api";
 import { staleLine } from "@/lib/entra-words";
 import { NOTHING_TO_DO, configRows, draftsLine, postureOf, replayWord, replayedWords } from "@/lib/config-words";
 import type { SigningKeyRow } from "@/lib/keys-api";
@@ -125,6 +125,25 @@ describe("Needs attention", () => {
         key({ kid: "3a9e41c2", status: "staged", created_at: at(-2 * DAY), certificate_expires_at: at(700 * DAY) }),
       ];
       expect(attentionItems({ ...QUIET, keys, entra: false }).map((i) => i.key)).toEqual(["staged:3a9e41c2"]);
+    });
+
+    const groups = (enabled: boolean): EntraStatus => ({ enabled, held: 0 });
+    // strazad signs in to Microsoft Graph with the certificate while the role
+    // groups in Entra are on, whether or not a provider names a blueprint.
+    it.each<{ name: string; entra?: boolean; read: EntraStatus | null; warns: boolean }>([
+      { name: "a blueprint alone", entra: true, read: null, warns: true },
+      { name: "a blueprint, with the role groups off", entra: true, read: groups(false), warns: true },
+      { name: "the role groups alone", entra: false, read: groups(true), warns: true },
+      { name: "both", entra: true, read: groups(true), warns: true },
+      { name: "no blueprint, with the role groups off", entra: false, read: groups(false), warns: false },
+      { name: "no blueprint, with the state of the role groups not read", entra: false, read: null, warns: false },
+      { name: "providers not known, with the role groups off", read: groups(false), warns: true },
+    ])("warns of an ending certificate under $name: $warns", ({ entra, read, warns }) => {
+      const ending = key({ certificate_expires_at: at(12 * DAY - 1000) });
+      const ended = key({ certificate_expires_at: at(-DAY) });
+      const lines = (k: SigningKeyRow) => attentionItems({ ...QUIET, keys: [k], entra, entraRead: read }).map((i) => [i.key, i.tone]);
+      expect(lines(ending)).toEqual(warns ? [["cert:" + ending.kid, "warn"]] : []);
+      expect(lines(ended)).toEqual(warns ? [["cert:" + ended.kid, "danger"]] : []);
     });
 
     it("puts an expired certificate with the danger lines and opens the Agent signing keys tab", async () => {

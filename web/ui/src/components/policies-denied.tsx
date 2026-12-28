@@ -8,7 +8,6 @@ import { ToolChip } from "@/components/chip";
 import { KindTile } from "@/components/kind-icon";
 import { type PolicyDoor, openNewPolicy } from "@/components/policies-by-role";
 import { type ApiError, type DefaultDenials, type DeniedTool, listDefaultDenials } from "@/lib/api";
-import { mayWritePolicy } from "@/lib/access-read";
 import { put } from "@/lib/handoff";
 import {
   DENIED_COLUMN, DENIED_CUT, DENIED_HELP, DENIED_NONE, DENIED_SERVERS, DENIED_TOOLS, DENIED_VIEW, NAMELESS_HELP, NAMELESS_TOOL,
@@ -16,6 +15,7 @@ import {
 } from "@/lib/harness-words";
 import { navigate } from "@/lib/router";
 import { readFailed } from "@/lib/say";
+import { mayWrite } from "@/lib/session";
 import { absTime } from "@/lib/words";
 
 // The Denied by default view of Policies: the tools people's agents asked
@@ -44,7 +44,7 @@ function DeniedRow({ name, label, runs, count, lastSeq, lastTime, door }: RowPro
       <TableCell className="align-top">
         <span className="flex flex-wrap items-center justify-end gap-2">
           <Button variant="link" size="sm" className="h-auto p-0 text-link" aria-label={openRecord(lastSeq)} onClick={() => openInAudit(lastSeq)}>{OPEN_RECORD}</Button>
-          {door && mayWritePolicy() && <Button variant="outline" size="sm" aria-label={writeRuleFor(label)} onClick={() => openNewPolicy(door)}>{WRITE_RULE}</Button>}
+          {door && mayWrite("policy") && <Button variant="outline" size="sm" aria-label={writeRuleFor(label)} onClick={() => openNewPolicy(door)}>{WRITE_RULE}</Button>}
         </span>
       </TableCell>
     </TableRow>

@@ -1,0 +1,89 @@
+{
+  "note": [
+    "Test vectors for confirming a new approver device. The Straza approver app, the self-service page and strazad each read this file in a test.",
+    "The keys are test keys made for this file. The private half of each is the SHA-256 of the ASCII text in made_from, read as a big endian number, so anyone can make it again and it protects nothing.",
+    "public_key is the standard base64 of the key's X.509 SubjectPublicKeyInfo DER, as an enrollment sends it. fingerprint is the lowercase hex SHA-256 of those DER bytes, as GET /v1/approver/device-requests answers it in key_fingerprint.",
+    "code is the first 4 bytes of the fingerprint read as an unsigned 32-bit number, most significant byte first, modulo 1000000, written with 6 digits and leading zeros. shown is the code as the new device shows it. strazad never sends a code.",
+    "message is what the phone signs for POST /v1/approver/device-requests/{id}: five lines joined by one newline, with no newline at the end. sha256 is the hex SHA-256 of its UTF-8 bytes, and signature the standard base64 of an ASN.1 DER ECDSA P-256 signature over that hash. An ECDSA signature differs each time it is made, so a test checks this one and does not expect to make it again."
+  ],
+  "keys": [
+    {
+      "name": "the phone that allows",
+      "made_from": "straza approver-device-v1 test key 1",
+      "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEds/9fR6Ujr6eYm/1EX5bbv0kgRttdMvyZ7TC84hkrffdqfrRKINMU6Gfko0/pgdb/fg6/wYzLhxy/M0ypUePmA==",
+      "fingerprint": "6a3525f315b385833afe1e3c4810602e6fe65c4deee1bf531125246c0da79801",
+      "code": "868019",
+      "shown": "868 019"
+    },
+    {
+      "name": "a new phone",
+      "made_from": "straza approver-device-v1 test key 2",
+      "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEmAVC7Bq/QkavMcIl/4URlwncyLuzIOnGdLGq4mu6ElPDZnmuMaGwGoDxSdmZ7MrM3Iw0Cd5rUF1oGXG9baz9Qw==",
+      "fingerprint": "772ed82b18ce9df4fced7b0dd770d8e5fc0c617a23144e25a132d65f6a2de5a7",
+      "code": "558699",
+      "shown": "558 699"
+    },
+    {
+      "name": "a new browser, whose number is above 2147483647",
+      "made_from": "straza approver-device-v1 test key 3",
+      "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEJU/t9kJysdeBydeuDHJ3GxkrAH2hRhblbsoO2aCZTDJn2aIu+JN4Zfz14DRy43mD2r5tJC0oJAY5y8mxdM0UXA==",
+      "fingerprint": "e9c0b70805bdd4965dda12169f606a1bd9fef4a0c5a765f6430be4dafa033963",
+      "code": "721096",
+      "shown": "721 096"
+    },
+    {
+      "name": "a key whose code starts with zeros",
+      "made_from": "straza approver-device-v1 test key 1242",
+      "public_key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgibb75eZ5wyd9dz2Ck/TARk0S4yurQd9XdGO2oSkbwHw7UrA+vkLJtqhIWVnGFJW1x5+lDQcWZYNyEyUaT9PLQ==",
+      "fingerprint": "d6ef417006f0d1e43bd5a1171768809249f48d7aabe70aa8d7dc40ee524a99e9",
+      "code": "004080",
+      "shown": "004 080"
+    }
+  ],
+  "messages": [
+    {
+      "name": "allow a new phone",
+      "signer": "the phone that allows",
+      "verdict": "allow",
+      "device_id": "apd_019b4420-7c10-7d3a-9a51-3c5f1e2a7b01",
+      "fingerprint": "772ed82b18ce9df4fced7b0dd770d8e5fc0c617a23144e25a132d65f6a2de5a7",
+      "ts": 1797931200,
+      "message": "straza-approver-allow-v1\nallow\napd_019b4420-7c10-7d3a-9a51-3c5f1e2a7b01\n772ed82b18ce9df4fced7b0dd770d8e5fc0c617a23144e25a132d65f6a2de5a7\n1797931200",
+      "sha256": "cbb3ad5bcabf1e707bb17e47ed37b0427bd6e24907fd1c3d29c3c28ab5f20351",
+      "signature": "MEYCIQCW5Ej6K/Rr9R+3vBAX8FacMkoCcHkLMLDxLaLdanUF/wIhALJcBEVAGcGm4fToD+oxH9beQkWTZc9OWdXqqhEffYKK"
+    },
+    {
+      "name": "deny the same phone",
+      "signer": "the phone that allows",
+      "verdict": "deny",
+      "device_id": "apd_019b4420-7c10-7d3a-9a51-3c5f1e2a7b01",
+      "fingerprint": "772ed82b18ce9df4fced7b0dd770d8e5fc0c617a23144e25a132d65f6a2de5a7",
+      "ts": 1797931205,
+      "message": "straza-approver-allow-v1\ndeny\napd_019b4420-7c10-7d3a-9a51-3c5f1e2a7b01\n772ed82b18ce9df4fced7b0dd770d8e5fc0c617a23144e25a132d65f6a2de5a7\n1797931205",
+      "sha256": "aa897bfc53d39e63007e90aa199aa1cff75fe50a0697dd1cf1ea866674ea177b",
+      "signature": "MEUCIGgLuqXn7pf9VQIu26aAei79IiFbtibtDgtkTtAY1CNaAiEApfCfy6X/ggQm5Ki9weW2Ikka8YmTGePBcvFYOyuD2Gg="
+    },
+    {
+      "name": "allow a new browser",
+      "signer": "the phone that allows",
+      "verdict": "allow",
+      "device_id": "apd_019b4437-02b8-7e61-8f0c-9d2b6a4c5e02",
+      "fingerprint": "e9c0b70805bdd4965dda12169f606a1bd9fef4a0c5a765f6430be4dafa033963",
+      "ts": 1797932400,
+      "message": "straza-approver-allow-v1\nallow\napd_019b4437-02b8-7e61-8f0c-9d2b6a4c5e02\ne9c0b70805bdd4965dda12169f606a1bd9fef4a0c5a765f6430be4dafa033963\n1797932400",
+      "sha256": "95d560f5d6647fa0e1423745ba0d317aa07c6c23b504cff540425a52e0ecf9f9",
+      "signature": "MEUCIF7YTMELtJcJchG+IuT/1EfHypk89TDmdz0UUU6PE9TdAiEAznH/31UfCRZLcWLvj8OYGxK3ZqJWsKPhjRzbajTr9EM="
+    },
+    {
+      "name": "deny a device whose code starts with zeros",
+      "signer": "the phone that allows",
+      "verdict": "deny",
+      "device_id": "apd_019b444d-5fe4-7a19-b7d3-1f8e0c6b2a03",
+      "fingerprint": "d6ef417006f0d1e43bd5a1171768809249f48d7aabe70aa8d7dc40ee524a99e9",
+      "ts": 1797933600,
+      "message": "straza-approver-allow-v1\ndeny\napd_019b444d-5fe4-7a19-b7d3-1f8e0c6b2a03\nd6ef417006f0d1e43bd5a1171768809249f48d7aabe70aa8d7dc40ee524a99e9\n1797933600",
+      "sha256": "aa2a21d8c8d872d2036b9896d2df5e1da902b22be70e80ee961a47392d8eb262",
+      "signature": "MEYCIQCkf2B6QwmnlrT4qSkvfxD5ljliNPagd9wgtgN1U6dJKwIhALgBK9/7X7u2+zBUDPyb2K4m4T7rkKElucghTj8POpiy"
+    }
+  ]
+}

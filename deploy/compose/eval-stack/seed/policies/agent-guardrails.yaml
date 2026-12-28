@@ -70,6 +70,15 @@ spec:
         denyPatterns: ["rm -rf *", "git push --force*"]
       effect: deny
       reason: "Straza: destructive command denied by the agent guardrails"
+    # A command that only prints its own words, so a reader can try a deny
+    # that harms nothing on a machine where Straza is not in the way.
+    - id: block-test-command
+      events: [tool.pre]
+      tools: [shell.exec]
+      command:
+        denyPatterns: ["echo straza-should-block-this"]
+      effect: deny
+      reason: "Straza: sample command denied by the agent guardrails"
     # curl piped into a real shell: sh, bash, zsh, dash, ksh or fish, also
     # behind sudo, env or a path, and with ; or && after it. A pipe into
     # grep, jq, shasum and the like passes. The same pattern as prod's

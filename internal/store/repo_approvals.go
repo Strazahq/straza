@@ -46,8 +46,10 @@ func scanApproval(row scanner) (Approval, error) {
 	return a, nil
 }
 
-func (r approvalRepo) Insert(ctx context.Context, a Approval) (Approval, error) {
-	a.ID = newID()
+func (r approvalRepo) Insert(ctx context.Context, a Approval, events ...OutboxEvent) (Approval, error) {
+	if a.ID == "" {
+		a.ID = newID()
+	}
 	if a.CreatedAt.IsZero() {
 		a.CreatedAt = now()
 	}
@@ -60,7 +62,7 @@ func (r approvalRepo) Insert(ctx context.Context, a Approval) (Approval, error) 
 	if a.Mode == "" {
 		a.Mode = "approve"
 	}
-	_, err := r.s.exec(ctx, `INSERT INTO approvals
+	_, err := r.s.changeRow(ctx, events, `INSERT INTO approvals
 		(id, session_id, user_id, username, rule_id, set_name, argv_hash, lane, summary,
 		 justification, approver_roles, self_approval, timeout_seconds, retry_ttl_seconds,
 		 state, decided_by, decided_by_name, channel, channel_refs, created_at, expires_at, decided_at,
@@ -302,35 +304,53 @@ func (r approvalRepo) MarkConsumed(ctx context.Context, id, consumedBy string, n
 	return n == 1, nil
 }
 
-// FindConsumableHold resolves the approved, unused hold of (userID,
-// sessionID, setName, ruleID, argvHash) still inside its use window, ErrNotFound when
-// none. It leads with user_id, argv_hash and the literal approved state so
-// idx_approvals_grant_consume serves it. A hold approved by a build that set
-// no use deadline (grant_expires_at NULL) never matches, so its call asks
-// again. The use itself is the atomic MarkConsumed by id.
-func (r approvalRepo) FindConsumableHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time) (Approval, error) {
-	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
+// deniedSince selects the denials of the same person, rule, set and call that
+// were decided after the row of the outer query, which reads approvals. The
+// newest decision on a call is the one that holds: a changed rule can leave
+// an approval unused, and it must not run the call once somebody denied it.
+func (r approvalRepo) deniedSince() string {
+	return `SELECT 1 FROM approvals d
+		WHERE d.user_id = approvals.user_id AND d.argv_hash = approvals.argv_hash AND d.state = 'denied'
+		  AND d.rule_id = approvals.rule_id AND d.set_name = approvals.set_name
+		  AND ` + r.s.timeAfter("d.decided_at", "approvals.decided_at")
+}
+
+// FindConsumableHolds returns the approved, unused holds of (userID,
+// sessionID, setName, ruleID, argvHash) still inside their use window, up to
+// limit, the soonest deadline first. It leads with user_id, argv_hash and the
+// literal approved state so idx_approvals_grant_consume serves it. A hold
+// approved by a build that set no use deadline (grant_expires_at NULL) never
+// matches, so its call asks again. An approval that a later denial of the
+// call followed never matches either (deniedSince), a hold's denial being its
+// session's and a ticket's the person's. The use itself is the atomic
+// MarkConsumed by id.
+func (r approvalRepo) FindConsumableHolds(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time, limit int) ([]Approval, error) {
+	return r.list(ctx, `SELECT `+approvalCols+` FROM approvals
 		WHERE user_id = $1 AND argv_hash = $2 AND state = 'approved' AND class = 'hold'
 		  AND session_id = $3 AND rule_id = $4 AND set_name = $5
 		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$6")+`
-		ORDER BY grant_expires_at LIMIT 1`,
-		userID, argvHash, sessionID, ruleID, setName, r.s.tArg(now)))
+		  AND NOT EXISTS (`+r.deniedSince()+` AND (d.class = 'ticket' OR d.session_id = approvals.session_id))
+		ORDER BY grant_expires_at LIMIT $7`,
+		userID, argvHash, sessionID, ruleID, setName, r.s.tArg(now), limit)
 }
 
-// FindConsumableGrant resolves the live ticket grant bound to (userID,
-// setName, ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
-// ticket still inside its consume window. Grants follow the requester, the
-// rule in its policy set and the fingerprint, not the session, so a fresh session can find one
-// a planning session raised. Returns ErrNotFound when none, and ties break by
-// the soonest grant expiry (use-it-before-you-lose-it). Consumption is still
-// the atomic MarkConsumed by id, and this lookup only selects the candidate.
-func (r approvalRepo) FindConsumableGrant(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time) (Approval, error) {
-	return scanApproval(r.s.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
+// FindConsumableGrants returns the live ticket grants bound to (userID,
+// setName, ruleID, argvHash) for the retry/plan-gate path: approved, unconsumed
+// tickets still inside their consume window, up to limit. Grants follow the
+// requester, the rule in its policy set and the fingerprint, not the session,
+// so a fresh session can find one a planning session raised. The soonest
+// grant expiry comes first (use-it-before-you-lose-it), and a grant that a
+// later denial of the call followed never matches (deniedSince). Consumption
+// is still the atomic MarkConsumed by id, and this lookup only selects the
+// candidates.
+func (r approvalRepo) FindConsumableGrants(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time, limit int) ([]Approval, error) {
+	return r.list(ctx, `SELECT `+approvalCols+` FROM approvals
 		WHERE user_id = $1 AND argv_hash = $2 AND class = 'ticket' AND state = 'approved'
 		  AND rule_id = $3 AND set_name = $4
 		  AND consumed_at IS NULL AND `+r.s.timeAfter("grant_expires_at", "$5")+`
-		ORDER BY grant_expires_at LIMIT 1`,
-		userID, argvHash, ruleID, setName, r.s.tArg(now)))
+		  AND NOT EXISTS (`+r.deniedSince()+`)
+		ORDER BY grant_expires_at LIMIT $6`,
+		userID, argvHash, ruleID, setName, r.s.tArg(now), limit)
 }
 
 func (r approvalRepo) ListExpirable(ctx context.Context, at time.Time, limit int) ([]Approval, error) {
@@ -344,6 +364,19 @@ func (r approvalRepo) ListExpirable(ctx context.Context, at time.Time, limit int
 func (r approvalRepo) ClaimExpired(ctx context.Context, id string, at time.Time) (bool, error) {
 	res, err := r.s.exec(ctx, `UPDATE approvals SET state = 'expired', decided_at = $1
 		WHERE id = $2 AND state = 'pending' AND expires_at < $3`, r.s.tArg(at), id, r.s.tArg(at))
+	if err != nil {
+		return false, err
+	}
+	n, _ := res.RowsAffected()
+	return n == 1, nil
+}
+
+// ClosePending flips one pending row to expired whatever its deadline, in
+// one atomic UPDATE as ClaimExpired does, so a decision or another caller
+// that resolved the row first wins and this one answers (false, nil).
+func (r approvalRepo) ClosePending(ctx context.Context, id string, at time.Time) (bool, error) {
+	res, err := r.s.exec(ctx, `UPDATE approvals SET state = 'expired', decided_at = $1
+		WHERE id = $2 AND state = 'pending'`, r.s.tArg(at), id)
 	if err != nil {
 		return false, err
 	}

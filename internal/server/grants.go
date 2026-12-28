@@ -136,7 +136,7 @@ func (a *App) handleGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	v := a.decideCall(r.Context(), gatewayCall{claims: claims, sub: sub, name: tool,
 		args: grantArgs(oc.Reach.Argument, repo.repo, body.Refs),
-		grant: &grantMode{app: repo.app, tool: tool, op: body.Op, wait: wait,
+		grant: &grantMode{app: repo.app, tool: tool, op: body.Op, wait: wait, upstream: body.Upstream, repo: repo,
 			advertise: body.Op == manager.GitOpPush && len(body.Refs) == 0}})
 	switch {
 	case v.pending:
@@ -149,6 +149,9 @@ func (a *App) handleGrant(w http.ResponseWriter, r *http.Request) {
 	// the call's one record, as it refuses a tools/call.
 	case a.refuseBlocked(w, r, claims, v.rec, v.decision):
 	default:
+		// A held push goes on for the session's newest subject, whose type
+		// may have changed while it waited.
+		g.Kind = grantKind(v.sub.UserType, person)
 		a.issueGrant(w, r, g, repo, v)
 	}
 }
@@ -295,8 +298,9 @@ func queried(upstream string) bool {
 // subject its fetch or its push tool by tier one, as /mcp's visibility does,
 // and holds owner/name, read from the next two path segments, in its object
 // list without regard to case. It answers 200 with the repo, or 404 or 409
-// with the sentence. A 404 asks every server it looked at for a fresh
-// listing. In memory only.
+// with the sentence, which says why when the server the subject has access
+// to is not ready (unservedGitMsg). A 404 asks every server it looked at for
+// a fresh listing. In memory only.
 func (a *App) resolveGit(sub policy.Subject, upstream string) (gitRepo, int, string) {
 	tier1 := a.catalogFor(sub.Roles)
 	var (
@@ -331,6 +335,9 @@ func (a *App) resolveGit(sub policy.Subject, upstream string) (gitRepo, int, str
 	case len(found) > 1:
 		return gitRepo{}, http.StatusConflict, fmt.Sprintf(grantAmbiguousMsg, found[0].app, found[1].app, found[0].repo)
 	case len(names) == 0:
+		if msg := a.unservedGitMsg(sub.Roles, upstream); msg != "" {
+			return gitRepo{}, http.StatusNotFound, msg
+		}
 		return gitRepo{}, http.StatusNotFound, fmt.Sprintf(grantNoServerMsg, redact.URL(upstream))
 	}
 	for _, id := range missed {

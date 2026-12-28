@@ -42,11 +42,13 @@ type Fields struct {
 	// gemini's top-level tool_name (mcp_<server>_<tool>, single
 	// underscores) cannot be split back unambiguously.
 	McpContext string `yaml:"mcpContext"`
-	// Delegation keys. A dialect with no subagent events leaves all four
+	// Delegation keys. A dialect with no subagent events leaves all of them
 	// empty (gemini: vendor-documented absent) and the delegate lane degrades
-	// to a no-op, the same contract as the capture keys above.
+	// to a no-op, the same contract as the capture keys above. AgentTurnID
+	// names the turn a delegate's stop ended (codex alone has one).
 	AgentTranscriptPath string `yaml:"agentTranscriptPath"`
 	AgentReply          string `yaml:"agentReply"`
+	AgentTurnID         string `yaml:"agentTurnId"`
 	AgentID             string `yaml:"agentId"`
 	AgentType           string `yaml:"agentType"`
 }

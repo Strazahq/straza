@@ -112,7 +112,7 @@ func (a *App) refuseMachineWrite(w http.ResponseWriter, r *http.Request, c conne
 		}
 		a.refuseConnection(w, r, c, target, app, "an agent or a service account cannot allow agents", msg+
 			"An agent whose sponsor is a person can instead run on that person's connection, "+
-			"which the person allows in the Credentials tab of the self-service page: "+page)
+			"which the person allows under MCP servers on the self-service page: "+page)
 		return true
 	}
 	if device == "" {
@@ -120,12 +120,12 @@ func (a *App) refuseMachineWrite(w http.ResponseWriter, r *http.Request, c conne
 	}
 	reason := "a session a machine started cannot change another user's connection"
 	msg := fmt.Sprintf("changing %s's %s connection needs your own sign-in in a browser, because this session was started on a machine, "+
-		"where an agent running as you can use it too. Make the change in the Credentials tab of the self-service page, "+
+		"where an agent running as you can use it too. Make the change under MCP servers on the self-service page, "+
 		"which lists the agents you sponsor: %s", target.Username, app, page)
 	if self {
 		reason = "a session a machine started cannot allow agents"
 		msg = fmt.Sprintf("letting the agents you sponsor use your %s connection needs your own sign-in in a browser, because this session "+
-			"was started on a machine, where an agent running as you can use it too. Turn it on in the Credentials tab of the "+
+			"was started on a machine, where an agent running as you can use it too. Turn it on under MCP servers on the "+
 			"self-service page: %s", app, page)
 	}
 	a.refuseConnection(w, r, c, target, app, reason, msg)
@@ -268,8 +268,8 @@ const tokenMaxBytes = 8192
 // handleConnectStart connects the acting user to one app. On a token-kind app
 // the body carries the pasted token, tested once against an MCP server but not
 // a REST API, and sealed under the user's id; on an oauth-kind app it answers
-// a person with the provider authorization URL for the Credentials tab and
-// that tab's address for a terminal, and refuses an agent and an admin API
+// a person with the provider authorization URL for the MCP servers page and
+// that page's address for a terminal, and refuses an agent and an admin API
 // token with 403 and one connection.refused record. POST /v1/connect/{app}.
 func (a *App) handleConnectStart(w http.ResponseWriter, r *http.Request, c connectCaller) {
 	row, view, err := a.callerApp(r)
@@ -415,8 +415,7 @@ func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App
 		meta.AllowAgents = prev.Meta.AllowAgents
 	}
 	cred, err := a.broker.SetToken(r.Context(), row.ID, target.ID, token, meta)
-	if err != nil {
-		a.fail(w, r, http.StatusInternalServerError, "the token could not be stored", err)
+	if a.connectionNotStored(w, r, err, target.Username, "the token could not be stored") {
 		return
 	}
 	fp := secrets.Fingerprint(token)
@@ -428,7 +427,7 @@ func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App
 		data["expiresAt"] = expires.Format(time.RFC3339)
 	}
 	a.emitEvent(r, "straza.identity.updated", data)
-	a.emitEvent(r, "straza.apps.updated", map[string]any{"change": "grant", "app": row.Name})
+	a.grantChanged(r.Context(), row.Name)
 	out := map[string]any{
 		"app": row.Name, "user": target.Username, "kind": store.CredToken,
 		"fingerprint": fp, "allow_agents": meta.AllowAgents, "probe": probeWord(tested),
@@ -439,7 +438,7 @@ func (a *App) connectToken(w http.ResponseWriter, r *http.Request, row store.App
 	if meta.SetBy != "" {
 		out["set_by"] = a.setterName(r.Context(), c.id())
 	}
-	writeJSON(w, http.StatusOK, out)
+	a.answerStored(w, r, err, http.StatusOK, out)
 }
 
 // handleConnectAgents records the owner's opt-in for their sponsored agents
@@ -467,16 +466,15 @@ func (a *App) handleConnectAgents(w http.ResponseWriter, r *http.Request, c conn
 		apiError(w, http.StatusNotFound, fmt.Sprintf("%s has no %s connection to allow agents on. Connect first", target.Username, row.Name))
 		return
 	}
-	if err != nil {
-		a.fail(w, r, http.StatusInternalServerError, "the connection could not be updated", err)
+	if a.connectionNotStored(w, r, err, target.Username, "the connection could not be updated") {
 		return
 	}
 	a.emitEvent(r, "straza.identity.updated", c.stamp(map[string]any{
 		"action": "connection.agents", "user": target.ID, "app": row.Name,
 		"credentialId": cred.ID, "allow": *req.AllowAgents,
 	}))
-	a.emitEvent(r, "straza.apps.updated", map[string]any{"change": "grant", "app": row.Name})
-	writeJSON(w, http.StatusOK, map[string]any{"app": row.Name, "user": target.Username, "allow_agents": *req.AllowAgents})
+	a.grantChanged(r.Context(), row.Name)
+	a.answerStored(w, r, err, http.StatusOK, map[string]any{"app": row.Name, "user": target.Username, "allow_agents": *req.AllowAgents})
 }
 
 // handleConnectList reports the acting user's connection on every managed
@@ -580,8 +578,8 @@ func (a *App) handleConnectDelete(w http.ResponseWriter, r *http.Request, c conn
 	if a.refuseMachineWrite(w, r, c, target, row.Name, view.Manifest.CredentialKind(), false) {
 		return
 	}
-	if err := a.broker.DeleteGrant(r.Context(), row.ID, target.ID); err != nil {
-		a.fail(w, r, http.StatusInternalServerError, "disconnect failed", err)
+	err = a.broker.DeleteGrant(r.Context(), row.ID, target.ID)
+	if a.connectionNotStored(w, r, err, target.Username, "disconnect failed") {
 		return
 	}
 	action := "token.disconnect"
@@ -591,6 +589,6 @@ func (a *App) handleConnectDelete(w http.ResponseWriter, r *http.Request, c conn
 	a.emitEvent(r, "straza.identity.updated", c.stamp(map[string]any{
 		"action": action, "user": target.ID, "app": row.Name, "provider": oauthProviderOf(view),
 	}))
-	a.emitEvent(r, "straza.apps.updated", map[string]any{"change": "grant", "app": row.Name})
-	writeJSON(w, http.StatusOK, map[string]string{"app": row.Name, "user": target.Username, "status": "disconnected"})
+	a.grantChanged(r.Context(), row.Name)
+	a.answerStored(w, r, err, http.StatusOK, map[string]string{"app": row.Name, "user": target.Username, "status": "disconnected"})
 }

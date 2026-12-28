@@ -14,18 +14,16 @@ import (
 
 // PreviewJSON is Preview for call arguments rendered as one indented JSON
 // object. Redaction stays inside each string, and a text within max comes
-// back redacted and neutralized. Over max, the object is cut inside its
-// string values and stays valid JSON: every value that one shared budget
-// can shorten keeps its head and tail around a " ...[N bytes elided]... " mark,
-// the budget is the largest found whose text fits max after Neutralize, and
-// the top-level entries that hold no cut come first. Before the cut, a key
-// or value that imitates the mark gets its bracket written as a backslash,
-// u and 005B, so a mark in such a preview is the server's. Input that is
-// not exactly one object, an object nested deeper than 64 levels, one in
-// which redaction or that rewrite makes two keys equal, one of more values
-// than max, and one that does not fit even with every long value cut to its
-// mark get Preview's cut in the middle. bytes is the redacted and neutralized length before any cut.
-// max <= 0 disables the cap.
+// back redacted and neutralized. Over max, the object loses its indent, which
+// Indented puts back for a reader, and when that is not enough, it is cut
+// inside its string values and stays valid JSON: each value over one shared
+// budget keeps its head and tail around a " ...[N bytes elided]... " mark,
+// the budget is the largest that fits, and the top-level entries that hold no
+// cut come first. Without the indent, a key or value that imitates the mark
+// gets its bracket escaped, so a mark is the server's. An object that
+// decodeObject refuses, or that does not fit with every long value cut to its
+// mark, gets Preview's cut in the middle. bytes is the redacted and
+// neutralized length before any cut. max <= 0 disables the cap.
 func PreviewJSON(rendered string, max int) (preview string, truncated bool, bytes int) {
 	red := Neutralize(redactRendered(rendered))
 	if max <= 0 || len(red) <= max {
@@ -35,24 +33,33 @@ func PreviewJSON(rendered string, max int) (preview string, truncated bool, byte
 	if err != nil {
 		return capMiddle(red, max)
 	}
-	// render answers the text for one budget and whether it fits max. The
-	// writer stops at max, so a try that does not fit costs max bytes.
+	// render answers the text for one budget without its indent, and whether
+	// it fits max, and twice max with the indent, the most a phone reads. The
+	// writer stops there, so a try that does not fit costs that many bytes.
 	render := func(keep int) (string, bool, bool) {
-		text, cut, err := renderCut(obj, keep, max)
+		text, cut, err := renderCut(obj, keep, 2*max)
 		if err != nil {
 			return "", false, false
 		}
 		text = Neutralize(text)
+		if len(text) > 2*max {
+			return "", false, false
+		}
+		text = indentOf.ReplaceAllString(text, "")
 		return text, cut, len(text) <= max
 	}
+	// A budget of max cuts nothing that could fit.
+	if text, cut, fits := render(max); fits && !cut {
+		return text, false, len(red)
+	}
 	// Budget 0 cuts every value its mark can shorten. When that does not
-	// fit, no budget does, so a call of thousands of short keys costs one
-	// try.
+	// fit, no budget does, so a call of thousands of short keys costs two
+	// tries.
 	text, cut, fits := render(0)
 	if !fits {
 		return capMiddle(red, max)
 	}
-	lo, hi := 0, max+1
+	lo, hi := 0, max
 	for hi-lo > 1 {
 		mid := lo + (hi-lo)/2
 		if t, c, ok := render(mid); ok {
@@ -67,40 +74,50 @@ func PreviewJSON(rendered string, max int) (preview string, truncated bool, byte
 	return text, true, len(red)
 }
 
-// pemInJSON is PEMBlock for a text that is valid JSON. Its body takes an
-// escaped character as a pair and never a bare quote, so a match stays in
-// the string it starts in and cannot take the keys and values between two
-// strings out of the preview. A block with escaped quotes inside, such as
-// one joined from quoted pieces, is still one match.
-var pemInJSON = regexp.MustCompile(`(?s)-----BEGIN [^-"\\]+-----(?:[^"\\]|\\.)*?-----END [^-"\\]+-----`)
+// PreviewCall is Preview for a held call of a local tool: each of acts, what
+// the call acts on, on its own line, then an empty line and input, the call's
+// input rendered as JSON, unless it is "". The password of an address is
+// masked where URLPasswords masks it. Each of acts is masked alone and the
+// input as PreviewJSON masks it, so no matcher reads the JSON form of a text
+// and no match takes out what stands between two of them.
+func PreviewCall(acts []string, input string, max int) (preview string, truncated bool, bytes int) {
+	shown := make([]string, len(acts))
+	for i, act := range acts {
+		shown[i] = Shown(URLPasswords(act))
+	}
+	text := strings.Join(shown, "\n")
+	if input != "" {
+		if text != "" {
+			text += "\n\n"
+		}
+		text += redactRendered(input)
+	}
+	return capMiddle(Neutralize(text), max)
+}
 
-// redactRendered is Shown for rendered arguments. Valid JSON gets
-// maskJSON and then the matchers of Shown, with a PEM block matched
-// inside one string, and any other text gets URLPasswords and Shown.
-func redactRendered(rendered string) string {
+// redactRendered is Shown for rendered arguments. Valid JSON gets maskJSON,
+// and any other text gets URLPasswords and Shown.
+func redactRendered(rendered string) string { return redactKeeping(rendered, "") }
+
+// redactKeeping is redactRendered, but a string that begins with keep, unless
+// keep is "", stays under any key.
+func redactKeeping(rendered, keep string) string {
 	if !json.Valid([]byte(rendered)) {
 		return Shown(URLPasswords(rendered))
 	}
-	rendered = maskJSON(rendered)
-	for _, p := range Patterns {
-		if p.Re == PEMBlock {
-			rendered = pemInJSON.ReplaceAllString(rendered, Mark)
-			continue
-		}
-		rendered = maskShown(rendered, p.Re)
-	}
-	return rendered
+	return maskJSON(rendered, keep)
 }
 
 // maskJSON returns rendered, which must be valid JSON, with every non-empty
 // string value at or below a key that previewKey reads as a secret's name
 // written as Mark, every number at or below a key whose numbers it masks
-// written as the string Mark, and every other string value as URLPasswords
-// writes it. Keys, other numbers, booleans, nulls, empty strings and the
-// layout stay, so a hidden value keeps its key in view. The scan keeps one
-// entry for each object or array around it, which json.Valid holds to its
-// nesting limit.
-func maskJSON(rendered string) string {
+// written as the string Mark, every other string value as URLPasswords and
+// Shown write its text, and every key as Shown writes it. Other numbers,
+// booleans, nulls, empty strings and the layout stay, so a hidden value keeps
+// its key in view. The scan keeps one entry for each object or array around
+// it, which json.Valid holds to its nesting limit. A string that begins with
+// keep, unless keep is "", gets Shown alone.
+func maskJSON(rendered, keep string) string {
 	// hides says what a value hides: its text, and its numbers too.
 	type hides struct{ text, number bool }
 	type level struct {
@@ -126,6 +143,14 @@ func maskJSON(rendered string) string {
 		out.WriteString(with)
 		copied = end
 	}
+	// The matchers read the text of a string and not its JSON form, where the
+	// n of an escaped line break stands directly before the word after it.
+	// Each match stays in its string, so none takes out what stands between.
+	show := func(start, end int, text, shown string) {
+		if shown != text {
+			replace(start, end, jsonString(shown))
+		}
+	}
 	for i := 0; i < len(rendered); i++ {
 		switch c := rendered[i]; {
 		case c == '{' || c == '[':
@@ -142,19 +167,19 @@ func maskJSON(rendered string) string {
 			key = false
 		case c == '"':
 			end := stringEnd(rendered, i)
+			text := jsonText(rendered[i:end])
 			switch {
 			case key:
-				named.text, named.number = previewKey(jsonText(rendered[i:end]))
+				named.text, named.number = previewKey(text)
+				show(i, end, text, Shown(text))
+			case keep != "" && strings.HasPrefix(rendered[i+1:end], keep):
+				show(i, end, text, Shown(text))
 			case under().text:
 				if end-i > len(`""`) {
 					replace(i, end, `"`+Mark+`"`)
 				}
 			default:
-				if s := jsonText(rendered[i:end]); strings.Contains(s, "://") {
-					if masked := URLPasswords(s); masked != s {
-						replace(i, end, jsonString(masked))
-					}
-				}
+				show(i, end, text, Shown(URLPasswords(text)))
 			}
 			i = end - 1
 		case c == '-' || c >= '0' && c <= '9':
@@ -313,6 +338,25 @@ func decodeValue(dec *json.Decoder, depth int, left *int) (any, error) {
 	return tok, nil
 }
 
+// indentOf is the indent of the lines of a rendered object. A line starts with
+// a name, a value or a bracket, so spaces at its start are never an argument.
+var indentOf = regexp.MustCompile(`(?m)^ +`)
+
+// Indented puts the indent back into a preview that PreviewJSON stored
+// without it, so it reads as every other one does. The console and the phone
+// app draw their table only from the layout of Go's encoder with a two-space
+// indent. Any other text comes back as it is.
+func Indented(preview string) string {
+	if !strings.HasPrefix(preview, "{\n\"") {
+		return preview
+	}
+	var buf bytes.Buffer
+	if err := json.Indent(&buf, []byte(preview), "", "  "); err != nil {
+		return preview
+	}
+	return buf.String()
+}
+
 // renderCut writes obj in the layout of Go's encoder with HTML escaping off
 // and a two-space indent, with every string value that keep bytes can
 // shorten cut, and the top-level entries that hold a cut after the others. Both
@@ -424,6 +468,8 @@ func (w *cutWriter) value(v any, depth int) {
 		w.buf.WriteByte(']')
 	case string:
 		w.leaf(w.cut(x))
+	case wholeText:
+		w.leaf(string(x))
 	default:
 		w.leaf(x)
 	}

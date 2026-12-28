@@ -8,7 +8,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/strazahq/straza/internal/store"
 )
@@ -23,13 +26,27 @@ const (
 )
 
 // reviveRefusedMsg is the 500 detail of a create whose revive stopped,
-// because Deps.Deprovision left something the deactivated user held, and
-// reasonRevive is the reason on the record of each removal a revive runs.
+// because Deps.Deprovision left something the deactivated user held.
+// reasonRevive is the reason on the record of each removal a revive runs,
+// and reasonDeactivate the one on every record of a deactivation.
 const (
 	reviveRefusedMsg = "Straza did not revive the deactivated user with this userName, because it could not remove " +
-		"every approver device, machine key and agent key that the user still held. The user stays deactivated. " +
+		"every stored sign-in, approver device, machine key and agent key that the user still held. The user stays deactivated. " +
 		"Send the create again, and if it fails again, the strazad log names the cause."
-	reasonRevive = "revived via SCIM"
+	reasonRevive     = "revived via SCIM"
+	reasonDeactivate = "deactivated via SCIM"
+)
+
+// The 500 details of a replace or a patch whose attribute write failed, each
+// formatted with the user's id. deactivatedOnlyMsg is the one of a request
+// whose deactivation went through all the same, and deactivatedNotRenamedMsg
+// the one of a request that also asked for a userName another user has.
+const (
+	deactivatedNotRenamedMsg = "userName already exists. The user is deactivated, and no other change of this request is stored"
+	userNotStoredMsg         = "The write to Straza's database failed, so the changes to this user may not be stored. " +
+		"Send the request again. If it fails again, the strazad log names the cause under user id %s."
+	deactivatedOnlyMsg = "The user is deactivated, but the write of the other changes in this request to Straza's database failed, so they may not be stored. " +
+		"Send the request again. If it fails again, the strazad log names the cause under user id %s."
 )
 
 // entraOwned writes the refusal and answers true when Microsoft Entra owns
@@ -78,7 +95,7 @@ func (s *Server) entraOwnsDetail(u store.User) string {
 // externalId held by another row still surfaces ErrConflict from Update. An
 // error from Deps.Deprovision stops the revive and is answered.
 func (s *Server) reviveDeactivated(ctx context.Context, u store.User) (store.User, bool, error) {
-	existing, err := s.deps.Store.Users().GetByUsername(ctx, u.Username)
+	existing, err := s.deps.Store.Users().GetByUsernameAnyCase(ctx, u.Username)
 	if err != nil || existing.Status != store.UserDisabled || existing.Origin != store.OriginSCIM {
 		return store.User{}, false, nil
 	}
@@ -87,13 +104,13 @@ func (s *Server) reviveDeactivated(ctx context.Context, u store.User) (store.Use
 	if s.entraOwnsDetail(existing) != "" {
 		return store.User{}, false, nil
 	}
-	// A deactivation by a release before 2.4.0, or one whose removal failed,
-	// left what the leaver held, so it is removed before the row is handed
-	// on.
-	if err := s.deps.Deprovision(ctx, existing, reasonRevive); err != nil {
+	// A deactivation by a release before 2.4.0, one whose removal failed and
+	// an admin's disable each left what the leaver held, so it is removed
+	// before the row is handed on.
+	if _, err := s.deps.Deprovision(ctx, existing, reasonRevive); err != nil {
 		return store.User{}, false, err
 	}
-	u.ID = existing.ID
+	u.ID, u.Username = existing.ID, existing.Username
 	if u.Attrs == "" {
 		u.Attrs = "{}"
 	}
@@ -133,7 +150,7 @@ func (s *Server) handleUserReplace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	u.Username = doc.UserName
+	u.Username = keepSpelling(before.Username, doc.UserName)
 	u.ExternalID = doc.ExternalID
 	u.Display = doc.displayName()
 	u.Title = doc.Title
@@ -154,14 +171,11 @@ func (s *Server) handleUserReplace(w http.ResponseWriter, r *http.Request) {
 	clearNonPersonPassword(&u)
 	updated, moved, err := s.writeUser(r.Context(), u)
 	if errors.Is(err, store.ErrConflict) {
-		if u.EntraAgentID != "" && s.refuseEntraAgentID(w, r, before, u) {
-			return
-		}
-		writeError(w, http.StatusConflict, "uniqueness", "userName already exists")
+		s.writeUserConflict(w, r, before, u, !active, err)
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "", "update failed")
+		s.writeUserFailed(w, r, before, !active, err)
 		return
 	}
 	updated, err = s.applyActive(r.Context(), updated, active)
@@ -202,6 +216,7 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	u.Username = keepSpelling(before.Username, u.Username)
 	activeTarget := patch.active
 	if s.entraOwned(w, before, u) {
 		return
@@ -213,17 +228,16 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 	clearNonPersonPassword(&u)
 	updated, moved, err := s.writeUser(r.Context(), u)
 	if errors.Is(err, store.ErrConflict) {
-		if u.EntraAgentID != "" && s.refuseEntraAgentID(w, r, before, u) {
-			return
-		}
-		writeError(w, http.StatusConflict, "uniqueness", "userName already exists")
+		s.writeUserConflict(w, r, before, u, patch.activeSet && !activeTarget, err)
 		return
 	}
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "", "update failed")
+		s.writeUserFailed(w, r, before, patch.activeSet && !activeTarget, err)
 		return
 	}
-	updated, err = s.applyActive(r.Context(), updated, activeTarget)
+	if patch.activeSet {
+		updated, err = s.applyActive(r.Context(), updated, activeTarget)
+	}
 	if err != nil {
 		s.userUpdated(r.Context(), before, u)
 		s.sponsorsMoved(r.Context(), moved)
@@ -237,6 +251,17 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 	writeSCIM(w, http.StatusOK, s.userResourceCtx(r.Context(), updated))
 }
 
+// keepSpelling answers the username a write that sent the userName sent
+// stores for the user named have. userName ignores case, so one that differs
+// from have in nothing else is the same name and renames nobody. A policy
+// names a user as stored, and would stop matching at another spelling.
+func keepSpelling(have, sent string) string {
+	if strings.EqualFold(have, sent) {
+		return have
+	}
+	return sent
+}
+
 // writeUser stores u, the row a replace or a patch writes, and answers the
 // row read back and the ids of the agents whose sponsor moved. It goes
 // through Users().UpdateRenaming, which points every agent the stored name
@@ -244,8 +269,91 @@ func (s *Server) handleUserPatch(w http.ResponseWriter, r *http.Request) {
 // its lock. So no agent passes to whoever gets the old name later, a write
 // that fails moves none, and a write that races a rename leaves no agent
 // on a name nobody holds.
+//
+// A write that ended with an error may be stored all the same, and the
+// request sent again would then find nothing to change and report nothing.
+// So the row is read again, and one that holds this write is answered as if
+// the write had answered. UpdatedAt tells this write from another one of the
+// same values, which reports itself.
 func (s *Server) writeUser(ctx context.Context, u store.User) (store.User, []string, error) {
-	return s.deps.Store.Users().UpdateRenaming(ctx, u)
+	written, moved, err := s.deps.Store.Users().UpdateRenaming(ctx, u)
+	if err == nil || written.ID == "" {
+		return written, moved, err
+	}
+	rctx, cancel := afterCommit(ctx)
+	defer cancel()
+	stored, readErr := s.deps.Store.Users().GetByID(rctx, u.ID)
+	if readErr != nil || !stored.UpdatedAt.Equal(written.UpdatedAt) {
+		return store.User{}, nil, err
+	}
+	return stored, moved, nil
+}
+
+// readBackTimeout bounds one read that follows a stored change.
+const readBackTimeout = 5 * time.Second
+
+// afterCommit answers the context of one read that follows a stored change:
+// ctx's values without its cancel or its deadline, so a client that left
+// cannot cut it, and at most readBackTimeout for the store.
+func afterCommit(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), readBackTimeout)
+}
+
+// writeUserFailed answers a replace or a patch whose attribute write failed
+// with err. before is the row the handler read. A request that deactivates
+// the user still does so, because the identity manager counts on an
+// immediate refusal and the status write can land where this one did not.
+// One Error record names the user and err: this one, or the one of
+// Deps.DeactivationFailed when the deactivation failed too. A request whose
+// context has ended writes none, as Deps.DeactivationFailed does.
+func (s *Server) writeUserFailed(w http.ResponseWriter, r *http.Request, before store.User, deactivate bool, err error) {
+	ctx, detail := r.Context(), userNotStoredMsg
+	if deactivate {
+		if !s.deactivateAlone(w, r, before, err) {
+			return
+		}
+		detail = deactivatedOnlyMsg
+	}
+	if ctx.Err() == nil {
+		s.deps.Log.Error("scim: the attributes of a user could not be written", "user", before.ID, "deactivated", deactivate, "err", err)
+	}
+	writeError(w, http.StatusInternalServerError, "", fmt.Sprintf(detail, before.ID))
+}
+
+// writeUserConflict answers a replace or a patch that would give the user u,
+// read as before, a name or an id another user holds. A request that
+// deactivates the user still does so, as in writeUserFailed, because a leaver
+// whose rename is refused is a leaver all the same.
+func (s *Server) writeUserConflict(w http.ResponseWriter, r *http.Request, before, u store.User, deactivate bool, err error) {
+	detail := "userName already exists"
+	if deactivate {
+		if !s.deactivateAlone(w, r, before, err) {
+			return
+		}
+		detail = deactivatedNotRenamedMsg
+	}
+	if u.EntraAgentID != "" && s.refuseEntraAgentID(w, r, before, u) {
+		return
+	}
+	writeError(w, http.StatusConflict, "uniqueness", detail)
+}
+
+// deactivateAlone deactivates the user before, of whom a request could write
+// nothing else because of err, and reports it. It answers the error itself
+// and false when that fails too.
+func (s *Server) deactivateAlone(w http.ResponseWriter, r *http.Request, before store.User, err error) bool {
+	ctx := r.Context()
+	if _, derr := s.applyActive(ctx, before, false); derr != nil {
+		// %v keeps err out of the chain that says whether the
+		// deactivation may have been stored.
+		s.writeActiveError(w, r, false, fmt.Errorf("user %s: %w (the write of the attributes before it failed too: %v)", before.ID, derr, err))
+		return false
+	}
+	written := before
+	written.Status = activeStatus(before.Status, false)
+	s.deps.IdentityChanged(ctx, "straza.identity.updated", before.ID)
+	s.userUpdated(ctx, before, written)
+	return true
 }
 
 // sponsorsMoved reports each of the agents ids whose sponsor a rename
@@ -254,7 +362,9 @@ func (s *Server) writeUser(ctx context.Context, u store.User) (store.User, []str
 // reported by its id alone, so its record is never lost.
 func (s *Server) sponsorsMoved(ctx context.Context, ids []string) {
 	for _, id := range ids {
-		agent, err := s.deps.Store.Users().GetByID(ctx, id)
+		rctx, cancel := afterCommit(ctx)
+		agent, err := s.deps.Store.Users().GetByID(rctx, id)
+		cancel()
 		if err != nil {
 			s.deps.Log.Error("scim: an agent whose sponsor a rename moved was not read back", "user", id, "err", err)
 			agent = store.User{ID: id}
@@ -364,16 +474,23 @@ func activeStatus(status string, active bool) string {
 // applyActive reconciles the stored status with the requested active state.
 // A deactivation is Deps.Deactivate, which writes the status with the
 // user's revocation, so a refused write leaves the user active for the next
-// reconciliation. A store failure is returned, never swallowed: reporting
+// reconciliation. A deactivation of a user who is already not active is
+// Deps.Deprovision, because whatever made the user inactive may have kept what
+// a deactivation removes. A store failure is returned, never swallowed: reporting
 // success on a failed deactivation would make the IdP mark the user
 // deprovisioned and stop retrying (fail open).
 func (s *Server) applyActive(ctx context.Context, u store.User, active bool) (store.User, error) {
 	status := activeStatus(u.Status, active)
-	if status == u.Status {
+	switch {
+	case !active && status == u.Status:
+		// What could not be removed is logged, and the next deactivation and
+		// a revive remove it, as after a deactivation that wrote the status.
+		u, _ = s.deps.Deprovision(ctx, u, reasonDeactivate)
 		return u, nil
-	}
-	if !active {
-		return s.deps.Deactivate(ctx, u.ID, "deactivated via SCIM")
+	case !active:
+		return s.deps.Deactivate(ctx, u.ID, reasonDeactivate)
+	case status == u.Status:
+		return u, nil
 	}
 	u.Status = status
 	updated, err := s.deps.Store.Users().Update(ctx, u)

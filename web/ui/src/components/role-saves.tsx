@@ -1,13 +1,13 @@
 import * as React from "react";
 import { Loader2Icon } from "lucide-react";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Button, DANGER_FILL } from "@/components/ui/button";
+import { CloseAsk } from "@/components/close-ask";
+import { Button } from "@/components/ui/button";
 import { type DraftSaveOptions, type SaveNote, SaveNoteLine, useDraftSave, useWorkingDraft } from "@/components/use-draft-save";
 import { HINT } from "@/components/wizard/parts";
 import { type ApiError, exportRole } from "@/lib/api";
 import type { SaveItem } from "@/lib/draft-save";
-import { CANCEL, KEEP_EDITING, liveDocument, publishNewRole } from "@/lib/role-words";
-import { CLOSE_BODY, CLOSE_DROP, CLOSE_TITLE, NOTHING_SAVED, SAVE_DRAFT, SAVE_PUBLISH, workingHolds } from "@/lib/save-words";
+import { CANCEL, liveDocument, publishNewRole } from "@/lib/role-words";
+import { NOTHING_SAVED, SAVE_DRAFT, SAVE_PUBLISH, workingHolds } from "@/lib/save-words";
 import { readFailed } from "@/lib/say";
 import { cn } from "@/lib/utils";
 
@@ -113,18 +113,7 @@ export function RoleSaves({ role, toast, creates, build, ask, onPublished, onCan
         </Button>
       </div>
       {ask && ask(asking !== null, () => { const publish = !!asking; setAsking(null); void send(publish, true); }, () => setAsking(null), !!asking)}
-      <AlertDialog open={closing} onOpenChange={setClosing}>
-        <AlertDialogContent className="sm:max-w-[560px]" data-close-ask>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{CLOSE_TITLE}</AlertDialogTitle>
-            <AlertDialogDescription>{CLOSE_BODY}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>{KEEP_EDITING}</AlertDialogCancel>
-            <AlertDialogAction className={DANGER_FILL} onClick={onCancel}>{CLOSE_DROP}</AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <CloseAsk open={closing} onOpenChange={setClosing} onDrop={onCancel} />
       {save.dialog}
     </div>
   );

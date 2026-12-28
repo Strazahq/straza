@@ -10,8 +10,7 @@ import (
 )
 
 // TestApproverEnrollRefusesNULCharacter pins the refusal of an approver
-// enrollment whose device name, key algorithm, key security level or
-// attestation holds a NUL character: 400 with a sentence that names the
+// enrollment whose key algorithm, key security level or attestation holds a NUL character: 400 with a sentence that names the
 // field, before the enroll code is read, so the code still enrolls, no
 // device is registered and no record is written, as the malformed body's
 // 400 does. A spent code gets the same 400, and a request without a code
@@ -19,7 +18,8 @@ import (
 // keep the character, so the refusal does not depend on the store. A NUL in
 // the public key or the platform keeps its earlier answer: the key does not
 // decode, and the platform is refused by the code's channel once the code
-// is spent.
+// is spent. A NUL in the device's name refuses nothing, because strazad
+// keeps the name without it.
 func TestApproverEnrollRefusesNULCharacter(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t)
@@ -51,8 +51,6 @@ func TestApproverEnrollRefusesNULCharacter(t *testing.T) {
 		wantError string
 		codeLives bool // whether the enroll code still enrolls after the refusal
 	}{
-		{"device name", func(d map[string]any) { d["name"] = "kim\x00pixel" }, fresh,
-			http.StatusBadRequest, nul("device.name", approverNULStepName), true},
 		{"key algorithm", func(d map[string]any) { d["key_alg"] = "ecdsa-p256\x00" }, fresh,
 			http.StatusBadRequest, nul("device.key_alg", approverNULStepApp), true},
 		{"key security level", func(d map[string]any) { d["key_security_level"] = "\x00strongbox" }, fresh,
@@ -61,9 +59,9 @@ func TestApproverEnrollRefusesNULCharacter(t *testing.T) {
 			http.StatusBadRequest, nul("device.attestation.kind", approverNULStepApp), true},
 		{"attestation blob", func(d map[string]any) { attestation(d)["blob"] = "blob\x00" }, fresh,
 			http.StatusBadRequest, nul("device.attestation.blob", approverNULStepApp), true},
-		{"device name with a spent code", func(d map[string]any) { d["name"] = "kim\x00pixel" }, spent,
-			http.StatusBadRequest, nul("device.name", approverNULStepName), false},
-		{"device name without a code", func(d map[string]any) { d["name"] = "kim\x00pixel" }, none,
+		{"key algorithm with a spent code", func(d map[string]any) { d["key_alg"] = "ecdsa-p256\x00" }, spent,
+			http.StatusBadRequest, nul("device.key_alg", approverNULStepApp), false},
+		{"key algorithm without a code", func(d map[string]any) { d["key_alg"] = "ecdsa-p256\x00" }, none,
 			http.StatusUnauthorized, approval.ErrEnrollTokenInvalid.Error(), true},
 		{"public key", func(d map[string]any) { d["public_key"] = spki + "\x00" }, fresh,
 			http.StatusBadRequest, approval.ErrBadKey.Error(), true},

@@ -90,7 +90,7 @@ Add the detection rule of the next step, then assign the app to your device grou
 On the Detection rules page, choose a custom detection script and upload the one below, saved as `detect.ps1`. Leave its two options at No: running as a 32-bit process and enforcing a signature check. Write the version from your MSI's file name in `$want`, such as `2.0.0` for `straza_2.0.0_windows_amd64.msi`.
 
 ```powershell
-$want = '2.5.0'
+$want = '2.6.0'
 $exe = 'C:\ProgramData\straza\bin\straza.exe'
 $svc = Get-Service straza-service -ErrorAction SilentlyContinue
 if ($svc.Status -ne 'Running' -or -not (Test-Path $exe)) { exit 1 }
@@ -126,7 +126,7 @@ In the Microsoft Intune admin center, open Apps, then All Apps, and create an ap
 | Field | Value |
 |---|---|
 | Ignore app version | No |
-| Included apps | One entry, with the bundle ID `ai.straza.straza` and the version of the pkg, such as `2.5.0` for `straza_2.5.0_darwin_universal.pkg`. Delete any other entry. |
+| Included apps | One entry, with the bundle ID `ai.straza.straza` and the version of the pkg, such as `2.6.0` for `straza_2.6.0_darwin_universal.pkg`. Delete any other entry. |
 
 The pkg installs no app bundle, so `ai.straza.straza` is the identifier of its package receipt. A post on Microsoft's Intune blog says that the agent reads package receipts too, and no tenant has shown yet that Intune reports this app as installed. With Ignore app version set to No, Intune installs a pkg whose version differs from the one on the Mac, which is how a later release reaches the fleet.
 
@@ -182,7 +182,7 @@ Assign the profile to the same device group. The rule matches every login item w
 ### Upgrade and remove on macOS
 
 
-For a later release, open the app, select the new pkg as its app package file and give the included app the new version. Intune then installs it on every Mac that has the old one, and the pkg upgrades in place while harness windows stay open, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) describes. The managed install needs no new run. The upgrade keeps its configuration and wiring.
+For a later release, open the app, select the new pkg as its app package file and give the included app the new version. Intune then installs it on every Mac that has the old one, and the pkg upgrades in place while harness windows stay open, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) describes. The upgrade keeps the managed configuration and wiring. If the upgrade notes ask for a new managed install, as those of 2.1.0 do for Claude Code, add `straza-managed.sh` as a new script afterwards.
 
 Intune has no uninstall for a macOS PKG app. To take Straza off a Mac, remove the Mac from the app's and the script's assignments, then assign it a second script that runs the uninstall of the binary itself, with Run script as signed-in user set to No.
 
@@ -198,4 +198,4 @@ The uninstall stops the service and removes the managed wiring, the package's fi
 
 This recipe has not run on an Intune tenant. It is written from the MSI's source in `deploy/windows` and from Microsoft's pages on Win32 apps. Outside Intune, a test script installed MSIs built from the source tree on a Windows 10 machine on 2026-10-26, upgraded one while hooks ran, saw an older one refused, and uninstalled and purged them, as [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#tested-with" >}}) records.
 
-The macOS part has not run on an Intune tenant either, so whether Intune detects the pkg through `ai.straza.straza` has not been seen, and no Mac enrolled in Intune has taken the pkg, the script or the profile. It is written from the release workflow and the pkg's sources, before any release carried a pkg, and from Microsoft's pages on macOS PKG apps and shell scripts. An unsigned package built from the source tree, and on 2026-10-27 a package signed with the Developer ID and notarized by Apple, ran in a macOS 26.6.2 virtual machine that no device management tool manages.
+The macOS part has not run on an Intune tenant either, and no Mac enrolled in Intune has taken the pkg, the script or the profile. It is written from the release workflow, the pkg's sources and Microsoft's pages on macOS PKG apps and shell scripts. An unsigned package built from the source tree, and on 2026-10-27 a package signed with the Developer ID and notarized by Apple, ran in a macOS 26.6.2 virtual machine that no device management tool manages.

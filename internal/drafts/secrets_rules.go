@@ -35,7 +35,6 @@ var secretShapes = func() []redact.Pattern {
 		}
 	}
 	return append(out,
-		redact.Pattern{Label: "GitHub fine-grained token", Re: regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{22,}`)},
 		redact.Pattern{Label: "GitLab token", Re: regexp.MustCompile(`\bglpat-[A-Za-z0-9_-]{20,}`)},
 		redact.Pattern{Label: "Slack token", Re: regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
 		redact.Pattern{Label: "Anthropic API key", Re: regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_-]{20,}`)},

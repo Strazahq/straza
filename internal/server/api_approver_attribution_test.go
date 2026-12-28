@@ -60,9 +60,10 @@ func TestApproverRowsCarryDecidedAttribution(t *testing.T) {
 		t.Fatalf("enroll = %d", code)
 	}
 
+	signedIn := withSession(signedInAs(t, app, kim.ID))
 	rec := seedApproval(t, app, "u-other", []string{"dev"})
 	var rows []approverRow
-	if code := adminReq(t, "GET", base+"/v1/approver/pending?scope=decidable", enr.DeviceToken, nil, &rows); code != http.StatusOK {
+	if code := adminReq(t, "GET", base+"/v1/approver/pending?scope=decidable", enr.DeviceToken, nil, &rows, signedIn); code != http.StatusOK {
 		t.Fatalf("pending decidable = %d", code)
 	}
 	var challenge string
@@ -91,12 +92,12 @@ func TestApproverRowsCarryDecidedAttribution(t *testing.T) {
 		"request_id": rec.ID, "verdict": "deny", "challenge": challenge,
 		"signature": signApproverReason(t, priv, rec.ID, "deny", challenge, ts, reason),
 		"ts":        ts, "reason": reason,
-	}, &dec); code != http.StatusOK {
+	}, &dec, signedIn); code != http.StatusOK {
 		t.Fatalf("decide with reason = %d", code)
 	}
 
 	var hist historyEnvelope
-	if code := adminReq(t, "GET", base+"/v1/approver/history", enr.DeviceToken, nil, &hist); code != http.StatusOK {
+	if code := adminReq(t, "GET", base+"/v1/approver/history", enr.DeviceToken, nil, &hist, signedIn); code != http.StatusOK {
 		t.Fatalf("history = %d", code)
 	}
 	var found bool
@@ -128,7 +129,7 @@ func TestApproverRowsCarryDecidedAttribution(t *testing.T) {
 	// A reason that fails validation is a 400, not a silent trim: the signed
 	// lane stores exactly the signed words or nothing.
 	rec2 := seedApproval(t, app, "u-other2", []string{"dev"})
-	if code := adminReq(t, "GET", base+"/v1/approver/pending?scope=decidable", enr.DeviceToken, nil, &rows); code != http.StatusOK {
+	if code := adminReq(t, "GET", base+"/v1/approver/pending?scope=decidable", enr.DeviceToken, nil, &rows, signedIn); code != http.StatusOK {
 		t.Fatalf("pending decidable 2 = %d", code)
 	}
 	challenge = ""
@@ -146,7 +147,7 @@ func TestApproverRowsCarryDecidedAttribution(t *testing.T) {
 		"request_id": rec2.ID, "verdict": "deny", "challenge": challenge,
 		"signature": signApproverReason(t, priv, rec2.ID, "deny", challenge, ts, bad),
 		"ts":        ts, "reason": bad,
-	}, nil); code != http.StatusBadRequest {
+	}, nil, signedIn); code != http.StatusBadRequest {
 		t.Fatalf("control-char reason = %d, want 400", code)
 	}
 }

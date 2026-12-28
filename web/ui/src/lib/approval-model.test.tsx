@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ApprovalRow } from "./api";
-import { callOf, dayLeft, decidersOf, durationWords, holdLeft, mine, paramsOf, phaseOf, stuck, timeLeft, windowWords, withinWords } from "./approval-model";
+import { callOf, closedEarly, dayLeft, decidersOf, durationWords, holdLeft, mine, phaseOf, stuck, timeLeft, visible, windowWords, withinWords } from "./approval-model";
 
 const NOW = Date.parse("2026-09-14T10:00:00Z");
 const at = (s: number) => new Date(NOW + s * 1000).toISOString();
@@ -88,12 +88,20 @@ describe("whose decision it is", () => {
     expect(mine(r, alice)).toBe(false);
   });
 
-  it("is stuck when every named role has no holder and no user is named", () => {
+  it("is stuck when every named role was read with no holder and no user is named", () => {
     const r = { ...base, approverUsers: undefined, approverRoles: ["sec-approvers"] };
-    expect(stuck(r, {})).toBe(true);
+    const none = { "sec-approvers": 0 };
+    expect(stuck(r, none)).toBe(true);
     expect(stuck(r, { "sec-approvers": 2 })).toBe(false);
-    expect(stuck(base, {})).toBe(false);
-    expect(stuck({ ...r, state: "expired" }, {})).toBe(false);
+    expect(stuck(base, none)).toBe(false);
+    expect(stuck({ ...r, state: "expired" }, none)).toBe(false);
+  });
+
+  it("is not stuck on a role whose holders were not read", () => {
+    const r = { ...base, approverUsers: undefined, approverRoles: ["sec-approvers", "release-approvers"] };
+    expect(stuck(r, {})).toBe(false);
+    expect(stuck(r, { "sec-approvers": 0 })).toBe(false);
+    expect(stuck(r, { "sec-approvers": 0, "release-approvers": 0 })).toBe(true);
   });
 });
 
@@ -103,6 +111,17 @@ describe("phases and clocks", () => {
     expect(phaseOf({ ...base, state: "approved" }, NOW)).toBe("approved");
     expect(phaseOf({ ...base, state: "denied" }, NOW)).toBe("denied");
     expect(phaseOf({ ...base, state: "expired" }, NOW)).toBe("expired");
+  });
+
+  it.each([
+    ["one that ended before its time", { state: "expired", decidedAt: at(20) }, true],
+    ["one that ran out", { state: "expired", decidedAt: at(90) }, false],
+    ["one that the sweep reached a little later", { state: "expired", decidedAt: at(95) }, false],
+    ["one with no stamp", { state: "expired", decidedAt: null }, false],
+    ["a denied one", { state: "denied", decidedAt: at(20) }, false],
+    ["a waiting one", {}, false],
+  ] as [string, Partial<ApprovalRow>, boolean][])("tells a request that a changed rule closed: %s", (_what, patch, closed) => {
+    expect(closedEarly({ ...base, ...patch })).toBe(closed);
   });
 
   it("reads an approved standing approval as granted, used or lapsed", () => {
@@ -115,7 +134,8 @@ describe("phases and clocks", () => {
   it("shows seconds and minutes for a hold and hours and days for a standing approval", () => {
     expect(holdLeft(at(45), NOW)).toBe("45 s left");
     expect(holdLeft(at(92), NOW)).toBe("1 m 32 s left");
-    expect(holdLeft(at(-1), NOW)).toBe("expired");
+    // Only the server says that a request ended, so a clock at its end counts nothing more.
+    for (const late of [0.4, 0, -1, -120]) for (const left of [holdLeft, dayLeft]) expect(left(at(late), NOW)).toBe("0 s left");
     expect(dayLeft(at(82800), NOW)).toBe("23 h 00 min left");
     expect(dayLeft(at(90000), NOW)).toBe("1 d 1 h left");
     expect(dayLeft(at(600), NOW)).toBe("10 min left");
@@ -135,16 +155,11 @@ describe("phases and clocks", () => {
   });
 });
 
-describe("paramsOf", () => {
-  it("writes hidden and direction characters of a name or value as visible escapes, as the stored text has them", () => {
-    const rows = paramsOf('{"fi\\u200Ble":"invoice_\\u202Egnp.exe","list":["a\\u2066b"],"mark":"x [12 bytes\\u200B elided] y","esc":"\\u001B[31m","keeps":"line one\\n\\ttwo"}')!;
-    const by = Object.fromEntries(rows.map((r) => [r.name, r.value]));
-    expect(by["fi\\u200Ble"]).toBe("invoice_\\u202Egnp.exe");
-    expect(by.list).toBe("a\\u2066b");
-    expect(by.mark).toBe("x [12 bytes\\u200B elided] y");
-    expect(by.esc).toBe("\\u001B[31m");
-    expect(by.keeps).toBe("line one\n\ttwo");
-    expect(JSON.stringify(rows)).not.toMatch(/[\u200B\u202E\u2066\u001B]/);
+describe("visible", () => {
+  it("writes hidden and direction characters as escapes and keeps line breaks and tabs", () => {
+    expect(visible("invoice_\u202Egnp.exe")).toBe("invoice_\\u202Egnp.exe");
+    expect(visible("\u001B[31m")).toBe("\\u001B[31m");
+    expect(visible("line one\n\ttwo")).toBe("line one\n\ttwo");
   });
 
   // The characters the server's list escapes as well: separators that break
@@ -175,69 +190,15 @@ describe("paramsOf", () => {
     ["an emoji with its variation selector", "\u2764\uFE0F ok", "\u2764\uFE0F ok"],
     ["a text style selector after a symbol", "\u263A\uFE0E", "\u263A\uFE0E"],
     ["a letter with a variation selector after it", "caf\u00E9\uFE0F", "caf\u00E9\uFE0F"],
+    ["a text hidden in selectors after an emoji", "\u{1F600}\uFE0F\uFE03\uFE04 ok", "\u{1F600}\uFE0F\\uFE03\\uFE04 ok"],
+    ["a second selector after a symbol", "\u2764\uFE0F\uFE0F", "\u2764\uFE0F\\uFE0F"],
+    ["an ideograph with its variation selector", "\u8FBB\u{E0100}x", "\u8FBB\u{E0100}x"],
+    ["a second one of the ideographs", "\u8FBB\u{E0100}\u{E0101}", "\u8FBB\u{E0100}\\uDB40\\uDD01"],
+    ["a selector of the ideographs after an emoji", "\u{1F600}\u{E0158}ok", "\u{1F600}\\uDB40\\uDD58ok"],
+    ["a selector of the ideographs after a letter", "a\u{E01EF}b", "a\\uDB40\\uDDEFb"],
     ["the form after the last variation selector, after a letter", "a\uFE10", "a\uFE10"],
     ["a word in another script", "\u0436\u0443\u043A", "\u0436\u0443\u043A"],
-  ])("writes %s in a value and a name as the server stores it", (_what, raw, want) => {
-    expect(paramsOf(JSON.stringify({ [raw]: raw }))).toEqual([{ name: want, value: want }]);
-  });
-
-  it("writes a tag character the server stored in a JSON preview as its surrogate pair escapes, once parsed", () => {
-    expect(paramsOf('{"path\\uDB40\\uDC01":"/b\\uDB40\\uDC7F"}')).toEqual([{ name: "path\\uDB40\\uDC01", value: "/b\\uDB40\\uDC7F" }]);
-  });
-
-  // JSON.parse rounds an integer past 2^53, so the table reads an integer
-  // literal of 16 or more digits as the preview has it, as a number. A
-  // string, a fraction and an exponent are left to the parser.
-  it.each([
-    ["an integer past 2^53", '{"channel_id":1234567890123456789}', "1234567890123456789"],
-    ["the other id the audit read as the same", '{"channel_id":1234567890123456800}', "1234567890123456800"],
-    ["the first integer JSON.parse rounds", '{"n":9007199254740993}', "9007199254740993"],
-    ["a negative integer past 2^53", '{"n":-1234567890123456789}', "-1234567890123456789"],
-    ["the largest safe integer", '{"n":9007199254740991}', "9007199254740991"],
-    ["an integer of 15 digits", '{"n":123456789012345}', "123456789012345"],
-    ["an integer past 2^53 in a list", '{"n":[1234567890123456789,2]}', "1234567890123456789, 2"],
-    ["an integer past 2^53 in a nested object", '{"o":{"n":1234567890123456789}}', "1234567890123456789"],
-    ["an integer past 2^53 in an object in a list, as a number", '{"to":[{"id":1234567890123456789,"s":"1234567890123456789"}]}', '{"id":1234567890123456789,"s":"1234567890123456789"}'],
-    ["an integer past 2^53 in a list in an object in a list", '{"to":[{"ids":[1234567890123456789,-1234567890123456789]}]}', '{"ids":[1234567890123456789,-1234567890123456789]}'],
-    ["an integer past 2^53 inside a string, which stays a string", '{"q":"id 1234567890123456789 x"}', "id 1234567890123456789 x"],
-    ["an integer past 2^53 after an escaped quote in a string", '{"q":"a\\" 1234567890123456789 \\"b"}', 'a" 1234567890123456789 "b'],
-    ["an integer past 2^53 written as a string", '{"n":"1234567890123456789"}', "1234567890123456789"],
-    ["an integer past 2^53 with a fraction, to the parser", '{"n":12345678901234567.5}', String(12345678901234567.5)],
-    ["a fraction of 17 digits, to the parser", '{"n":0.12345678901234567}', String(0.12345678901234567)],
-    ["an integer past 2^53 with an exponent, to the parser", '{"n":12345678901234567e2}', String(12345678901234567e2)],
-    ["an exponent of 17 digits, to the parser", '{"n":1e-12345678901234567}', "0"],
-    ["a fraction", '{"n":0.5}', "0.5"],
-    ["a small integer", '{"n":3}', "3"],
-  ])("writes %s with its digits", (_what, preview, want) => {
-    expect(paramsOf(preview)![0].value).toBe(want);
-  });
-
-  it("tells apart the two ids the audit found JSON.parse reads as one", () => {
-    expect(paramsOf('{"channel_id":1234567890123456789}')![0].value).not.toBe(paramsOf('{"channel_id":1234567890123456800}')![0].value);
-  });
-
-  it("answers null for a text that is no JSON once an integer past 2^53 is kept", () => {
-    expect(paramsOf('{"a":"1234567890123456789}')).toBe(null);
-    expect(paramsOf("echo 1234567890123456789")).toBe(null);
-  });
-
-  it("flattens a JSON object into dotted names with lists and booleans as words", () => {
-    const rows = paramsOf('{"user":"jdoe","options":{"recompute":true,"ticket":"CHG-1"},"notify":["a@x","b@x"],"n":3,"empty":null}');
-    expect(rows).toEqual([
-      { name: "user", value: "jdoe" },
-      { name: "options.recompute", value: "yes" },
-      { name: "options.ticket", value: "CHG-1" },
-      { name: "notify", value: "a@x, b@x" },
-      { name: "n", value: "3" },
-      { name: "empty", value: "none" },
-    ]);
-  });
-
-  it("answers null for a command line, a list and nothing", () => {
-    expect(paramsOf("printf lf-q4-x")).toBe(null);
-    expect(paramsOf("[1,2]")).toBe(null);
-    expect(paramsOf("")).toBe(null);
-    expect(paramsOf(undefined)).toBe(null);
-    expect(paramsOf("{}")).toEqual([]);
+  ])("writes %s as the server stores it", (_what, raw, want) => {
+    expect(visible(raw)).toBe(want);
   });
 });

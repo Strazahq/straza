@@ -72,7 +72,7 @@ func handleReadyz(log *slog.Logger, components map[string]Pinger) http.HandlerFu
 				log.Info("readiness: the audit relay works again", "component", name)
 			case err != nil && !down[name] && name == "chain":
 				log.Warn(`readiness: the audit consumer has failed for 30 seconds and wrote no record to the chain, so /readyz answers 503 until it does. `+
-					`No new audit record reaches the chain until then. The lines that start with "audit: append batch" or "The audit consumer stopped" name the cause`, "component", name)
+					`No new audit record reaches the chain until then. The lines that start with "audit: append batch", "The audit consumer stopped" or "The audit consumer cannot start" name the cause`, "component", name)
 			case err == nil && down[name] && name == "chain":
 				log.Info("readiness: the audit consumer works again", "component", name)
 			case err != nil && !down[name]:

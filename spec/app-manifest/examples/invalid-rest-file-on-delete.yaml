@@ -1,0 +1,31 @@
+# INVALID: a file goes with POST, PUT or PATCH only (revision 16). The API
+# and its texts are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: file_add
+          access: write
+          description: Adds a file to a ticket.
+          request: {method: DELETE, path: /v1/files}
+          body:
+            type: object
+            properties:
+              file:
+                type: string
+                x-straza-file: {types: [image/png], maxBytes: 1048576}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

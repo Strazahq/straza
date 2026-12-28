@@ -50,14 +50,20 @@ var streamDefs = []jetstream.StreamConfig{
 // weeks of decision audit.
 const defaultAuditStreamMaxBytes = 2 << 30
 
+// defaultAuditStreamMaxAge is the least that STRAZA_AUDIT keeps a message
+// when the operator sets no age. A short retention of recorded text does not
+// shorten it, because a record that the chain had not taken when strazad
+// went down is gone for good once the stream drops it.
+const defaultAuditStreamMaxAge = 60 * 24 * time.Hour
+
 // streamDefsFor resolves the stream definitions for this deployment: the
 // STRAZA_AUDIT stream gets age and size bounds. Unbounded, the stream
 // grows until the disk is full, at which point EVERY publish through the
 // outbox relay fails (kill-switch revocations included) while health
 // probes stay green. Bounded with DiscardOld, it sheds its oldest messages
-// instead and publishes keep flowing. The hash chain and events_outbox hold
-// the durable copies, so a discarded message that was already consumed costs
-// nothing, and one that was not is still recoverable from the outbox.
+// instead and publishes keep flowing. The hash chain holds the durable copy,
+// so a discarded message that was already consumed costs nothing. One that
+// was not is missing from the chain.
 func streamDefsFor(cfg config.Config) []jetstream.StreamConfig {
 	defs := make([]jetstream.StreamConfig, len(streamDefs))
 	copy(defs, streamDefs)
@@ -67,7 +73,7 @@ func streamDefsFor(cfg config.Config) []jetstream.StreamConfig {
 		}
 		maxAge := cfg.Events.AuditStreamMaxAge
 		if maxAge == 0 {
-			maxAge = 2 * cfg.EffectiveCaptureRetention()
+			maxAge = max(2*cfg.EffectiveCaptureRetention(), defaultAuditStreamMaxAge)
 		}
 		maxBytes := cfg.Events.AuditStreamMaxBytes
 		if maxBytes == 0 {
@@ -170,6 +176,7 @@ func startExternal(ctx context.Context, cfg config.Config, log *slog.Logger) (*B
 		nc, err := nats.Connect(cfg.Events.URL,
 			nats.Name("strazad"),
 			nats.MaxReconnects(-1),
+			nats.ReconnectHandler(func(nc *nats.Conn) { warnServerVersion(nc, log) }),
 		)
 		// A parse error prints the whole URL, password included.
 		if errors.As(err, new(*neturl.Error)) {
@@ -195,6 +202,7 @@ func startExternal(ctx context.Context, cfg config.Config, log *slog.Logger) (*B
 			err = b.ensureStreams(tryCtx, cfg)
 			cancelTry()
 			if err == nil {
+				warnServerVersion(nc, log)
 				return b, nil
 			}
 			b.Close()
@@ -307,6 +315,9 @@ func (b *Bus) Publish(ctx context.Context, subject string, data []byte) error {
 // accepts, its max_payload, 1 MiB by default.
 func (b *Bus) MaxPayload() int64 { return b.nc.MaxPayload() }
 
+// auditChainConsumer is the durable name of AuditConsumer.
+const auditChainConsumer = "audit-chain"
+
 // AuditConsumer returns (creating if needed) the durable pull consumer that
 // drains the STRAZA_AUDIT stream into the hash chain. Durable + explicit ack
 // so a consumer crash redelivers un-acked messages (at-least-once).
@@ -316,12 +327,22 @@ func (b *Bus) MaxPayload() int64 { return b.nc.MaxPayload() }
 // so pods may hold disjoint batches concurrently and share the work.
 func (b *Bus) AuditConsumer(ctx context.Context) (jetstream.Consumer, error) {
 	return b.js.CreateOrUpdateConsumer(ctx, "STRAZA_AUDIT", jetstream.ConsumerConfig{
-		Durable:       "audit-chain",
+		Durable:       auditChainConsumer,
 		AckPolicy:     jetstream.AckExplicitPolicy,
 		DeliverPolicy: jetstream.DeliverAllPolicy,
 		FilterSubject: "straza.audit.>",
 		MaxAckPending: 128, // two 64-message batches in flight across pods
 	})
+}
+
+// ConsumerStateUnreadable reports whether err is what NATS answers to the
+// create of a durable consumer whose saved position it cannot read, for
+// example after a full disk. It answers the same while it cannot write
+// there. Such a consumer cannot be deleted through the API either. The code alone stands for every create that failed.
+func ConsumerStateUnreadable(err error) bool {
+	var answer *jetstream.APIError
+	return errors.As(err, &answer) && answer.ErrorCode == jetstream.JSErrCodeConsumerCreate &&
+		answer.Description == "error creating store for consumer"
 }
 
 // ConvergeConsumer returns an ephemeral consumer over the control-plane
@@ -350,6 +371,12 @@ func (b *Bus) RevocationConsumer(ctx context.Context) (jetstream.Consumer, error
 	})
 }
 
+// capturedSubjects carry the recorded prompts and replies.
+var capturedSubjects = []string{"straza.audit.prompt", "straza.audit.reply"}
+
+// Captured says whether the messages of subject carry recorded text.
+func Captured(subject string) bool { return slices.Contains(capturedSubjects, subject) }
+
 // ConversationConsumer returns (creating if needed) the durable pull
 // consumer that mirrors capture events (spec/events rev 5) into the
 // conversation_turns read model. Durable + explicit ack, dedupe in the
@@ -359,7 +386,7 @@ func (b *Bus) ConversationConsumer(ctx context.Context) (jetstream.Consumer, err
 		Durable:        "conversation-turns",
 		AckPolicy:      jetstream.AckExplicitPolicy,
 		DeliverPolicy:  jetstream.DeliverAllPolicy,
-		FilterSubjects: []string{"straza.audit.prompt", "straza.audit.reply"},
+		FilterSubjects: capturedSubjects,
 		MaxAckPending:  128, // two batches in flight (batched inserts)
 	})
 }

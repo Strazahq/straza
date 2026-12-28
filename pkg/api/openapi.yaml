@@ -1,7 +1,7 @@
 openapi: "3.1.0"
 info:
   title: Straza platform API
-  version: 0.204.0
+  version: 0.224.0
   description: >
     Control-plane API of strazad. This document is the source of
     truth for the /v1 wire surface AND the unauthenticated infra and discovery
@@ -53,7 +53,7 @@ tags:
   - name: Apps, tools and bindings
     description: MCP servers, the tools they expose, the access rows that give roles access to them, their static secrets and the OAuth providers they use.
   - name: Sessions and transcripts
-    description: Agent sessions, the kill switch and the recorded conversations.
+    description: Agent sessions, the kill switch and the recorded conversations. A read that answers recorded text, and every search for a text or a hash, first stores a straza.audit.admin record, transcripts.read or transcripts.list, with everybody whose text the answer holds, once in ten minutes for the same caller and the same read. When the record cannot be stored, the answer is a 503 without the text.
   - name: Approvals
     description: Approval records, the decide routes, the notification channels and the enrollment of approver devices.
   - name: The approver surface
@@ -368,7 +368,9 @@ paths:
             the session it names in data.session only when that session belongs
             to the caller's user and device, and a record that names no session
             takes the caller's. Any other record is refused, left out of the
-            chain and logged. The batch still answers 200, because the client
+            chain and logged, and the chain gets one straza.audit.tool record
+            with the event audit.refused for each session these records name.
+            The batch still answers 200, because the client
             spool deletes a batch on any 2xx and would otherwise resend it
             forever. Since 0.160.0 one upload decodes at most 65,536 JSON
             values in full, in order, and a record past that budget is stored
@@ -649,8 +651,48 @@ paths:
             value is a record type or a prefix of one, such as straza.audit.
             It is applied before the limit, so a page is a page of matches.
           schema: { type: string }
+        - name: user
+          in: query
+          description:
+            Narrow to the records of one person, by username or id. That is what
+            the person's sessions did, what the person changed as an
+            administrator, every lock, unlock and bulk end of sessions of the
+            person, and every list or search that showed recorded text of
+            the person. It is applied before the limit and combines with q,
+            effect and type.
+          schema: { type: string }
+        - name: session
+          in: query
+          description:
+            Narrow to the records of one session, by its id, among the records
+            that the page read. A page can therefore be empty while later
+            records match. To search the whole log for a session, send its id
+            as q.
+          schema: { type: string }
+        - name: conversation
+          in: query
+          description:
+            Since 0.212.0. Reads the records of the tool calls of one recorded
+            conversation instead, by its id or that of any session of it, in
+            the order of the audit log. The records of its approvals are among
+            them. An unknown id answers an empty list. It combines
+            with from, to, after and limit only, and with q, type, effect,
+            user, session or order=desc it is a 400.
+          schema: { type: string }
+        - name: from
+          in: query
+          description:
+            Since 0.212.0, with conversation only. Keeps the calls made at or
+            after this RFC3339 time.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description:
+            Since 0.212.0, with conversation only. Keeps the calls made before
+            this RFC3339 time.
+          schema: { type: string, format: date-time }
       responses:
-        "400": { description: effect was neither allow nor deny }
+        "400": { description: "effect was neither allow nor deny, from or to was no RFC3339 time or came without conversation, or conversation was combined with a parameter it does not take" }
         "500": { $ref: "#/components/responses/Error" }
         "200":
           description: Audit records
@@ -693,10 +735,20 @@ paths:
                       type: string
                       description: >-
                         Read-time envelope enrichment for straza.audit.admin
-                        records: the resolved username of data.user, the
-                        user the change was about. Omitted when the record
+                        records: the resolved username of data.user, or of
+                        data.target on user.lock, user.unlock and
+                        sessions.bulk-revoke, the user the change was about.
+                        Omitted when the record
                         names no user, when that user no longer resolves, and
                         when it is the same as username.
+                    at:
+                      type: string
+                      format: date-time
+                      description: >-
+                        When the call was made, sent with conversation only.
+                        It is the record's own time, or the time strazad took
+                        the record when that one lies more than an hour ahead
+                        or before 1970. Added in 0.212.0.
 
   /v1/admin/apps:
     get:
@@ -704,10 +756,10 @@ paths:
       tags: ["Apps, tools and bindings"]
       summary: List MCP servers with live manager status
       description: >
-        Under an area scope the list is every server and every row reads
-        may_change true. A session with no apps scope that holds the admin
-        role of one or more servers (0.104.0) sees those servers only, and
-        each row says whether the caller may change it. The server-scoped
+        Under an apps scope the list is every server. A session with no apps
+        scope that holds the admin role of one or more servers (0.104.0) sees
+        those servers only. Each row says whether the caller may change it,
+        which takes apps:write or that server's admin role. The server-scoped
         verbs are installApp for a change to a listed server, removeApp,
         appLogs, recheckApp, enableApp, disableApp and the secrets routes;
         a server admin posting a new name, or naming a server they do not
@@ -905,6 +957,10 @@ paths:
         "server removed", and apps.remove names the role under adminRole.
         Since 0.106.0 every role the server owns goes the same way, each
         ending with a roles.delete record that names the server.
+        Each stored secret that goes with the server or with one of these
+        roles writes one apps.secret.remove with the reason "server
+        removed". connectionsRemoved on apps.remove is the number of
+        people's own connections that went, and is absent for none.
         Removal stays with an apps scope (0.105.0): the holder of the
         server's admin role may pause and change it but never remove it,
         because removal also deletes the office, and answers 403. Since
@@ -1169,7 +1225,9 @@ paths:
         credential or uses each caller's own sign-in (kind none or oauth), or
         when the role is a business, approver or Straza role, or an
         application role with no access row on this server; an
-        unknown role answers 404 with the command that creates it. The
+        unknown role answers 404 with the command that creates it. A server
+        that signs its own token takes one key for the whole server, so since
+        0.223.0 a role of any kind is refused there with 400. The
         response carries a fingerprint (the first four hex characters of the
         SHA-256 of the value), never the value.
       security: [{ adminBearer: [] }]
@@ -1192,8 +1250,9 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/AppSecret" }
-        "400": { $ref: "#/components/responses/Error" }
+        "400": { description: "The body or the value is not valid, for example a value with a line break that an HTTP header cannot carry; nothing was stored" }
         "404": { $ref: "#/components/responses/Error" }
+        "503": { description: "The change was stored, but this Straza server could not load it. The code is stored_not_loaded. Straza tries again on its own. Do not send it again." }
     get:
       operationId: listAppSecrets
       tags: ["Apps, tools and bindings"]
@@ -1221,7 +1280,9 @@ paths:
         Emits straza.audit.admin action apps.secret.remove with the actor and
         the server, re-probes the server under what remains, and answers 404 with
         "no secret is stored for the MCP server X (the server's own secret)" when there
-        is none.
+        is none. A command or container server whose process ran on that secret
+        ends it, and starts again on the secret that remains or waits for one.
+        Every other server is probed under what remains.
       security: [{ adminBearer: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -1236,13 +1297,14 @@ paths:
                   id: { type: string }
                   status: { type: string, enum: [deleted] }
         "404": { $ref: "#/components/responses/Error" }
+        "503": { description: "The change was stored, but this Straza server could not load it. The code is stored_not_loaded. Straza tries again on its own. Do not send it again." }
   /v1/admin/apps/{id}/secrets/{role}:
     delete:
       operationId: deleteAppRoleSecret
       tags: ["Apps, tools and bindings"]
       summary: Remove one role's secret override
       description: >
-        Same record and re-probe as deleteAppSecret; 404 with "no secret is
+        Same record and same effect on the server as deleteAppSecret; 404 with "no secret is
         stored for the MCP server X (role Y)" when the role has none, and the unknown
         role sentence when the role does not exist.
       security: [{ adminBearer: [] }]
@@ -1260,6 +1322,7 @@ paths:
                   id: { type: string }
                   status: { type: string, enum: [deleted] }
         "404": { $ref: "#/components/responses/Error" }
+        "503": { description: "The change was stored, but this Straza server could not load it. The code is stored_not_loaded. Straza tries again on its own. Do not send it again." }
   /v1/admin/apps/{id}/objects:
     get:
       operationId: listAppObjects
@@ -1373,9 +1436,10 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/ListingCredential" }
-        "400": { $ref: "#/components/responses/Error" }
+        "400": { description: "The body or the value is not valid, for example a value with a line break that an HTTP header cannot carry; nothing was stored" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "503": { description: "The change was stored, but this Straza server could not load it. The code is stored_not_loaded. Straza tries again on its own. Do not send it again." }
     delete:
       operationId: deleteListingCredential
       tags: ["Apps, tools and bindings"]
@@ -1393,6 +1457,7 @@ paths:
       responses:
         "204": { description: Listing credential removed }
         "404": { $ref: "#/components/responses/Error" }
+        "503": { description: "The change was stored, but this Straza server could not load it. The code is stored_not_loaded. Straza tries again on its own. Do not send it again." }
   /v1/admin/apps/{id}/objects/draft:
     post:
       operationId: draftAppObjects
@@ -1406,9 +1471,9 @@ paths:
         pinned tool mark stricter than the declared one, stay as pinned.
         Nothing changes until a person publishes the draft. Answers 200 with
         unchanged true and a sentence when the pinned block already matches
-        the marks. Refused with 409 when the server is not running, when no
-        tool carries a mark, and when the marks break a rule, with the fault
-        and the fix.
+        the marks. Refused with 409 when the server is not running, when
+        Straza has not read its tool list, when no tool carries a mark, and
+        when the marks break a rule, with the fault and the fix.
       security: [{ adminBearer: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -1744,6 +1809,22 @@ paths:
             the last 24 hours. hour was added in 0.140.0, and 7d and 30d in
             0.192.0.
           schema: { type: string, enum: [hour, 7d, 30d] }
+        - name: from
+          in: query
+          description: >
+            Since 0.218.0, with to and without window. The start of a period
+            of your own, as an RFC3339 time of the last 62 days, the days the
+            hourly count covers. The decisions block then counts the hours
+            that start at or after from and before to. from without to, with
+            window, more than 62 days ago, in the future, or less than an
+            hour before to answers 400 with a sentence.
+          schema: { type: string, format: date-time }
+        - name: to
+          in: query
+          description: >
+            Since 0.218.0, with from. The end of the period, as an RFC3339
+            time. The period ends with the current hour when to lies later.
+          schema: { type: string, format: date-time }
       responses:
         "400": { $ref: "#/components/responses/Error" }
         "200":
@@ -1794,14 +1875,15 @@ paths:
                     type: object
                     description: >
                       The decisions of the window the request asks for:
-                      the last 24 hours, 7 days or 30 days, counted from the
+                      the last 24 hours, 7 days, 30 days or the hours of
+                      from and to, counted from the
                       straza.audit.tool, straza.audit.mcp and
                       straza.audit.approval records of the hash chain. The
                       server keeps an hourly count of the chain and answers
                       every window from it while the count keeps up. While
                       it is behind, the last 24 hours are counted from the
-                      chain itself, and 7d and 30d answer the count as far
-                      as it got, with counting. The server answers the block
+                      chain itself, and 7d, 30d and from with to answer the
+                      count as far as it got, with counting. The server answers the block
                       inside this config-area read, so an admin delegated
                       config:read sees it without a scope on the audit area,
                       and the finished block is cached for 60 seconds.
@@ -1809,10 +1891,10 @@ paths:
                       since:
                         type: string
                         format: date-time
-                        description: Start of the oldest bucket, the hour-aligned instant 23, 167 or 719 hours before the current hour.
+                        description: Start of the oldest bucket, the hour-aligned instant 23, 167 or 719 hours before the current hour, or with from the first hour that starts at or after it.
                       buckets:
                         type: array
-                        description: One entry per hour of the window, 24, 168 or 720, oldest first, one per hour-aligned hour ending with the current hour; an hour with no decisions carries zeros. window=hour answers the 24 hours.
+                        description: One entry per hour of the window, 24, 168, 720 or the hours of from and to, oldest first, one per hour-aligned hour, ending with the current hour unless to lies before it; an hour with no decisions carries zeros. window=hour answers the 24 hours.
                         items:
                           type: object
                           properties:
@@ -1874,10 +1956,34 @@ paths:
                           properties:
                             app: { type: string, description: "The MCP server the call targeted; empty on a hook-lane record, which names no server." }
                             tool: { type: string }
-                            outcome: { type: string, enum: [denied, approval], description: "denied for calls that did not run because policy denied them, a person denied their hold or the hold expired. approval for held calls whose hold has no resolution yet, which the console shows as needs approval. A held call that a person approved and that ran is not stopped and is in no group. Before 0.187.0 every held call was approval." }
+                            outcome: { type: string, enum: [denied, approval], description: "denied for calls that did not run because policy denied them, a person denied their hold or the hold expired. approval for held calls whose hold has no resolution yet, which the console shows as needs approval. A held call that a person approved and that ran is not stopped and is in no group; approved counts its request. Before 0.187.0 every held call was approval." }
                             count: { type: integer }
                             reason: { type: string, description: "The reason sentence of the newest record in this group, verbatim from the record." }
                             seq: { type: integer, format: int64, description: "The audit seq of the newest record in this group that carries reason, read back with GET /v1/admin/audit?after=<seq - 1>&limit=1 (0.153.0)." }
+                      approved:
+                        type: array
+                        description: >
+                          The five server and tool groups with the most
+                          approval requests that a person approved in the
+                          window, blocking requests and tickets alike, sorted
+                          by count and then by server and tool name. A request
+                          counts when it was approved, under the tool it asked
+                          for, so its call can be counted in another hour or
+                          not at all. These groups come beside the five of
+                          stopped. Added in 0.218.0.
+                        items:
+                          type: object
+                          properties:
+                            app: { type: string, description: "The MCP server the request named; empty for a tool of the harness." }
+                            tool: { type: string }
+                            count: { type: integer }
+                            by: { type: string, description: "Who approved the newest request of this group: the username, or the user id when the user is gone." }
+                            at: { type: string, format: date-time, description: "When the newest request of this group was approved. Absent for a caller who may read neither approvals nor audit." }
+                            reason: { type: string, description: "The reason the approver gave for the newest request; empty when they gave none, and where at is absent." }
+                            seq: { type: integer, format: int64, description: "The audit seq of the straza.audit.approval record of the newest approval, read back as the seq of a stopped group is." }
+                      approvedOther:
+                        type: integer
+                        description: The approved requests of the window in no group of approved, so both add up to approvals.approved; absent when there are none. Added in 0.218.0.
                       approvals:
                         type: object
                         description: The holds for a person's approval that ended in the window, by how they ended. Added in 0.192.0.
@@ -1897,7 +2003,7 @@ paths:
                             failed: { type: integer, description: "Its calls that ran and whose outcome record says error, timeout or tool_error." }
                       before:
                         type: object
-                        description: The calls of the period of the same length before the window, by outcome, present on the 24 hours, 7d and 30d while the count keeps up. Added in 0.192.0.
+                        description: The calls of the period of the same length before the window, by outcome, present on the 24 hours, 7d and 30d while the count keeps up, and with from and to when that period begins in the last 62 days as well. Added in 0.192.0.
                         properties:
                           allowed: { type: integer }
                           approval: { type: integer }
@@ -1911,12 +2017,12 @@ paths:
                           expired: { type: integer }
                       counting:
                         type: object
-                        description: Present on 7d and 30d while the hourly count is behind the chain, so the window misses the records it has not counted yet. Added in 0.192.0.
+                        description: Present on 7d, 30d and with from and to while the hourly count is behind the chain, so the window misses the records it has not counted yet. Added in 0.192.0.
                         properties:
                           through: { type: string, format: date-time, description: "When the last record the count holds was written; absent when it holds none." }
                       namesCut:
                         type: boolean
-                        description: True when an hour of the window had more than 500 server and tool names, so the stopped calls and servers can miss some; absent otherwise. Added in 0.192.0.
+                        description: True when an hour of the window had more than 500 server and tool names, so the stopped calls, the approved requests and the servers can miss some; absent otherwise. Added in 0.192.0.
 
   /v1/admin/attestation-hashes:
     get:
@@ -1959,6 +2065,10 @@ paths:
       operationId: removeAttestationHash
       tags: ["Attestation hashes"]
       summary: Remove an expected measurement from the registry
+      description: >
+        A row whose current is true stays removed: no start of the server
+        registers its hash again until somebody registers it with POST
+        /v1/admin/attestation-hashes. Any other row is only removed.
       security: [{ adminBearer: [] }]
       parameters:
         - { name: id, in: path, required: true, schema: { type: string } }
@@ -2134,7 +2244,8 @@ paths:
         layout, rendered and ed25519-signed at boot with the snapshot signing
         key, so the served artifact, the on-disk file, and the attestation
         expected-hash registry row hash identically. The hooks.* hashes are
-        auto-registered into the registry additively at boot; retiring old
+        auto-registered into the registry additively at boot, except a hash
+        that an administrator retired while it was current; retiring old
         rows (DELETE /v1/admin/attestation-hashes/{id}) is the stale-version
         lever. Unauthenticated in both profiles. The document is rendered
         from the server's build alone, carries no policy and no secret, matches
@@ -2247,15 +2358,15 @@ paths:
     get:
       operationId: connectCallback
       tags: ["The calling user"]
-      summary: "OAuth provider redirect target (browser-facing): redeems and stores nothing, and hands the provider's answer to the Credentials tab"
+      summary: "OAuth provider redirect target (browser-facing): redeems and stores nothing, and hands the provider's answer to the MCP servers page"
       description: >
         The address every provider has registered. No session can reach it,
         because the provider's redirect carries none, so since 0.113.0 it
         redeems nothing and stores nothing: it answers 303 to
         /self-service/credentials with the code and the state, or the
         provider's error, behind the # of that address. The target is a fixed
-        same-origin path built from no part of the request. The Credentials
-        tab finishes the sign-in with POST on this same path.
+        same-origin path built from no part of the request. The MCP
+        servers page finishes the sign-in with POST on this same path.
       parameters:
         - { name: code, in: query, schema: { type: string } }
         - { name: state, in: query, schema: { type: string } }
@@ -2264,7 +2375,7 @@ paths:
         "303":
           description: "See Other to /self-service/credentials#connect&code=...&state=..., or #connect&error=... when the provider refused. Any other query parameter is dropped."
         "400":
-          description: "An HTML page saying the address was opened with nothing to finish, and to start the sign-in again from the credentials page."
+          description: "An HTML page saying the address was opened with nothing to finish, and to start the sign-in again from the MCP servers page."
           content:
             text/html:
               schema: { type: string }
@@ -2273,7 +2384,7 @@ paths:
       tags: ["The calling user"]
       summary: "Finish a provider sign-in for the signed-in user, only when the state names that user"
       description: >
-        Since 0.113.0. The Credentials tab posts the code and the state the
+        Since 0.113.0. The MCP servers page posts the code and the state the
         callback handed it, with the person's session. The state proves who started the
         sign-in and the session proves who is finishing it; the code is
         redeemed only when both are the same user. A state another user
@@ -2317,10 +2428,10 @@ paths:
         "400": { description: "The body lacks code or state, the state is invalid or older than 10 minutes, or the MCP server is gone or no longer uses sign-in; nothing was stored" }
         "401": { $ref: "#/components/responses/ProofRefused" }
         "403": { description: "Another user started this sign-in; nothing was redeemed or stored, and the refusal is recorded" }
-        "409": { description: "The provider is no longer configured on this Straza server, or the MCP server was removed and added again while the sign-in was finishing; nothing was stored" }
+        "409": { description: "The provider is no longer configured on this Straza server, the MCP server was removed and added again while the sign-in was finishing, or the account is not active any more; nothing was stored" }
         "500": { description: "The grant could not be stored" }
         "502": { description: "The provider rejected the code; nothing was stored" }
-        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+        "503": { description: "Straza could not check the session token and changed nothing, or it stored the change and could not load it, with the code stored_not_loaded. Do not send a stored change again." }
 
   /v1/connect/{app}:
     post:
@@ -2335,8 +2446,8 @@ paths:
         runtime rest is stored without a test, because a REST API has no
         request that is safe to send as one, and the answer's probe reads
         none. On an oauth-kind server a bare POST answers the
-        provider authorization URL for the browser of the Credentials tab and,
-        since 0.113.0, that tab's address for a terminal to print, and a body with
+        provider authorization URL for the browser of the MCP servers page and,
+        since 0.113.0, that page's address for a terminal to print, and a body with
         token or user is refused in words. An agent or a service that starts a
         sign-in is refused with 403 since 0.113.0, because a sign-in is stored
         only for the user of the session that finishes it in a browser. user names an agent the caller
@@ -2366,7 +2477,7 @@ paths:
         starts a provider sign-in, because a sign-in is stored only for the
         person who finishes it in a browser: on an oauth-kind server it
         answers 403 with a sentence that sends the person to the
-        Credentials tab, or for an agent names the credential.agents values
+        MCP servers page, or for an agent names the credential.agents values
         that give it a credential. The stored row names the token as its
         setter, set_by reads the token's name followed by (admin API
         token), and the straza.identity.updated token.connect record
@@ -2397,7 +2508,7 @@ paths:
                   app: { type: string }
                   provider: { type: string, description: oauth kind only }
                   authorize_url: { type: string, description: oauth kind only }
-                  page_url: { type: string, description: "oauth kind only (0.113.0), the Credentials tab where the person signs in to Straza and finishes; a terminal prints this and never the authorize_url" }
+                  page_url: { type: string, description: "oauth kind only (0.113.0), the MCP servers page where the person signs in to Straza and finishes; a terminal prints this and never the authorize_url" }
                   expires_in: { type: integer, description: oauth kind only }
                   user: { type: string, description: token kind only, the owner's username }
                   kind: { type: string, description: token kind only, the literal token }
@@ -2412,7 +2523,7 @@ paths:
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
         "502": { description: "The upstream refused the token or did not answer; nothing was stored. A token for a REST API server is not tested, so this answer then says only that the server is not running." }
-        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+        "503": { description: "Straza could not check the session token and changed nothing, or it stored the change and could not load it, with the code stored_not_loaded. Do not send a stored change again." }
     patch:
       operationId: connectAgents
       tags: ["The calling user"]
@@ -2429,8 +2540,8 @@ paths:
         Turning the opt-in on, or any change for another user, from a session that a machine
         enrollment started, which the background service or strazactl's login holds, is refused
         with 403 and one straza.identity.updated connection.refused record since 0.154.0, because
-        an agent running as the person can use that session. The Credentials tab of the
-        self-service page, on the person's own browser sign-in, makes it. Turning it off is
+        an agent running as the person can use that session. The MCP servers page of
+        self-service, on the person's own browser sign-in, makes it. Turning it off is
         admitted from any session.
         Since 0.160.0 an AI agent or a service account acts only for itself,
         whatever roles or sponsor link it holds, and cannot turn the opt-in
@@ -2473,7 +2584,7 @@ paths:
         "401": { $ref: "#/components/responses/ProofRefused" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+        "503": { description: "Straza could not check the session token and changed nothing, or it stored the change and could not load it, with the code stored_not_loaded. Do not send a stored change again." }
     delete:
       operationId: connectDelete
       tags: ["The calling user"]
@@ -2517,7 +2628,7 @@ paths:
         "401": { $ref: "#/components/responses/ProofRefused" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
-        "503": { $ref: "#/components/responses/ServiceUnavailable" }
+        "503": { description: "Straza could not check the session token and changed nothing, or it stored the change and could not load it, with the code stored_not_loaded. Do not send a stored change again." }
 
   /v1/admin/changes:
     get:
@@ -2651,6 +2762,7 @@ paths:
               schema: { $ref: "#/components/schemas/DraftCheckAnswer" }
         "400": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/DraftTooLarge" }
         "503": { $ref: "#/components/responses/DraftsUnavailable" }
 
@@ -3295,8 +3407,9 @@ paths:
         (server resolver: direct + composition closure), last_seen
         (batched over the page), locks (0.58.0, batched: the lock rows
         the kill-switch lanes write, same shape as the detail read; empty
-        array = not locked) and sponsored_count (0.100.0, one grouped
-        read); it also accepts the q/status/role/sponsor/kind filters and the
+        array = not locked), sponsored_count (0.100.0, one grouped
+        read) and can_start_session (0.221.0, one read for the page); it also accepts
+        the q/status/role/sponsor/kind filters and the
         sort and order parameters. Its envelope carries kind_counts as
         well: an object with the keys person, agent and service, each the
         count of users of that kind under the request's other filters,
@@ -3709,7 +3822,10 @@ paths:
         it in `stopped`, leaving that record and everything behind it parked;
         nothing is re-parked, nothing is dropped. Bounded per call (`limit`,
         default and cap 1000) so the request stays short; `remaining` says
-        whether to call again. Emits straza.audit.admin action sink.replay.
+        whether to call again. When the event bus gives no answer for 10
+        seconds, the replay ends with a 503 that says how many events went
+        before, and does not go on by itself. Emits straza.audit.admin action
+        sink.replay, also when the replay ends in an error.
       security: [{ adminBearer: [] }]
       parameters:
         - name: name
@@ -3740,6 +3856,7 @@ paths:
                   stopped: { type: string, description: "the refusal that ended the replay early; empty when it ran to its limit or emptied the lane" }
         "404": { $ref: "#/components/responses/Error" }
         "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 
   /v1/admin/revocations:
     get:
@@ -4007,7 +4124,8 @@ paths:
         api door by the caller: it writes one roles.unassign per direct
         holder with the reason "role deleted", one roles.implication.delete
         per edge that goes, and straza.apps.updated for the server whose
-        access row the role held.
+        access row the role held. Each secret stored for the role writes
+        one apps.secret.remove with the reason "role deleted".
         Since 0.125.0 the delete also turns off, in the same publish, every
         live policy set whose match.roles names the role and no other live
         role, since such a set would match nobody, writes one
@@ -4628,6 +4746,10 @@ paths:
       operationId: getSessionTranscript
       tags: ["Sessions and transcripts"]
       summary: One session's recorded conversation, in order (recording is policy-opted-in; empty when the session was never recorded)
+      description: >
+        Answers the first 1000 turns of the session, and sets more when
+        there are more. GET /v1/admin/conversations/{id}/turns reads all of
+        them, page by page.
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/id" }]
       responses:
@@ -4643,6 +4765,8 @@ paths:
                   turns:
                     type: array
                     items: { $ref: "#/components/schemas/ConversationTurn" }
+                  more: { type: boolean, description: "True when the session has more turns than the answer holds, and absent otherwise. Servers before this field never send it and cut the transcript at 1000 turns without a sign." }
+        "503": { $ref: "#/components/responses/ReadNotRecorded" }
 
   /v1/admin/transcripts:
     get:
@@ -4669,6 +4793,7 @@ paths:
                     first_at: { type: string, format: date-time }
                     last_at: { type: string, format: date-time }
                     preview: { type: string, description: "First 200 chars of the latest turn" }
+        "503": { $ref: "#/components/responses/ReadNotRecorded" }
 
   /v1/admin/transcripts/search:
     get:
@@ -4683,7 +4808,7 @@ paths:
         a filter was required)
       security: [{ adminBearer: [] }]
       parameters:
-        - { name: q, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string }, description: "The substring to scan for. If the server keeps recorded text in S3, q does not search that text. With hash, the search finds a turn whose whole text is the value." }
         - { name: hash, in: query, schema: { type: string }, description: "sha256:<hex> of the exact full content" }
         - { name: user, in: query, schema: { type: string }, description: user id or username
           }
@@ -4697,6 +4822,313 @@ paths:
                 type: array
                 items: { $ref: "#/components/schemas/ConversationTurn" }
         "400": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/ReadNotRecorded" }
+
+  /v1/admin/conversations:
+    get:
+      operationId: listConversations
+      tags: ["Sessions and transcripts"]
+      summary: List the recorded conversations under a filter, or search their text
+      description: >
+        Since 0.212.0. One row per conversation, the newest activity first. A
+        conversation is every session of one user, harness and machine that
+        carries one conversation id, and a session without such an id is a
+        conversation of its own. The route needs transcripts:read. calls,
+        denied, approvals and the counts denied and approval come only with
+        audit:read, and host and folder only with sessions:read. A filter
+        whose right is missing answers 403 and names the scope.
+        With q or hash the rows are the conversations with a matching turn,
+        the newest hit first, and since leaves out every turn before it. Each
+        conversation comes once on a page, with its newest hit, and one of an
+        earlier page can come again.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/conversationSince" }
+        - { $ref: "#/components/parameters/conversationUser" }
+        - { $ref: "#/components/parameters/conversationKind" }
+        - { $ref: "#/components/parameters/conversationSponsor" }
+        - { $ref: "#/components/parameters/conversationSwarm" }
+        - { $ref: "#/components/parameters/conversationNone" }
+        - { $ref: "#/components/parameters/conversationHarness" }
+        - { $ref: "#/components/parameters/conversationHost" }
+        - { $ref: "#/components/parameters/conversationFolder" }
+        - { $ref: "#/components/parameters/conversationHad" }
+        - name: q
+          in: query
+          schema: { type: string, maxLength: 256 }
+          description: >
+            A text in a recorded turn, without regard to case. Over 256 bytes
+            it is a 400, and so is q together with hash. It finds no text
+            that is stored in a body store. A search answers after about 10
+            seconds with what it found so far, so a page can hold fewer rows
+            than the limit, or none, and still name a next_cursor that
+            continues the search.
+        - name: hash
+          in: query
+          schema: { type: string, pattern: "^sha256:[0-9A-Fa-f]{64}$" }
+          description: The SHA-256 of the whole text of a turn, so the text itself is not sent. Any other form is a 400.
+        - name: order
+          in: query
+          schema: { type: string, enum: [asc, desc], default: desc }
+          description: desc lists the newest activity first and asc the oldest. asc with q or hash is a 400.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+          description: The most rows in one page, 50 when omitted. More than 200 counts as 200.
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: >
+            The next_cursor of the page before. It continues only the list it
+            was made for. With another filter, search, sort or order it is a
+            400.
+      responses:
+        "200":
+          description: One page of conversations
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/Conversation" } }
+                  next_cursor: { type: string, description: "Empty on the last page only. A page of a search can hold no rows and still name one." }
+                  counts: { $ref: "#/components/schemas/ConversationCounts" }
+                  indexing: { $ref: "#/components/schemas/ConversationIndexing" }
+                required: [items, next_cursor]
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/ReadNotRecorded" }
+
+  /v1/admin/conversations/users:
+    get:
+      operationId: listConversationUsers
+      tags: ["Sessions and transcripts"]
+      summary: List the users with a recorded conversation, each with the sums of theirs
+      description: >
+        Since 0.212.0. The route needs transcripts:read. denied, approvals,
+        the counts denied and approval and the sorts denied and approvals
+        need audit:read as well, host and hosts need sessions:read, and
+        sponsor, swarm and the sort sponsor need identity:read. A field
+        whose right is missing is left out, and a filter or sort answers 403
+        and names the scope. had keeps the users with such a conversation,
+        and their sums cover all their conversations under the other filters.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/conversationSince" }
+        - { $ref: "#/components/parameters/conversationUser" }
+        - { $ref: "#/components/parameters/conversationKind" }
+        - { $ref: "#/components/parameters/conversationSponsor" }
+        - { $ref: "#/components/parameters/conversationSwarm" }
+        - { $ref: "#/components/parameters/conversationNone" }
+        - { $ref: "#/components/parameters/conversationHarness" }
+        - { $ref: "#/components/parameters/conversationHost" }
+        - { $ref: "#/components/parameters/conversationFolder" }
+        - { $ref: "#/components/parameters/conversationHad" }
+        - { $ref: "#/components/parameters/conversationName" }
+        - name: sort
+          in: query
+          schema: { type: string, enum: [last, name, sponsor, conversations, denied, approvals], default: last }
+          description: last is the time of the user's newest turn. Equal rows come by that time, the newest first.
+        - name: order
+          in: query
+          schema: { type: string, enum: [asc, desc] }
+          description: The direction of the sort. When omitted, name and sponsor go up and the others go down.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+          description: The most rows in one page, 50 when omitted. More than 200 counts as 200.
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: >
+            The next_cursor of the page before. It continues only the list it
+            was made for. With another filter, search, sort or order it is a
+            400.
+      responses:
+        "200":
+          description: One page of users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/ConversationUser" } }
+                  next_cursor: { type: string, description: Empty on the last page. }
+                  counts: { $ref: "#/components/schemas/ConversationCounts" }
+                  conversations: { type: integer, description: The conversations of all users of the list. Sent with the first page only. }
+                  indexing: { $ref: "#/components/schemas/ConversationIndexing" }
+                required: [items, next_cursor]
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/ReadNotRecorded" }
+
+  /v1/admin/conversations/groups:
+    get:
+      operationId: listConversationGroups
+      tags: ["Sessions and transcripts"]
+      summary: Sum the users with a recorded conversation by their sponsor or their swarm
+      description: >
+        Since 0.212.0. The groups with the most conversations come first, at
+        most 500 of them. The route needs transcripts:read and identity:read.
+        denied and approvals come only with audit:read.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - name: by
+          in: query
+          required: true
+          schema: { type: string, enum: [sponsor, swarm] }
+          description: What the users of one group share.
+        - { $ref: "#/components/parameters/conversationSince" }
+        - { $ref: "#/components/parameters/conversationUser" }
+        - { $ref: "#/components/parameters/conversationKind" }
+        - { $ref: "#/components/parameters/conversationSponsor" }
+        - { $ref: "#/components/parameters/conversationSwarm" }
+        - { $ref: "#/components/parameters/conversationNone" }
+        - { $ref: "#/components/parameters/conversationHarness" }
+        - { $ref: "#/components/parameters/conversationHost" }
+        - { $ref: "#/components/parameters/conversationFolder" }
+        - { $ref: "#/components/parameters/conversationHad" }
+        - { $ref: "#/components/parameters/conversationName" }
+      responses:
+        "200":
+          description: The groups
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/ConversationGroup" } }
+                  total: { type: integer, description: How many groups there are, those over the 500 included. }
+                required: [items, total]
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/conversations/values:
+    get:
+      operationId: listConversationValues
+      tags: ["Sessions and transcripts"]
+      summary: List the values of one conversation filter with how many conversations hold each
+      description: >
+        Since 0.212.0. The values with the most conversations come first,
+        then by value, and an empty value is left out. The other filters
+        narrow the list, and the filter of the asked field itself is ignored.
+        The route needs transcripts:read. The values of host and folder need
+        sessions:read as well, and those of sponsor and swarm identity:read.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - name: field
+          in: query
+          required: true
+          schema: { type: string, enum: [sponsor, swarm, harness, host, folder] }
+          description: The filter whose values are listed.
+        - name: find
+          in: query
+          schema: { type: string }
+          description: Keeps the values that hold this text, without regard to case.
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50 }
+          description: The most rows in one page, 8 when omitted. More than 50 counts as 50.
+        - { $ref: "#/components/parameters/conversationSince" }
+        - { $ref: "#/components/parameters/conversationUser" }
+        - { $ref: "#/components/parameters/conversationKind" }
+        - { $ref: "#/components/parameters/conversationSponsor" }
+        - { $ref: "#/components/parameters/conversationSwarm" }
+        - { $ref: "#/components/parameters/conversationNone" }
+        - { $ref: "#/components/parameters/conversationHarness" }
+        - { $ref: "#/components/parameters/conversationHost" }
+        - { $ref: "#/components/parameters/conversationFolder" }
+        - { $ref: "#/components/parameters/conversationHad" }
+      responses:
+        "200":
+          description: The values
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        value: { type: string }
+                        count: { type: integer, description: The conversations that hold the value. }
+                      required: [value, count]
+                  total: { type: integer, description: How many values there are, those over the limit included. }
+                required: [items, total]
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+
+  /v1/admin/conversations/{id}:
+    get:
+      operationId: getConversation
+      tags: ["Sessions and transcripts"]
+      summary: Read one recorded conversation with its sessions
+      description: >
+        Since 0.212.0. The id is the conversation's own or that of any session
+        of it. The route needs transcripts:read. calls, denied and approvals
+        come only with audit:read, host and folder only with sessions:read,
+        and sponsor and swarm only with identity:read.
+      security: [{ adminBearer: [] }]
+      parameters: [{ $ref: "#/components/parameters/id" }]
+      responses:
+        "200":
+          description: The conversation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ConversationDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/ReadNotRecorded" }
+
+  /v1/admin/conversations/{id}/turns:
+    get:
+      operationId: listConversationTurns
+      tags: ["Sessions and transcripts"]
+      summary: Read the turns of one recorded conversation, oldest first, over all its sessions
+      description: >
+        Since 0.212.0. The id is the conversation's own or that of any session
+        of it. A page also ends once it holds 8 MiB of text, so it can hold
+        fewer turns than the limit. The route needs transcripts:read. With
+        audit:read, GET /v1/admin/audit with conversation, from and to reads
+        the tool calls between two pages.
+      security: [{ adminBearer: [] }]
+      parameters:
+        - { $ref: "#/components/parameters/id" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200 }
+          description: The most turns in one page, 100 when omitted. More than 200 counts as 200.
+        - name: cursor
+          in: query
+          schema: { type: string }
+          description: >
+            The next_cursor of the page before. It continues only the list it
+            was made for. With another conversation it is a 400.
+      responses:
+        "200":
+          description: One page of turns
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: "#/components/schemas/ConversationTurn" } }
+                  next_cursor: { type: string, description: Empty on the last page. }
+                  until: { type: string, format: date-time, description: The time of the first turn after this page. Absent on the last page. }
+                required: [items, next_cursor]
+        "400": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "500": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/ReadNotRecorded" }
 
   /v1/admin/approvals:
     get:
@@ -4935,7 +5367,7 @@ paths:
         a device as that person, which on the standalone profile includes a
         credential that may set the person's password. The 403 names the
         self-service page, where the person chooses Add a phone, which needs the role straza-enroll-mobile, or
-        Enable this browser, which needs straza-enroll-browser. The route stays for one release so an older
+        Use this browser, which needs straza-enroll-browser. The route stays for one release so an older
         client reads that sentence instead of a 404. Each request that reaches
         it writes one straza.audit.admin record with the action
         enroll-token.refused (spec/events revision 56). A credential the admin
@@ -4971,7 +5403,10 @@ paths:
         matching device platform (mobile takes ios and android, browser takes
         browser). Answers 429 with
         Retry-After inside the per-user cooldown window; a 403 refusal does
-        not consume the cooldown.
+        not consume the cooldown. Since 0.211.0 it answers 409 while a new
+        device of the caller waits to be allowed or still holds the
+        caller's one waiting place, and that refusal starts the cooldown as
+        a mint does.
       security: [{ userBearer: [] }]
       requestBody:
         description: "The device class the token may enroll; every other field is ignored."
@@ -5008,6 +5443,22 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
+        "409":
+          description: >
+            No code was made. Since 0.211.0 the code device_waiting says that
+            the caller has a phone that can confirm a new device and that
+            another new device holds the caller's one waiting place until
+            wait_until. The channel mobile also answers 409 without a code
+            when a phone could not reach the address the QR would name.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: { type: string }
+                  code: { type: string, enum: [device_waiting] }
+                  wait_until: { type: string, format: date-time, description: "When the waiting place frees, present only with device_waiting." }
+                required: [error]
         "429": { $ref: "#/components/responses/Error" }
 
   /v1/self:
@@ -5110,7 +5561,10 @@ paths:
       summary: The calling person's own approver phones and browsers, newest first
       description: >
         One row per approver device the calling person enrolled, newest
-        first. A removed device has no row, so it is not listed. A row
+        first. A removed device has no row, so it is not listed. Since
+        0.211.0 a device that waits to be allowed is listed with the state
+        pending, and one that was denied, was cancelled or waited out its 15
+        minutes is not listed. A row
         carries no key material, no token and no push endpoint: notifies
         says only whether a push route is registered, so the device can
         notify its owner. The route takes a person's sign-in session of the
@@ -5133,7 +5587,7 @@ paths:
                     type: array
                     items:
                       type: object
-                      required: [id, name, platform, key_security_level, created_at, notifies]
+                      required: [id, name, platform, key_security_level, created_at, notifies, state, can_confirm]
                       properties:
                         id: { type: string, description: "The apd_-prefixed device id that the removal takes." }
                         name: { type: string, description: "The name the person gave the device." }
@@ -5141,8 +5595,11 @@ paths:
                         key_security_level: { type: string, description: "Where the device keeps its key, as the admin list sends it." }
                         attestation: { type: string, description: "The attestation kind the device reported, as the admin list sends it. Absent when empty." }
                         created_at: { type: string, format: date-time, description: "When the device was set up." }
-                        last_seen: { type: string, format: date-time, description: "When the device last read its queue. Absent when it never did." }
+                        last_seen: { type: string, format: date-time, description: "When the device last read its queue, or made its first call after it was set up. Absent when it never called." }
                         notifies: { type: boolean, description: "True when a push route is registered for the device." }
+                        state: { type: string, enum: [allowed, pending], description: "allowed when the device can approve, pending while it waits to be allowed on the person's phone. Since 0.211.0." }
+                        pending_until: { type: string, format: date-time, description: "When a pending device is removed unless it is allowed, 15 minutes after it was set up. Absent on an allowed device. Since 0.211.0." }
+                        can_confirm: { type: boolean, description: "True when the device can confirm a new device of the person: an allowed phone whose last reported app build is 39 or higher and that called strazad after its enrollment. Present on every row. Since 0.211.0." }
         "401": { $ref: "#/components/responses/Error" }
         "403": { $ref: "#/components/responses/Error" }
 
@@ -5150,9 +5607,9 @@ paths:
     delete:
       operationId: removeSelfApproverDevice
       tags: ["The calling user"]
-      summary: Remove one of the calling person's own approver phones or browsers
+      summary: Remove one of the calling person's own approver browsers
       description: >
-        Removes the device as DELETE /v1/admin/approvers/{id} does: the row
+        Removes a browser as DELETE /v1/admin/approvers/{id} does: the row
         goes, so the device's token is refused with 401 device_revoked from
         its next request on and its push routes go inert. The removal writes
         the straza.identity.updated record a device writes when it retires
@@ -5160,7 +5617,14 @@ paths:
         approver-device-revoked with device, user and via self. It also
         writes one straza.audit.admin record with the action approver.revoke
         and the reason removed by the person, whose actor is the caller.
-        An id that
+        Since 0.211.0 a phone is not removed here, allowed or waiting. It
+        answers 403 with the code remove_on_phone, and the refusal is
+        recorded as straza.audit.admin approver.revoke.refused, once for
+        each phone in 15 minutes, because an agent that holds the person's
+        sign-in could otherwise remove the phone that confirms new devices.
+        A browser that waits to
+        be allowed stops waiting, and it keeps the person's one waiting
+        place until 15 minutes after it was set up. An id that
         names no device of the caller answers 404, and another person's
         device answers the same status and the same body, so the answer
         never tells whether the id exists. A second removal of the same id
@@ -5172,7 +5636,11 @@ paths:
         "204":
           description: The device is removed, and its token is refused from here on.
         "401": { $ref: "#/components/responses/Error" }
-        "403": { $ref: "#/components/responses/Error" }
+        "403":
+          $ref: "#/components/responses/Error"
+          description: >
+            The caller is refused as on GET /v1/self/devices, or, since
+            0.211.0 with the code remove_on_phone, the device is a phone.
         "404": { $ref: "#/components/responses/Error" }
 
   /v1/self/requests:
@@ -5226,7 +5694,10 @@ paths:
         and its push-registration count; a device without a push route
         decides but never notifies its owner, and the count attributes the channel-status
         "enrolled vs push routes" diagnostic to a specific phone. ?user
-        filters by username or user id; an unknown value lists empty.
+        filters by username or user id; an unknown value lists empty. Since
+        0.211.0 the list also carries the devices that wait to be allowed
+        and the ones that stopped waiting, whose state is ended. Both hold
+        their person's one waiting place, and the DELETE below frees it.
       security: [{ adminBearer: [] }]
       parameters:
         - { name: user, in: query, schema: { type: string, description: username or user id } }
@@ -5250,6 +5721,9 @@ paths:
                     enrolled_at: { type: string, format: date-time }
                     last_seen: { type: string, format: date-time }
                     push_routes: { type: integer }
+                    state: { type: string, enum: [allowed, pending, ended], description: "allowed when the device can approve, pending while it waits to be allowed on the person's phone, and ended when it was denied or cancelled while it waited. Since 0.211.0." }
+                    pending_until: { type: string, format: date-time, description: "When a pending or ended device is removed and the person's waiting place frees, 15 minutes after it was enrolled. Absent on an allowed device. Since 0.211.0." }
+                    can_confirm: { type: boolean, description: "True when the device can confirm a new device of its person: an allowed phone whose last reported app build is 39 or higher and that called strazad after its enrollment. Present on every row. Since 0.211.0." }
                     app_version: { type: string, description: "The approver app version of the last valid pair of X-Straza-App-Version and X-Straza-App-Build headers the phone sent. Omitted until the phone sends one, and a browser never does. Since 0.188.0." }
                     app_build: { type: integer, description: "The approver app build number of the last valid pair of X-Straza-App-Version and X-Straza-App-Build headers the phone sent. Omitted until the phone sends one, and a browser never does. Since 0.188.0." }
 
@@ -5258,7 +5732,7 @@ paths:
       operationId: revokeApproverDevice
       tags: ["Approvals"]
       summary: Revoke (delete) an enrolled approver device, so its use=approver token then fails immediately (row-backed)
-      description: "A removal writes one straza.audit.admin record with the action approver.revoke and the reason removed by an admin, beside its straza.identity.updated event. The record names the device's owner when strazad could read the device and its owner before the removal (spec/events revision 86)."
+      description: "A removal writes one straza.audit.admin record with the action approver.revoke and the reason removed by an admin, beside its straza.identity.updated event. The record names the device's owner when strazad could read the device and its owner before the removal (spec/events revision 86). Since 0.211.0 the removal of a person's last phone that can confirm a new device also removes the person's devices that wait to be allowed, each with a record of its own, and the next device the person pairs approves at once."
       security: [{ adminBearer: [] }]
       parameters: [{ $ref: "#/components/parameters/id" }]
       responses:
@@ -5283,6 +5757,15 @@ paths:
         response also carries webpush.vapid_public_key (see
         ApproverEnrollResponse); absent, only the legacy keyless UnifiedPush
         lane exists.
+        Since 0.211.0 a new device waits when its person has a phone that
+        can confirm one: an allowed ios or android device whose last
+        reported app build is 39 or higher and that called strazad after its
+        own enrollment. The answer is still 201, with
+        state pending and pending_until. The device cannot read or decide
+        requests until the person allows it in the Straza app on that phone,
+        and strazad removes it after 15 minutes. One new device of a person
+        waits at a time. A device whose person has no such phone is allowed
+        at once, as before.
       parameters:
         - $ref: "#/components/parameters/appVersion"
         - $ref: "#/components/parameters/appBuild"
@@ -5304,7 +5787,7 @@ paths:
           description: >
             The body is malformed or its public_key is not an ECDSA P-256
             key, and the enroll token is not spent. Since 0.158.0 a
-            device.name, device.key_alg, device.key_security_level,
+            device.key_alg, device.key_security_level,
             device.attestation.kind or device.attestation.blob that holds a
             NUL character (a zero byte) answers 400 with a sentence that
             names the field. It answers before the enroll token is read, so
@@ -5313,7 +5796,9 @@ paths:
             Postgres store cannot hold that character, so an enrollment with
             a valid code failed there with 500 before, after it had spent
             the code. A NUL character in device.platform is refused with 401
-            by the token's channel, as any platform outside the enum is.
+            by the token's channel, as any platform outside the enum is. A
+            device.name with one was refused here too until 0.211.0, which
+            keeps the name without the character.
         "401":
           $ref: "#/components/responses/ApproverError"
           description: >
@@ -5321,6 +5806,14 @@ paths:
             expired, its person is not active, or it was made for the other
             kind of device. That answer carries no code. Since 0.188.0 a
             token that was already spent answers with code enroll_token_used.
+        "409":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            Since 0.211.0, with code device_waiting and wait_until: another
+            new device of the person holds the one waiting place, so this one
+            was not enrolled and the enroll token is not spent. A device that
+            was denied or cancelled keeps the place until 15 minutes after it
+            was enrolled.
 
   /v1/approver/refresh/challenge:
     post:
@@ -5372,7 +5865,9 @@ paths:
         on every route that takes an approver token until the device first uses
         the new one, and from then on it answers 401 token_expired. A renewal
         before the device used the token it replaces keeps the older token
-        accepted instead. On failure
+        accepted instead. A device that waits to be allowed renews as any
+        other (since 0.211.0), and one that was denied, was cancelled or
+        waited out its 15 minutes answers 401 device_revoked. On failure
         it returns a machine-readable 401 code (device_revoked ⇒ the app destroys its key;
         token_invalid / user_inactive ⇒ it does not).
       parameters:
@@ -5414,6 +5909,7 @@ paths:
         - { name: scope, in: query, schema: { type: string, enum: [decidable, mine] }, description: "Default decidable." }
         - $ref: "#/components/parameters/appVersion"
         - $ref: "#/components/parameters/appBuild"
+        - $ref: "#/components/parameters/personSession"
       responses:
         "429": { $ref: "#/components/responses/ApproverThrottled" }
         "200":
@@ -5422,6 +5918,14 @@ paths:
             application/json:
               schema: { type: array, items: { $ref: "#/components/schemas/ApproverRow" } }
         "401": { $ref: "#/components/responses/ApproverError" }
+        "403":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            Since 0.211.0, with code device_pending and pending_until: this
+            device waits to be allowed on another phone of its person. It
+            keeps its key and asks again, and the first 200 says that it was
+            allowed. Since 0.224.0, with code session_other_user: the
+            Straza-Session of this browser belongs to another person.
         "426":
           $ref: "#/components/responses/ApproverError"
           description: >
@@ -5476,6 +5980,7 @@ paths:
       parameters:
         - $ref: "#/components/parameters/appVersion"
         - $ref: "#/components/parameters/appBuild"
+        - $ref: "#/components/parameters/personSession"
       requestBody:
         description: "The request id, the verdict, the challenge, the client timestamp, the device key's signature and optionally the decider's reason."
         required: true
@@ -5505,7 +6010,15 @@ paths:
             The phone's approver app is older than strazad accepts, with code
             app_outdated and min_app_build. The app keeps its key and pairing.
         "503": { $ref: "#/components/responses/ApproverError" }
-        "403": { $ref: "#/components/responses/ApproverError" }
+        "403":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            The bound user may not decide this record, with code
+            not_authorized, or, since 0.211.0 with code device_pending and
+            pending_until, this device waits to be allowed, or, since 0.224.0
+            with code session_other_user, the Straza-Session of this browser
+            belongs to another person. A decision refused for its session
+            records nothing and spends no challenge.
         "404": { $ref: "#/components/responses/Error" }
         "409":
           description: Already resolved, final state returned
@@ -5584,6 +6097,7 @@ paths:
         - { name: cursor, in: query, schema: { type: string }, description: "Opaque next_cursor from a previous page; absent = newest page. A stale/garbled cursor is 400 invalid_cursor. Drop it and re-fetch from the top." }
         - $ref: "#/components/parameters/appVersion"
         - $ref: "#/components/parameters/appBuild"
+        - $ref: "#/components/parameters/personSession"
       responses:
         "429": { $ref: "#/components/responses/ApproverThrottled" }
         "200":
@@ -5602,6 +6116,153 @@ paths:
                 required: [items, next_cursor]
         "400": { $ref: "#/components/responses/ApproverError" }
         "401": { $ref: "#/components/responses/ApproverError" }
+        "403":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            Since 0.211.0, with code device_pending and pending_until: this
+            device waits to be allowed. Since 0.224.0, with code
+            session_other_user: the Straza-Session of this browser belongs to
+            another person.
+        "426":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            The phone's approver app is older than strazad accepts, with code
+            app_outdated and min_app_build. The app keeps its key and pairing.
+        "503": { $ref: "#/components/responses/ApproverError" }
+
+  /v1/approver/device-requests:
+    get:
+      operationId: approverDeviceRequests
+      tags: ["The approver surface"]
+      summary: List the new devices of this phone's person that wait to be allowed
+      description: >
+        The devices of the bound user that wait to be allowed, newest first,
+        without the calling device. The phone works the six-digit code of
+        each one out from key_fingerprint and compares it with the code the
+        person reads off the new device and types: the first 4 bytes of the
+        fingerprint as an unsigned big endian number, modulo 1000000, with
+        leading zeros. strazad never sends the code, and no other answer
+        carries the fingerprint. The vectors are
+        pkg/api/testdata/approver-device-v1.json. Reading the list writes
+        nothing. A browser is refused, because it cannot allow a device.
+        Since 0.211.0. An older strazad answers 404, which means that none
+        waits.
+      security: [{ approverBearer: [] }]
+      parameters:
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
+        - $ref: "#/components/parameters/personSession"
+      responses:
+        "429": { $ref: "#/components/responses/ApproverThrottled" }
+        "200":
+          description: The waiting devices, newest first, an empty list when none waits
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [devices]
+                properties:
+                  devices:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, platform, created_at, pending_until, key_fingerprint]
+                      properties:
+                        id: { type: string, description: "The apd_-prefixed id of the new device, which the answer names and the signature covers." }
+                        name: { type: string, description: "The name the new device gave itself." }
+                        platform: { type: string, enum: [android, ios, browser], description: "The platform the new device enrolled as." }
+                        created_at: { type: string, format: date-time, description: "When the new device was enrolled." }
+                        pending_until: { type: string, format: date-time, description: "When strazad removes the new device unless it is allowed, 15 minutes after it was enrolled." }
+                        key_fingerprint: { type: string, pattern: "^[0-9a-f]{64}$", description: "The lowercase hex SHA-256 of the new device's X.509 SubjectPublicKeyInfo DER, the public_key of its enrollment decoded." }
+        "401": { $ref: "#/components/responses/ApproverError" }
+        "403":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            With code not_authorized the caller is a browser, with code
+            device_pending the caller itself waits to be allowed, and, since
+            0.224.0, with code session_other_user the caller is a browser
+            whose Straza-Session belongs to another person.
+        "426":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            The phone's approver app is older than strazad accepts, with code
+            app_outdated and min_app_build. The app keeps its key and pairing.
+        "503": { $ref: "#/components/responses/ApproverError" }
+
+  /v1/approver/device-requests/{id}:
+    post:
+      operationId: approverAnswerDeviceRequest
+      tags: ["The approver surface"]
+      summary: Allow or deny a new device with a signature of this phone's key
+      description: >
+        Allows or denies one waiting device of the bound user. The signature
+        is ECDSA-P256/SHA-256, ASN.1 DER, base64, over five lines joined by
+        one newline with none at the end: the text straza-approver-allow-v1,
+        the verdict, the id of the new device, its key_fingerprint and ts in
+        decimal unix seconds. The first line keeps a signature of this
+        message from passing as a decision or a renewal, and the other way
+        round. strazad builds the message from the fields and from the key it
+        holds for the new device, and accepts a ts within 5 minutes of its
+        clock. An allowed device approves from its next request on. A denied
+        one never does, and it keeps the person's one waiting place until 15
+        minutes after it was enrolled. The first answer counts, and a second
+        one cannot change it. Every answer that counts writes one
+        straza.audit.admin record with the action approver.allow. A refused
+        one writes none. Since 0.211.0.
+      security: [{ approverBearer: [] }]
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string }, description: "The apd_-prefixed id of the new device." }
+        - $ref: "#/components/parameters/appVersion"
+        - $ref: "#/components/parameters/appBuild"
+        - $ref: "#/components/parameters/personSession"
+      requestBody:
+        description: "The verdict, the phone's clock and the signature of this phone's key over both, the new device's id and its key fingerprint."
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ApproverDeviceVerdictRequest" }
+      responses:
+        "429": { $ref: "#/components/responses/ApproverThrottled" }
+        "200":
+          description: The answer counts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: { type: string, enum: [allowed, ended], description: "allowed after an allow, ended after a deny." }
+        "400":
+          $ref: "#/components/responses/Error"
+          description: The body is malformed, or its verdict is neither allow nor deny.
+        "401":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            With code challenge_rejected the signature did not verify or ts is
+            too far from strazad's clock, and nothing was allowed or denied.
+            The other codes are the ones of every approver route.
+        "403":
+          $ref: "#/components/responses/ApproverError"
+          description: >
+            With code not_authorized the caller is a browser, with code
+            device_pending the caller itself waits to be allowed, and, since
+            0.224.0, with code session_other_user the caller is a browser
+            whose Straza-Session belongs to another person.
+        "404":
+          $ref: "#/components/responses/Error"
+          description: >
+            No device of the bound user waits with this id. It was denied,
+            cancelled or removed, or its 15 minutes ran out. Another person's
+            device answers the same.
+        "409":
+          description: The device was already allowed, so this answer changed nothing
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state]
+                properties:
+                  state: { type: string, enum: [allowed] }
         "426":
           $ref: "#/components/responses/ApproverError"
           description: >
@@ -5624,6 +6285,11 @@ paths:
         A removal also writes one straza.audit.admin record with the action
         approver.revoke and the reason removed by the person, whose actor is
         the device's owner with actorVia approver-token.
+        Since 0.211.0 a device that waits to be allowed may call it too. It
+        stops waiting and answers 401 device_revoked from then on, and it
+        keeps the person's one waiting place until 15 minutes after it was
+        enrolled. The removal of the person's last phone that can confirm a
+        new device also removes the person's devices that wait to be allowed.
         Deliberately bearer-only: the one net-new capability a stolen bearer
         gains is a visible fail-closed self-DoS, accepted because recovery is
         one re-enrollment and the quiet alternative (reading pending metadata
@@ -5785,13 +6451,94 @@ components:
         request with the approver token passes strazad's checks, strazad
         stores the build and the version for the device list as a pair, and
         only when both headers are valid. On GET /v1/approver/pending, POST
-        /v1/approver/decide and GET /v1/approver/history a phone whose build
+        /v1/approver/decide, GET /v1/approver/history and the two
+        /v1/approver/device-requests routes a phone whose build
         header is missing, in any other form or below the lowest build
-        strazad accepts is refused with 426 app_outdated. The other approver
+        strazad accepts is refused with 426 app_outdated. Since 0.211.0 the
+        stored build of an allowed phone also says whether it can confirm a
+        new device, which it can from build 39 on once it called strazad
+        after its enrollment. The other approver
         routes never refuse on it, so registration, renewal and removal work
         in an outdated app. The two refresh routes neither store nor judge
         the headers. A browser device sends none and is never judged. Since
         0.188.0.
+    personSession:
+      name: Straza-Session
+      in: header
+      schema: { type: string }
+      description: >
+        The session token of the person who uses the browser, without a
+        scheme word. The Authorization header keeps the approver token. A
+        device of any platform but android and ios needs it on
+        GET /v1/approver/pending, POST /v1/approver/decide,
+        GET /v1/approver/history and the two /v1/approver/device-requests
+        routes, because these show or answer a request. The session must be
+        live, opened by a sign-in on the console or the self-service page,
+        and of the person who set the browser up. A missing header and a
+        token that is expired, ended, revoked, bound to a key or of another
+        harness are refused with 401 session_required, and the session of
+        another person with 403 session_other_user. A phone sends none and
+        is never asked for one. The other approver routes ignore the header.
+        Since 0.224.0. Before it, a browser reached these routes with its
+        approver token alone.
+    conversationSince:
+      name: since
+      in: query
+      schema: { type: string, format: date-time }
+      description: Keeps the conversations whose last turn is at or after this RFC3339 time. Any other text is a 400.
+    conversationUser:
+      name: user
+      in: query
+      schema: { type: string }
+      description: Keeps the conversations of one user, by id or username. An unknown user answers an empty list.
+    conversationKind:
+      name: kind
+      in: query
+      schema: { type: string, enum: [person, agent, service] }
+      description: Keeps the conversations of people, of AI agents or of service accounts. Another value is a 400.
+    conversationSponsor:
+      name: sponsor
+      in: query
+      schema: { type: string }
+      description: Keeps the users with this sponsor, by username. Needs identity:read.
+    conversationSwarm:
+      name: swarm
+      in: query
+      schema: { type: string }
+      description: Keeps the users of this swarm. Needs identity:read.
+    conversationNone:
+      name: none
+      in: query
+      schema: { type: string, enum: [sponsor, swarm, "sponsor,swarm"] }
+      description: Keeps the agents and services without a sponsor, without a swarm, or without both. Needs identity:read. Another value is a 400.
+    conversationHarness:
+      name: harness
+      in: query
+      schema: { type: string }
+      description: Keeps the conversations with this coding tool, such as claude-code.
+    conversationHost:
+      name: host
+      in: query
+      schema: { type: string }
+      description: Keeps the conversations on this machine. Needs sessions:read.
+    conversationFolder:
+      name: folder
+      in: query
+      schema: { type: string }
+      description: Keeps the conversations that started in this folder. Needs sessions:read.
+    conversationHad:
+      name: had
+      in: query
+      schema: { type: string, enum: [live, denied, approval] }
+      description: >
+        live keeps the conversations with an active session, denied those with
+        a denied tool call and approval those with a tool call that needed
+        approval. denied and approval need audit:read. Another value is a 400.
+    conversationName:
+      name: name
+      in: query
+      schema: { type: string }
+      description: Keeps the users whose username holds this text, without regard to case. With identity:read the display name counts too.
   headers:
     DPoPNonce:
       description: >
@@ -5846,8 +6593,10 @@ components:
     ServiceUnavailable:
       description: >
         Straza could not reach its store or the issuer while checking the
-        credential. The body is generic, the cause is in the server log
-        only, and the Retry-After header gives seconds. Not a refusal:
+        credential. The cause is in the server log only, and the
+        Retry-After header gives seconds. Since 0.213.0 the body can name
+        the identity provider that strazad cannot reach, and it is generic
+        otherwise. Not a refusal:
         clients retry and keep every local credential. Answered by
         /v1/enroll, /v1/checkin and the
         admin/approvals bearer lanes; the approver surface answers the same
@@ -5875,6 +6624,20 @@ components:
             type: object
             properties:
               error: { type: string }
+    ReadNotRecorded:
+      description: >
+        strazad could not store the audit record of this read, so it did not
+        send the recorded text. A search for a text or a hash needs the
+        record whatever it finds. Any other read without recorded text needs
+        none.
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: { type: string }
+              correlation_id: { type: string }
+            required: [error]
     Error:
       description: >
         Error with actionable reason. Every response (this one included)
@@ -5893,6 +6656,9 @@ components:
             type: object
             properties:
               error: { type: string }
+              code:
+                type: string
+                description: "A word by which a client tells this refusal from the others of its route. An example is stored_not_loaded on a 503 whose change was stored. Absent on most refusals."
               correlation_id:
                 type: string
                 description: >
@@ -5948,7 +6714,8 @@ components:
         `code` is a machine-readable classifier present on every requireApprover
         401, on /v1/approver/refresh failures, on the /v1/approver/decide 401/403
         outcomes, on the history feed's 400 invalid_cursor, on the 426
-        app_outdated and on the enroll 401 enroll_token_used (only bare-prose
+        app_outdated, on the enroll 401 enroll_token_used, on the 403
+        device_pending and on the enroll 409 device_waiting (only bare-prose
         approver errors, malformed-JSON 400s and the like, omit it). The app
         branches on it before touching its hardware key: token_expired ⇒ the
         token expired, or a newer token of the same device replaced it and,
@@ -5967,7 +6734,8 @@ components:
         service_unavailable ⇒ a 503, the store behind the check was down, or a
         500, strazad could not read the device or record a renewed token: retry
         later, key untouched (neither device_revoked nor user_inactive).
-        app_outdated ⇒ a 426 on pending, decide and history (since 0.188.0):
+        app_outdated ⇒ a 426 on pending, decide and history (since 0.188.0)
+        and on the device-requests routes (since 0.211.0):
         the phone's X-Straza-App-Build is missing, invalid or below
         min_app_build, so
         KEEP the key and the pairing, show the update screen and stop polling
@@ -5977,6 +6745,20 @@ components:
         enroll token was already spent, so delete only the key made for this
         enrollment, because strazad holds no device for it, keep an existing
         pairing, and show the error.
+        device_pending ⇒ a 403 (since 0.211.0): this device waits to be
+        allowed on another phone of its person, so KEEP the key and ask
+        again until a 200, or a 401 device_revoked once it was denied or its
+        time ran out.
+        session_required ⇒ a 401 on pending, decide, history and the
+        device-requests routes (since 0.224.0): a browser came without a live
+        session of its person in the Straza-Session header, so KEEP the key,
+        drop the session and ask the person to sign in.
+        session_other_user ⇒ a 403 on the same routes (since 0.224.0): the
+        session belongs to another person than the one who set the browser
+        up, so KEEP the key and the session, and stop asking these routes.
+        device_waiting ⇒ a 409 on enroll (since 0.211.0): another new device
+        holds the person's one waiting place until wait_until, so delete only
+        the key made for this enrollment and keep an existing pairing.
         Every answer also carries an X-Request-Id header.
       content:
         application/json:
@@ -5986,13 +6768,25 @@ components:
               error: { type: string }
               code:
                 type: string
-                enum: [missing_token, token_expired, token_invalid, device_revoked, user_inactive, challenge_rejected, not_authorized, invalid_cursor, service_unavailable, app_outdated, enroll_token_used]
+                enum: [missing_token, token_expired, token_invalid, device_revoked, user_inactive, challenge_rejected, not_authorized, invalid_cursor, service_unavailable, app_outdated, enroll_token_used, device_pending, device_waiting, session_required, session_other_user]
               min_app_build:
                 type: integer
                 description: >
                   The lowest approver app build strazad accepts, present only
                   on the 426 app_outdated answer, so the app can name the
                   build it needs. Since 0.188.0.
+              pending_until:
+                type: string
+                format: date-time
+                description: >
+                  When this device is removed unless it is allowed, present
+                  only on the 403 device_pending answer. Since 0.211.0.
+              wait_until:
+                type: string
+                format: date-time
+                description: >
+                  When the person's waiting place frees, present only on the
+                  409 device_waiting answer. Since 0.211.0.
               correlation_id:
                 type: string
                 description: >
@@ -6124,8 +6918,8 @@ components:
         grantExpiresAt: { type: string, format: date-time, description: "The last moment the approval can be used by a later call: decidedAt + grantTTL for a ticket, decidedAt + retryTTLSeconds for a retry of a hold (revision 23). The held call that waited uses its approval when its wait ends. Omitted until approved, and on a hold approved by an older server." }
         consumedAt: { type: string, format: date-time, description: "When a call used the approval, a ticket's grant or a hold's one run. Omitted while unused." }
         consumedBy: { type: string, description: "The session that used the approval. Omitted while unused." }
-        argsPreview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Redaction writes [REDACTED] in place of five credential shapes: AWS access key ids, GitHub tokens, bearer values, complete PEM blocks and Straza tokens. A bearer value on another line than the word bearer, or one that starts with a hyphen, stays as sent, because the mask could otherwise hide part of a command from the approver. An AWS key id that is one label of a dotted name, as in a host name, also stays as sent. In the arguments of an MCP call it also replaces every string at or below a key whose name marks a secret, such as password or apiKey, and the key stays. A number at or below a key such as password or pin is replaced too. There and in the preview of a held shell command, file, web fetch or subagent call it replaces the password in the user part of an address, and the rest of the address stays, its query included. A password that holds a character a shell acts on, such as a semicolon, a dollar sign or a quote, stays as sent, because a mask there could hide part of a command from the approver. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
-        argsTruncated: { type: boolean, description: "True when argsPreview does not show the whole input. A JSON object over 2 KiB is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
+        argsPreview: { type: string, description: "Redacted, display-safe preview of the concrete call arguments the fingerprint binds, capped at 2 KiB, and at 4 KiB for a call that sends files. A JSON object over 2 KiB is counted without its indent, which stands in this field. A file stands in it as its name, size, type and the start of its SHA-256. Redaction writes [REDACTED] in place of five credential shapes: AWS access key ids, GitHub tokens, bearer values, complete PEM blocks and Straza tokens. A bearer value on another line than the word bearer, or one that starts with a hyphen, stays as sent, because the mask could otherwise hide part of a command from the approver. An AWS key id that is one label of a dotted name, as in a host name, also stays as sent. In the arguments of an MCP call it also replaces every string at or below a key whose name marks a secret, such as password or apiKey, and the key stays. A number at or below a key such as password or pin is replaced too. There and in the preview of a held shell command, file, web fetch or subagent call it replaces the password in the user part of an address, and the rest of the address stays, its query included. A password that holds a character a shell acts on, such as a semicolon, a dollar sign or a quote, stays as sent, because a mask there could hide part of a command from the approver. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
+        argsTruncated: { type: boolean, description: "True when argsPreview does not show the whole input. A JSON object over the cap is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. In a call that sends files, values that hold no file are left out when that is not enough, and a last member named … says how many. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
         argsBytes: { type: integer, description: "The byte length of the redacted preview before truncation, the size a person could have seen at full length. Not the raw pre-redaction size and not the audit copy's size." }
         argvHashPrefix: { type: string, description: "First 12 hex of the argv_hash digest (no 'sha256:' prefix); the visible non-binding tag beside the honesty line. Present only with argsPreview." }
         bindingScope: { type: string, enum: [call, tool_identity, paths], description: "What the record's fingerprint covers. call means the concrete call including canonicalized mcp arguments under approve.binding call, and since 0.184.0 for a held file, web fetch or subagent call the harness tool, the paths or working folder and the input as the server received it, with its hash when the client cut it; tool_identity means MCP server and tool name only, from an explicit binding tool rule, arguments the server never observed, or an older record, and for such a call that carried no input, path or folder its kind and harness tool. paths, since 0.184.0, means the harness tool and the paths or working folder of such a call and not its content, because the client sent no input, as the Python kit does. Drives the honesty-line wording. Present only with argsPreview." }
@@ -6184,7 +6978,7 @@ components:
           type: object
           required: [public_key]
           properties:
-            name: { type: string }
+            name: { type: string, description: "strazad keeps at most 64 characters of the name, drops control and format characters, drops the digits of a name that holds the device's own six-digit code, and refuses no device for its name." }
             platform: { type: string, enum: [android, ios, browser] }
             key_alg: { type: string, description: "Advisory (e.g. ecdsa-p256); the SPKI curve OID is authoritative." }
             public_key: { type: string, description: "base64 X.509 SubjectPublicKeyInfo DER; must be ECDSA on P-256." }
@@ -6200,6 +6994,8 @@ components:
         approver_device_id: { type: string, description: "apd_ prefixed." }
         device_token: { type: string, description: "use=approver, 7-day TTL; opens only /v1/approver/*." }
         expires_in: { type: integer, description: "Seconds until device_token expires, 604800." }
+        state: { type: string, enum: [allowed, pending], description: "allowed when the device can approve, pending when it waits to be allowed on another phone of its person. An answer without it comes from an older strazad and means allowed. Since 0.211.0." }
+        pending_until: { type: string, format: date-time, description: "When strazad removes the device unless it is allowed, 15 minutes after the enrollment. Present only with state pending. Since 0.211.0." }
         project: { $ref: "#/components/schemas/ProjectRef" }
         fcm: { $ref: "#/components/schemas/FCMAppConfig" }
         webpush: { $ref: "#/components/schemas/WebPushAdvert" }
@@ -6352,8 +7148,8 @@ components:
         grant_expires_at: { type: string, format: date-time, description: "The last moment a later call can use the approval, for a ticket and, since revision 23, for a retry of a hold. Omitted until approved." }
         consumed_at: { type: string, format: date-time, description: "When a call used the approval. Omitted while unused." }
         consumed_by: { type: string, description: "The session that used the approval. Omitted while unused." }
-        args_preview: { type: string, description: "Redacted, display-safe, 2 KiB-capped preview of the concrete call arguments the fingerprint binds. Redaction writes [REDACTED] in place of five credential shapes: AWS access key ids, GitHub tokens, bearer values, complete PEM blocks and Straza tokens. A bearer value on another line than the word bearer, or one that starts with a hyphen, stays as sent, because the mask could otherwise hide part of a command from the approver. An AWS key id that is one label of a dotted name, as in a host name, also stays as sent. In the arguments of an MCP call it also replaces every string at or below a key whose name marks a secret, such as password or apiKey, and the key stays. A number at or below a key such as password or pin is replaced too. There and in the preview of a held shell command, file, web fetch or subagent call it replaces the password in the user part of an address, and the rest of the address stays, its query included. A password that holds a character a shell acts on, such as a semicolon, a dollar sign or a quote, stays as sent, because a mask there could hide part of a command from the approver. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
-        args_truncated: { type: boolean, description: "True when args_preview does not show the whole input. A JSON object over 2 KiB is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
+        args_preview: { type: string, description: "Redacted, display-safe preview of the concrete call arguments the fingerprint binds, capped at 2 KiB, and at 4 KiB for a call that sends files. A JSON object over 2 KiB is counted without its indent, which stands in this field. A file stands in it as its name, size, type and the start of its SHA-256. Redaction writes [REDACTED] in place of five credential shapes: AWS access key ids, GitHub tokens, bearer values, complete PEM blocks and Straza tokens. A bearer value on another line than the word bearer, or one that starts with a hyphen, stays as sent, because the mask could otherwise hide part of a command from the approver. An AWS key id that is one label of a dotted name, as in a host name, also stays as sent. In the arguments of an MCP call it also replaces every string at or below a key whose name marks a secret, such as password or apiKey, and the key stays. A number at or below a key such as password or pin is replaced too. There and in the preview of a held shell command, file, web fetch or subagent call it replaces the password in the user part of an address, and the rest of the address stays, its query included. A password that holds a character a shell acts on, such as a semicolon, a dollar sign or a quote, stays as sent, because a mask there could hide part of a command from the approver. Absent when the server-wide approval.preview knob is off or the call had no concrete args. The five preview fields travel together." }
+        args_truncated: { type: boolean, description: "True when args_preview does not show the whole input. A JSON object over the cap is cut inside its long text values and stays valid JSON when it fits that way, with the whole entries first. In a call that sends files, values that hold no file are left out when that is not enough, and a last member named … says how many. Otherwise, and for any other text, the preview is cut in the middle. A cut value holds the text ...[N bytes elided]... with a space on each side, and in a preview cut this way the server rewrites the opening bracket of any such text the caller wrote, so each mark there is its own. Since 0.184.0 it is also true when the client sent the input of a held file, web fetch or subagent call shortened." }
         args_bytes: { type: integer, description: "The byte length of the redacted preview before truncation, the size a person could have seen at full length. Not the raw pre-redaction size and not the audit copy's size." }
         argv_hash_prefix: { type: string, description: "First 12 hex of the argv_hash digest (no 'sha256:' prefix); the visible non-binding tag beside the honesty line. Present only with args_preview." }
         binding_scope: { type: string, enum: [call, tool_identity, paths], description: "What the record's fingerprint covers. call means the concrete call including canonicalized mcp arguments under approve.binding call, and since 0.184.0 for a held file, web fetch or subagent call the harness tool, the paths or working folder and the input as the server received it, with its hash when the client cut it; tool_identity means MCP server and tool name only, from an explicit binding tool rule, arguments the server never observed, or an older record, and for such a call that carried no input, path or folder its kind and harness tool. paths, since 0.184.0, means the harness tool and the paths or working folder of such a call and not its content, because the client sent no input, as the Python kit does. Drives the honesty-line wording. Present only with args_preview." }
@@ -6369,6 +7165,19 @@ components:
         ts: { type: integer, description: "Client unix seconds; ±5m window." }
         reason: { type: string, description: "The decider's optional own words on either verdict, at most 500 bytes of plain text. No control characters beyond newline and tab, and no invisible direction or zero-width characters (U+202A..U+202E, U+2066..U+2069, U+200E, U+200F, U+061C, U+200B, U+FEFF), while ZWJ and ZWNJ stay legal; a failed check is a 400. When present, the signature must cover the five-line string whose fifth line is the lowercase hex sha256 of the reason; when absent, the four-line string verifies unchanged as the canonical reason-less form. A reason can therefore never be attached, stripped, or swapped in transit." }
         renew_token: { type: boolean, description: "Asks for a fresh approver token in the answer, as device_token and expires_in. Send it only from a client that stores that token, because the fresh token replaces the one this request carries. It is not part of the signed message. Since 0.188.0." }
+    ApproverDeviceVerdictRequest:
+      type: object
+      required: [verdict, ts, signature]
+      properties:
+        verdict: { type: string, enum: [allow, deny] }
+        ts: { type: integer, description: "The phone's clock in whole unix seconds, within 5 minutes of strazad's." }
+        signature:
+          type: string
+          description: >
+            The signature of this phone's key, in base64. It is
+            ECDSA-P256/SHA-256, ASN.1 DER of variable length, over the exact
+            byte string "straza-approver-allow-v1" + "\n" + verdict + "\n" +
+            the new device's id + "\n" + its key_fingerprint + "\n" + ts.
     ApproverPushRequest:
       type: object
       required: [kind, token_or_endpoint]
@@ -6397,16 +7206,132 @@ components:
       description: One recorded prompt or reply from a governed session. content_hash covers the full original, so truncation and redaction never lose the witness.
       type: object
       properties:
-        at: { type: string, format: date-time }
+        id: { type: string, description: The id of the turn. Sent by the turns of a conversation only. Added in 0.212.0. }
+        at: { type: string, format: date-time, description: "When the turn was written, by the client's clock. When that time lies more than an hour ahead or before 1970, it is the time strazad took the turn." }
         kind: { type: string, enum: [prompt, reply] }
         mode: { type: string, enum: [verbatim, redact] }
         content: { type: string }
         truncated: { type: boolean }
         content_hash: { type: string }
-        agent_type: { type: string, description: "The delegate class that produced this turn, for a reply recorded when a subagent stopped. Absent or empty means the main agent's own lane." }
+        agent_type: { type: string, description: "The type of the subagent this turn belongs to. A prompt with a type is the task the subagent was given, and a reply with one is the subagent's own. Absent or empty means the main agent's own lane." }
+        agent_id: { type: string, description: "The coding tool's own id of that subagent, at most 256 bytes, which tells two subagents of one agent_type apart. Absent when none was recorded. Added in 0.210.0." }
+        answer_at: { type: integer, minimum: 1, description: "The byte offset in the UTF-8 text of content at which a reply's final answer begins. The text before it is what the agent wrote while it worked. Absent when the text is not split. Added in 0.210.0." }
+        body_missing: { type: boolean, description: "True when the text of the turn should be in the body store and was not found there. content is empty then." }
         session_id: { type: string }
         user_id: { type: string }
         username: { type: string }
+    Conversation:
+      description: >
+        One recorded conversation. A field is left out when it is empty or
+        when the caller lacks the right it needs.
+      type: object
+      properties:
+        id: { type: string, description: The id of the session that was recorded first. It never changes. }
+        user_id: { type: string }
+        username: { type: string }
+        kind: { type: string, enum: [person, agent, service] }
+        harness: { type: string, description: The coding tool. }
+        host: { type: string, description: "The machine, sent only with sessions:read." }
+        folder: { type: string, description: "The folder it started in, sent only with sessions:read." }
+        question: { type: string, description: "The first prompt of the main agent on one line, at most 200 bytes. Absent when its text is not known." }
+        preview: { type: string, description: "The latest turn, cut to 200 bytes." }
+        first_at: { type: string, format: date-time, description: The time of the first turn. }
+        last_at: { type: string, format: date-time, description: The time of the last turn. }
+        live: { type: boolean, description: True while a session of it is active. Absent otherwise. }
+        calls: { type: integer, description: "The number of tool calls, sent only with audit:read." }
+        denied: { type: integer, description: "The tool calls that Straza denied, sent only with audit:read. A call that waited for a person counts under approvals only." }
+        approvals: { type: integer, description: "The tool calls that a person was asked about, whatever the answer was, sent only with audit:read." }
+        hit: { $ref: "#/components/schemas/ConversationHit" }
+      required: [id, user_id, first_at, last_at]
+    ConversationHit:
+      description: The newest turn of a conversation that matches the search. Sent on a search only.
+      type: object
+      properties:
+        turn: { type: string, description: The id of the turn. }
+        at: { type: string, format: date-time }
+        kind: { type: string, enum: [prompt, reply] }
+        agent_type: { type: string, description: The type of the subagent the turn belongs to. Absent on the main agent's own. }
+        agent_id: { type: string, description: The coding tool's own id of that subagent. }
+        text: { type: string, description: "At most 240 bytes around the match on one line, with an ellipsis where it was cut. For a hash it is the start of the turn, and empty when the turn's body is gone." }
+      required: [turn, at, kind, text]
+    ConversationDetail:
+      description: One recorded conversation with its sessions, the oldest first.
+      type: object
+      properties:
+        id: { type: string, description: The id of the session that was recorded first. It never changes. }
+        user_id: { type: string }
+        username: { type: string }
+        kind: { type: string, enum: [person, agent, service] }
+        sponsor: { type: string, description: "The username of the user's sponsor, sent only with identity:read." }
+        swarm: { type: string, description: "The swarm of the user, sent only with identity:read." }
+        harness: { type: string, description: The coding tool. }
+        host: { type: string, description: "The machine, sent only with sessions:read." }
+        folder: { type: string, description: "The folder it started in, sent only with sessions:read." }
+        question: { type: string, description: "The first prompt of the main agent on one line, at most 200 bytes. Absent when its text is not known." }
+        preview: { type: string, description: "The latest turn, cut to 200 bytes." }
+        first_at: { type: string, format: date-time, description: The time of the first turn. }
+        last_at: { type: string, format: date-time, description: The time of the last turn. }
+        live: { type: boolean, description: True while a session of it is active. Absent otherwise. }
+        calls: { type: integer, description: "The number of tool calls, sent only with audit:read." }
+        denied: { type: integer, description: "The tool calls that Straza denied, sent only with audit:read. A call that waited for a person counts under approvals only." }
+        approvals: { type: integer, description: "The tool calls that a person was asked about, whatever the answer was, sent only with audit:read." }
+        sessions:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              first_at: { type: string, format: date-time }
+              last_at: { type: string, format: date-time }
+              turns: { type: integer }
+            required: [id, first_at, last_at, turns]
+        indexing: { $ref: "#/components/schemas/ConversationIndexing" }
+      required: [id, user_id, first_at, last_at, sessions]
+    ConversationUser:
+      description: >
+        One user with their recorded conversations under the filter, summed. A
+        field is left out when it is empty or when the caller lacks the right
+        it needs.
+      type: object
+      properties:
+        user_id: { type: string }
+        username: { type: string }
+        kind: { type: string, enum: [person, agent, service] }
+        sponsor: { type: string, description: "The username of the user's sponsor, sent only with identity:read." }
+        swarm: { type: string, description: "The swarm of the user, sent only with identity:read." }
+        host: { type: string, description: "The machine of the latest conversation, sent only with sessions:read." }
+        hosts: { type: integer, description: "How many machines the conversations ran on, sent only with sessions:read." }
+        latest: { type: string, description: "The question of the latest conversation, or its preview when the question is not known." }
+        conversations: { type: integer }
+        denied: { type: integer, description: "The denied tool calls, sent only with audit:read." }
+        approvals: { type: integer, description: "The tool calls that needed approval, sent only with audit:read." }
+        last_at: { type: string, format: date-time, description: The time of the last turn. }
+        live: { type: boolean, description: True while one of the conversations has an active session. Absent otherwise. }
+      required: [user_id, conversations, last_at]
+    ConversationGroup:
+      description: The users that share one sponsor or one swarm, with their recorded conversations summed.
+      type: object
+      properties:
+        name: { type: string, description: "The sponsor's username or the swarm. Empty for the users that have none, one row for each kind of user." }
+        kind: { type: string, enum: [person, agent, service], description: Which users a row without a name sums. }
+        users: { type: integer }
+        live: { type: integer, description: The users with an active session. }
+        conversations: { type: integer }
+        denied: { type: integer, description: "The denied tool calls, sent only with audit:read." }
+        approvals: { type: integer, description: "The tool calls that needed approval, sent only with audit:read." }
+      required: [name, users, live, conversations]
+    ConversationCounts:
+      description: How many rows of the list each value of had would leave under every other filter. Sent with the first page of a list that is not searched.
+      type: object
+      properties:
+        all: { type: integer }
+        live: { type: integer }
+        denied: { type: integer, description: "Needs audit:read." }
+        approval: { type: integer, description: "Needs audit:read." }
+      required: [all, live]
+    ConversationIndexing:
+      description: True while the counts of tool calls can still grow. strazad then has not started to read the calls from the audit log, or is more than 30 seconds behind. Absent otherwise.
+      type: boolean
     AttestationHash:
       description: One expected-measurement row in the managed-install registry.
       type: object
@@ -6507,8 +7432,9 @@ components:
         offered: { type: array, items: { type: string }, description: "Every tool the server itself lists, sorted, before the manifest's exposure list. tools stays the exposed set, so an exposure picker can offer a tool the manifest leaves out. Absent while the server has no live instance and until its first inventory probe. Present on listApps only." }
         admin_role: { type: string, description: "The Straza role that administers this server. Registration creates one named mcp-admin-<namespace>-<name>, set once and kept as long as the server lives, and a group of people is modeled by a business role that composes it. Every server has one (0.104.0 as adminRole, under this name since 0.127.0)." }
         admin_role_id: { type: string, description: "The id of admin_role." }
-        may_change: { type: boolean, description: "Whether the caller may change this server. True under an apps scope, else true on the servers whose admin role the session holds. Display only, because the server re-derives authority per request. Present on listApps only (0.104.0 as mayChange, under this name since 0.127.0)." }
-        may_cover_every: { type: boolean, description: "Whether the caller may make a role this server owns cover every object of the server's pinned type, the objects the server lists later included. True under an apps scope, else the value of the setting admin.serverAdminsCoverEvery. Display only, because the draft check's standing rule decides. Present on listApps only. Added in 0.142.0." }
+        may_change: { type: boolean, description: "Whether the caller may change this server. True under the scope apps:write, else true on the servers whose admin role the session holds. Display only, because the server re-derives authority per request. Present on listApps only (0.104.0 as mayChange, under this name since 0.127.0)." }
+        may_cover_every: { type: boolean, description: "Whether the caller may make a role this server owns cover every object of the server's pinned type, the objects the server lists later included. True under the scope apps:write or identity:write, else the value of the setting admin.serverAdminsCoverEvery where may_change is true. Display only, because the draft check's standing rule decides. Present on listApps only. Added in 0.142.0." }
+        fingerprint: { type: string, description: "The manifest's fingerprint, which a draft item sends back as expected_base. Empty when may_change is false or it cannot be computed. Present on listApps only." }
     AppSecret:
       description: One stored secret of an MCP server, never its value. scope app is the server's own secret (role empty); scope role is that role's override.
       type: object
@@ -6517,7 +7443,7 @@ components:
         app: { type: string }
         scope: { type: string, enum: [app, role] }
         role: { type: string }
-        kind: { type: string, enum: [static, service_token], description: "What the secret was stored for: sent as it is, or used to get the server's own token." }
+        kind: { type: string, enum: [static, service_token], description: "What the secret was stored for: sent as it is, or used to get or sign the server's own token." }
         fingerprint: { type: string, description: "The first four hex characters of the SHA-256 of the value" }
         set_at: { type: string, format: date-time, description: "When the value was last set (listing only)" }
     ObjectsBlock:
@@ -6667,7 +7593,8 @@ components:
       properties:
         tool: { type: object, description: "The tool as runtime.rest.tools of an App manifest holds it, in the manifest's JSON form" }
         tags: { type: array, items: { type: string }, description: "The operation's tags" }
-        notes: { type: array, items: { type: string, enum: [name-shortened, description-cut, pattern-dropped, deprecated, credential-parameter-dropped] }, description: "What the conversion changed, for a reviewer" }
+        notes: { type: array, items: { type: string, enum: [name-shortened, description-cut, pattern-dropped, deprecated, credential-parameter-dropped, file-size-set, file-size-from-text, file-guessed, file-unsure, file-left-out, form-simplified, header-not-sent] }, description: "What the conversion changed, for a reviewer" }
+        names: { type: object, additionalProperties: { type: array, items: { type: string } }, description: "By the note, the arguments or the headers it is about, at most five. file-guessed names the arguments that were guessed to take a file, and header-not-sent the headers that only the description names. Absent when no note names any, and servers before 0.219.0 never send it." }
       required: [tool, tags, notes]
     OpenAPIImportLeftOut:
       description: One operation of the file that a REST API server cannot take, and why.
@@ -6866,6 +7793,16 @@ components:
             The folder the session started in, with the user's home directory
             written as ~. Recorded and bounded as host is, at most 1024
             bytes. Added in 0.169.0.
+        conversation:
+          type: string
+          maxLength: 256
+          description: >
+            The coding tool's own id of the conversation the session belongs
+            to. The server records it on the session a check-in starts,
+            ignores it on a refresh, verifies nothing and reads it in no
+            decision. A value over 256 bytes, or one that is not a string or
+            holds a control character or invalid UTF-8, counts as absent and
+            the session starts. Added in 0.210.0.
     CheckinResponse:
       type: object
       properties:
@@ -6937,12 +7874,12 @@ components:
         start_text:
           type: string
           description: >
-            The governance paragraph the agent reads at session start. It
-            says who the session acts as, that every tool call is checked
-            and recorded, and that a denial's reason says what to do next.
-            The straza client injects it in place of its own copy and adds the
-            recording sentence when policy records the session. An empty
-            string turns the paragraph off. An older server omits the field,
+            The sentence the agent reads at session start, the same for every
+            session. It says what to do when Straza denies a tool call.
+            The straza client injects it in place of its own copy. When policy
+            records the session, the client adds the recording sentence on
+            Gemini, and an older client adds it on every harness. An empty
+            string turns the sentence off. An older server omits the field,
             and the client then uses its built-in copy. Since 0.159.0.
     GitResolveRequest:
       type: object
@@ -7045,6 +7982,22 @@ components:
             How many agents name this user as their sponsor. Present on the
             paged lane and the detail read; the bare lane keeps the legacy
             row without it.
+        can_start_session:
+          type: boolean
+          readOnly: true
+          description: >
+            Whether an AI agent or a service account has a way to start a
+            session. It is true when a key is registered for it or a machine
+            is enrolled for it, and, on a server with an external identity
+            provider, when external_id links it to an account there, because
+            it may then sign in with a client of its own. An account there
+            with the same user name gets that link at its first sign-in.
+            false means that Straza sees none of its calls. A revoked
+            machine does not count,
+            and neither the status nor a lock changes the value. Present on
+            the paged lane and the detail read of a user of kind nhi, and
+            absent for a person and when the detail read could not look it
+            up.
         entra:
           type: object
           readOnly: true
@@ -7392,6 +8345,7 @@ components:
         client_commit: { type: string, description: "The git commit of the straza build named at check-in, at most 64 bytes, absent for older clients and sessions and for a web login." }
         host: { type: string, description: "The machine the session runs on, as the client named it at check-in. Absent for older clients and sessions." }
         folder: { type: string, description: "The folder the session started in, the home directory written as ~. Absent for older clients and sessions." }
+        conversation: { type: string, description: "The coding tool's own id of the conversation the session belongs to, as the client claimed it at check-in. Absent when none was recorded. Added in 0.210.0." }
         attestation: { type: string }
         status: { type: string, description: active | revoked | closed (janitor closes sessions idle past token expiry) }
         started_at: { type: string, format: date-time }
@@ -7643,7 +8597,7 @@ components:
         name: { type: string }
         op: { type: string, enum: [put, "off", remove], description: "put writes doc, off stores a PolicySet turned off with doc as its text, and remove deletes." }
         doc: { type: string, description: "The canonical document: the app.yaml of an App, the export form of a Role, the text of a PolicySet. Empty for a removal. A route answers an App document with env values and address secrets masked, so it is for reading and not for sending back." }
-        base: { type: string, readOnly: true, description: "The object's content fingerprint at the draft's last check, answered only to a caller who may read the object." }
+        base: { type: string, readOnly: true, description: "The object's fingerprint at the last check. Absent when the caller may not read the object, or for a server, may not change it." }
         withheld: { type: string, readOnly: true, description: "Why doc and base are left out: the caller reaches the draft only as an author, and the object is outside its read standing." }
         existed: { type: boolean, readOnly: true, description: "Whether the object existed at the draft's last check." }
       required: [kind, name, op, existed]
@@ -7685,7 +8639,7 @@ components:
         snapshot: { type: string, description: "The policy snapshot the publish left active." }
       required: [id, revision, state, door, authors, items, title, created_at, updated_at]
     DraftFinding:
-      description: One line of a verdict. Its sentence never names a person or holds a count.
+      description: One line of a verdict. Its sentence never names a person or counts people.
       type: object
       properties:
         code: { type: string, description: "A dotted code such as policy.pool or access.ungated. A client shows a code it does not know by its class." }
@@ -7694,18 +8648,30 @@ components:
         object: { type: string, description: "Kind/Name of the object the line is about." }
         sentence: { type: string }
         fix: { type: string }
-        before: { type: string }
+        before: { type: string, description: "The state now, in words. A server removal names the server's fingerprint, and nothing when the caller may not change the server." }
         after: { type: string }
         typed: { type: string, description: "The text a publisher types to confirm a typed risk." }
         group: { type: string, description: "On a risk only: the risks a client lets the publisher confirm together, once for the whole group, which is the risk's code. Absent on a risk confirmed on its own, a server removal and an agent's loosening of a set that binds it, whose typed text is the name. The publish body still carries every risk's own key in ticked and its own typed text in typed." }
-        key: { type: string, description: "The finding's key from before any cut for its reader, which a publish echoes in ticked and typed." }
+        key: { type: string, description: "The finding's key, which a publish echoes in ticked and typed. A cut for the reader changes it only where a server's fingerprint is left out." }
         document: { type: integer, description: "The number of the sent document a reading refusal names, counted from 1 across every text sent. A text refused whole carries the number of its first document. A client that sent the texts can say where it sits, and a warning that replaces such a refusal keeps the number. Absent on every other finding." }
         rows: { type: array, items: { $ref: "#/components/schemas/DraftToolRow" }, description: "The server and tool of each gain row a risk of who gains covers. It is set on access.ungated and the other risks of who gains, for the role the object names, in the order of the verdict's gains, each pair once. It is absent on every other finding and on a line cut for its reader. Servers before 0.173.0 never send it." }
         rule: { type: string, description: "The id of the rule a policy.local-allow or ready.rule-names-nothing line is about. It is absent where a folded line covers several rules or servers, and on a line cut for its reader. Servers before 0.173.0 never send it." }
         server: { type: string, description: "The server that rule names. It is absent for a rule that names every server or none, where a folded line covers several, and on a line cut for its reader. Servers before 0.173.0 never send it." }
         tools: { type: array, items: { type: string }, description: "The tool names that rule allows. It is absent for a rule that allows every tool, where a folded line covers several rules or servers, on a line about a rule of a live policy the draft does not write, and on a line cut for its reader. Servers before 0.173.0 never send it." }
+        rules: { type: array, items: { type: string }, description: "The ids of the rules a folded line speaks for in one sentence, in the order its parts came, each once. They are rules of the policy the line's object names. It is absent where nothing collapsed, and such a line reads as before. Servers before 0.205.0 never send it. It is absent on a line cut for a reader who may not read that policy." }
         binds_proposer: { type: boolean, description: "True on a policy.guardrail-changed line of a policy that applies to the draft's proposer, before or after the draft. It is absent otherwise, on a line cut for its reader, and for every reader but the proposer, root and a holder of identity:read. Servers before 0.173.0 never send it." }
+        files: { type: array, items: { $ref: "#/components/schemas/DraftFileRow" }, description: "On server.sends-files alone: the tools that newly send files. It is absent on a line cut for its reader, and servers before 0.219.0 never send it." }
+        lines: { type: array, items: { type: string }, description: "On server.files-wider and server.tool-changed: the sentence tool by tool, for a client that gives each tool a line of its own. It is absent on a line cut for its reader, and servers before 0.220.0 never send it." }
+        note: { type: string, description: "What a publisher reads under files, such as that Straza does not check what a file is where a tool takes every type. Servers before 0.219.0 never send it." }
       required: [code, class, sentence, key]
+    DraftFileRow:
+      description: One tool that sends files. A tool whose arguments differ in their types or their largest file has one row for each.
+      type: object
+      properties:
+        tool: { type: string }
+        types: { type: array, items: { type: string }, description: "The types its document allows: a type, a wildcard such as image/*, or */* for every type." }
+        max_bytes: { type: integer, format: int64, description: "The largest file in bytes." }
+      required: [tool, types, max_bytes]
     DraftToolRow:
       description: One tool of one server.
       type: object
@@ -7816,7 +8782,7 @@ components:
         gains: { type: array, items: { $ref: "#/components/schemas/DraftGain" } }
         objects: { type: array, items: { $ref: "#/components/schemas/DraftCoverage" }, description: "What each role the draft touches covers on a server that pins an object type, now and after publishing. It is absent when it holds nothing, as on a check that stopped at a refusal. Servers before 0.149.0 never send it." }
         needs: { type: array, items: { $ref: "#/components/schemas/DraftNeed" } }
-        risk_digest: { type: string, description: "The hex sha256 over the keys of every risk, which a publish carries back. Empty on GET of a draft that is not open." }
+        risk_digest: { type: string, description: "The hex sha256 over the keys of every risk, which a publish carries back. Empty on GET of a draft that is not open, and when the draft removes a server that the caller may not change." }
       required: [draft, revision, snapshot, checked_at, refused, risks, warnings, unchecked, passed, info, gains, needs, risk_digest]
     DraftSummary:
       type: object
@@ -7861,13 +8827,14 @@ components:
         next_cursor: { type: string, description: "Empty on the last page." }
       required: [items, next_cursor]
     DraftBodyItem:
-      description: One object of a request's items form. The server stamps every item it stores or checks, so it ignores the base, existed and withheld that a client sends back from a read.
+      description: One object of a request's items form. The server stamps every item it stores or checks, so it ignores the base, existed and withheld that a client sends back from a read. An expected_base that is not the live fingerprint refuses the whole request with 409.
       type: object
       properties:
         kind: { type: string, enum: [App, Role, PolicySet] }
         name: { type: string }
         op: { type: string, enum: [put, "off", remove], description: "put writes doc, off stores a PolicySet turned off with doc as its text, and remove deletes." }
         doc: { type: string, description: "The document: the app.yaml of an App, a Role document, the text of a PolicySet. Empty for a removal." }
+        expected_base: { type: string, description: "The fingerprint of the live object that doc was made from. Absent or empty compares nothing. A server the caller may not change answers 403." }
         base: { type: string, description: "Accepted and ignored. A read answers it, and the server stamps its own." }
         existed: { type: boolean, description: "Accepted and ignored. A read answers it." }
         withheld: { type: string, description: "Accepted and ignored. A read answers it." }
@@ -7959,7 +8926,7 @@ components:
         revision: { type: integer }
         author: { $ref: "#/components/schemas/DraftPrincipal" }
         door: { type: string }
-        digest: { type: string }
+        digest: { type: string, description: "The hex sha256 of the revision's items, absent when the caller may not read an item or change a server among them. It is made of the documents unmasked. The server keeps no items of an earlier revision, so the digest of one is absent unless the caller may change every server and read every role and policy set." }
         mechanical: { type: boolean, description: "A Check again that took live values with no pick, which makes no author under admin.secondPerson." }
         created_at: { type: string, format: date-time }
     DraftChange:
@@ -7971,10 +8938,10 @@ components:
         implied: { type: boolean, description: "Changed by another item, such as a role that lost its access row with its server." }
         before_op: { type: string, enum: [put, "off", remove] }
         before_doc: { type: string }
-        before_fp: { type: string }
+        before_fp: { type: string, description: "The object's fingerprint before the publish. Empty for a server that the caller may not change, and for an object that did not exist." }
         after_op: { type: string, enum: [put, "off", remove] }
         after_doc: { type: string }
-        after_fp: { type: string }
+        after_fp: { type: string, description: "The object's fingerprint after the publish. Empty for a server that the caller may not change, and for an object that was removed." }
     DraftAnswer:
       type: object
       properties:

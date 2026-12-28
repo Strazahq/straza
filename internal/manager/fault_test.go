@@ -30,15 +30,15 @@ func TestCredentialServerFault(t *testing.T) {
 		{"the client credentials lane is missing", CredentialOAuth, AgentsClientCredentials, agent, nil, true, true,
 			"agent joe-java-developer-agent could not get a github token, because this strazad started without its client credentials lane. An administrator reads the strazad log from its start"},
 		{"an own token this server cannot open", CredentialToken, "", human, map[string]UserCredential{"alice": {Present: true}}, false, true,
-			"your token for app github cannot be opened by this server. Paste it again on your credentials page at " + page},
+			"your token for app github cannot be opened by this server. Paste it again on your MCP servers page at " + page},
 		{"an own sign-in this server cannot open", CredentialOAuth, "", human, map[string]UserCredential{"alice": {Present: true}}, false, true,
-			"your sign-in for app github cannot be opened by this server. Sign in again on your credentials page at " + page},
+			"your sign-in for app github cannot be opened by this server. Sign in again on your MCP servers page at " + page},
 		{"a sponsor's token this server cannot open", CredentialToken, AgentsSponsor, agent, map[string]UserCredential{"alice": {Present: true, AllowAgents: true}}, false, true,
-			"alice's token for app github cannot be opened by this server. alice pastes it again on their credentials page at " + page},
+			"alice's token for app github cannot be opened by this server. alice pastes it again on their MCP servers page at " + page},
 		{"an expired own token", CredentialToken, "", human, map[string]UserCredential{"alice": {Present: true, ExpiresAt: &past}}, false, false,
-			"your token for app github expired on " + past.UTC().Format("2006-01-02") + " (as it was recorded). Paste a new one on your credentials page at " + page},
+			"your token for app github expired on " + past.UTC().Format("2006-01-02") + " (as it was recorded). Paste a new one on your MCP servers page at " + page},
 		{"no own token", CredentialToken, "", human, nil, false, false,
-			"MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your credentials page at " + page},
+			"MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your MCP servers page at " + page},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

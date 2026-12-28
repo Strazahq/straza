@@ -23,7 +23,7 @@ keywords: okta scim provisioning groups
 ---
 
 
-You point Okta's SCIM provisioning at Straza, as the admin of both, from the Okta admin console and a terminal. At the end Okta provisions the people it manages into Straza with their Straza role membership. You also know what each request Okta sends does on the Straza side.
+You point Okta's SCIM provisioning at Straza, as the admin of both, from the Okta admin console and a terminal. At the end Okta provisions the people it manages into Straza with their Straza role membership.
 
 
 Okta provisions people into Straza the way it provisions any SCIM 2.0 application. It creates users, updates their attributes and deactivates them. Roles work differently. Straza roles are created in Straza and appear to Okta as groups it imports, and the one thing Okta writes on a group is its membership, which is the role assignment. Deactivating a person in Okta cuts every Straza session that person has.
@@ -32,6 +32,7 @@ Okta provisions people into Straza the way it provisions any SCIM 2.0 applicatio
 
 - Okta administration for the app integration.
 - `strazactl` with `STRAZA_SERVER` and an admin API token in `STRAZA_API_TOKEN`, or a console session that holds the tokens area. The steps mint another token, which takes `tokens:write`, a root-equivalent grant, so mint a **Full root** token for 30 days in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows, and revoke it when you are done.
+- `curl` and `jq` on a machine that reaches strazad.
 
 The Okta console steps below follow Okta's SCIM integration settings and were not run against an Okta tenant. The requests Okta sends were replayed with curl against a standalone server at `http://localhost:8420`.
 
@@ -91,12 +92,12 @@ In Okta, create a SCIM 2.0 app integration, or enable provisioning on the app yo
 ## Map the attributes
 
 
-Map the Okta profile onto the attributes Straza stores. Straza ignores every other attribute on write, so a richer Okta profile does no harm.
+Map the Okta profile onto the attributes Straza stores. Straza ignores an attribute it does not know. Leave Okta's `userType` unmapped unless it holds `human`, `agent` or `service`, because Straza refuses the whole write with `400` for any other value.
 
 | Okta attribute | SCIM attribute | Note |
 |---|---|---|
 | `userName` | `userName` | required, unique |
-| Okta user id or `employeeNumber` | `externalId` | equal to the OIDC `sub` when Okta is also the login provider |
+| Okta user id | `externalId` | equal to the OIDC `sub` when Okta is also the login provider. Otherwise leave it out |
 | `displayName` | `displayName` | |
 | `title` | `title` | |
 | `email` | `emails[primary eq true].value` | the email marked primary is stored, or the first when none is |
@@ -138,7 +139,7 @@ curl -s -H "Authorization: Bearer $ADMIN_API_TOKEN" -H 'Content-Type: applicatio
 ```
 
 
-Deactivation is a `PATCH` of `active`. Straza accepts the boolean and the strings `"True"` and `"False"`, which it takes for Azure AD compatibility, so Okta's boolean and the string replayed below both work. Straza deactivates the user, revokes every session and removes its per-user grants:
+Deactivation is a `PATCH` of `active`. Straza accepts the boolean and the strings `"True"` and `"False"`, so Okta's boolean and the string replayed below both work. Straza deactivates the user, revokes every session and removes the user's per-user grants, machine enrollments, approver devices and, for an agent, its registered key:
 
 {{< command terminal="Terminal" purpose="SCIM, replaying Okta" >}}
 ```sh
@@ -153,7 +154,7 @@ curl -s -H "Authorization: Bearer $ADMIN_API_TOKEN" -H 'Content-Type: applicatio
 ```
 
 
-A `DELETE` answers `204` and deactivates as well. Straza never removes a row the identity manager created. A later create with the same `userName` revives it with the same id and none of the old per-user grants, which is what happens when Okta re-assigns the app to a returning employee.
+A `DELETE` answers `204` and deactivates as well. SCIM never removes an account from Straza. A returning employee comes back through a later create with the same `userName`, or through an update that sets `active` to true. The id stays the same, and the old per-user grants stay gone.
 
 ## Link Okta groups to Straza roles
 
@@ -162,7 +163,7 @@ Straza exposes each role as a SCIM group. Its `displayName` is the role name, an
 
 Okta documents Group Linking to existing target groups through its Push Groups workflow, where the integration supports it. See [Okta's Group Linking instructions](https://help.okta.com/en-us/content/topics/users-groups-profiles/usgp-configure-enhanced-group-push.htm). The Okta group-linking setup was not verified against a tenant for this page, so check the integration's linking and membership behavior before you rely on it for assignments.
 
-The request below replays a membership update of an existing role. It does not show that an Okta import alone sets up outbound membership updates. The user is the one created above, whom the replay deactivated, and Straza still records the membership:
+The request below replays a membership update of an existing role. It does not show that an Okta import alone sets up outbound membership updates. The path takes the role's id, which [Generic SCIM]({{< relref "guides/connect-identity/generic-scim.md#read-a-role-and-write-its-membership" >}}) looks up by name. The user is the one created above, whom the replay deactivated, and Straza still records the membership:
 
 {{< command terminal="Terminal" purpose="SCIM, replaying Okta" >}}
 ```sh
@@ -178,17 +179,17 @@ curl -s -H "Authorization: Bearer $ADMIN_API_TOKEN" -H 'Content-Type: applicatio
 {"displayName":"scout-tools-readers","members":["tom-hall"]}
 ```
 
-Straza ignores the `displayName` in the document, so the group keeps its role name. A `PUT` converges the whole set, so a member the document leaves out loses the assignment that SCIM or an admin wrote. An assignment from a role group in Entra stays. Straza also accepts the remove that names one member in the path, `members[value eq "<id>"]`, as [Generic SCIM]({{< relref "guides/connect-identity/generic-scim.md#read-a-role-and-write-its-membership" >}}) shows.
+Straza ignores the `displayName` in the document. A `PUT` converges the whole set, so a member the document leaves out loses the assignment that SCIM or an admin wrote. An assignment from a role group in Entra stays. Straza also accepts the remove that names one member in the path, `members[value eq "<id>"]`, as [Generic SCIM]({{< relref "guides/connect-identity/generic-scim.md#read-a-role-and-write-its-membership" >}}) shows.
 
 
-Okta is meant to be the only writer of membership for the roles it pushes. A role you grant a person in the console or with `strazactl assign` works at once, but it is drift. The console badges it, and the next `PUT` of the group, or a `PATCH` that replaces its members, removes it.
+Okta is meant to be the only writer of membership for the roles it pushes. A role you grant a person in the console or with `strazactl assign` reaches running sessions within 5 minutes, but it is drift. The console shows it as `assigned here`, and the next `PUT` of the group, or a `PATCH` that replaces its members, removes it.
 
 {{< fails >}}
 `roles are born in Straza, so the IdM cannot create or delete one over SCIM. Create the role in Straza, import it as a group, and assign membership from the IdM`
 : A Group Push that is not linked to an existing group tries to create one, and Straza answers `501` with this detail. Create the role in Straza, then link the Okta group to it.
 {{< /fails >}}
 
-An explicit rename of a group answers `400` with `scimType` `mutability`. A role's name is fixed when the role is created, because policies reference roles by name. A new name means a new role, created in Straza.
+An explicit rename of a group answers `400` with `scimType` `mutability`. A role's name is fixed when the role is created, because policies reference roles by name.
 
 ## Verify
 
@@ -244,7 +245,7 @@ Straza roles render like every other group, so an Okta administrator who can ass
 
 
 
-Okta reactivation lifts what Okta deactivated and nothing else. A lock placed with `strazactl users lock` stays until a Straza administrator lifts it. Existing sessions stay revoked, and the next check-in from the person's enrolled machine opens a new session with no new enrollment.
+Okta reactivation lifts what Okta deactivated and nothing else. A lock placed with `strazactl users lock` stays until a Straza administrator lifts it. Existing sessions stay revoked. The machine enrollments, approver devices and agent key that the deactivation removed do not come back either, so the person enrolls again.
 
 ## Next {.nostep}
 

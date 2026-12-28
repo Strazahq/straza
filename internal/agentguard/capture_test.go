@@ -12,6 +12,19 @@ import (
 	"github.com/strazahq/straza/internal/policy"
 )
 
+// transcriptDelta is the text takeDelta reads from a main transcript.
+func transcriptDelta(store *Store, path string) (string, error) {
+	delta, _, err := takeDelta(store, path, turnReader{})
+	return delta.text, err
+}
+
+// textsOf is the reply texts of one line of a main transcript.
+func textsOf(line string) []string {
+	var turn turnReader
+	turn.read([]byte(line))
+	return turn.texts
+}
+
 func TestTranscriptDelta(t *testing.T) {
 	dir := t.TempDir()
 	store := &Store{root: dir}
@@ -152,8 +165,8 @@ func TestPinTranscriptWatermark(t *testing.T) {
 		}
 		pinTranscriptWatermark(store, path, false) // prompt arrives; capture still off
 		appendTranscript(t, path, assistantLine("ungoverned"))
-		if late, _ := pinTranscriptWatermark(store, path, true); late != "" { // next prompt; capture now on
-			t.Errorf("flip-on recovered pre-capture text: %.120q", late)
+		if late, _ := pinTranscriptWatermark(store, path, true); late.text != "" { // next prompt; capture now on
+			t.Errorf("flip-on recovered pre-capture text: %.120q", late.text)
 		}
 		appendTranscript(t, path, assistantLine("governed"))
 
@@ -186,8 +199,8 @@ func TestPinTranscriptWatermark(t *testing.T) {
 		if got, _ := transcriptDelta(store, path); got != "captured" {
 			t.Fatalf("setup delta = %q", got)
 		}
-		if late, _ := pinTranscriptWatermark(store, path, true); late != "" { // nothing written since session.end
-			t.Errorf("re-pin recovered text that was already captured: %q", late)
+		if late, _ := pinTranscriptWatermark(store, path, true); late.text != "" { // nothing written since session.end
+			t.Errorf("re-pin recovered text that was already captured: %q", late.text)
 		}
 		appendTranscript(t, path, assistantLine("next"))
 		if got, _ := transcriptDelta(store, path); got != "next" {
@@ -214,8 +227,8 @@ func TestMissedStopRecovery(t *testing.T) {
 		pinTranscriptWatermark(store, path, true) // governed prompt
 		appendTranscript(t, path, assistantLine("orphaned reply"))
 		// Stop never fires (terminal killed). Session resumes:
-		if late, _ := pinTranscriptWatermark(store, path, true); late != "orphaned reply" {
-			t.Errorf("late reply = %q, want %q", late, "orphaned reply")
+		if late, _ := pinTranscriptWatermark(store, path, true); late.text != "orphaned reply" {
+			t.Errorf("late reply = %q, want %q", late.text, "orphaned reply")
 		}
 		// And it is not captured twice.
 		appendTranscript(t, path, assistantLine("next reply"))
@@ -232,8 +245,8 @@ func TestMissedStopRecovery(t *testing.T) {
 			t.Fatalf("setup delta = %q", got)
 		}
 		appendTranscript(t, path, `{"type":"user","message":{"content":"next ask"}}`+"\n")
-		if late, _ := pinTranscriptWatermark(store, path, true); late != "" {
-			t.Errorf("recovered %q after a clean Stop", late)
+		if late, _ := pinTranscriptWatermark(store, path, true); late.text != "" {
+			t.Errorf("recovered %q after a clean Stop", late.text)
 		}
 	})
 
@@ -242,8 +255,8 @@ func TestMissedStopRecovery(t *testing.T) {
 		pinTranscriptWatermark(store, path, false) // capture OFF at this prompt
 		appendTranscript(t, path, assistantLine("forbidden"))
 		// Capture flips on before the next prompt:
-		if late, _ := pinTranscriptWatermark(store, path, true); late != "" {
-			t.Errorf("privacy boundary crossed: recovered %q", late)
+		if late, _ := pinTranscriptWatermark(store, path, true); late.text != "" {
+			t.Errorf("privacy boundary crossed: recovered %q", late.text)
 		}
 	})
 
@@ -252,8 +265,8 @@ func TestMissedStopRecovery(t *testing.T) {
 		pinTranscriptWatermark(store, path, true)
 		appendTranscript(t, path, assistantLine("was governed"))
 		// Stop missed AND capture flipped off before the next prompt:
-		if late, _ := pinTranscriptWatermark(store, path, false); late != "" {
-			t.Errorf("captured %q while the directive says off", late)
+		if late, _ := pinTranscriptWatermark(store, path, false); late.text != "" {
+			t.Errorf("captured %q while the directive says off", late.text)
 		}
 	})
 }
@@ -306,11 +319,11 @@ func TestLegacyWatermarkMigration(t *testing.T) {
 // conversation record.
 func TestAssistantTextSkipsErrorBanners(t *testing.T) {
 	banner := `{"type":"assistant","isApiErrorMessage":true,"message":{"content":[{"type":"text","text":"API Error: rate limited"}]}}`
-	if got := assistantText([]byte(banner)); got != nil {
+	if got := textsOf(banner); got != nil {
 		t.Errorf("error banner captured as a reply: %v", got)
 	}
 	real := `{"type":"assistant","message":{"content":[{"type":"text","text":"actual reply"}]}}`
-	if got := assistantText([]byte(real)); len(got) != 1 || got[0] != "actual reply" {
+	if got := textsOf(real); len(got) != 1 || got[0] != "actual reply" {
 		t.Errorf("real assistant line lost: %v", got)
 	}
 }

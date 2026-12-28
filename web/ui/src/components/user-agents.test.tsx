@@ -28,6 +28,12 @@ describe("the Agents tab", () => {
     expect(screen.queryByRole("button", { name: "All agents alice sponsors" })).toBeNull();
   });
 
+  it("marks an active agent that cannot start a session, beside its state", () => {
+    render(<UserAgents name="alice" agents={{ kind: "ready", data: { items: [{ ...altair, can_start_session: false }, { ...sam, can_start_session: false }], next_cursor: "" } }} />);
+    expect(screen.getByRole("button", { name: "Open altair" }).textContent).toBe("Altair (coding agent)altairgithub-readers4 m agoactivenot governed");
+    expect(screen.getByRole("button", { name: "Open sam-sre-agent" }).textContent).toBe("sam-sre-agentstraza-admin+3not yetdisabled");
+  });
+
   it("opens the list filtered by the sponsor when the read was cut at 50", async () => {
     render(<UserAgents name="alice" agents={{ kind: "ready", data: { items: [altair], next_cursor: "c" } }} />);
     await userEvent.click(screen.getByRole("button", { name: "All agents alice sponsors" }));

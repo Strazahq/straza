@@ -264,7 +264,7 @@ func TestGatewayAnswersAtOnce(t *testing.T) {
 	app, _ := testAppPreRun(t, []func(*App){budgetSize(100 << 20)})
 	kim := seedGatewayUser(t, app, "kim", "dev")
 	installBigAPI(t, app, startBigAPI(t, calls))
-	one := answerCost(1<<20, 6<<20, false)
+	one := answerCost(1<<20, 6<<20, 0, false)
 	if one > app.mem.size || 2*one <= app.mem.size {
 		t.Fatalf("one answer costs %d against a budget of %d, want it to fit alone and not two together", one, app.mem.size)
 	}
@@ -352,7 +352,7 @@ func TestGatewaySlowAgentKeepsAnswerCharge(t *testing.T) {
 		t.Fatal("the result was never written")
 	}
 	time.Sleep(50 * time.Millisecond)
-	if held, least := app.mem.inFlight.Load(), answerCost(1<<20, 6<<20, false); held < least {
+	if held, least := app.mem.inFlight.Load(), answerCost(1<<20, 6<<20, 0, false); held < least {
 		t.Errorf("while the agent reads, %d bytes are charged, want at least %d", held, least)
 	}
 	close(read)

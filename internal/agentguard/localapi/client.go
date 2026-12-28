@@ -36,9 +36,10 @@ func (e *RefusalError) Error() string { return e.Msg }
 // service's account, or to the caller in user mode, so one someone else put
 // at the path gets nothing.
 type Client struct {
-	socket string
-	user   bool
-	http   *http.Client
+	socket  string
+	user    bool
+	http    *http.Client
+	process string // HeaderHarnessProcess of every request, see For
 }
 
 // NewClient returns a client for home, the value of STRAZA_HOME (see Paths).
@@ -57,6 +58,14 @@ func NewClient(home string) *Client {
 	return c
 }
 
+// For returns a client like c whose own calls, the ones below and not those
+// of HTTPClient, name process as the harness process of the caller
+// (HeaderHarnessProcess).
+func (c Client) For(process string) *Client {
+	c.process = process
+	return &c
+}
+
 // Socket returns the socket path the client dials.
 func (c *Client) Socket() string { return c.socket }
 
@@ -64,6 +73,12 @@ func (c *Client) Socket() string { return c.socket }
 // socket after the owner check. URLs are BaseURL plus a route. It carries no
 // overall timeout, because the MCP routes stream.
 func (c *Client) HTTPClient() *http.Client { return c.http }
+
+// Uploads returns the transport of the requests that carry files, which
+// reach the service as those of HTTPClient do (UploadTransport).
+func (c *Client) Uploads() http.RoundTripper {
+	return UploadTransport(&http.Transport{DialContext: c.dial})
+}
 
 // Status returns the caller's enrollment, sessions and spool.
 func (c *Client) Status(ctx context.Context) (Status, error) {
@@ -81,8 +96,12 @@ func (c *Client) StartSession(ctx context.Context, req SessionRequest) (SessionA
 
 // Decide asks the service to decide one hook event.
 func (c *Client) Decide(ctx context.Context, req DecideRequest) (DecideAnswer, error) {
+	route := RouteDecide
+	if req.SendsFile {
+		route = RouteDecideFile
+	}
 	var out DecideAnswer
-	err := c.call(ctx, DecideTimeout, http.MethodPost, RouteDecide, req, &out)
+	err := c.call(ctx, DecideTimeout, http.MethodPost, route, req, &out)
 	return out, err
 }
 
@@ -171,6 +190,9 @@ func (c *Client) send(ctx context.Context, method, route string, in any) (*http.
 	}
 	if in != nil {
 		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.process != "" {
+		req.Header.Set(HeaderHarnessProcess, c.process)
 	}
 	resp, err := c.http.Do(req)
 	switch {

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTimeZone } from "./timezone";
-import { agoLong, agoWord, dayWord, eventRow, matcherWords, matchesTool, probeWords } from "./words";
+import { agoLong, agoWord, clockOf, dayWord, eventRow, matcherWords, matchesTool, probeWords } from "./words";
 
 describe("a past stamp", () => {
   it("reads a past stamp in days once it is older than a day, so a column holds it", () => {
@@ -58,6 +58,20 @@ describe("the day of a stamp, with the clock at 14 Nov 2026, 10:00 UTC", () => {
     ["2026-01-31T23:59:00Z", "31 Jan 2026"],
   ])("reads the day of %s as %s", (iso, word) => {
     expect(dayWord(iso)).toBe(word);
+  });
+});
+
+describe("the time of day of a stamp", () => {
+  afterEach(() => setTimeZone("utc"));
+
+  it("reads hours and minutes with the zone", () => {
+    setTimeZone("utc");
+    expect(clockOf("2026-12-22T09:46:59Z")).toBe("09:46 UTC");
+  });
+
+  it("names the offset in the reader's own zone", () => {
+    setTimeZone("local");
+    expect(clockOf("2026-12-22T09:46:59Z")).toMatch(/^\d\d:\d\d [+-]\d\d:\d\d$/);
   });
 });
 

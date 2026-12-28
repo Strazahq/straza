@@ -275,7 +275,7 @@ td code { white-space: nowrap; overflow-wrap: normal; }
         <summary><span class="wt">See an agent's rm -rf denied</span><span class="meta"><span><b>You act as</b>alice</span><span><b>Needs</b>only this stack</span><span><b>You see</b>sam's denied command and the reason Straza gave</span></span><span class="open"><span class="o1">Show steps</span><span class="o2">Hide steps</span><svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 6 4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></span></summary>
         <div class="body">
           <ol>
-            <li>In the console open Policies, then agent-guardrails. Its rule <code>no-rm-rf</code> denies <code>rm -rf</code> and two other destructive commands, each with a reason.</li>
+            <li>In the console open Policies, then agent-guardrails. Its rule <code>no-rm-rf</code> denies <code>rm -rf</code> and <code>git push --force</code>, with a reason.</li>
             <li>Open Audit and set the effect filter to deny. sam ran <code>rm -rf /tmp/probe</code> when it started, to prove the rule holds. Its record carries the reason <code>Straza: destructive command denied by the agent guardrails</code>.</li>
             <li>To write a deny of your own, follow <a href="/docs/guides/write-policy/first-deny/">Your first deny</a>. It needs a role, a person who holds it and a machine enrolled as that person.</li>
           </ol>
@@ -318,7 +318,7 @@ td code { white-space: nowrap; overflow-wrap: normal; }
           <p class="needs">This needs joe, who runs in the straza-harness container of the demo overlay, <code>compose.demo.yaml</code>. That overlay also builds the chat demo from the straza-agents-demo repository, which is not public.</p>
           <ol>
             <li>Ask joe to add 2 and 3 with demo-tools. Straza holds the call to <code>get-sum</code> for up to 2 minutes.</li>
-            <li>The hold goes to joe's sponsor, alice. Decide it in the console under Approvals, or on her phone or enabled browser.</li>
+            <li>The hold goes to joe's sponsor, alice. Decide it in the console under Approvals, or on her phone or in a browser set up to approve.</li>
             <li>joe's retry with the same numbers runs. A different sum is a new hold.</li>
           </ol>
           <p class="aside">Without the demo overlay, <a href="#ticket">Decide an agent's deploy ticket</a> gives you a request of sam's to decide on this stack. The guide is <a href="/docs/guides/write-policy/hold-for-a-human/">Hold a call for a person</a>.</p>
@@ -355,9 +355,9 @@ td code { white-space: nowrap; overflow-wrap: normal; }
         <div class="body">
           <p class="needs">This needs an MCP client connected to Straza's gateway as alice, as <a href="/docs/guides/govern-an-agent/any-mcp-client/">Any MCP client</a> shows, and a phone or browser enrolled to alice.</p>
           <ol>
-            <li>On the self-service page, open Credentials and press Sign in with keycloak on the midpoint row. midPoint's tools then run as you.</li>
+            <li>On the self-service page, open MCP servers and press Sign in on the midpoint row. midPoint's tools then run as you.</li>
             <li>Ask your agent to call midPoint's <code>whoami</code>. It answers as alice.</li>
-            <li>Ask it to list the requestable roles and request BR:Straza-developer-access. Straza holds the request until you confirm it on your own phone or enabled browser.</li>
+            <li>Ask it to list the requestable roles and request BR:Straza-developer-access. Straza holds the request until you confirm it on your own phone or in a browser set up to approve.</li>
             <li>Open Audit. The request and your decision are both there.</li>
           </ol>
           <p class="aside">The guide is <a href="/docs/guides/connect-identity/midpoint/">midPoint</a>.</p>
@@ -370,7 +370,7 @@ td code { white-space: nowrap; overflow-wrap: normal; }
           <p class="needs">Start the stack with <code>up.sh</code>, or <code>up.ps1</code> on Windows, so the QR code carries an address your phone can reach on port 8443.</p>
           <ol>
             <li>Install the Straza Approver app from the <a href="https://apps.apple.com/app/straza-approver/id6798735074">App Store</a> or <a href="https://play.google.com/store/apps/details?id=ai.straza.approver">Google Play</a>.</li>
-            <li>Open <a href="http://localhost:8420/self-service/">self-service</a> as alice, open the This browser tab and press Add a phone. alice already holds the role that lets a person add their own phone, so nobody needs to assign it.</li>
+            <li>Open <a href="http://localhost:8420/self-service/devices">Devices on the self-service page</a> as alice and press Add a phone. alice already holds the role that lets a person add their own phone, so nobody needs to assign it.</li>
             <li>Scan the QR code with the app.</li>
             <li>Straza sends alice's next request to the phone as a notification. Tap it to decide.</li>
           </ol>
@@ -411,7 +411,7 @@ td code { white-space: nowrap; overflow-wrap: normal; }
         <thead><tr><th>Service</th><th>Address</th><th>What it is</th><th>Runs with</th></tr></thead>
         <tbody>
           <tr><td class="who" data-label="Service">Straza console</td><td data-label="Address"><a href="http://localhost:8420/console/">localhost:8420/console/</a></td><td data-label="What it is">Users, roles, MCP servers, policies, approvals and audit</td><td data-label="Runs with">always</td></tr>
-          <tr><td class="who" data-label="Service">Self-service</td><td data-label="Address"><a href="http://localhost:8420/self-service/">localhost:8420/self-service/</a></td><td data-label="What it is">Your approval requests, server credentials and approval devices</td><td data-label="Runs with">always</td></tr>
+          <tr><td class="who" data-label="Service">Self-service</td><td data-label="Address"><a href="http://localhost:8420/self-service/">localhost:8420/self-service/</a></td><td data-label="What it is">What waits for you: Approvals, MCP servers and Devices</td><td data-label="Runs with">always</td></tr>
           <tr><td class="who" data-label="Service">Docs</td><td data-label="Address"><a href="/docs/">localhost:8400/docs/</a></td><td data-label="What it is">The Straza documentation, built from this checkout when the stack starts</td><td data-label="Runs with">always</td></tr>
           <tr><td class="who" data-label="Service">midPoint</td><td data-label="Address"><a href="http://localhost:8087/midpoint">localhost:8087/midpoint</a></td><td data-label="What it is">The identity manager</td><td data-label="Runs with">always</td></tr>
           <tr><td class="who" data-label="Service">Keycloak</td><td data-label="Address"><a href="http://localhost:8480/">localhost:8480</a></td><td data-label="What it is">The sign-in provider</td><td data-label="Runs with">always</td></tr>

@@ -19,6 +19,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -190,7 +191,7 @@ func (c *ghClock) advance(d time.Duration) { c.off.Add(int64(d)) }
 // store inside a test's window on its own, and clock as its clock.
 func bootGHApp(t *testing.T, clock *ghClock, mutators ...func(*config.Config)) (*App, string, *countingStore) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone, DataDir: dir,
 		Server: config.Server{Listen: "127.0.0.1:0"},

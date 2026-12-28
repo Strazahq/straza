@@ -2848,9 +2848,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 ================================================================================
-npm vite 7.3.7
+npm vite 7.3.8
 License: MIT
-Origin: https://www.npmjs.com/package/vite/v/7.3.7
+Origin: https://www.npmjs.com/package/vite/v/7.3.8
 ================================================================================
 
 --- LICENSE.md ---

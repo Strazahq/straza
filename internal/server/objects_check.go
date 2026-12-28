@@ -58,7 +58,7 @@ func (a *App) heldCatalog(roles []string, app string) *sessionCatalog {
 }
 
 // refusal is the sentence the gateway answers a refused call with, with the
-// Straza prefix the session banner reads, or "" when the gate admits it.
+// Straza prefix that names who refused it, or "" when the gate admits it.
 func (c objectCheck) refusal() string {
 	r := c.verdict.Refusal
 	if r == "" || strings.HasPrefix(r, "Straza:") {

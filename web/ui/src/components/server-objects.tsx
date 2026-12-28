@@ -18,6 +18,7 @@ import {
 import { LOAD_MORE, shownWords } from "@/lib/role-words";
 import { isPlainClick, navigate, pathFor } from "@/lib/router";
 import { readFailed, refused } from "@/lib/say";
+import { mayChange } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 // The tab of an MCP server's page named by the plural of the type its
@@ -123,7 +124,7 @@ export function ServerObjects({ app, roles }: ServerObjectsProps) {
   return (
     <div className="flex flex-col gap-3" data-objects-tab={app.name}>
       {state.problem && <FetchError subject={cap(w.plural)} detail={state.problem} />}
-      <Strip app={app.name} w={w} listing={listing} again={listing.outcome === "failed" && listing.credential !== "missing" ? { busy: asking, onClick: () => void listAgain(w) } : null} />
+      <Strip app={app.name} w={w} listing={listing} again={mayChange(app) && listing.outcome === "failed" && listing.credential !== "missing" ? { busy: asking, onClick: () => void listAgain(w) } : null} />
       <div className="flex flex-wrap items-center gap-3">
         <Input value={typed} onChange={(e) => setTyped(e.target.value)} placeholder={filterLabel(w)} aria-label={filterLabel(w)} className="h-9 w-full max-w-xs" />
         <span className="ml-auto text-caption text-muted-foreground">{shownWords(rows.length, answer.total)}</span>

@@ -1,0 +1,31 @@
+# INVALID: the mark names no maxBytes, so nothing would say how large a file
+# may be (revision 16). The API and its texts are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: file_add
+          access: write
+          description: Adds a file to a ticket.
+          request: {method: POST, path: /v1/files}
+          body:
+            type: object
+            properties:
+              file:
+                type: string
+                x-straza-file: {types: [image/png]}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

@@ -11,7 +11,7 @@ import { HTTP_SENT, SENT_AS } from "@/lib/manifest";
 import { type Connection, callerKind, injectMoves } from "@/lib/manifest-edit";
 import { headerMissing } from "@/lib/rest-words";
 import { RUNTIME_NEEDS_GLOBAL } from "@/lib/server-words";
-import { adminAreas } from "@/lib/session";
+import { mayWrite } from "@/lib/session";
 import { ADDRESS_HINT, CALLER_OFF_SHORT, COMMAND_REFUSED, ENV_WARNING_SHORT, OCI_MISSING, OCI_MISSING_REMOTE, RUNTIMES, sentShort } from "@/lib/words";
 
 // Miss is one field a Change sheet cannot save without: the id of the
@@ -63,11 +63,10 @@ export function ConnectionFields({ name, base, c, set, misses, runtimes }: Props
   const caller = callerKind(cred?.kind || "none");
   const ociOK = !runtimes || runtimes.includes("oci");
   const commandOK = !runtimes || runtimes.includes("command");
-  // A session without the apps grant administers this server through its
+  // A session that may not write servers administers this one through its
   // admin role and may not put a process on the gateway host, so the
   // command and container runtimes are off for it, as strazad refuses them.
-  const areas = adminAreas();
-  const hostOff = areas !== null && !areas.apps;
+  const hostOff = !mayWrite("apps");
   const offLine = (key: string) => (key !== "remote" && hostOff ? RUNTIME_NEEDS_GLOBAL : key !== "remote" && caller ? CALLER_OFF_SHORT : key === "oci" && !ociOK ? (commandOK ? OCI_MISSING : OCI_MISSING_REMOTE) : key === "command" && !commandOK ? COMMAND_REFUSED : "");
   const pick = (key: string) => { if (key !== c.kind && !offLine(key)) set({ kind: key }); };
   const moves = injectMoves(base, c.kind);

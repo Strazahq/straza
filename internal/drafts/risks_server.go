@@ -31,11 +31,16 @@ func (c *check) serverRisks() []Finding {
 			out = append(out, runsCode(it.Name, live, had, next)...)
 			out = append(out, c.hostRisks(it.Name, live, had, next)...)
 			out = append(out, c.tokenRisks(it.Name, live, had, next)...)
+			out = append(out, tokenSignedRisk(it.Name, live, had, next)...)
+			out = append(out, tokenIdentityRisk(it.Name, live, next)...)
 			out = append(out, toolRisks(it.Name, live, had, next)...)
+			out = append(out, fileRisks(it.Name, live, next)...)
 			out = append(out, agentsRisk(it.Name, live, had, next)...)
+			out = append(out, gitRisks(it.Name, live, next)...)
 			if had {
 				out = append(out, sharedRisks(it.Name, live, next)...)
 				out = append(out, scopesRisk(it.Name, live, next)...)
+				out = append(out, secretSentRisks(it.Name, live, next)...)
 				out = append(out, restRisks(it.Name, live, next)...)
 			}
 		}
@@ -160,8 +165,8 @@ func envOf(a App) (map[string]string, bool) {
 // hostRisks answers the risks of a remote or rest address the draft sets: a
 // credential sent to a host the server has not used, calls sent over plain
 // http where the server used https, a host of a class strazad should not
-// reach, and a host no server uses or a path moved on the same host. A
-// server had an address when its live kind is remote or rest.
+// reach, and a host no server uses or a port, path or query changed on the
+// same host. A server had an address when its live kind is remote or rest.
 func (c *check) hostRisks(name string, live App, had bool, next App) []Finding {
 	wasRemote := had && hasAddress(live)
 	if !hasAddress(next) || (wasRemote && live.URL == next.URL) {
@@ -210,13 +215,13 @@ func (c *check) hostRisks(name string, live App, had bool, next App) []Finding {
 		if class == "punycode" {
 			sentence = fmt.Sprintf("%s is reached at %s, %s.", name, host, phrase)
 		}
-		out = append(out, risk(codeUnusualHost, object, host, sentence+dialNote(class), "", host+" "+class))
+		out = append(out, risk(codeUnusualHost, object, host, sentence+dialNote(class, c.w.AllowLoopbackUpstreams), "", host+" "+class))
 	}
 	switch {
 	case host != oldHost && !c.hostInUse(host, false):
 		out = append(out, risk(codeNewHost, object, "", fmt.Sprintf("%s will be reached at %s, a host no server uses today.", name, host), oldAddr, host+pathWords(next.URL)))
-	case host == oldHost && pathWords(live.URL) != pathWords(next.URL):
-		out = append(out, risk(codeNewHost, object, "", fmt.Sprintf("The address of %s moves to %s on the same host.", name, pathWords(next.URL)), oldAddr, host+pathWords(next.URL)))
+	case host == oldHost:
+		out = append(out, movedRisk(name, live, next)...)
 	}
 	return out
 }
@@ -242,14 +247,14 @@ func (c *check) tokenRisks(name string, live App, had bool, next App) []Finding 
 	var out []Finding
 	if host != oldHost {
 		sentence := fmt.Sprintf("Straza will send %s's secret to %s, the token address, a host %s has not used before.", name, host, name)
-		if next.TokenGrant == grantAssertion {
+		if next.takesKey() {
 			sentence = fmt.Sprintf("Straza will send an assertion signed with %s's secret to %s, the token address, a host %s has not used before.", name, host, name)
 		}
 		out = append(out, risk(codeTokenCredentialHost, object, host, sentence, oldHost, next.TokenGrant+" "+host))
 	}
 	if host == oldHost && schemeOf(was) == "https" && schemeOf(next.TokenURL) == "http" {
 		sentence := fmt.Sprintf("The token address of %s will be reached over plain http at %s, not https. %s's secret travels unencrypted.", name, host, name)
-		if next.TokenGrant == grantAssertion {
+		if next.takesKey() {
 			sentence = fmt.Sprintf("The token address of %s will be reached over plain http at %s, not https. An assertion signed with %s's secret travels unencrypted.", name, host, name)
 		}
 		out = append(out, risk(codeTokenPlainHTTP, object, host, sentence, "https://"+host+plainPathWords(was), "http://"+host+plainPathWords(next.TokenURL)))
@@ -259,7 +264,7 @@ func (c *check) tokenRisks(name string, live App, had bool, next App) []Finding 
 		if class == "punycode" {
 			sentence = fmt.Sprintf("The token address of %s is at %s, %s.", name, host, phrase)
 		}
-		out = append(out, risk(codeTokenUnusualHost, object, host, sentence+tokenDialNote(class), "", host+" "+class))
+		out = append(out, risk(codeTokenUnusualHost, object, host, sentence+tokenDialNote(class, c.w.AllowLoopbackUpstreams), "", host+" "+class))
 	}
 	switch {
 	case host != oldHost && !c.hostInUse(host, true):
@@ -277,8 +282,10 @@ const maxToolLines = 10
 // toolRisks answers server.tool-changed for each tool of a live rest server
 // that keeps its name and changes its request key or its access, one line
 // for each of the first maxToolLines by the first case that fits: the
-// method or the path, then the access, then anything else in the key. One
-// more line counts the rest. A tool added or removed shows in who gains.
+// method or the path, then the access, then anything else in the key. A tool
+// that takes its upload address from another tool or another place than today
+// has a line for that as well. One more line counts the rest. A tool added or
+// removed shows in who gains.
 func toolRisks(name string, live App, had bool, next App) []Finding {
 	if !had || len(live.Tools) == 0 {
 		return nil
@@ -292,7 +299,8 @@ func toolRisks(name string, live App, had bool, next App) []Finding {
 	changed := 0
 	for _, t := range next.Tools {
 		old, kept := was[t.Name]
-		if !kept || (old.Key == t.Key && old.Access == t.Access) {
+		same := old.Key == t.Key && old.Access == t.Access
+		if !kept || (same && slices.Equal(old.From, t.From)) {
 			continue
 		}
 		if changed++; changed > maxToolLines {
@@ -300,12 +308,23 @@ func toolRisks(name string, live App, had bool, next App) []Finding {
 		}
 		sentence := fmt.Sprintf("The tool %s of %s keeps its name and changes what its arguments may hold.", t.Name, name)
 		before, after := t.Name+" "+old.Request, t.Name+" "+t.Request
+		// A tool that sends to an address since this draft has its line in
+		// server.sends-files, which names the sources too.
+		if len(old.From) > 0 && slices.ContainsFunc(t.From, func(s RestSource) bool { return !slices.Contains(old.From, s) }) {
+			from := sourceWords(t.From, func(s RestSource) string { return s.Tool + ", at " + fieldWord(s.Place) })
+			out = append(out, risk(codeToolChanged, object, "", fmt.Sprintf("The tool %s of %s now takes its upload address from the answer of %s.", t.Name, name, from), sendWords(old), sendWords(t)))
+			if same {
+				continue
+			}
+		}
 		switch {
 		case old.Request != t.Request:
 			sentence = fmt.Sprintf("The tool %s of %s keeps its name and changes its request from %s to %s.", t.Name, name, old.Request, t.Request)
 		case old.Access != t.Access:
 			sentence = fmt.Sprintf("The tool %s of %s keeps its name and changes from %s to %s.", t.Name, name, old.Access, t.Access)
 			before, after = t.Name+" "+old.Access, t.Name+" "+t.Access
+		case same: // a source less
+			before, after = sendWords(old), sendWords(t)
 		}
 		out = append(out, risk(codeToolChanged, object, "", sentence, before, after))
 	}
@@ -314,6 +333,9 @@ func toolRisks(name string, live App, had bool, next App) []Finding {
 		out = append(out, risk(codeToolChanged, object, "", fmt.Sprintf("1 more tool of %s keeps its name and changes its request.", name), "", ""))
 	case rest > 1:
 		out = append(out, risk(codeToolChanged, object, "", fmt.Sprintf("%d more tools of %s keep their names and change their requests.", rest, name), "", ""))
+	}
+	for i := range out {
+		out[i].Lines = []string{out[i].Sentence}
 	}
 	return out
 }
@@ -345,10 +367,12 @@ const (
 	credentialStatic = "static"
 	authPassthrough  = "passthrough"
 	// The credential kind that gets the server's own token, its grant that
-	// signs an assertion with the secret, and its grant that sends the secret.
+	// signs an assertion with the secret, its grant that sends the secret, and
+	// its grant whose token Straza signs itself.
 	credentialServiceToken = "service_token" // #nosec G101 -- a credential kind, not a credential
 	grantAssertion         = "assertion"
 	grantSecret            = "secret" // #nosec G101 -- a grant's name, not a credential
+	grantSelfSigned        = "self_signed"
 )
 
 // credentialSent names the credential calls to app carry: passthrough for
@@ -476,29 +500,6 @@ func unusualHost(host string) (phrase, class string) {
 		return "a name with a punycode label that reads " + u, "punycode"
 	}
 	return "", ""
-}
-
-// dialNote appends what strazad does with a host class its dial guard
-// refuses, so the risk sentence says the server would not answer.
-func dialNote(class string) string {
-	switch class {
-	case hostUnspecified, "link-local", "cloud metadata":
-		return " Straza does not dial such an address, so the server would stay degraded until its address changes."
-	case "loopback":
-		return " Straza dials a loopback address only where apps.allowLoopbackUpstreams is set."
-	}
-	return ""
-}
-
-// tokenDialNote is dialNote for a token address: at a host class strazad
-// does not dial, the server gets no token, and a loopback host reads as it
-// does for a base address.
-func tokenDialNote(class string) string {
-	switch class {
-	case hostUnspecified, "link-local", "cloud metadata":
-		return " Straza does not dial such an address, so the server would get no token until its token address changes."
-	}
-	return dialNote(class)
 }
 
 // agentsRisk answers server.agents-credential when the draft lets agents

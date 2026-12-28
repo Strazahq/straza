@@ -67,7 +67,7 @@ func (a *App) handleDraftCreate(w http.ResponseWriter, r *http.Request, c draftC
 	}
 	rows := rowsOf(items)
 	canonicalRoles(rows, nil)
-	a.storeNew(w, r, c, d, rows, "", fs)
+	a.storeNew(w, r, c, d, rows, "", fs, expectedBases(body, nil)...)
 }
 
 // addToWorking adds the items of body to the caller's working draft, on the
@@ -121,10 +121,10 @@ func (a *App) addToWorking(w http.ResponseWriter, r *http.Request, c draftCaller
 	}
 	canonicalRoles(rows, nil)
 	if !found {
-		a.storeNew(w, r, c, d, rows, slot, fs)
+		a.storeNew(w, r, c, d, rows, slot, fs, expectedBases(body, nil)...)
 		return
 	}
-	a.storeRevision(w, r, c, row, d, rows, body.Note, workingRefusal, fs)
+	a.storeRevision(w, r, c, row, d, rows, body.Note, workingRefusal, fs, expectedBases(body, nil)...)
 }
 
 // handleDraftCheck checks documents or items against live state and
@@ -161,14 +161,18 @@ func (a *App) handleDraftCheck(w http.ResponseWriter, r *http.Request, c draftCa
 	}
 	// Live state is read for every item the waiver may keep, so a waived
 	// item is stamped with its live base and not read as new.
+	unread := refusedItems(d, certain(fs))
 	read := d
-	read.Items = itemsOf(checkedRows(rows, refusedItems(d, certain(fs))))
+	read.Items = itemsOf(checkedRows(rows, unread))
 	world, in, ok := a.readLive(w, r, read)
 	if !ok {
 		return
 	}
 	if msg := c.readRefusal(d, world); msg != "" {
 		apiError(w, http.StatusForbidden, msg)
+		return
+	}
+	if c.refuseMoved(w, world, expectedBases(body, unread)) {
 		return
 	}
 	fs, waived := c.readerWaived(world, d, fs)
@@ -248,15 +252,15 @@ func (a *App) handleDraftUpdate(w http.ResponseWriter, r *http.Request, c draftC
 		return
 	}
 	canonicalRoles(rows, nil)
-	a.storeRevision(w, r, c, row, d, rows, body.Note, "", fs)
+	a.storeRevision(w, r, c, row, d, rows, body.Note, "", fs, expectedBases(body, nil)...)
 }
 
 // storeNew checks d for c, its intake findings intake waived against live
 // state, stores it as revision 1 with its check on slot, writes its
 // draft.create and draft.check, and answers 201 with the draft and its
 // verdict.
-func (a *App) storeNew(w http.ResponseWriter, r *http.Request, c draftCaller, d drafts.Draft, rows []store.DraftItemRow, slot string, intake []drafts.Finding) {
-	cd, ok := a.checkFor(w, r, c, d, rows, intake)
+func (a *App) storeNew(w http.ResponseWriter, r *http.Request, c draftCaller, d drafts.Draft, rows []store.DraftItemRow, slot string, intake []drafts.Finding, expected ...expectedBase) {
+	cd, ok := a.checkFor(w, r, c, d, rows, intake, expected)
 	if !ok {
 		return
 	}
@@ -287,14 +291,14 @@ func (a *App) storeNew(w http.ResponseWriter, r *http.Request, c draftCaller, d 
 // and its verdict. A draft of the straza-app door expires 14 days after
 // this revision. A draft that moved meanwhile answers 409 with
 // conflict, or with the update route's sentences when conflict is empty.
-func (a *App) storeRevision(w http.ResponseWriter, r *http.Request, c draftCaller, row store.DraftRow, d drafts.Draft, rows []store.DraftItemRow, note *string, conflict string, intake []drafts.Finding) {
-	cd, ok := a.checkFor(w, r, c, d, rows, intake)
+func (a *App) storeRevision(w http.ResponseWriter, r *http.Request, c draftCaller, row store.DraftRow, d drafts.Draft, rows []store.DraftItemRow, note *string, conflict string, intake []drafts.Finding, expected ...expectedBase) {
+	cd, ok := a.checkFor(w, r, c, d, rows, intake, expected)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
 	check := stampOf(cd.d, cd.v, cd.in.Now)
-	rev := store.DraftRevise{From: row.Revision, Items: cd.rows, Note: note, Checked: &check,
+	rev := store.DraftRevise{From: row.Revision, Items: cd.rows, Note: note, Rebase: len(expected) > 0, Checked: &check,
 		Rev: store.DraftRevisionRow{Author: actorOf(c.author), Door: string(c.door), Digest: revisionDigest(cd.d.Items)}}
 	if row.Door == string(drafts.DoorAgent) {
 		expires := cd.in.Now.Add(draftExpiry)
@@ -342,9 +346,9 @@ type checkedDraft struct {
 // waiver, so a caller who may not read a server never learns from the
 // answer whether a guess at a masked value matches. It answers the request
 // itself and reports false when it cannot: 503 when live state cannot be
-// read, 403 for an object outside c's read standing, and 422 for an intake
-// refusal left.
-func (a *App) checkFor(w http.ResponseWriter, r *http.Request, c draftCaller, d drafts.Draft, rows []store.DraftItemRow, intake []drafts.Finding) (checkedDraft, bool) {
+// read, 403 for an object outside c's read standing, refuseMoved's answer
+// to expected, and 422 for an intake refusal left.
+func (a *App) checkFor(w http.ResponseWriter, r *http.Request, c draftCaller, d drafts.Draft, rows []store.DraftItemRow, intake []drafts.Finding, expected []expectedBase) (checkedDraft, bool) {
 	// The waiver reads the items as intake did, because a finding carries
 	// the document number the bundle gave its item, which rows never keep.
 	sent := d
@@ -357,6 +361,10 @@ func (a *App) checkFor(w http.ResponseWriter, r *http.Request, c draftCaller, d 
 		apiError(w, http.StatusForbidden, msg)
 		return checkedDraft{}, false
 	}
+	if c.refuseMoved(w, world, expected) {
+		return checkedDraft{}, false
+	}
+	madeFromLive(rows, expected)
 	refused, waived := c.readerWaived(world, sent, intake)
 	if len(refused) > 0 {
 		refuseIntake(w, refused)

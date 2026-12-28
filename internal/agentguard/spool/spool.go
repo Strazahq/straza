@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -36,10 +37,14 @@ type Spool struct {
 	// an upload.
 	mu      sync.Mutex
 	drainMu sync.Mutex
+	// landed is how many records of a parked file the server took, for a
+	// file that is still there, so the cap does not count them as lost.
+	// drainMu guards it, and a restart of the service forgets it.
+	landed map[string]int
 }
 
 // NewSpool returns the spool at path.
-func NewSpool(path string) *Spool { return &Spool{path: path} }
+func NewSpool(path string) *Spool { return &Spool{path: path, landed: map[string]int{}} }
 
 // LastDrainMarkerName is the marker file (same directory as the spool)
 // stamped by every successful drain that left the spool empty. Its mtime is
@@ -83,6 +88,7 @@ func (s *Spool) appendCE(ceType string, data map[string]any, capped bool) error 
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
+	s.startSegment(int64(len(line)) + 1)
 	f, err := os.OpenFile(s.path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- our own spool
 	if err != nil {
 		return err
@@ -141,11 +147,12 @@ var (
 	drainChunkBytes = 3 << 20
 	// drainChunkRecords caps records per upload independent of size.
 	drainChunkRecords = 1000
-	// maxSpoolBytes bounds the parked backlog. Beyond it the OLDEST parked
-	// files are dropped and counted: on a long-offline box, losing the
-	// oldest audit beats growing without bound (the client-side mirror of
-	// the standalone drop-with-counter backpressure stance; a client cannot
-	// "block" the way the enterprise server spool does).
+	// maxSpoolBytes bounds the live file and the parked files together.
+	// Beyond it the OLDEST parked files are dropped and counted: on a
+	// long-offline box, losing the oldest audit beats growing without bound
+	// (the client-side mirror of the standalone drop-with-counter
+	// backpressure stance; a client cannot "block" the way the enterprise
+	// server spool does).
 	maxSpoolBytes int64 = 32 << 20
 )
 
@@ -238,20 +245,16 @@ func (s *Spool) Drain(ctx context.Context, client Uploader, sessionToken string)
 	dir := filepath.Dir(s.path)
 	s.mu.Lock()
 	if fi, err := os.Stat(s.path); err == nil && fi.Size() > 0 {
-		// The time-ordered name is what sortParked reads the park order from.
-		_ = os.Rename(s.path, filepath.Join(dir, "audit-pending-"+uuid.Must(uuid.NewV7()).String()+".jsonl"))
+		s.park()
 	}
 	s.mu.Unlock()
-	pending, err := filepath.Glob(filepath.Join(dir, "audit-pending-*.jsonl"))
-	if err != nil {
-		return 0, err
-	}
-	sortParked(pending)
-	total, err := upload(ctx, client, sessionToken, dir, pending)
+	total, err := s.upload(ctx, client, sessionToken, dir, parkedFiles(dir))
 	if err != nil {
 		// What a drain could not deliver is the backlog the cap bounds, so it
-		// applies now, and never to a file the server would have taken.
-		enforceSpoolCap(dir, pending)
+		// applies now, and never to a file the server would have taken. The
+		// files are listed again, because an append may have parked one during
+		// the upload.
+		s.enforceSpoolCap(parkedFiles(dir), s.liveBytes(), false)
 		return total, err
 	}
 	s.mu.Lock()
@@ -300,8 +303,8 @@ func sortParked(pending []string) {
 // upload sends the loss ledger first, so loss reaches the server ahead of
 // whatever followed it, then the pending files in order, and removes each
 // file once all of its records landed. It stops at the first failure and
-// returns how many spooled records landed.
-func upload(ctx context.Context, client Uploader, sessionToken, dir string, pending []string) (int, error) {
+// returns how many spooled records landed. The caller holds s.drainMu.
+func (s *Spool) upload(ctx context.Context, client Uploader, sessionToken, dir string, pending []string) (int, error) {
 	if err := reportLoss(ctx, client, sessionToken, dir); err != nil {
 		return 0, fmt.Errorf("audit drain failed (the record of discarded audit was not accepted, kept it and the spooled records up to the spool cap): %w", err)
 	}
@@ -309,10 +312,15 @@ func upload(ctx context.Context, client Uploader, sessionToken, dir string, pend
 	for _, p := range pending {
 		n, oversize, err := uploadFile(ctx, client, sessionToken, p)
 		total += n
+		if n > s.landed[p] {
+			s.landed[p] = n
+		}
 		if err != nil {
 			return total, fmt.Errorf("audit drain failed (uploaded %d, kept the rest up to the spool cap): %w", total, err)
 		}
-		removeDrained(dir, p, oversize)
+		if removeDrained(dir, p, oversize) {
+			delete(s.landed, p)
+		}
 	}
 	return total, nil
 }
@@ -370,74 +378,80 @@ func uploadFile(ctx context.Context, client Uploader, sessionToken, path string)
 // survived, or one another process accounted for, is not loss, and counting
 // it would be a false alarm the doctor audit-dropped check turns into a hard
 // FAIL. A crash before removal re-uploads on the next drain; the server
-// dedupes.
-func removeDrained(dir, path string, oversize int) {
-	if err := removeSpoolFile(path); err == nil {
-		if oversize > 0 {
-			noteDropped(dir, fmt.Sprintf("%d oversize record(s)", oversize))
-		}
+// dedupes. It reports whether the file is gone.
+func removeDrained(dir, path string, oversize int) bool {
+	err := removeSpoolFile(path)
+	if err == nil && oversize > 0 {
+		noteDropped(dir, fmt.Sprintf("%d oversize record(s)", oversize))
 	}
+	return err == nil || errors.Is(err, fs.ErrNotExist)
 }
 
-// enforceSpoolCap drops the OLDEST parked files (by mtime) until the parked
-// backlog fits maxSpoolBytes, and notes the files and the records in them.
-// A file counts as dropped ONLY when this process's os.Remove
-// actually discarded it: a refused removal (a Windows handle holding
-// the file open) means the file SURVIVED (it stays parked for the next
-// drain), and IsNotExist means a concurrent drainer already
-// discarded and counted it. The fail-closed "unknown loss is loss" stance
-// (ParseDroppedMarker) is about evidence we cannot READ, never about files
-// we know survived: counting survivors would make the doctor audit-dropped
-// check FAIL over audit that was in fact delivered. Either way the file's bytes
-// leave the eviction budget, so one stuck file cannot cascade the eviction
-// onto newer files: the byte bound is best-effort until the lock clears,
-// and the next drain retries.
-func enforceSpoolCap(dir string, pending []string) {
+// enforceSpoolCap drops the oldest files of pending, which are in the order
+// they were parked, until the rest and kept, the bytes of the files that
+// stay whatever they hold, fit maxSpoolBytes. It notes the files and their
+// records that never landed, with waited when no failed upload applies the
+// cap. The caller holds s.drainMu.
+// A file counts as dropped ONLY when this process's os.Remove discarded it.
+// A refused removal (an open Windows handle) means that the file SURVIVED
+// for the next drain, and IsNotExist that a concurrent drainer discarded and
+// counted it. Unknown loss is loss (ParseDroppedMarker) for evidence we
+// cannot READ, never for files we know survived, or doctor's audit-dropped
+// check would FAIL over audit that was delivered. Either way the file's
+// bytes leave the eviction budget, so one stuck file cannot cascade the
+// eviction onto newer files: the byte bound is best-effort until the lock
+// clears, and the next drain retries.
+func (s *Spool) enforceSpoolCap(pending []string, kept int64, waited bool) {
 	type pf struct {
 		path string
 		size int64
-		mod  time.Time
 	}
 	var files []pf
-	var total int64
+	total := kept
 	for _, p := range pending {
 		fi, err := os.Stat(p)
 		if err != nil {
 			continue
 		}
-		files = append(files, pf{p, fi.Size(), fi.ModTime()})
+		files = append(files, pf{p, fi.Size()})
 		total += fi.Size()
 	}
-	if total <= maxSpoolBytes {
-		return
-	}
-	sort.Slice(files, func(i, j int) bool { return files[i].mod.Before(files[j].mod) })
 	droppedFiles, droppedRecords := 0, 0
 	for _, f := range files {
 		if total <= maxSpoolBytes {
 			break
 		}
-		recs := countRecords(f.path)
+		recs := countRecords(f.path, s.landed[f.path])
 		err := removeSpoolFile(f.path)
 		total -= f.size
-		if err == nil {
+		if err == nil && recs > 0 {
 			droppedFiles++
 			droppedRecords += recs
 		}
+		if err == nil || errors.Is(err, fs.ErrNotExist) {
+			delete(s.landed, f.path)
+		}
 	}
 	if droppedFiles > 0 {
-		noteDropped(dir, fmt.Sprintf("%d parked file(s) holding %d record(s) over the %d-byte spool cap",
-			droppedFiles, droppedRecords, maxSpoolBytes))
+		words := fmt.Sprintf("record(s) over the %d-byte spool cap", maxSpoolBytes)
+		if waited {
+			words = waitedWords
+		}
+		noteDropped(filepath.Dir(s.path), fmt.Sprintf("%d parked file(s) holding %d %s", droppedFiles, droppedRecords, words))
 	}
 }
 
-// countRecords counts the records of the spool file at path without holding
-// them, before an eviction discards them. A file it cannot read whole
+// countRecords counts the records of the spool file at path past the landed
+// ones the server took, without holding them, before an eviction discards
+// them. A file it cannot read whole, or one with no record and none landed,
 // counts at least one record, because unknown loss is loss.
-func countRecords(path string) int {
+func countRecords(path string, landed int) int {
 	n := 0
-	skipped, _ := eachRecord(path, func([]byte) error { n++; return nil })
-	return max(n+skipped, 1)
+	skipped, err := eachRecord(path, func([]byte) error { n++; return nil })
+	if lost := n + skipped - landed; lost > 0 || err == nil && landed > 0 {
+		return max(lost, 0)
+	}
+	return 1
 }
 
 // markDrainedIfFlushed stamps the last-drain marker, but only when this

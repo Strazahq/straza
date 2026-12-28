@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,7 +31,7 @@ const (
 	outdatedMsg = "The request was refused because this version of the Straza approver app is older than this Straza deployment accepts. " +
 		"Update the app, then open it again. Your pairing and key are kept."
 	outdatedReason = "the approver app is older than strazad accepts"
-	enrollUsedMsg  = "This code was already used. If that was not you, remove any device you do not know on the self-service page and tell your admin. " +
+	enrollUsedMsg  = "This code was already used. If that was not you, deny the new device in the Straza app on your phone, or ask your admin to remove it. " +
 		"Make a new code to pair this device."
 	renewUnrecordedLog = "approver decide: the decision is recorded, and the id of the fresh approver token could not be recorded, " +
 		"so the token was not handed out and the device keeps its current one. No action is needed. " +
@@ -134,8 +135,9 @@ func requireOutdated(t *testing.T, what string, code int, hdr http.Header, out m
 // decimal digits of value 1 or more, or is below 29 is refused with 426
 // app_outdated on pending, history and decide, after the checks of the
 // token, the device, the user and the current token, and a refused decision
-// records nothing. A browser is never judged. The push routes, removal,
-// enroll and both refresh routes accept a phone without headers.
+// records nothing. A browser is never judged by its build, and its rows come
+// with its person signed in. The push routes, removal, enroll and both
+// refresh routes accept a phone without headers.
 func TestApproverAppFloor(t *testing.T) {
 	t.Parallel()
 	type env struct {
@@ -237,8 +239,8 @@ func TestApproverAppFloor(t *testing.T) {
 		{name: "android with a version header alone on pending", platform: "android",
 			hdr: map[string]string{"X-Straza-App-Version": "0.1.27"}, call: pending, want: outdated},
 		{name: "ios without headers on history", platform: "ios", call: history, want: outdated},
-		{name: "browser without headers on pending", platform: "browser", call: pending, want: http.StatusOK},
-		{name: "browser without headers on decide", platform: "browser", call: decide, want: http.StatusOK},
+		{name: "browser without app headers on pending", platform: "browser", call: pending, want: http.StatusOK},
+		{name: "browser without app headers on decide", platform: "browser", call: decide, want: http.StatusOK},
 		{name: "browser with build 1 on history", platform: "browser", hdr: appBuild("1"), call: history, want: http.StatusOK},
 		{name: "android without headers on PUT push", platform: "android", call: pushPut, want: http.StatusOK},
 		{name: "android without headers on DELETE push", platform: "android", call: pushDelete, want: http.StatusOK},
@@ -264,7 +266,12 @@ func TestApproverAppFloor(t *testing.T) {
 			if tc.arrange != nil {
 				tc.arrange(t, e)
 			}
-			code, hdr, out := tc.call(t, e, tc.hdr)
+			sent := tc.hdr
+			if tc.platform == "browser" {
+				sent = map[string]string{"Straza-Session": signedInAs(t, app, kim.ID)}
+				maps.Copy(sent, tc.hdr)
+			}
+			code, hdr, out := tc.call(t, e, sent)
 			if tc.want == outdated {
 				requireOutdated(t, tc.name, code, hdr, out)
 				rec, err := app.approval.Get(context.Background(), e.rec.ID)
@@ -419,9 +426,9 @@ type countAppWritesApprovers struct {
 	s *countAppWrites
 }
 
-func (r countAppWritesApprovers) SetDeviceApp(ctx context.Context, id, version string, build int) error {
+func (r countAppWritesApprovers) SetDeviceApp(ctx context.Context, id string, from int, version string, build int, events ...store.OutboxEvent) (bool, error) {
 	r.s.n.Add(1)
-	return r.ApproverRepo.SetDeviceApp(ctx, id, version, build)
+	return r.ApproverRepo.SetDeviceApp(ctx, id, from, version, build, events...)
 }
 
 // TestApproverAppVersionRecorded pins how strazad keeps the app version and
@@ -561,6 +568,7 @@ func TestApproverDecideRenewToken(t *testing.T) {
 		token    string
 		priv     *ecdsa.PrivateKey
 		rec      approval.Record
+		hdr      map[string]string // the app headers and the person's session, which a phone is not asked for
 	}
 	signed := func(t *testing.T, e env, ch string, ts int64, renew any) map[string]any {
 		body := decideBodyFor(e.rec.ID, "approve", ch, signApprover(t, e.priv, e.rec.ID, "approve", ch, ts), ts)
@@ -572,7 +580,7 @@ func TestApproverDecideRenewToken(t *testing.T) {
 	// fresh decides the request with a challenge from the decidable feed.
 	fresh := func(renew any) func(*testing.T, env) map[string]any {
 		return func(t *testing.T, e env) map[string]any {
-			return signed(t, e, decidableChallenge(t, e.base, e.token, e.rec.ID), time.Now().Unix(), renew)
+			return signed(t, e, decidableChallenge(t, e.base, e.token, e.rec.ID, e.hdr), time.Now().Unix(), renew)
 		}
 	}
 	// resolved approves the request, then denies it, which answers 409.
@@ -658,13 +666,13 @@ func TestApproverDecideRenewToken(t *testing.T) {
 				roles = []string{"dev"}
 			}
 			e := env{app: app, base: base, deviceID: deviceID, token: old, priv: priv,
-				rec: seedApproval(t, app, "u-other", roles)}
+				rec: seedApproval(t, app, "u-other", roles), hdr: withSession(signedInAs(t, app, kim.ID))}
 			body := tc.body(t, e)
 			before := deviceTokenID(t, app, deviceID)
 			if tc.fault != nil {
 				fs.arm("approvers.settoken", tc.fault)
 			}
-			code, _, out := callJSON(t, "POST", base+"/v1/approver/decide", old, body)
+			code, _, out := appCall(t, "POST", base+"/v1/approver/decide", old, e.hdr, body)
 			fs.disarm()
 			if code != tc.want {
 				t.Fatalf("decide = %d %v, want %d", code, out, tc.want)
@@ -684,7 +692,7 @@ func TestApproverDecideRenewToken(t *testing.T) {
 				if got := deviceTokenID(t, app, deviceID); got != before {
 					t.Fatalf("the row names token %q after the decision, want %q as before", got, before)
 				}
-				if code, _, out := callJSON(t, "GET", base+"/v1/approver/pending", old, nil); code != http.StatusOK {
+				if code, _, out := appCall(t, "GET", base+"/v1/approver/pending", old, e.hdr, nil); code != http.StatusOK {
 					t.Fatalf("pending with the token held before the decision = %d %v, want 200", code, out)
 				}
 			} else {
@@ -697,10 +705,10 @@ func TestApproverDecideRenewToken(t *testing.T) {
 				if got, want := deviceTokenID(t, app, deviceID), tokenJTI(t, app, renewed); got != want {
 					t.Fatalf("the row names token %q, want the fresh token %q", got, want)
 				}
-				if code, _, out := callJSON(t, "GET", base+"/v1/approver/pending", renewed, nil); code != http.StatusOK {
+				if code, _, out := appCall(t, "GET", base+"/v1/approver/pending", renewed, e.hdr, nil); code != http.StatusOK {
 					t.Fatalf("pending with the fresh token = %d %v, want 200", code, out)
 				}
-				code, _, out := callJSON(t, "GET", base+"/v1/approver/pending", old, nil)
+				code, _, out := appCall(t, "GET", base+"/v1/approver/pending", old, e.hdr, nil)
 				requireSuperseded(t, "pending with the token the fresh one replaced", code, out)
 			}
 			var lines []string
@@ -921,7 +929,7 @@ func TestRetiredKeyKeepsEarlierApproverToken(t *testing.T) {
 			app, base := testApp(t, func(c *config.Config) { c.Governance.DeviceTokenTTL = tc.deviceTokenTTL })
 			ctx := context.Background()
 			kim := seedIdentity(t, app)
-			deviceID, _, _ := enrollPlatform(t, app, base, kim.ID, "browser", nil)
+			deviceID, _, _ := enrollPlatform(t, app, base, kim.ID, "android", nil)
 			// The token of the earlier build, 30 days, as the device's current one.
 			old, err := app.tokens.MintApproverToken(kim.ID, deviceID, 30*day)
 			if err != nil {

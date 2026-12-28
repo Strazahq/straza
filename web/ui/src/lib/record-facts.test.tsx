@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { type Fact, factGroup, recordDetail, recordFacts } from "./record-facts";
 
@@ -15,9 +17,15 @@ const ce = (type: string, data: Record<string, unknown>) => ({ type, time: "2026
 // read is each fact as its label and its values.
 const read = (facts: Fact[]) => facts.map((f): [string, string[]] => [f.label, f.values]);
 const NOBODY = { about: "", username: "" };
+// example is the data of a record as the event contract pins it.
+const example = (name: string) => (JSON.parse(readFileSync(fileURLToPath(new URL("../../../../spec/events/examples/" + name + ".json", import.meta.url)), "utf8")) as { data: Record<string, unknown> }).data;
+const NEW_DEVICE = "apd_019b4420-7c10-7d3a-9a51-3c5f1e2a7b01";
+const ANSWERED: [string, string[]][] = [["User", ["judy"]], ["Name", ["Pixel 8"]], ["Via", ["approver-token"]], ["Fingerprint", ["sha256:772ed82b18ce9df4fced7b0dd770d8e5fc0c617a23144e25a132d65f6a2de5a7"]], ["Platform", ["android"]]];
 
 const CALL = { session: "s-1", user: USER_ID, harness: "claude-code", event: "tool.pre", tool: "mcp.call", app: "ticketdesk", toolName: "close_ticket", effect: "allow", ruleId: "", setName: "", reason: "allowed by role access. No policy rule gates this tool.", snapshot: SNAP, granted: true, default: true };
 const ADMIN = { actor: "dana", actorId: ACTOR_ID, actorVia: "session" };
+const AGENTS = Array.from({ length: 22 }, (_, i) => "agent-" + (i + 1));
+const listOf = (n: number) => ({ action: "transcripts.list", rows: 50, users: AGENTS.slice(0, n).map((a) => "id-of-" + a), usernames: AGENTS.slice(0, n) });
 
 describe("recordFacts", () => {
   it.each([
@@ -35,6 +43,8 @@ describe("recordFacts", () => {
     ["a served view list", "straza.audit.mcp", { ...CALL, event: "resources.list", tool: "", toolName: "", reason: "views served", count: 1 }, [["Harness", ["claude-code"]], ["Server", ["ticketdesk"]], ["Views", ["1"]]]],
     ["a view read", "straza.audit.mcp", { ...CALL, event: "resources.read", tool: "", toolName: "", reason: "view served", uri: "ui://ticketdesk/board" }, [["Harness", ["claude-code"]], ["Server", ["ticketdesk"]], ["View", ["ui://ticketdesk/board"]]]],
     ["a draft submit, whose record holds the size of its arguments", "straza.audit.mcp", { ...CALL, app: "straza", toolName: "draft_submit", argumentsDigest: "9f2c", argumentsSize: 412 }, [["Harness", ["claude-code"]], ["Arguments", ["412 bytes"]]]],
+    ["a call that sent two files, one line each", "straza.audit.mcp", example("valid-audit-mcp-files"), [["Role", ["appstore-publishers"]], ["Harness", ["claude-code/2.1.0"]], ["Files", ["start.png, 182 KB, image/png, SHA-256 9d282d43e7e1", "settings.png, 96.3 KB, image/png, SHA-256 8cec5900db3a"]]]],
+    ["a refused call that names a file", "straza.audit.mcp", { ...CALL, effect: "deny", files: [{ field: "body", name: "app.aab", type: "application/zip", size: 26_100_000, sha256: "3f5a9c0b12de4711" }] }, [["Harness", ["claude-code"]], ["Files", ["app.aab, 26.1 MB, application/zip, SHA-256 3f5a9c0b12de"]]]],
     ["a call, which names its server under What ran and no count", "straza.audit.mcp", { ...CALL, count: 3 }, [["Harness", ["claude-code"]]]],
 
     // A call's end keeps the facts it had.
@@ -77,6 +87,11 @@ describe("recordFacts", () => {
     ["an AI agent's key", "straza.audit.admin", { ...ADMIN, action: "nhi-key.set", fingerprint: "sha256:fa52", target: USER_ID, user: USER_ID, username: "triage-agent" }, [["User", ["triage-agent"]], ["Via", ["session"]], ["Fingerprint", ["sha256:fa52"]], ["Target", [USER_ID]]]],
     ["an enroll token for a phone", "straza.audit.admin", { ...ADMIN, action: "enroll-token.create", channel: "mobile", self: true, target: ACTOR_ID, user: ACTOR_ID, username: "dana" }, [["User", ["dana"]], ["Via", ["session"]], ["Channel", ["mobile"]], ["Target", [ACTOR_ID]]]],
     ["an enrolled approver phone", "straza.audit.admin", { ...ADMIN, actorVia: "enroll-token", action: "approver.enroll", device: "apd_1", name: "dana's phone", platform: "android", target: "apd_1", user: ACTOR_ID, username: "dana" }, [["User", ["dana"]], ["Name", ["dana's phone"]], ["Via", ["enroll-token"]], ["Platform", ["android"]], ["Target", ["apd_1"]]]],
+    ["an enrolled phone that waits to be allowed", "straza.audit.admin", example("valid-audit-admin-approver-enroll-pending"), [["User", ["judy"]], ["Name", ["Pixel 8"]], ["Via", ["enroll-token"]], ["Platform", ["android"]], ["State", ["pending"]], ["Target", [NEW_DEVICE]]]],
+    ["a new phone allowed on another", "straza.audit.admin", example("valid-audit-admin-approver-allow"), [...ANSWERED, ["Answered on", ["iPhone 17"]], ["Answer", ["allow"]], ["Target", [NEW_DEVICE]]]],
+    ["a new phone denied on another that has no name", "straza.audit.admin", { ...example("valid-audit-admin-approver-allow"), byName: "", decision: "deny" }, [...ANSWERED, ["Answer", ["deny"]], ["Target", [NEW_DEVICE]]]],
+    ["a phone that went back to an app that cannot confirm a device", "straza.audit.admin", { action: "approver.confirm-lost", actor: "judy", actorId: ACTOR_ID, actorVia: "approver-token", target: "apd_1", device: "apd_1", user: ACTOR_ID, username: "judy", platform: "android", name: "Pixel 8", previousAppBuild: 39, appBuild: 38, reason: "the phone reports an app that cannot confirm a device" }, [["User", ["judy"]], ["Name", ["Pixel 8"]], ["Via", ["approver-token"]], ["Platform", ["android"]], ["App build", ["38"]], ["Previous build", ["39"]], ["Target", ["apd_1"]]]],
+    ["a state, an answer and a device name on an action they do not belong to", "straza.audit.admin", { action: "entra.sponsor.unresolved", state: "several", decision: "allow", byName: "iPhone 17" }, []],
     ["an enrolled machine key", "straza.audit.identity", { action: "device.enrolled", authTime: "2026-11-25T19:05:36Z", custody: "account", device: "d-1", signIn: "browser", user: USER_ID }, [["Custody", ["account"]], ["Sign-in", ["browser"]]]],
     ["a refused SCIM write", "straza.audit.admin", { ...ADMIN, actorVia: "api-token", action: "scim.refused", httpStatus: 409, scimType: "uniqueness", route: "POST /scim/v2/Users", target: USER_ID, username: "triage-agent" }, [["User", ["triage-agent"]], ["Route", ["POST /scim/v2/Users"]], ["Via", ["api-token"]], ["HTTP status", ["409"]], ["SCIM error", ["uniqueness"]], ["Target", [USER_ID]]]],
     ["a server's object list", "straza.audit.admin", { action: "apps.objects.list", app: "ticketdesk", count: 10, joined: 10, left: 0, outcome: "ok", target: "a-1", tool: "ticket_list", type: "ticket", version: 1 }, [["Server", ["ticketdesk"]], ["Outcome", ["ok"]], ["Objects", ["10"]], ["Joined", ["10"]], ["Left", ["0"]], ["Target", ["a-1"]]]],
@@ -85,9 +100,26 @@ describe("recordFacts", () => {
     ["a replayed audit sink", "straza.audit.admin", { ...ADMIN, action: "sink.replay", sink: "siem", replayed: 12, remaining: 0, stopped: false }, [["Via", ["session"]], ["Sink", ["siem"]], ["Replayed", ["12"]], ["Remaining", ["0"]]]],
     ["counts and tallies on an action they do not belong to", "straza.audit.admin", { action: "user.update", count: 4, joined: 1, left: 2, sink: "siem", replayed: 3, remaining: 5 }, []],
     ["a revocation", "straza.revocation.user", { user: USER_ID, reason: "deactivated via SCIM", origin: "scim" }, [["Origin", ["scim"]]]],
+    ["a replay that failed", "straza.audit.admin", example("valid-audit-admin-sink-replay-failed"), [["Via", ["session"]], ["Outcome", ["failed"]], ["Sink", ["siem"]], ["Replayed", ["37"]]]],
+    ["a read of a recorded conversation", "straza.audit.admin", example("valid-audit-admin-transcripts-read"), [["Person", ["kim"]], ["Route", ["GET /v1/admin/conversations/{id}/turns"]], ["Via", ["session"]], ["Target", ["0197fa3d-1111-7abc-9def-000000000001"]]]],
+    ["a search of one person's recorded text", "straza.audit.admin", example("valid-audit-admin-transcripts-list"), [["Person", ["kim"]], ["Route", ["GET /v1/admin/transcripts/search"]], ["Via", ["api-token"]], ["Rows", ["3"]], ["Search", ["yes"]]]],
+    ["a list of everybody's conversations, with somebody whose user is deleted", "straza.audit.admin", example("valid-audit-admin-transcripts-list-people"), [["Route", ["GET /v1/admin/conversations"]], ["Via", ["login"]], ["Rows", ["50"]], ["Persons", ["kim", "0197fa3c-0000-7abc-9def-000000000012", "altair"]]]],
+    ["a search that found nothing", "straza.audit.admin", { ...ADMIN, action: "transcripts.list", route: "GET /v1/admin/conversations", rows: 0, searched: true, users: [], usernames: [] }, [["Route", ["GET /v1/admin/conversations"]], ["Via", ["session"]], ["Rows", ["0"]], ["Search", ["yes"]]]],
+    ["a search of one person's text that found nothing", "straza.audit.admin", { ...ADMIN, action: "transcripts.list", rows: 0, searched: true, user: USER_ID, username: "kim", users: [], usernames: [] }, [["Person", ["kim"]], ["Via", ["session"]], ["Rows", ["0"]], ["Search", ["yes"]]]],
+    ["a list of ten people", "straza.audit.admin", listOf(10), [["Rows", ["50"]], ["Persons", AGENTS.slice(0, 10)]]],
+    ["a list of eleven people", "straza.audit.admin", listOf(11), [["Rows", ["50"]], ["Persons", [...AGENTS.slice(0, 10), "and 1 more"]]]],
+    ["a list of 22 people", "straza.audit.admin", listOf(22), [["Rows", ["50"]], ["Persons", [...AGENTS.slice(0, 10), "and 12 more"]]]],
+    ["a change that needs a second person", "straza.audit.admin", example("valid-audit-admin-admin-refused-second-person"), [["Route", ["POST /v1/admin/drafts/{id}/publish"]], ["Via", ["session"]], ["HTTP status", ["409"]], ["Code", ["second_person"]], ["Target", ["41"]]]],
+    ["a database taken a migration back", "straza.audit.admin", { ...example("valid-audit-admin-database-step-down"), approvals: ["apr-1", "apr-2"] }, [["From migration", ["54"]], ["To migration", ["53"]], ["Rows removed", ["MCP servers: 1", "Secrets and connections: 3", "Role assignments: 4", "Roles: 1", "Access rows: 2"]], ["Servers", ["inventory-api"]], ["Roles", ["mcp-admin-inventory-api"]], ["Ended requests", ["apr-1", "apr-2"]]]],
+    ["a step that removed rows of every other table", "straza.audit.admin", { action: "database.step-down", from: 40, to: 39, removed: { approver_devices: 2, devices: 5, object_lists: 1, objects: 10, role_implications: 3, conversations: 300, session_calls: 900, session_calls_cursor: 1 } }, [["From migration", ["40"]], ["To migration", ["39"]], ["Rows removed", ["Approver phones and browsers: 2", "Machines: 5", "Object lists: 1", "Objects: 10", "Included roles: 3", "conversations: 300", "session_calls: 900", "session_calls_cursor: 1"]]]],
+    ["a step that removed nothing", "straza.audit.admin", { action: "database.step-down", from: 58, to: 57, reason: "run on the server host with strazad migrate --to", removed: {} }, [["From migration", ["58"]], ["To migration", ["57"]]]],
+    ["a secret that went with its role", "straza.audit.admin", example("valid-audit-admin-apps-secret-remove-role-deleted"), [["Role", ["github-writers"]], ["Via", ["session"]], ["Server", ["github"]], ["Draft", ["42"]]]],
+    ["a removed server with the connections of its people", "straza.audit.admin", example("valid-audit-admin-apps-remove-connections"), [["Via", ["session"]], ["Server", ["github"]], ["Admin role", ["mcp-admin-github"]], ["Connections removed", ["212"]], ["Draft", ["43"]]]],
+    ["the members of those records on an action they do not belong to", "straza.audit.admin", { action: "user.update", rows: 3, searched: true, from: 2, to: 1, removed: { apps: 1 }, apps: ["a"], roles: ["r"], approvals: ["p"], connectionsRemoved: 4 }, []],
 
     // The loss record of a straza client.
     ["the loss record of a client", "straza.audit.tool", { session: "s-1", user: USER_ID, event: "audit.dropped", reason: "lost 2 records", droppedRecords: 2, oversizeRecords: 0, evictedFiles: 0, evictedRecords: 0, refusedCalls: 0, dropEvents: 2, unwrittenRecords: 2, firstDrop: "2026-11-26T21:16:50Z", lastDrop: "2026-11-26T21:18:05Z" }, [["Dropped", ["2"]], ["Oversize", ["0"]], ["Evicted", ["0"]], ["Refused calls", ["0"]], ["Unwritten", ["2"]], ["First", ["2026-11-26 21:16:50 UTC"]], ["Last", ["2026-11-26 21:18:05 UTC"]]]],
+    ["the record of uploaded records that strazad refused", "straza.audit.tool", example("valid-audit-tool-audit-refused"), [["Refused", ["14"]], ["Named session", ["0197f0aa-2222-7abc-9def-000000000002"]], ["First record", ["3c5d7e9f-1a2b-4c3d-8e4f-9c0d1e2f3a4b"]]]],
 
     // Sentinel verdicts.
     ["a windowed sentinel verdict", "straza.audit.sentinel", { session: "s-1", detector: "denyBurst", severity: "warn", reason: "9 refusals in 60 s", evidence: ["e1", "e2", "e3"], window: "60s" }, [["Window", ["60s"]], ["Evidence", ["3"]]]],
@@ -111,6 +143,10 @@ describe("recordFacts", () => {
     expect(facts[0]).toEqual({ label: "User", values: [want], draw: "pill" });
   });
 
+  it("names the person whose text was read by the name the server resolved", () => {
+    expect(recordFacts(ce("straza.audit.admin", { action: "transcripts.read", user: USER_ID, username: "kim-old", actorId: ACTOR_ID }), { about: "kim", username: "dana" })).toEqual([{ label: "Person", values: ["kim"], draw: "pill" }]);
+  });
+
   it("names no user on a record of another type", () => {
     expect(recordFacts(ce("straza.audit.identity", { action: "user.reactivated", user: USER_ID, actorId: USER_ID }), { about: "erin", username: "dana" }).map((f) => f.label)).not.toContain("User");
   });
@@ -119,13 +155,19 @@ describe("recordFacts", () => {
     ["Credential", "pill"], ["Roles checked", "pill"], ["Grant", "tag"], ["Expires", "pill"], ["Arguments", "pill"],
     ["Outcome", "tag"], ["Sign-in", "tag"], ["Channel", "tag"], ["Via", "tag"], ["Status", "tag"], ["Kind", "tag"],
     ["Custody", "tag"], ["Platform", "tag"], ["Purpose", "tag"], ["Scope", "tag"], ["Runtime", "tag"], ["SCIM error", "tag"],
-    ["Held by", "tag"], ["Risks", "tag"], ["Justification", "words"], ["Items", "lines"], ["Origin", "pill"], ["Target", "pill"],
+    ["Held by", "tag"], ["Risks", "tag"], ["Answered on", "pill"], ["Answer", "tag"], ["State", "tag"], ["App build", "pill"], ["Previous build", "pill"], ["Justification", "words"], ["Items", "lines"], ["Code", "tag"], ["Search", "pill"], ["Rows removed", "lines"], ["Ended requests", "pill"], ["Origin", "pill"], ["Target", "pill"],
   ])("draws %s as a %s", (label, draw) => {
     const all = [
       recordFacts(ce("straza.audit.mcp", { ...CALL, credentialSource: "own", rolesChecked: ["a"], event: "grant", grant: { op: "fetch", exp: "2026-11-29T10:05:00Z" }, argumentsSize: 2 }), NOBODY),
       recordFacts(ce("straza.audit.authn", { action: "login", outcome: "success", via: "password" }), NOBODY),
       recordFacts(ce("straza.audit.approval", { phase: "request", channel: "phone", justification: "because" }), NOBODY),
       recordFacts(ce("straza.audit.admin", { action: "draft.check", actorVia: "session", status: "running", kind: "nhi", custody: "user", platform: "ios", purpose: "session", scope: "role", runtime: "oci", scimType: "invalidValue", heldBy: ["admin"], risks: ["r"], items: [{ kind: "Role", name: "x", op: "put" }], origin: "scim", target: "t" }), NOBODY),
+      recordFacts(ce("straza.audit.admin", example("valid-audit-admin-approver-allow")), NOBODY),
+      recordFacts(ce("straza.audit.admin", { action: "approver.confirm-lost", previousAppBuild: 39, appBuild: 38 }), NOBODY),
+      recordFacts(ce("straza.audit.admin", example("valid-audit-admin-approver-enroll-pending")), NOBODY),
+      recordFacts(ce("straza.audit.admin", example("valid-audit-admin-transcripts-list")), NOBODY),
+      recordFacts(ce("straza.audit.admin", example("valid-audit-admin-admin-refused-second-person")), NOBODY),
+      recordFacts(ce("straza.audit.admin", { ...example("valid-audit-admin-database-step-down"), approvals: ["apr-1"] }), NOBODY),
     ].flat();
     expect(all.find((f) => f.label === label)?.draw).toBe(draw);
   });
@@ -137,6 +179,7 @@ describe("factGroup", () => {
     ["a hook decision", "straza.audit.tool", { effect: "allow" }, "decision"],
     ["a call's end", "straza.audit.mcp", { event: "tool.post", outcome: "ok" }, "call"],
     ["the loss record", "straza.audit.tool", { event: "audit.dropped" }, "loss"],
+    ["the record of refused uploads", "straza.audit.tool", { event: "audit.refused" }, "loss"],
     ["a sign-in", "straza.audit.authn", { action: "login" }, "authn"],
     ["an approval", "straza.audit.approval", { phase: "request" }, "approval"],
     ["a sentinel verdict", "straza.audit.sentinel", { detector: "denyBurst" }, "sentinel"],

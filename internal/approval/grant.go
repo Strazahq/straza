@@ -19,29 +19,33 @@ import (
 // refused ticket from being re-asked. All of these are PEP reads and all of
 // them fail closed.
 
+// useWalk is the most approvals of one call that ConsumeHold and
+// ConsumeGrant look at. A call has more than one only when a changed rule
+// left earlier ones unused. An approval behind the first useWalk is not
+// found, so the call asks for a new one.
+const useWalk = 50
+
 // ConsumeGrant is the ticket-class analog of ConsumeHold, but session-agnostic:
-// it resolves the live approved grant bound to (userID, setName, ruleID,
-// argvHash), the rule in its policy set being the one whose approvers decided
-// it, and atomically consumes it once. A hit returns (grant, true, nil)
-// with the "consumed" audit emitted (carrying the consuming session); no
-// grant, an already-consumed grant, an expired consume window, or losing the
-// single-use race all return (_, false, nil). A store error returns
-// (_, false, err) so the PEP fails closed. Grants follow the human, so a fresh
-// session consumes one an earlier session raised (plan-gate).
-func (s *Service) ConsumeGrant(ctx context.Context, userID, setName, ruleID, argvHash, consumingSession string) (Record, bool, error) {
+// it resolves the live approved grants bound to (userID, setName, ruleID,
+// argvHash) and atomically consumes, once, the first that spec and confirm,
+// the rule of the decision in hand, still accept (Counts). A hit returns
+// (grant, true, nil) with the "consumed" audit emitted (carrying the
+// consuming session); no grant that counts, an already-consumed grant, an
+// expired consume window, or losing the single-use race all return
+// (_, false, nil). A store error returns (_, false, err) so the PEP fails
+// closed. Grants follow the human, so a fresh session consumes one an
+// earlier session raised (plan-gate).
+func (s *Service) ConsumeGrant(ctx context.Context, userID, setName, ruleID, argvHash, consumingSession string, spec policy.ApproveSpec, confirm bool) (Record, bool, error) {
 	now := s.now()
-	g, err := s.st.Approvals().FindConsumableGrant(ctx, userID, setName, ruleID, argvHash, now)
+	grants, err := s.st.Approvals().FindConsumableGrants(ctx, userID, setName, ruleID, argvHash, now, useWalk)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return Record{}, false, nil // no live grant → PEP denies (with/without a ticket)
-		}
 		return Record{}, false, fmt.Errorf("approval grant-find: %w", err) // fail closed; the PEP logs once with the correlation id
 	}
-	rec, won, err := s.use(ctx, recordFromStore(g), consumingSession, now, now)
+	rec, won, err := s.useFirst(ctx, grants, spec, confirm, consumingSession, now)
 	if err != nil {
 		return Record{}, false, fmt.Errorf("approval grant-consume: %w", err) // fail closed; the PEP logs once
 	}
-	return rec, won, nil // !won: lost the single-use race, or window closed under us
+	return rec, won, nil // !won: no grant that counts, lost the single-use race, or window closed under us
 }
 
 // DeniedTicketWithinWindow reports whether the LATEST ticket for (userID,
@@ -92,26 +96,36 @@ func (s *Service) DeniedHoldWithinWindow(ctx context.Context, userID, sessionID,
 }
 
 // ConsumeHold uses the approval of a hold for a retry of the same call: the
-// approved, unused hold of (userID, sessionID, setName, ruleID, argvHash)
-// whose use deadline, decidedAt plus retryTTLSeconds, is still ahead. A win returns
-// (record, true, nil) with the consumed audit record written. No such
-// approval, or losing the one atomic use to a caller on any replica, returns
-// (_, false, nil), and the PEP raises a new request. A store error returns
-// (_, false, err) so the PEP denies fail-closed and logs it once.
-func (s *Service) ConsumeHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (Record, bool, error) {
+// first approved, unused hold of (userID, sessionID, setName, ruleID,
+// argvHash) whose use deadline, decidedAt plus retryTTLSeconds, is still
+// ahead and that spec and confirm, the rule of the decision in hand, still
+// accept (Counts). A win returns (record, true, nil) with the consumed audit
+// record written. No such approval, or losing the one atomic use to a caller
+// on any replica, returns (_, false, nil), and the PEP raises a new request.
+// A store error returns (_, false, err) so the PEP denies fail-closed and
+// logs it once.
+func (s *Service) ConsumeHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, spec policy.ApproveSpec, confirm bool) (Record, bool, error) {
 	now := s.now()
-	a, err := s.st.Approvals().FindConsumableHold(ctx, userID, sessionID, setName, ruleID, argvHash, now)
+	holds, err := s.st.Approvals().FindConsumableHolds(ctx, userID, sessionID, setName, ruleID, argvHash, now, useWalk)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return Record{}, false, nil
-		}
 		return Record{}, false, fmt.Errorf("approval hold-find: %w", err)
 	}
-	rec, won, err := s.use(ctx, recordFromStore(a), sessionID, now, now)
+	rec, won, err := s.useFirst(ctx, holds, spec, confirm, sessionID, now)
 	if err != nil {
 		return Record{}, false, fmt.Errorf("approval hold-use: %w", err)
 	}
 	return rec, won, nil
+}
+
+// useFirst uses, for session, the first of rows that counts under spec and
+// confirm, and leaves the ones before it unused. It answers false when none
+// counts, and an error when the store cannot say whether one does.
+func (s *Service) useFirst(ctx context.Context, rows []store.Approval, spec policy.ApproveSpec, confirm bool, session string, now time.Time) (Record, bool, error) {
+	rec, found, err := s.firstCounting(ctx, rows, spec, confirm)
+	if err != nil || !found {
+		return Record{}, false, err
+	}
+	return s.use(ctx, rec, session, now, now)
 }
 
 // ConsumeHeld uses the approval a held call waited for, by the record's id,

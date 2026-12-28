@@ -209,18 +209,36 @@ func (c *closures) union(roles []string) []string {
 }
 
 // holding is who holds what in one World: each user's own record, the
-// roles the user holds through any path, and the users who hold each role
-// through any path, every list sorted.
+// roles the user holds through any path, the users who hold each role
+// through any path, every list sorted, and the roles somebody holds through
+// any path for a time that starts or ends later, which users, roles and
+// byRole leave out while it has not started.
 type holding struct {
 	users  map[string]Holder
 	roles  map[string][]string
 	byRole map[string][]string
+	window map[string]bool
 }
 
-// holdingOf folds w.Holders, the direct holders, through the closures of
-// w, each user once per role.
+// held reports whether somebody holds role, now or from a later start.
+func (h holding) held(role string) bool {
+	return len(h.byRole[role]) > 0 || h.window[role]
+}
+
+// holdingOf folds w.Holders, the direct holders, and w.Windows through the
+// closures of w, each user once per role.
 func holdingOf(w World, cl *closures) holding {
-	h := holding{users: map[string]Holder{}, roles: map[string][]string{}, byRole: map[string][]string{}}
+	h := holding{users: map[string]Holder{}, roles: map[string][]string{}, byRole: map[string][]string{}, window: map[string]bool{}}
+	for _, rows := range w.Windows {
+		for _, row := range rows {
+			// A role the draft removes takes its assignments with it.
+			if _, ok := w.Roles[row.Role]; ok {
+				for _, r := range cl.of(row.Role) {
+					h.window[r] = true
+				}
+			}
+		}
+	}
 	direct := map[string][]string{}
 	for role, hs := range w.Holders {
 		for _, u := range hs {

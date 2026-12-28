@@ -40,3 +40,10 @@ func (a *App) handleSelfRequests(w http.ResponseWriter, r *http.Request, userID 
 	a.enrichApproverRows(r.Context(), out)
 	writeJSON(w, http.StatusOK, map[string]any{"requests": out})
 }
+
+// approvalsPage is the address where a person answers a request. The bare
+// address of the self-service page takes an admin to the console after the
+// sign-in, so a sentence about an answer names this one.
+func (a *App) approvalsPage() string {
+	return a.selfServicePage() + "approvals"
+}

@@ -65,7 +65,8 @@ provenance: >-
   enrollment role), POST /v1/approver/enroll (201 with the approver
   credential), GET /v1/approver/pending (the decidable rows, each with a
   single-use challenge) and POST /v1/approver/decide (the signed decision,
-  200 with the final state).
+  200 with the final state, and 401 session_required for a browser without
+  its person's session in the Straza-Session header).
   suspect: the sentence a confirm gate refuses with and the reason of the
   allowed retry, neither published for this mode, so the deny steps assert
   the retry instruction alone and the retry's reason is asserted as the
@@ -333,6 +334,18 @@ steps:
     want: {status: 201}
 
   # 6. The requester confirms on the device that signs, and her retry runs once.
+  # The browser alone is not she, so its signed decision without her session
+  # is refused first and leaves the record as it was.
+  - name: quinn's browser cannot confirm for her while nobody is signed in on it
+    approver:
+      as: quinn
+      action: decide
+      request: ${confirmHold}
+      verdict: approve
+      signedOut: true
+    want:
+      status: 401
+      body: {code: session_required}
   - name: quinn confirms her own request on her enrolled browser, signed, in her own words
     approver:
       as: quinn

@@ -1,20 +1,24 @@
 import * as React from "react";
-import { ArrowDownIcon, ArrowUpIcon } from "lucide-react";
+import { ArrowDownIcon, ArrowUpIcon, CheckIcon } from "lucide-react";
 import { Chip, OutcomeChip, Pill } from "@/components/chip";
 import { Segmented } from "@/components/segmented";
 import { Door, Panel, PanelNote } from "@/components/overview-parts";
 import { type ChartKind, DecisionChart, countedBars, dayBuckets, dayMonth } from "@/components/overview-decision-chart";
+import { OwnDays } from "@/components/overview-own-days";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
-import type { DecisionBucket, DecisionsBlock, StoppedRow } from "@/lib/api";
+import type { ApprovedRow, DecisionBucket, DecisionsBlock, StoppedRow } from "@/lib/api";
+import { FACT_DECIDED_BY, NONE_GIVEN, PHASE_WORD, THEIR_REASON, phaseTone } from "@/lib/approval-words";
 import {
   CATALOG_APART, COUNTING_CHIP, DECIDED_ALLOWED, DECIDED_APPROVAL, DECIDED_DENIED, DECIDED_PANEL, DECIDED_UNREAD, type DecisionWindow, LAST_HOUR_READING, LAST_HOUR_UNREAD, LAST_HOUR_UNSUPPORTED,
-  NAMES_CUT, OPEN_AUDIT, STOPPED_COLUMN, STOPPED_TITLE, STOPPED_UNREAD, TOTAL_LABEL, WINDOWS, WINDOW_LABEL, WINDOW_WORD, beforeLine, countedUpTo, decidedHelp, decidedNone, nfmt,
-  outcomeWord, reasonLine, seatLine, stoppedHelp, stoppedNone, stoppedRowLabel, toolWords,
+  NAMES_CUT, OPEN_AUDIT, OTHER_TOOLS, OWN_PERIOD, STOPPED_COLUMN, STOPPED_TITLE, STOPPED_UNREAD, TOTAL_LABEL, WINDOWS, WINDOW_LABEL, WINDOW_WORD, beforeLine, countedUpTo, decidedHelp, decidedNone,
+  hourly, nfmt, outcomeWord, reasonLine, seatLine, stoppedHelp, stoppedNone, stoppedRowLabel, toolWords, windowWord,
 } from "@/lib/config-words";
+import { type FixedWindow, isOwn, lastDays, ownLength } from "@/lib/own-period";
 import { put } from "@/lib/handoff";
 import { navigate } from "@/lib/router";
 import { useTimeZone } from "@/lib/timezone";
+import { absTime, agoWord } from "@/lib/words";
 
 // Shown is what the statistics panels show for the window on the switch:
 // the block the server counted for it, or why there is none. why is
@@ -26,7 +30,7 @@ export type Shown = { win: DecisionWindow; block: DecisionsBlock | null; why: ""
 // WindowPill names the window a panel counts. A pill in a panel heading
 // keeps its own weight, not the heading's.
 export function WindowPill({ win }: { win: DecisionWindow }) {
-  return <Pill data-window-pill className="font-normal">{WINDOW_WORD[win].label}</Pill>;
+  return <Pill data-window-pill className="font-normal">{windowWord(win).label}</Pill>;
 }
 
 // NamesCut says an hour of the window held more names than the server
@@ -36,16 +40,25 @@ export function NamesCut({ block }: { block: DecisionsBlock | null }) {
 }
 
 // countingThrough is the date older records are counted up to, which only
-// the 7 and 30 day views show: null once every record is counted, and ""
-// while the count has stored no position yet, which counts nothing.
-const countingThrough = (shown: Shown): string | null => (shown.win === "7d" || shown.win === "30d") && shown.block?.counting ? shown.block.counting.through || "" : null;
+// the 7 and 30 day views and a period of the reader's own show: null once
+// every record is counted, and "" while the count has stored no position
+// yet, which counts nothing.
+const countingThrough = (shown: Shown): string | null => shown.win !== "hour" && shown.win !== "day" && shown.block?.counting ? shown.block.counting.through || "" : null;
+
+// kindOf is what one bar of the window is. A period of the reader's own
+// draws hours up to 7 days and days above, and one day alone has the clock
+// under its hours as the 24 hours do.
+function kindOf(win: DecisionWindow): ChartKind {
+  if (isOwn(win)) return ownLength(win) === 1 ? "hour" : hourly(win) ? "week" : "day";
+  return win === "hour" ? "minute" : win === "7d" ? "week" : win === "30d" ? "day" : "hour";
+}
 
 // seriesOf is what the chart draws for the window: its bars, what a bar is,
 // and how many bars from the oldest the server has counted.
 function seriesOf(shown: Shown, zone: "utc" | "local"): { bars: DecisionBucket[]; kind: ChartKind; counted: number } {
   const b = shown.block;
   if (!b) return { bars: [], kind: "hour", counted: 0 };
-  const kind: ChartKind = shown.win === "hour" ? "minute" : shown.win === "7d" ? "week" : shown.win === "30d" ? "day" : "hour";
+  const kind = kindOf(shown.win);
   const bars = kind === "minute" ? b.minutes || [] : kind === "day" ? dayBuckets(b.buckets, zone) : b.buckets;
   const through = countingThrough(shown);
   return { bars, kind, counted: through === null ? bars.length : through ? countedBars(bars, b.buckets, through, kind, zone) : 0 };
@@ -93,8 +106,9 @@ function useFitted() {
 // and is left out when it is zero or the server sent none. The totals are
 // the sums of the bars on screen. The switch in the header picks the window
 // every statistics panel follows: the minutes of the last hour, the hours
-// of the 24 hours and the 7 days, or the days of the 30 days in the zone
-// the header shows.
+// of the 24 hours and the 7 days, the days of the 30 days in the zone the
+// header shows, or a period of the reader's own, whose days stand in two
+// fields above the totals.
 export function Decisions({ shown, onWindow }: { shown: Shown; onWindow: (w: DecisionWindow) => void }) {
   const zone = useTimeZone();
   const fitted = useFitted();
@@ -108,7 +122,9 @@ export function Decisions({ shown, onWindow }: { shown: Shown; onWindow: (w: Dec
   // A window is empty only when every bar is counted: while some are not,
   // the chart stands with them hatched.
   const none = !bars.length || (counted === bars.length && totals.allowed + totals.approval + totals.denied === 0);
-  return <Panel name="decisions" title={DECIDED_PANEL} lead={lead} help={decidedHelp(win)} right={<Segmented label={WINDOW_LABEL} value={win} onChange={onWindow} options={WINDOWS.map((w) => ({ value: w, label: WINDOW_WORD[w].label }))} />}>
+  return <Panel name="decisions" title={DECIDED_PANEL} lead={lead} help={decidedHelp(win)} right={<Segmented<FixedWindow | "own"> label={WINDOW_LABEL} className="max-sm:[&>button]:px-2" value={isOwn(win) ? "own" : win} options={[...WINDOWS.map((w) => ({ value: w, label: WINDOW_WORD[w].label })), { value: "own", label: OWN_PERIOD }]}
+    onChange={(w) => { if (w !== "own") onWindow(w); else if (!isOwn(win)) onWindow(lastDays(7, zone)); }} />}>
+    {isOwn(win) && <OwnDays win={win} onWindow={onWindow} />}
     {!block ? whyNot(shown) && <PanelNote>{whyNot(shown)}</PanelNote> : none ? <PanelNote>{decidedNone(win)}</PanelNote> : <div className="overview-decisions">
       {/* No total is claimed while no bar of the window is counted: before the count has stored a position, or while it has not reached the window. */}
       {(through === null || counted > 0) && <div ref={fitted} className="overview-decision-totals" data-decided-totals>
@@ -122,49 +138,73 @@ export function Decisions({ shown, onWindow }: { shown: Shown; onWindow: (w: Dec
         </div>)}
         {totals.catalog > 0 && <div data-total="catalog"><b>{nfmt(totals.catalog)}</b>{CATALOG_APART}</div>}
       </div>}
-      <DecisionChart key={win} buckets={bars} kind={kind} zone={zone} counted={counted} />
+      <DecisionChart key={win} buckets={bars} kind={kind} zone={zone} counted={counted} own={isOwn(win)} />
       <div className="overview-decision-footer"><Door to="audit" label={OPEN_AUDIT} /></div>
     </div>}
   </Panel>;
 }
 
-// STOPPED_FLOOR is the stopped table's floor: a quarter of it, less the
-// cell's padding, holds the widest outcome chip.
-const STOPPED_FLOOR = "640px";
+// Listed is a row of the stopped table: a tool with its denied calls, with
+// those that wait, or with its approved requests, whose row names the
+// newest approval.
+type Listed = StoppedRow | (ApprovedRow & { outcome: "approved" });
 
-// Stopped lists each outcome with its newest reason behind View reason. The
-// table keeps its heads in every state, and the sentence of an empty one
-// sits in its body.
+// ApprovedChip has the check of the allowed chip, since the chips beside it
+// in the Outcome column have an icon each.
+const ApprovedChip = () => <Chip tone={phaseTone("approved")} icon={CheckIcon} data-outcome="approved">{PHASE_WORD.approved}</Chip>;
+
+// Evidence is the sheet's facts of one row: the newest reason of a stopped
+// one, and who approved the newest request of an approved one, when and
+// with which reason, as the request's own dialog says it. Without the time
+// this reader may not read the reason either, so its line is left out.
+function Evidence({ row }: { row: Listed }) {
+  const approved = row.outcome === "approved" ? row : null;
+  return <>
+    <h3 className="font-mono break-words">{toolWords(row.app, row.tool)}</h3>
+    <dl>
+      <dt>Outcome</dt><dd>{approved ? PHASE_WORD.approved : outcomeWord(row.outcome)}</dd><dt>{STOPPED_COLUMN.times}</dt><dd>{nfmt(row.count)}</dd>
+      {approved && <><dt>{FACT_DECIDED_BY}</dt><dd data-approved-by>{approved.by || NONE_GIVEN}{approved.at && <span className="text-muted-foreground">{" · "}<span className="inline-block">{absTime(approved.at) + " · "}<span className="whitespace-nowrap">{agoWord(approved.at)}</span></span></span>}</dd>
+        {approved.at && <><dt>{THEIR_REASON}</dt><dd data-approved-reason>{approved.reason ? "“" + approved.reason + "”" : NONE_GIVEN}</dd></>}</>}
+    </dl>
+    {!approved && <pre>{row.reason}</pre>}
+  </>;
+}
+
+// Stopped lists each outcome with its newest reason behind View reason: the
+// tools with denied and waiting calls first, then those with approved
+// requests, which have places of their own. The other tools of the approved
+// ones share the last row, so the approved rows add up to the count beside
+// them. The table keeps its heads in every state, and the sentence of an
+// empty one sits in its body.
 export function Stopped({ shown }: { shown: Shown }) {
   const { win, block, why } = shown;
-  const [record, setRecord] = React.useState<StoppedRow | null>(null);
+  const [record, setRecord] = React.useState<Listed | null>(null);
   const trigger = React.useRef<HTMLButtonElement | null>(null);
-  const rows = block?.stopped || [];
+  const rows: Listed[] = [...(block?.stopped || []), ...(block?.approved || []).map((r) => ({ ...r, outcome: "approved" as const }))];
+  const other = block?.approvedOther || 0;
   React.useEffect(() => { if (!block) setRecord(null); }, [block]);
   React.useEffect(() => setRecord(null), [win]);
   const openAudit = (seq: number) => { put("audit", { seq }); navigate("audit"); };
   const note = block ? stoppedNone(win) : why === "denied" ? seatLine(STOPPED_TITLE, "config") : why === "reading" ? "" : STOPPED_UNREAD;
   return <>
     <Panel name="stopped" title={STOPPED_TITLE} lead={<><WindowPill win={win} /><NamesCut block={block} /></>} help={stoppedHelp(win)} right={<Door to="audit" />} flush>
-      <div className="overflow-x-auto">
-        {/* The floor keeps the Outcome column wide enough for the needs approval chip, so a narrow window scrolls the table in its box. */}
-        <table className="w-full table-fixed text-dense" style={{ minWidth: STOPPED_FLOOR }}><colgroup><col style={{ width: "37%" }} /><col style={{ width: "12%" }} /><col style={{ width: "25%" }} /><col style={{ width: "26%" }} /></colgroup>
-          <thead><tr className="border-b border-border"><th className="text-left">{STOPPED_COLUMN.tool}</th><th className="text-right">{STOPPED_COLUMN.times}</th><th className="text-left">{STOPPED_COLUMN.outcome}</th><th className="text-left">Evidence</th></tr></thead>
-          <tbody>{rows.length ? rows.map((r) => {
-            const tool = toolWords(r.app, r.tool);
-            return <tr key={tool + r.outcome} data-stopped={tool} className="border-b border-border last:border-b-0">
-              <td className="font-mono text-caption">{tool}</td><td className="text-right tabular-nums">{nfmt(r.count)}</td>
-              <td><OutcomeChip outcome={r.outcome} /></td>
-              <td><Button variant="link" size="sm" className="overview-text-button" aria-label={stoppedRowLabel(tool)} onClick={(e) => { trigger.current = e.currentTarget; setRecord(r); }}>View reason</Button></td>
-            </tr>;
-          }) : <tr><td colSpan={4} className="overview-table-empty">{note && <PanelNote>{note}</PanelNote>}</td></tr>}</tbody>
-        </table>
-      </div>
+      {/* A panel too narrow for the four columns draws each row in two lines, in overview.css. */}
+      <table className="w-full table-fixed text-dense"><colgroup><col style={{ width: "37%" }} /><col style={{ width: "12%" }} /><col style={{ width: "25%" }} /><col style={{ width: "26%" }} /></colgroup>
+        <thead><tr className="border-b border-border"><th className="text-left">{STOPPED_COLUMN.tool}</th><th className="text-right">{STOPPED_COLUMN.times}</th><th className="text-left">{STOPPED_COLUMN.outcome}</th><th className="text-left">Evidence</th></tr></thead>
+        <tbody>{rows.length || other ? <>{rows.map((r) => {
+          const tool = toolWords(r.app, r.tool);
+          return <tr key={tool + r.outcome} data-stopped={tool} className="border-b border-border last:border-b-0">
+            <td className="font-mono text-caption">{tool}</td><td className="text-right tabular-nums">{nfmt(r.count)}</td>
+            <td>{r.outcome === "approved" ? <ApprovedChip /> : <OutcomeChip outcome={r.outcome} />}</td>
+            <td><Button variant="link" size="sm" className="overview-text-button" aria-label={stoppedRowLabel(tool)} onClick={(e) => { trigger.current = e.currentTarget; setRecord(r); }}>View reason</Button></td>
+          </tr>;
+        })}{other > 0 && <tr data-stopped-other className="border-b border-border last:border-b-0"><td className="text-muted-foreground">{OTHER_TOOLS}</td><td className="text-right tabular-nums">{nfmt(other)}</td><td><ApprovedChip /></td><td /></tr>}</> : <tr><td colSpan={4} className="overview-table-empty">{note && <PanelNote>{note}</PanelNote>}</td></tr>}</tbody>
+      </table>
     </Panel>
     <Sheet open={!!record} onOpenChange={(open) => { if (!open) setRecord(null); }}>
       <SheetContent className="overflow-y-auto" onCloseAutoFocus={(e) => { e.preventDefault(); trigger.current?.focus(); }}>
         <SheetHeader><SheetTitle>Tool decision evidence</SheetTitle><SheetDescription>{reasonLine(win)}</SheetDescription></SheetHeader>
-        {record && <div className="overview-evidence"><h3 className="font-mono break-words">{toolWords(record.app, record.tool)}</h3><dl><dt>Outcome</dt><dd>{outcomeWord(record.outcome)}</dd><dt>{STOPPED_COLUMN.times}</dt><dd>{nfmt(record.count)}</dd></dl><pre>{record.reason}</pre><Button variant="outline" onClick={() => openAudit(record.seq)}>Open in Audit</Button></div>}
+        {record && <div className="overview-evidence"><Evidence row={record} /><Button variant="outline" onClick={() => openAudit(record.seq)}>Open in Audit</Button></div>}
       </SheetContent>
     </Sheet>
   </>;

@@ -183,20 +183,24 @@ func TestConvert(t *testing.T) {
 		{"external-ref.yaml", left{{"POST", "/things", "It refers to another file, and Straza reads only this one."}}, nil},
 		{"missing-ref.yaml", left{{"POST", "/things", `It refers to "#/components/schemas/Nope", which the file does not hold.`}}, nil},
 		{"cookie.yaml", left{{"GET", "/session", "It takes a cookie parameter."}}, nil},
-		{"multipart.yaml", left{{"POST", "/files", "It uploads a file."}, {"PUT", "/files", "It uploads a file."}}, nil},
+		{"multipart.yaml", nil, func(t *testing.T, d *Document) {
+			post, put := tool(t, d, "POST", "/files").Rest, tool(t, d, "PUT", "/files").Rest
+			if post.Request.Encoding != "multipart" || put.Request.Encoding != "raw" || post.Access != "write" || put.Access != "write" {
+				t.Errorf("tools %+v and %+v", post, put)
+			}
+		}},
 		{"xml.yaml", left{{"POST", "/orders", "It takes an XML body."}}, nil},
 		{"head.yaml", left{{"HEAD", "/items", "It sends HEAD, which a REST API server does not run."}}, func(t *testing.T, d *Document) {
 			if !reflect.DeepEqual(d.LeftOut[0].Tags, []string{"items"}) {
 				t.Errorf("tags of the left-out operation = %v", d.LeftOut[0].Tags)
 			}
 		}},
-		{"body-types.yaml", left{
-			{"POST", "/image", "It takes a body that is neither JSON nor form fields."},
-			{"POST", "/plain", "It takes a body that is neither JSON nor form fields."},
-			{"PUT", "/raw", "It uploads a file."},
-		}, func(t *testing.T, d *Document) {
-			if tl := tool(t, d, "POST", "/both"); tl.Rest.Request.Encoding != "json" {
-				t.Errorf("encoding = %q", tl.Rest.Request.Encoding)
+		{"body-types.yaml", nil, func(t *testing.T, d *Document) {
+			for op, want := range map[string]string{"POST /both": "json", "POST /image": "raw", "POST /plain": "raw", "PUT /raw": "raw"} {
+				method, path, _ := strings.Cut(op, " ")
+				if tl := tool(t, d, method, path); tl.Rest.Request.Encoding != want {
+					t.Errorf("%s: encoding = %q", op, tl.Rest.Request.Encoding)
+				}
 			}
 		}},
 		{"read-only.yaml", nil, func(t *testing.T, d *Document) {
@@ -306,7 +310,7 @@ func TestConvert(t *testing.T) {
 				t.Errorf("params = %+v", got)
 			}
 		}},
-		{"swagger2-formdata.yaml", left{{"POST", "/files.upload", "It uploads a file."}}, func(t *testing.T, d *Document) {
+		{"swagger2-formdata.yaml", nil, func(t *testing.T, d *Document) {
 			tl := tool(t, d, "POST", "/chat.postMessage")
 			want := `{"properties":{"channel":{"description":"The channel to post to.","type":"string"},"ids":{"items":{"type":"string"},"type":"array"},"text":{"type":"string"}},"required":["channel"],"type":"object"}`
 			if got := jsonOf(t, tl.Rest.Body); got != want || tl.Rest.Request.Encoding != "form" {

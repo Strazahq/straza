@@ -1,10 +1,29 @@
-# SCIM Profile, v1beta1 (revision 28)
+# SCIM Profile, v1beta1 (revision 29)
 
 Status: **beta**. The profile began as v1alpha1, and the move to beta
 changed no wire format. Conformance transcripts: `spec/conformance/scim/*.json`. The
 platform's SCIM server MUST satisfy every transcript; they double as request
 examples for the identity manager guides at
 https://docs.straza.ai/guides/connect-identity/.
+
+Revision 29 (2026-12-26): `userName` is one name in any upper and lower
+case, as RFC 7643 says of it (`caseExact` false). A filter on it finds the
+user whatever case it asks in. A create, a replace or a patch that would
+give a user a name another live user has in another case answers `409`
+scimType `uniqueness`, where earlier revisions stored a second user. A
+write whose `userName` differs from the stored one in nothing but the case
+renames nobody and answers the stored spelling, because policies and
+sponsors name a user as stored, and a create that revives a deactivated
+row (§1) keeps its spelling too. A manager and a sponsor are found the same
+way. `externalId` stays exact. Two live users that an earlier revision
+stored under one name in different case both stay and can both be written,
+and a filter that names neither exactly answers both. A replace or a
+patch that deactivates the user and also asks for a name another user has
+answers the `409` and deactivates the user all the same. The transcript
+`user-name-case.json` pins the names. The reference
+server's tests replay it, and it was fired at the eval stack on
+2026-12-26 with every step as written: [live]. An identity manager that always sends one
+spelling of a name reads every answer unchanged.
 
 Revision 28 (2026-11-22): a disable in Straza, the console's or the admin API's, writes its
 revocation with the origin `admin-disable`, so that an enable in Straza lifts the disable and
@@ -383,7 +402,8 @@ Base path: `/scim/v2`. Content type: `application/scim+json` (plain
 | `/Schemas`, `/ResourceTypes` | ✓ | n/a | n/a | n/a | n/a |
 | `/Bulk` | n/a | **501** | n/a | n/a | n/a |
 
-- **Filters**: exactly `userName eq "..."`, `externalId eq "..."` (Users) and
+- **Filters**: exactly `userName eq "..."` in any upper and lower case
+  (revision 29), `externalId eq "..."` (Users) and
   `displayName eq "..."` (Groups; the Groups `externalId` filter retired
   with revision 12). Anything else → `400` scimType `invalidFilter`.
   Unfiltered GET lists all resources with `startIndex`/`count` paging.
@@ -471,7 +491,7 @@ area (strazactl api-token create --scope scim:read,scim:write for an IdM)`).
 |---|---|---|
 | `id` | `id` | server-assigned, immutable |
 | `externalId` | `external_id` | IdM's identifier; enrollment links ID tokens by it |
-| `userName` | `username` | required, unique → `409` scimType `uniqueness`; a conflict with a **disabled scim-origin** row instead revives it in place (revision 6, §1) |
+| `userName` | `username` | required, unique in any upper and lower case, and rendered in the spelling first stored (revision 29) → `409` scimType `uniqueness`; a conflict with a **disabled scim-origin** row instead revives it in place (revision 6, §1) |
 | `displayName` (or `name.formatted`) | `display` | `displayName` wins when both present |
 | `title` | `title` | CORE (RFC 7643 §4.1.1), revision 10: job title / human-readable function, for agents too ("Deploy bot"). Standard replace semantics like `displayName` (the §3.2 typology PUT deviation does NOT apply); omitted from responses when empty |
 | `emails[primary].value` (or first) | `email` | single value stored |
@@ -668,7 +688,8 @@ Rules:
   in a PATCH right after the create.
 - The value names the manager by its Straza `id`, which RFC 7643 asks for
   and Entra sends, or by its `userName`. Straza looks it up as an id
-  first, and stores the manager's `userName` as the sponsor.
+  first, then as a `userName` in any upper and lower case (revision 29),
+  and stores the manager's `userName` as the sponsor.
 - In a PATCH, a manager Straza does not know answers `400` scimType
   `invalidValue`, and nothing is saved. The break-glass account answers
   as an unknown manager. A manager in a shape Straza does not read, such

@@ -13,6 +13,7 @@ import (
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/events"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 // startSpineBus boots a throwaway JetStream server and a Bus over it (the
@@ -31,7 +32,7 @@ func startSpineBusJS(t *testing.T) (*events.Bus, jetstream.JetStream, context.Co
 	t.Helper()
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		NoLog: true, NoSigs: true,
 	})
 	if err != nil {

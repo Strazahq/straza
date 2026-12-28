@@ -45,7 +45,7 @@ export const INVOICES: OpenAPIImport = {
     }),
   ],
   left_out: [
-    { method: "POST", path: "/invoices/{invoiceId}/attachments", reason: "It uploads a file.", tags: ["Invoices"] },
+    { method: "POST", path: "/invoices/{invoiceId}/attachments", reason: "It takes an XML body.", tags: ["Invoices"] },
     { method: "", path: "/reports/export", reason: "Its entry in the file is not an operation.", tags: [] },
   ],
   incomplete: false,

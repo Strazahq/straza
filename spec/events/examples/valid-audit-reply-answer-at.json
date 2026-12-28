@@ -1,0 +1,17 @@
+{
+  "specversion": "1.0",
+  "id": "019b45d0-6c1e-7d42-8a35-3f0c7b9e2a11",
+  "type": "straza.audit.reply",
+  "source": "straza",
+  "time": "2026-12-22T09:14:32Z",
+  "data": {
+    "session": "019b45cf-1a2b-7c3d-9e4f-000000000021",
+    "user": "0197fa3d-3333-7abc-9def-000000000003",
+    "harness": "claude-code/2.1.0",
+    "content": "I will read the deploy log of café-api first.\nThe log stops at the migration step.\nThe deploy failed because the migration needs a column that staging does not have yet. Run the migration of the billing service first, then deploy again.",
+    "answerAt": 84,
+    "mode": "verbatim",
+    "truncated": false,
+    "contentHash": "sha256:cf5da768066716be09557cda15a05fb76228f878beef3197c0d23f05e7e01bc5"
+  }
+}

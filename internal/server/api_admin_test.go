@@ -11,13 +11,15 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/store"
 )
 
 // adminReq performs an authenticated admin API call and decodes the JSON
 // response into out (which may be nil). It sends the approver app build 29,
-// the minimum, so that a phone passes it on every approver route.
-func adminReq(t *testing.T, method, urlStr, bearer string, body any, out any) int {
+// the minimum, so that a phone passes it on every approver route, and the
+// headers of hdr after it.
+func adminReq(t *testing.T, method, urlStr, bearer string, body any, out any, hdr ...map[string]string) int {
 	t.Helper()
 	var reader *bytes.Reader
 	if body != nil {
@@ -33,6 +35,11 @@ func adminReq(t *testing.T, method, urlStr, bearer string, body any, out any) in
 	req.Header.Set("X-Straza-App-Build", "29")
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	for _, h := range hdr {
+		for k, v := range h {
+			req.Header.Set(k, v)
+		}
 	}
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
@@ -109,12 +116,13 @@ func TestSessionJanitorAndUsernames(t *testing.T) {
 }
 
 // TestStandaloneStarterPolicy pins that a fresh standalone store boots with
-// the starter PolicySet active (recursive force-delete denies with an
-// actionable reason while ordinary commands stay allowed), and neither a
-// restart nor an operator deletion resurrects or duplicates it.
+// the starter PolicySet active (recursive force-delete and the harmless
+// sample command deny with an actionable reason while ordinary commands stay
+// allowed), and neither a restart nor an operator deletion resurrects or
+// duplicates it.
 func TestStandaloneStarterPolicy(t *testing.T) {
 	t.Parallel()
-	sharedDir := t.TempDir()
+	sharedDir := eventstest.Dir(t)
 	shared := func(cfg *config.Config) {
 		cfg.DataDir = sharedDir
 		cfg.Store.DSN = filepath.Join(sharedDir, "straza.db")
@@ -147,6 +155,42 @@ func TestStandaloneStarterPolicy(t *testing.T) {
 			"Delete files individually, or an admin can edit the standalone-starter PolicySet."
 		if dec["reason"] != wantReason {
 			t.Errorf("starter deny reason = %q, want %q", dec["reason"], wantReason)
+		}
+		// The second sample rule denies a command that only prints its own
+		// words, as straza exec and as a harness's shell tool send it.
+		const sample = "echo straza-should-block-this"
+		const sampleReason = "Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. " +
+			"An admin can delete it in the standalone-starter PolicySet."
+		for _, ev := range []struct {
+			name    string
+			command string
+			argv    []string
+			denied  bool
+		}{
+			{"straza exec", sample, []string{"echo", "straza-should-block-this"}, true},
+			{"a shell tool", sample, nil, true},
+			{"a shell tool with double quotes", `echo "straza-should-block-this"`, nil, true},
+			{"a shell tool with single quotes", `echo 'straza-should-block-this'`, nil, true},
+			{"a shell tool with more spaces", "  echo   straza-should-block-this ", nil, true},
+			{"a shell tool that wraps the command in bash -lc", `bash -lc "echo straza-should-block-this"`, nil, true},
+			{"another word", "echo straza-should-not-block-this", nil, false},
+			{"the word alone", "straza-should-block-this", nil, false},
+			{"a search for the word", "grep -r straza-should-block-this .", nil, false},
+		} {
+			call := map[string]any{"kind": "tool.pre", "tool": "shell.exec", "command": ev.command}
+			if ev.argv != nil {
+				call["argv"] = ev.argv
+			}
+			code, dec := decide(t, base, tok, call)
+			if code != http.StatusOK {
+				t.Fatalf("%s: decision = %d %v", ev.name, code, dec)
+			}
+			switch {
+			case ev.denied && (dec["effect"] != "deny" || dec["ruleId"] != "block-test-command" || dec["reason"] != sampleReason):
+				t.Errorf("%s: decision = %v, want deny by block-test-command with the reason %q", ev.name, dec, sampleReason)
+			case !ev.denied && dec["effect"] != "allow":
+				t.Errorf("%s: decision = %v, want allow", ev.name, dec)
+			}
 		}
 		// Ordinary work is untouched (standalone allow default).
 		if _, dec := decide(t, base, tok, map[string]any{

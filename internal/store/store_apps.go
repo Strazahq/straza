@@ -1,6 +1,13 @@
 package store
 
-import "context"
+import (
+	"context"
+	"errors"
+)
+
+// ErrOwnerNotActive marks a put of a person's own credential row that
+// stored nothing, because no active account has the owner's id.
+var ErrOwnerNotActive = errors.New("store: the account of the credential's owner is not active")
 
 // AppRepo manages MCP app records. Apps are soft-deleted.
 type AppRepo interface {
@@ -41,13 +48,24 @@ type CredentialRepo interface {
 	// Put writes the one row of c's app, scope and owner in one statement:
 	// it inserts the row, or replaces the kind, payload and meta of the
 	// row the owner holds and sets its rotation time, keeping its id and
-	// creation time. It answers the stored row.
+	// creation time. It answers the stored row. A row of scope user is
+	// stored only while an active account has the owner's id, judged in the
+	// statement that writes it, and answers ErrOwnerNotActive otherwise.
 	Put(ctx context.Context, c Credential) (Credential, error)
 	GetByID(ctx context.Context, id string) (Credential, error)
 	ListByApp(ctx context.Context, appID string) ([]Credential, error)
 	// ListByOwner returns every row of one scope held by one owner id,
 	// oldest first: a user's grants across apps, or a role's statics.
 	ListByOwner(ctx context.Context, scope, ownerID string) ([]Credential, error)
-	Update(ctx context.Context, c Credential) (Credential, error)
+	// Update writes the payload and meta of next over the row was was read
+	// as, and answers the row it wrote. It writes only while the row still
+	// is that row, with the same id, kind, payload and meta. A row that was
+	// changed, replaced or removed since then is left as it is and answers
+	// ErrNotFound.
+	Update(ctx context.Context, was, next Credential) (Credential, error)
 	Delete(ctx context.Context, id string) error
+	// DeleteByOwner removes every row of one scope held by one owner id in
+	// one statement and answers the rows it removed, oldest first, none
+	// when the owner holds none.
+	DeleteByOwner(ctx context.Context, scope, ownerID string) ([]Credential, error)
 }

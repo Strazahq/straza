@@ -1,0 +1,32 @@
+# INVALID: grant assertion with a keyId, which goes with grant self_signed only
+# (revision 17). The rest is valid-rest-assertion-subject.yaml. Derived from
+# Google's published pages, not fired. The account, the project, the person
+# and the key id are made up.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: drive
+server:
+  name: example/drive
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://www.googleapis.com
+      tools:
+        - name: files_list
+          access: read
+          description: Lists the files that the person can see.
+          request: {method: GET, path: /drive/v3/files}
+          params:
+            pageSize: {in: query, type: integer, description: How many files to answer at most.}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: assertion
+      tokenUrl: https://oauth2.googleapis.com/token
+      clientId: drive@example-project.iam.gserviceaccount.com
+      scopes: [https://www.googleapis.com/auth/drive.readonly]
+      subject: kim@example.com
+      keyId: ABC123DEFG

@@ -17,18 +17,22 @@ import (
 // The two halves of finishing a caller's own sign-in. The provider sends the
 // browser to GET /v1/connect/callback, which no session can reach, so that
 // half redeems and stores nothing: a signed state proves who started a
-// sign-in, never who is finishing it. The Credentials tab then posts the code
+// sign-in, never who is finishing it. The MCP servers page then posts the code
 // and the state with the person's session, and the sign-in is stored only
 // when the state names the user of that session.
 
-// connectPagePath is the Credentials tab of the self-service page, where a
-// person starts a sign-in and where the provider's answer is finished.
+// connectPagePath is the MCP servers page of self-service, where a person
+// starts a sign-in and where the provider's answer is finished. It is the
+// page's older address, which every version of the page knows and the current
+// one forwards with all that stands behind the #. During an upgrade an older
+// replica can serve the page, and that one takes /self-service/servers for
+// Home and drops the provider's code.
 const connectPagePath = "/self-service/credentials"
 
 // handleConnectCallback is the provider's return address. It redeems
 // nothing and stores nothing: it moves the provider's answer behind the # of
-// the Credentials tab's address, a fixed same-origin path built from no part
-// of the request. GET /v1/connect/callback.
+// the address of the MCP servers page, a fixed same-origin path built from no
+// part of the request. GET /v1/connect/callback.
 func (a *App) handleConnectCallback(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	hand := url.Values{}
@@ -40,7 +44,7 @@ func (a *App) handleConnectCallback(w http.ResponseWriter, r *http.Request) {
 		hand.Set("state", q.Get("state"))
 	default:
 		connectPage(w, http.StatusBadRequest, "Nothing to finish",
-			"This address is where a provider sends your browser after a sign-in, and it was opened without one. Start the sign-in again from your credentials page.")
+			"This address is where a provider sends your browser after a sign-in, and it was opened without one. Start the sign-in again from your MCP servers page.")
 		return
 	}
 	w.Header().Set("Location", connectPagePath+"#connect&"+hand.Encode())
@@ -137,9 +141,14 @@ func (a *App) handleConnectFinish(w http.ResponseWriter, r *http.Request, userID
 
 	grant, expiry, err := secrets.ExchangeCode(r.Context(), a.oauthHTTP, p, req.Code, a.connectRedirectURI())
 	if err != nil {
-		a.fail(w, r, http.StatusBadGateway, fmt.Sprintf(
-			"%s rejected the sign-in code, so nothing was stored. A code works once and for a short time. Press Sign in with %s again",
-			providerName, providerName), err)
+		msg := fmt.Sprintf("%s rejected the sign-in code, so nothing was stored. A code works once and for a short time. Press Sign in again. "+
+			"If it happens again, an administrator finds the cause in the strazad log.", providerName)
+		if errors.As(err, new(*url.Error)) {
+			// The request got no answer, so the provider never judged the code.
+			msg = "Straza could not reach the sign-in provider, so nothing was stored. Try again in a few minutes. " +
+				"If it happens again, ask an administrator to look for the cause in the strazad log."
+		}
+		a.fail(w, r, http.StatusBadGateway, msg, err)
 		return
 	}
 	meta := secrets.GrantMeta{
@@ -151,7 +160,13 @@ func (a *App) handleConnectFinish(w http.ResponseWriter, r *http.Request, userID
 	if prev, ok, err := a.broker.UserRowFor(r.Context(), row.ID, userID); err == nil && ok {
 		meta.AllowAgents = prev.Meta.AllowAgents
 	}
-	if _, err := a.broker.SetGrant(r.Context(), row.ID, userID, grant, meta); err != nil {
+	_, err = a.broker.SetGrant(r.Context(), row.ID, userID, grant, meta)
+	switch {
+	case err == nil, errors.Is(err, secrets.ErrNotLoaded):
+	case errors.Is(err, store.ErrOwnerNotActive):
+		apiError(w, http.StatusConflict, fmt.Sprintf(ownerNotActive, a.setterName(r.Context(), userID)))
+		return
+	default:
 		// A server added again under a removed name is a new row with a new
 		// id, so a grant that names the id read before the removal meets no
 		// row and the store refuses it, which is the one way the row read
@@ -169,8 +184,8 @@ func (a *App) handleConnectFinish(w http.ResponseWriter, r *http.Request, userID
 	})
 	// Convergence hint: other pods reload the broker cache so the
 	// fresh grant serves calls on any pod, not just the one that connected.
-	a.emitEvent(r, "straza.apps.updated", map[string]any{"change": "grant", "app": row.Name})
-	writeJSON(w, http.StatusOK, map[string]any{
+	a.grantChanged(r.Context(), row.Name)
+	a.answerStored(w, r, err, http.StatusOK, map[string]any{
 		"app": row.Name, "provider": providerName, "kind": manager.CredentialOAuth, "allow_agents": meta.AllowAgents,
 	})
 }

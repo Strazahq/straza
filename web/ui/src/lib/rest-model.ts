@@ -2,21 +2,23 @@
 // OpenAPI import route, which tools the admin ticks with the edits of each,
 // the console's own checks of the fields, and the runtime block of kind
 // rest that goes out in the manifest (SPEC.md section 9).
-import type { Credential, ManifestDoc } from "./api";
+import type { Credential, ManifestDoc, RestAddress } from "./api";
+import { type FileLimit, fileLimits, requestWords } from "./file-words";
 import {
   BASE_EMPTY, BASE_HTTPS, BASE_PARTS, DESCRIBE, HEADER_BAD, IN_BODY, NAME_RULE, NAME_THE_HEADER, OVER_LIMIT, PICK_ONE, READ_OFF, TYPE_AGAIN, VALUE_BAD, VALUE_MISSING,
-  credentialTravels, headerFrames, headerMissing, headerOverrides, HEADER_HOST, listedTwice, onlyStraza, otherMethod, servedTooLong, twinNamed,
+  credentialTravels, fromNotTicked, headerFrames, headerMissing, headerOverrides, HEADER_HOST, listedTwice, onlyStraza, otherMethod, servedTooLong, twinNamed,
 } from "./rest-words";
 
 // RestToolDoc is one tool of runtime.rest.tools in the manifest's JSON form,
 // manager.RestTool. The console edits its name, description and access and
 // the descriptions of its parameters and body members, and every other
-// member, known or not, goes back as it came.
+// member, known or not, goes back as it came. A request holds a path, or an
+// address in its place.
 export type RestToolDoc = {
   name: string;
   access: string;
   description: string;
-  request: { method: string; path: string; encoding?: string; [member: string]: unknown };
+  request: { method: string; path?: string; address?: RestAddress; encoding?: string; [member: string]: unknown };
   params?: Record<string, Record<string, unknown>>;
   body?: Record<string, unknown>;
   responseHeaders?: string[];
@@ -26,8 +28,9 @@ export type RestToolDoc = {
 
 // ImportTool is one operation of the file as a tool, with the operation's
 // tags and the codes of what the conversion changed, such as
-// name-shortened.
-export type ImportTool = { tool: RestToolDoc; tags: string[]; notes: string[] };
+// name-shortened. names holds, by the code, the arguments or headers that a
+// note is about.
+export type ImportTool = { tool: RestToolDoc; tags: string[]; notes: string[]; names?: Record<string, string[]> };
 
 // LeftOutOp is one operation a REST API server cannot take, and why. Its
 // method is "" for a path whose entry holds no operation.
@@ -92,16 +95,16 @@ const HEADER_VALUE_RE = /^[\t\x20-\x7e]{1,1024}$/;
 // hides. A text holding it, or an address whose query or fragment Straza
 // hid as "?…" or "#…", holds a mask.
 const MASK = "[REDACTED]";
-const holdsMask = (s: string) => s.includes(MASK) || s.includes("?…") || s.includes("#…");
+export const holdsMask = (s: string) => s.includes(MASK) || s.includes("?…") || s.includes("#…");
 
-// keysOf answers the key of each tool, its method and path. A second tool
+// keysOf answers the key of each tool, its request in words. A second tool
 // of the same method and path, which a file can hold when two of its paths
 // differ only in how they write a place, gets its place in the list
 // added, so no two rows share a tick.
 export function keysOf(tools: ImportTool[]): string[] {
   const seen = new Set<string>();
   return tools.map(({ tool }, i) => {
-    const key = tool.request.method + " " + tool.request.path;
+    const key = requestWords(tool.request);
     const unique = seen.has(key) ? key + " #" + (i + 1) : key;
     seen.add(unique);
     return unique;
@@ -141,14 +144,17 @@ export function carried(s: Selection, keys: string[]): Selection {
 // edited description of a parameter goes to params.KEY.description, and one
 // of a body member to body.properties.NAME.description, where the manifest
 // holds them. An edit of a parameter or member the tool does not hold, or
-// of a member whose schema is not a mapping, changes nothing. The maps are
-// built with Object.fromEntries, so a key such as __proto__ stays a key.
+// of a member whose schema is not a mapping, changes nothing. A body that
+// is one file is the member body, whose description is the body's own. The
+// maps are built with Object.fromEntries, so a key such as __proto__ stays a
+// key.
 export function applied(tool: RestToolDoc, edit: ToolEdit | undefined): RestToolDoc {
   if (!edit) return tool;
   const out: RestToolDoc = { ...tool, name: edit.name ?? tool.name, description: edit.description ?? tool.description, access: edit.access ?? tool.access };
   if (edit.params && tool.params) out.params = described(tool.params, edit.params) as RestToolDoc["params"];
   const props = propertiesOf(tool.body);
   if (edit.body && props) out.body = { ...tool.body, properties: described(props, edit.body) };
+  else if (edit.body && isOneFile(tool.body)) out.body = described({ [IN_BODY]: tool.body }, edit.body)[IN_BODY] as RestToolDoc["body"];
   return out;
 }
 
@@ -164,13 +170,18 @@ const isMapping = (v: unknown): v is Record<string, unknown> => typeof v === "ob
 // without named members, such as one of type array.
 const propertiesOf = (body: Record<string, unknown> | undefined) => (body && isMapping(body.properties) ? body.properties : null);
 
+// isOneFile says whether a body is one file and nothing else, with the mark
+// on the body itself. The agent gives it in the argument body.
+const isOneFile = (body: unknown) => isMapping(body) && body["x-straza-file"] !== undefined;
+
 // Member is one parameter or body member of a tool: its key, where it
-// travels, whether it is required, and its description, or null for a body
-// member whose schema has no place for one.
-export type Member = { place: "params" | "body"; name: string; where: string; required: boolean; description: string | null };
+// travels, whether it is required, its description, or null for a body
+// member whose schema has no place for one, and the limits of the files it
+// takes, when it takes any.
+export type Member = { place: "params" | "body"; name: string; where: string; required: boolean; description: string | null; files?: FileLimit[] };
 
 // membersOf answers the parameters of a tool in their order, then the
-// members of its body.
+// members of its body, or the body itself when it is one file.
 export function membersOf(tool: RestToolDoc): Member[] {
   const out: Member[] = Object.entries(tool.params ?? {}).map(([name, p]) => ({
     place: "params",
@@ -184,16 +195,61 @@ export function membersOf(tool: RestToolDoc): Member[] {
   const required: unknown[] = Array.isArray(listed) ? listed : [];
   for (const [name, schema] of Object.entries(props ?? {})) {
     const description = isMapping(schema) ? (typeof schema.description === "string" ? schema.description : "") : null;
-    out.push({ place: "body", name, where: IN_BODY, required: required.includes(name), description });
+    out.push({ place: "body", name, where: IN_BODY, required: required.includes(name), description, ...filesOf(schema) });
   }
+  if (isOneFile(tool.body)) out.push({ place: "body", name: IN_BODY, where: IN_BODY, required: true, description: typeof tool.body?.description === "string" ? tool.body.description : "", ...filesOf(tool.body) });
   return out;
 }
 
+// filesOf answers the limits of the files a schema takes, as the member of
+// a Member or a KeyChange, and none for a schema that takes no file.
+function filesOf(schema: unknown): { files?: FileLimit[] } {
+  const files = fileLimits(schema);
+  return files.length ? { files } : {};
+}
+
 // tickedTools answers the ticked tools with their edits, in the order of
-// the list.
+// the list. A tool that sends a file to an address names the tools its
+// address comes from by their names after the edits.
 export function tickedTools(tools: ImportTool[], s: Selection): RestToolDoc[] {
   const keys = keysOf(tools);
-  return tools.flatMap(({ tool }, i) => (s.ticked.has(keys[i]) ? [applied(tool, s.edits.get(keys[i]))] : []));
+  return tools.flatMap(({ tool }, i) => {
+    if (!s.ticked.has(keys[i])) return [];
+    const out = applied(tool, s.edits.get(keys[i]));
+    const from = addressFrom(tool, tools, s);
+    if (!from.length) return [out];
+    return [{ ...out, request: { ...out.request, address: { ...out.request.address, from: Object.fromEntries(from.map((f) => [f.name, f.place])) } } }];
+  });
+}
+
+// AddressFrom is one tool whose answer holds the address another tool sends
+// a file to: its name after the edits, the place of the address in the
+// answer, and whether the tool is ticked.
+export type AddressFrom = { name: string; place: string; ticked: boolean };
+
+// addressFrom answers the tools the address of tool comes from, in the
+// document's order, and none for a tool with a path. A name in the document
+// means the row stored under it, the first of the list, and follows that
+// row's rename. While that row is not ticked, another ticked tool of the
+// name stands for it, such as the file's own under a new path.
+export function addressFrom(tool: RestToolDoc, tools: ImportTool[], s: Selection): AddressFrom[] {
+  const from = Object.entries(tool.request.address?.from || {});
+  if (!from.length) return [];
+  const keys = keysOf(tools);
+  const nameOf = (i: number) => s.edits.get(keys[i])?.name || tools[i].tool.name;
+  return from.map(([stored, place]) => {
+    const i = tools.findIndex((t) => t.tool.name === stored);
+    if (i >= 0 && s.ticked.has(keys[i])) return { name: nameOf(i), place, ticked: true };
+    if (tools.some((_, j) => s.ticked.has(keys[j]) && nameOf(j) === stored)) return { name: stored, place, ticked: true };
+    return { name: i < 0 ? stored : nameOf(i), place, ticked: false };
+  });
+}
+
+// addressProblem says that a tool the address comes from is not ticked, the
+// first one, or "".
+export function addressProblem(from: AddressFrom[]): string {
+  const gone = from.find((f) => !f.ticked);
+  return gone ? fromNotTicked(gone.name) : "";
 }
 
 // restRuntime answers the runtime block of kind rest of a new server, with
@@ -375,7 +431,8 @@ export function fromFile(stored: RestToolDoc, file: RestToolDoc): FromFile {
     if (!Object.hasOwn(kept, k)) return f;
     return keepsConst(kept[k], f) ? kept[k] : withDescriptionOf(f, kept[k]);
   };
-  const body = props ? { ...file.body, properties: Object.fromEntries(Object.entries(props).map(([k, f]) => [k, member(k, f)])) } : file.body;
+  const whole = isOneFile(file.body) && isOneFile(stored.body) ? (withDescriptionOf(file.body, stored.body) as RestToolDoc["body"]) : file.body;
+  const body = props ? { ...file.body, properties: Object.fromEntries(Object.entries(props).map(([k, f]) => [k, member(k, f)])) } : whole;
   const bodyDropped = Object.entries(kept).flatMap(([k, s]) => (constsOf(s).length && !(props && Object.hasOwn(props, k)) ? [k] : []));
   const dropped = [...paramsDropped, ...bodyDropped];
   const tool: RestToolDoc = { ...stored, request: file.request, params: params as RestToolDoc["params"], body };
@@ -387,8 +444,9 @@ export function fromFile(stored: RestToolDoc, file: RestToolDoc): FromFile {
 // KeyChange is one parameter or body member that a newer file adds to a
 // stored tool or removes from it: its key, where it travels, and for a
 // removed one each fixed value the stored tool holds for it, which the
-// update drops. An added one holds none.
-export type KeyChange = { place: Member["place"]; name: string; where: string; change: "added" | "removed"; fixed: unknown[] };
+// update drops. An added one holds none. files are its limits when it takes
+// a file.
+export type KeyChange = { place: Member["place"]; name: string; where: string; change: "added" | "removed"; fixed: unknown[]; files?: FileLimit[] };
 
 // keyChanges answers the keys file adds to stored, in the file's order,
 // then the keys it removes, in the stored order. A key counts with the
@@ -409,22 +467,40 @@ export function keyChanges(stored: RestToolDoc, file: RestToolDoc): KeyChange[] 
     return hasFixed(p) ? [p.fixed] : [];
   };
   return [
-    ...now.filter((m) => !before.has(id(m))).map((m): KeyChange => ({ place: m.place, name: m.name, where: m.where, change: "added", fixed: [] })),
-    ...was.filter((m) => !after.has(id(m))).map((m): KeyChange => ({ place: m.place, name: m.name, where: m.where, change: "removed", fixed: fixedOf(m) })),
+    ...now.filter((m) => !before.has(id(m))).map((m): KeyChange => ({ place: m.place, name: m.name, where: m.where, change: "added", fixed: [], ...(m.files && { files: m.files }) })),
+    ...was.filter((m) => !after.has(id(m))).map((m): KeyChange => ({ place: m.place, name: m.name, where: m.where, change: "removed", fixed: fixedOf(m), ...(m.files && { files: m.files }) })),
   ];
 }
 
 // FileUpdate is what a newer file offers one stored tool it holds
-// otherwise: the stored tool, the tool fromFile answers, and the keys the
-// file adds and removes.
-export type FileUpdate = { stored: RestToolDoc; tool: RestToolDoc; keys: KeyChange[] };
+// otherwise: the stored tool, the tool fromFile answers, the keys the
+// file adds and removes, and the arguments the update turns into a file
+// because Straza guessed it.
+export type FileUpdate = { stored: RestToolDoc; tool: RestToolDoc; keys: KeyChange[]; guessed?: string[] };
 
 // updateOf answers the update a file's tool offers a stored tool, or null
 // when fromFile answers the stored tool again.
-function updateOf(stored: RestToolDoc, file: RestToolDoc): FileUpdate | null {
-  const { tool } = fromFile(stored, file);
+function updateOf(stored: RestToolDoc, file: ImportTool): FileUpdate | null {
+  const { tool } = fromFile(stored, file.tool);
   if (sameValue(stored, tool)) return null;
-  return { stored, tool, keys: keyChanges(stored, file) };
+  const guessed = (file.names?.[GUESSED] ?? []).filter((name) => {
+    const at = (t: RestToolDoc) => filePlaces(t.body).filter((p) => p[p.length - 1] === name).map((p) => JSON.stringify(p));
+    const had = at(stored);
+    return at(tool).some((p) => !had.includes(p));
+  });
+  return { stored, tool, keys: keyChanges(stored, file.tool), ...(guessed.length && { guessed }) };
+}
+
+// GUESSED is the note of a tool with an argument that the reader of the
+// file guessed to take a file.
+const GUESSED = "file-guessed";
+
+// filePlaces answers the path of names to each file that a body takes, and
+// body for one that is a file itself. An item of a list has its list's path.
+function filePlaces(body: unknown, at: string[] = []): string[][] {
+  if (!isMapping(body)) return [];
+  if (isOneFile(body)) return [at.length ? at : [IN_BODY]];
+  return [...Object.entries(isMapping(body.properties) ? body.properties : {}).flatMap(([k, s]) => filePlaces(s, [...at, k])), ...filePlaces(body.items, at)];
 }
 
 // RestRows is what the Change tools sheet of a published server lists: the
@@ -434,7 +510,12 @@ function updateOf(stored: RestToolDoc, file: RestToolDoc): FileUpdate | null {
 export type RestRows = { tools: ImportTool[]; notInFile: ReadonlySet<string>; selection: Selection; updates: ReadonlyMap<string, FileUpdate>; updated: ReadonlySet<string> };
 
 const asRow = (tool: RestToolDoc): ImportTool => ({ tool, tags: [], notes: [] });
-const requestOf = (tool: RestToolDoc) => tool.request.method + " " + tool.request.path;
+
+// updateRow is the row of a stored tool that a newer file changes, on its
+// stored request or on the file's, with the note of a file that the update
+// guesses on both, so the admin reads it before the switch.
+const updateRow = (u: FileUpdate, on: boolean): ImportTool => ({ ...asRow(on ? u.tool : u.stored), ...(u.guessed && { notes: [GUESSED], names: { [GUESSED]: u.guessed } }) });
+const requestOf = (tool: RestToolDoc) => requestWords(tool.request);
 
 // storedRows answers the stored tools as the sheet opens on them: in the
 // document's order, every one ticked, none edited.
@@ -455,8 +536,8 @@ export function storedRows(stored: RestToolDoc[]): RestRows {
 // this one, while it offers one.
 export function newerRows(stored: RestToolDoc[], file: ImportTool[], was: RestRows): RestRows {
   const storedRequests = new Set(stored.map(requestOf));
-  const fileTools = new Map<string, RestToolDoc>();
-  for (const op of file) if (!fileTools.has(requestOf(op.tool))) fileTools.set(requestOf(op.tool), op.tool);
+  const fileTools = new Map<string, ImportTool>();
+  for (const op of file) if (!fileTools.has(requestOf(op.tool))) fileTools.set(requestOf(op.tool), op);
   const tools = [...stored.map(asRow), ...file.filter((op) => !storedRequests.has(requestOf(op.tool)))];
   const keys = keysOf(tools);
   const notInFile = new Set(stored.flatMap((t, j) => (fileTools.has(requestOf(t)) ? [] : [keys[j]])));
@@ -464,10 +545,12 @@ export function newerRows(stored: RestToolDoc[], file: ImportTool[], was: RestRo
   stored.forEach((t, j) => {
     const f = fileTools.get(requestOf(t));
     const u = f && updateOf(t, f);
-    if (u) updates.set(keys[j], u);
+    if (u) {
+      updates.set(keys[j], u);
+      tools[j] = updateRow(u, was.updated.has(keys[j]));
+    }
   });
   const updated = new Set([...was.updated].filter((k) => updates.has(k)));
-  for (const k of updated) tools[keys.indexOf(k)] = asRow((updates.get(k) as FileUpdate).tool);
   return { tools, notInFile, selection: carried(was.selection, keys), updates, updated };
 }
 
@@ -477,7 +560,7 @@ export function withUpdate(rows: RestRows, key: string, on: boolean): RestRows {
   const u = rows.updates.get(key);
   if (!u) return rows;
   const tools = rows.tools.slice();
-  tools[keysOf(tools).indexOf(key)] = asRow(on ? u.tool : u.stored);
+  tools[keysOf(tools).indexOf(key)] = updateRow(u, on);
   const updated = new Set(rows.updated);
   if (on) updated.add(key);
   else updated.delete(key);
@@ -532,11 +615,13 @@ export function twinNames(tools: ImportTool[], s: Selection): Set<string> {
 }
 
 // toolsReady says whether the Tools step may go on: a count of ticked
-// tools the server takes, and no sentence under a field of one of them.
+// tools the server takes, and no sentence in the row of one of them.
 export function toolsReady(tools: ImportTool[], s: Selection, server: string): boolean {
   const out = tickedTools(tools, s);
   if (ticksProblem(out.length)) return false;
   const twins = twinNames(tools, s);
+  const keys = keysOf(tools);
+  if (tools.some((t, i) => s.ticked.has(keys[i]) && addressProblem(addressFrom(t.tool, tools, s)))) return false;
   return out.every((t) => {
     const p = toolProblems(t, server, twins.has(t.name));
     return !p.name && !p.description && !p.access;

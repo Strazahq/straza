@@ -131,7 +131,7 @@ func (r deviceRepo) SpendProof(ctx context.Context, thumbprint, jti string, unti
 
 type sessionRepo struct{ s *sqlStore }
 
-const sessionCols = "id, user_id, device_id, harness_name, harness_version, attestation_level, attestation_hashes, status, started_at, last_seen, client_version, client_commit, host, folder"
+const sessionCols = "id, user_id, device_id, harness_name, harness_version, attestation_level, attestation_hashes, status, started_at, last_seen, client_version, client_commit, host, folder, conversation"
 
 // clientCommitMax is the most bytes of a client-sent commit a session keeps.
 // A git commit id is 40 or 64 hex characters, so nothing longer is one.
@@ -154,7 +154,7 @@ func scanSession(row scanner) (Session, error) {
 	var s Session
 	var sa, ls scanTime
 	if err := row.Scan(&s.ID, &s.UserID, &s.DeviceID, &s.HarnessName, &s.HarnessVersion,
-		&s.AttestationLevel, &s.AttestationHashes, &s.Status, &sa, &ls, &s.ClientVersion, &s.ClientCommit, &s.Host, &s.Folder); err != nil {
+		&s.AttestationLevel, &s.AttestationHashes, &s.Status, &sa, &ls, &s.ClientVersion, &s.ClientCommit, &s.Host, &s.Folder, &s.Conversation); err != nil {
 		return Session{}, scanErr(err)
 	}
 	s.StartedAt, s.LastSeen = sa.t, ls.t
@@ -177,10 +177,10 @@ func (r sessionRepo) Create(ctx context.Context, s Session) (Session, error) {
 		s.AttestationHashes = "{}"
 	}
 	s.ClientCommit = cutClientCommit(s.ClientCommit)
-	_, err := r.s.exec(ctx, `INSERT INTO sessions (id, user_id, device_id, harness_name, harness_version, attestation_level, attestation_hashes, status, started_at, last_seen, client_version, client_commit, host, folder)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+	_, err := r.s.exec(ctx, `INSERT INTO sessions (id, user_id, device_id, harness_name, harness_version, attestation_level, attestation_hashes, status, started_at, last_seen, client_version, client_commit, host, folder, conversation)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 		s.ID, s.UserID, s.DeviceID, s.HarnessName, s.HarnessVersion,
-		s.AttestationLevel, s.AttestationHashes, s.Status, r.s.tArg(s.StartedAt), r.s.tArg(s.LastSeen), s.ClientVersion, s.ClientCommit, s.Host, s.Folder)
+		s.AttestationLevel, s.AttestationHashes, s.Status, r.s.tArg(s.StartedAt), r.s.tArg(s.LastSeen), s.ClientVersion, s.ClientCommit, s.Host, s.Folder, s.Conversation)
 	if err != nil {
 		return Session{}, err
 	}
@@ -205,6 +205,13 @@ func (r sessionRepo) List(ctx context.Context, status string) ([]Session, error)
 func (r sessionRepo) ListByUser(ctx context.Context, userID string) ([]Session, error) {
 	return r.sessions(ctx,
 		`SELECT `+sessionCols+` FROM sessions WHERE user_id = $1 ORDER BY started_at DESC`, userID)
+}
+
+// Counts names no column but status, so Postgres can answer it from
+// idx_sessions_status alone.
+func (r sessionRepo) Counts(ctx context.Context) (total, active int, err error) {
+	err = r.s.queryRow(ctx, `SELECT COUNT(*), COUNT(CASE WHEN status = 'active' THEN 1 END) FROM sessions`).Scan(&total, &active)
+	return total, active, r.s.mapErr(err)
 }
 
 // Page is the keyset window over sessions: newest-first by UUIDv7 id

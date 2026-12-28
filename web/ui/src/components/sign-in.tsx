@@ -1,69 +1,50 @@
-// The sign-in card: a browser sign-in with PKCE
-// as OAuth client console. Sign in sends this tab to the identity provider
-// (the server's own page in standalone), which sends it back to
-// SIGNIN_PATH, where this card finishes the sign-in and hands the person to
-// the page they started on. The session module mirrors the token per tab,
-// so a refresh resumes instead of landing back here. The emergency sign-in
-// goes to the server's own page, the door for the break-glass admin when
-// the identity provider cannot sign anyone in.
+// The console's side of the signed-out card: a browser sign-in with PKCE as
+// OAuth client console. Sign in sends this tab to the identity provider (the
+// server's own page in standalone), which sends it back to SIGNIN_PATH, where
+// this card finishes the sign-in and hands the person to the page they
+// started on. The session module mirrors the token per tab, so a refresh
+// resumes instead of landing back here. The emergency sign-in goes to the
+// server's own page, the door for the break-glass admin when the identity
+// provider cannot sign anyone in.
 import * as React from "react";
-import { CheckIcon, LoaderCircleIcon } from "lucide-react";
-import { StrazaMark } from "@/components/straza-mark";
+import { SignedOutCard } from "@/components/signed-out-card";
 import { Button } from "@/components/ui/button";
 import { ApiError } from "@/lib/api";
 import { replaceAddress } from "@/lib/router";
-import { type CheckinResponse, SIGNIN_PATH, beginSignIn, finishSignIn, signInHost, stashProblem, takeSignInProblem } from "@/lib/session";
+import { type CheckinResponse, DOWN, SIGNIN_PATH, beginSignIn, finishSignIn, signInHost, stashProblem, takeSignInProblem } from "@/lib/session";
 import type { SignedOutReason } from "@/lib/use-session";
 
-type Phase = "idle" | "leaving" | "finishing" | "authorized" | "stopped";
+type Phase = "idle" | "leaving" | "finishing" | "authorized";
 
-const UNCONFIRMED = "Signed out here, but Straza did not confirm the revoke. The session expires within minutes. To end it now, sign in and revoke it under Sessions.";
-const PROVIDER_MAY_REMEMBER = " Your identity provider may still have you signed in. On a shared computer, sign out there too.";
+const CONSOLE = "/console/";
+const SELF_SERVICE = "/self-service/";
 
-// noticeFor words why the last session ended, or null on a fresh tab.
-function noticeFor(reason: SignedOutReason, returnTo: string): string | null {
-  switch (reason.kind) {
-    case "lost":
-      return "Your session ended: " + reason.detail + ". Sign in again and you return to " + returnTo + ".";
-    case "signed-out":
-      return "Signed out. Straza revoked the session." + PROVIDER_MAY_REMEMBER;
-    case "unconfirmed":
-      return UNCONFIRMED;
-    case "unreachable":
-      return "Straza did not answer. Sign in once it is back.";
-    default:
-      return null;
-  }
+// FAILED words what went wrong with the last session, by the reason it is
+// gone. A session that ended the way it should says nothing.
+const FAILED: Partial<Record<SignedOutReason["kind"], string>> = {
+  unconfirmed: "Signed out here, but Straza did not confirm the revoke. The session expires within minutes. To end it now, sign in and revoke it under Sessions.",
+  unreachable: "Straza did not answer. Sign in once it is back.",
+};
+
+// landingOf is where a finished sign-in puts a person who started on back.
+// An address that names no page leads an admin to the console and everybody
+// else to self-service Home. A deeper one is returned to, but for a console
+// page, which a person without admin standing cannot open.
+function landingOf(back: string, admin: boolean): string {
+  const bare = back.split("?")[0];
+  if (bare === CONSOLE || bare === SELF_SERVICE) return admin ? CONSOLE : SELF_SERVICE;
+  return admin || back.startsWith(SELF_SERVICE) ? back : SELF_SERVICE;
 }
 
-// whereLine says where Sign in sends the person: undefined while discovery
-// is out, "" for the server's own page, else the provider's host.
-function whereLine(host: string | undefined): string {
-  if (host === undefined) return "You sign in at your identity provider.";
-  if (host === "") return "You sign in on Straza's own page.";
-  return "You sign in at " + host + ".";
-}
-
-function Waiting({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="flex items-center gap-2 text-caption text-muted-foreground" role="status">
-      <LoaderCircleIcon className="size-[13px] animate-spin text-link" aria-hidden="true" />
-      {children}
-    </div>
-  );
-}
-
-// SignIn is the card the app shows while the tab has no session. returnTo is
-// the label of the page the person was on; onAuthed receives the checkin
-// response once an admin signed in. On SIGNIN_PATH it finishes the sign-in
-// the identity provider answered: a person without admin standing, or one
-// who started on the self-service page, goes there still signed in.
-export function SignIn({ reason, returnTo, onAuthed }: { reason: SignedOutReason; returnTo: string; onAuthed: (resp: CheckinResponse) => void }) {
+// SignIn is the card the console shows while the tab has no session.
+// onAuthed receives the checkin response once an admin signed in. On
+// SIGNIN_PATH it finishes the sign-in the identity provider answered, for
+// both pages, since they share that one address.
+export function SignIn({ reason, onAuthed }: { reason: SignedOutReason; onAuthed: (resp: CheckinResponse) => void }) {
   const answering = window.location.pathname === SIGNIN_PATH;
   const [phase, setPhase] = React.useState<Phase>(answering ? "finishing" : "idle");
   const [problem, setProblem] = React.useState<string | null>(() => (answering ? null : takeSignInProblem()));
   const [host, setHost] = React.useState<string | undefined>(undefined);
-  const notice = noticeFor(reason, returnTo);
 
   React.useEffect(() => {
     let alive = true;
@@ -77,7 +58,7 @@ export function SignIn({ reason, returnTo, onAuthed }: { reason: SignedOutReason
     const onShow = (e: PageTransitionEvent) => {
       if (!e.persisted) return;
       setProblem(takeSignInProblem());
-      setPhase("stopped");
+      setPhase("idle");
     };
     window.addEventListener("pageshow", onShow);
     return () => window.removeEventListener("pageshow", onShow);
@@ -88,27 +69,26 @@ export function SignIn({ reason, returnTo, onAuthed }: { reason: SignedOutReason
     let alive = true;
     void finishSignIn(window.location.search).then((done) => {
       if (!alive) return;
-      const fromSelf = done.back.startsWith("/self-service/");
       if (!("resp" in done)) {
-        if (fromSelf) {
+        if (done.back.startsWith(SELF_SERVICE)) {
           stashProblem(done.problem);
           window.location.replace(done.back);
           return;
         }
         replaceAddress(done.back);
         setProblem(done.problem);
-        setPhase("stopped");
+        setPhase("idle");
         return;
       }
-      // The console is the admin plane; an end user who signed in here goes
-      // onward signed in, never dead-ended. checkin already wrote the shared
-      // per-tab key, so the self-service page resumes this same session.
-      if (fromSelf || (!done.resp.admin_grants && !done.resp.admin_servers)) {
-        window.location.replace(fromSelf ? done.back : "/self-service/");
+      // checkin already wrote the shared per-tab key, so the self-service
+      // page resumes this same session.
+      const to = landingOf(done.back, !!done.resp.admin_grants || !!done.resp.admin_servers);
+      if (to.startsWith(SELF_SERVICE)) {
+        window.location.replace(to);
         return;
       }
       setPhase("authorized");
-      replaceAddress(done.back);
+      replaceAddress(to);
       onAuthed(done.resp);
     });
     return () => { alive = false; };
@@ -118,56 +98,24 @@ export function SignIn({ reason, returnTo, onAuthed }: { reason: SignedOutReason
     setPhase("leaving");
     setProblem(null);
     try {
-      await beginSignIn({ emergency, back: window.location.pathname });
+      // The query goes along, because a period of the Overview stands in it.
+      await beginSignIn({ emergency, back: window.location.pathname + window.location.search });
     } catch (e) {
-      setProblem(e instanceof ApiError && e.unreachable
-        ? "Straza did not answer. Check that it is running, then press Sign in again."
-        : e instanceof Error ? e.message : String(e));
-      setPhase("stopped");
+      setProblem(e instanceof ApiError && e.unreachable ? DOWN : e instanceof Error ? e.message : String(e));
+      setPhase("idle");
     }
   };
 
-  const idle = phase === "idle" || phase === "stopped";
-  const line = "self-stretch border-l-[3px] py-2 pl-3 text-caption leading-relaxed text-muted-foreground";
+  const idle = phase === "idle";
+  const said = idle && (problem || FAILED[reason.kind]);
   return (
-    <div className="flex min-h-screen items-center justify-center bg-background">
-      <div className="flex w-[380px] max-w-full flex-col items-center gap-4 rounded-md border border-border bg-card p-8" data-sign-in-card>
-        <div className="flex items-center gap-2 text-title leading-7 font-semibold text-foreground">
-          <StrazaMark full className="size-10 shrink-0" />
-          Straza
-        </div>
-        <div className="text-caption uppercase tracking-[.06em] text-muted-foreground">admin console</div>
-
-        {notice && phase === "idle" && (reason.kind === "lost" || reason.kind === "unreachable"
-          ? <p className="text-center text-caption leading-relaxed text-warn">{notice}</p>
-          : <p className={line + " border-border"}>{notice}</p>)}
-
-        {idle && (
-          <>
-            {problem && <p className={line + " border-unknown"}>{problem}</p>}
-            <p className="text-center text-dense leading-relaxed text-text-2">{whereLine(host)}</p>
-            <Button className="w-full" onClick={() => void start()}>Sign in</Button>
-            <p className="text-center text-caption leading-relaxed text-muted-foreground">
-              Admin roles only. Others land on the self-service page.
-            </p>
-            {/* With no identity provider, Sign in already opens Straza's own page, where the emergency sign-in goes too. */}
-            {host !== "" && (
-              <Button variant="link" size="sm" className="text-caption text-muted-foreground" onClick={() => void start(true)} title="For the break-glass admin when the identity provider is down.">
-                Emergency sign-in
-              </Button>
-            )}
-          </>
-        )}
-
-        {phase === "leaving" && <Waiting>Taking you to the sign-in page</Waiting>}
-        {phase === "finishing" && <Waiting>Signing you in</Waiting>}
-
-        {phase === "authorized" && (
-          <div className="flex items-center gap-2 text-body font-semibold text-ok">
-            <CheckIcon className="size-[18px]" aria-hidden="true" /> Authorized, loading the console
-          </div>
-        )}
-      </div>
-    </div>
+    <SignedOutCard notice={said ? { tone: "warn", text: said } : null} busy={!idle} onSignIn={() => void start()}>
+      {/* With no identity provider, Sign in already opens Straza's own page, where the emergency sign-in goes too. */}
+      {idle && host !== "" && (
+        <Button variant="link" size="sm" className="-mt-3 self-center text-caption text-muted-foreground" onClick={() => void start(true)} title="For the break-glass admin when the identity provider is down.">
+          Emergency sign-in
+        </Button>
+      )}
+    </SignedOutCard>
   );
 }

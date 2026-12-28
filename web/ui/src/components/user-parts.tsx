@@ -6,13 +6,15 @@ import { MARKS, markOf } from "@/components/role-kind";
 import type { RoleRow, UserRow } from "@/lib/api";
 import { KIND_WORD } from "@/lib/chip-words";
 import type { Read } from "@/lib/user-read";
-import { userKind, userState } from "@/lib/user-look";
+import { notGoverned, userKind, userState } from "@/lib/user-look";
+import { NOT_GOVERNED, NOT_GOVERNED_WHY } from "@/lib/user-words";
 import { type RouteKey, routeByKey } from "@/lib/routes";
 import { isPlainClick, navigate, pathFor } from "@/lib/router";
 
 // The small parts the page of one user shares between its head and its
 // tabs: the word or the failure of a read, a link to a page, the tag of a
-// role, the sponsor's name, the kind chip and the state chips.
+// role, the sponsor's name, the kind chip, the state chips and the not
+// governed chip.
 
 export const MUTED = "text-caption text-muted-foreground";
 
@@ -70,19 +72,28 @@ export function KindChip({ user }: { user: Pick<UserRow, "kind" | "user_type"> }
   return <Chip tone={kind === "agent" ? "teal" : "plain"} icon={KIND_ICON[kind]} data-kind-chip={kind}>{KIND_WORD[kind]}</Chip>;
 }
 
+type Governed = Pick<UserRow, "status" | "locks" | "kind" | "user_type" | "can_start_session">;
+
+// NotGoverned is the chip of an agent that has no way to start a session,
+// with why on hover, and nothing for anybody else.
+export function NotGoverned({ user }: { user: Governed }) {
+  return notGoverned(user) ? <Chip tone="warn" title={NOT_GOVERNED_WHY} data-not-governed="">{NOT_GOVERNED}</Chip> : null;
+}
+
 // StateChips is the state of a user: active when neither disabled nor
 // locked, else the disabled chip, then the locked chip when there is a
-// lock. A status word that is neither active nor disabled keeps a danger
-// chip with the server's word.
-export function StateChips({ user }: { user: Pick<UserRow, "status" | "locks"> }) {
+// lock, and after it the not governed chip. A status word that is neither
+// active nor disabled keeps a danger chip with the server's word.
+export function StateChips({ user }: { user: Governed }) {
   const s = userState(user);
   const odd = user.status !== "active" && user.status !== "disabled";
   if (odd) return <Chip tone="danger" data-user-status={user.status}>{user.status}</Chip>;
-  if (!s.disabled && s.locks.length === 0) return <StatusChip status="active" data-user-status="active" />;
   return (
     <>
+      {!s.disabled && s.locks.length === 0 && <StatusChip status="active" data-user-status="active" />}
       {s.disabled && <StatusChip status="disabled" data-user-status="disabled" />}
       {s.locks.length > 0 && <StatusChip status="locked" data-user-status="locked" />}
+      <NotGoverned user={user} />
     </>
   );
 }

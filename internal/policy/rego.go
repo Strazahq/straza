@@ -240,6 +240,15 @@ func (e *Engine) applyEscapes(ev Event, sub Subject, d Decision) Decision {
 	return d
 }
 
+// AskModules answers what every applicable set's escape module makes of ev
+// when d is the decision it reads: d, or a module's deny. It is for a caller
+// that evaluated one call as two events. Evaluate runs no module once the
+// profile default denied an event, and the decision of the other event is
+// then the one a module has to judge.
+func (e *Engine) AskModules(ev Event, sub Subject, d Decision) Decision {
+	return e.applyEscapes(ev, sub, d)
+}
+
 func (r *regoEscape) eval(ctx context.Context, ev Event, sub Subject, d Decision) (string, bool, error) {
 	input, err := toPlain(map[string]any{"event": ev, "subject": sub, "decision": d})
 	if err != nil {

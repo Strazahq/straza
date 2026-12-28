@@ -58,17 +58,18 @@ func countBehind(cur store.HourlyCursor, next, now time.Time) bool {
 	return !cur.Found || (!next.IsZero() && now.Sub(next) > countBehindAge)
 }
 
-// overviewDecisions answers the decisions block window asks for. While the
-// hourly count keeps up with the trail, every window reads it. While it is
-// behind, the last 24 hours are the walk, and 7d and 30d read the count as
-// far as it got, with counting and no period before. window=hour adds the
-// last hour's minutes and makes the stopped calls, approvals and servers
-// the hour's.
-func (a *App) overviewDecisions(ctx context.Context, window string) (decisionsPayload, error) {
-	hours, ok := countedHours[window]
+// overviewDecisions answers the decisions block p asks for. While the
+// hourly count keeps up with the trail, every period reads it. While it is
+// behind, the last 24 hours are the walk, and 7d, 30d and a period of the
+// reader's own read the count as far as it got, with counting and no period
+// before. window=hour adds the last hour's minutes and makes the stopped
+// and approved calls, approvals and servers the hour's.
+func (a *App) overviewDecisions(ctx context.Context, p overviewPeriod) (decisionsPayload, error) {
+	hours, ok := countedHours[p.window]
 	if !ok {
 		hours = decisionHours
 	}
+	day := !p.own() && hours == decisionHours
 	cur, err := a.store.AuditHourly().Position(ctx)
 	if err != nil {
 		return decisionsPayload{}, err
@@ -80,31 +81,37 @@ func (a *App) overviewDecisions(ctx context.Context, window string) (decisionsPa
 	behind := countBehind(cur, next, time.Now())
 	var out decisionsPayload
 	switch {
-	case behind && hours == decisionHours:
+	case behind && day:
 		out, err = a.decisionsBlock(ctx)
 	case behind:
 		// A view read while the count is behind is read afresh after cur and
 		// never cached, so the through it names never runs ahead of its
 		// counts.
-		out, err = a.countedRead(ctx, hours, time.Now().UTC())
+		since, until := p.since, p.until
+		if !p.own() {
+			since, until = lastHours(hours, time.Now().UTC())
+		}
+		out, err = a.countedRead(ctx, since, until, false)
+	case p.own():
+		out, err = a.ownPeriodBlock(ctx, p)
 	default:
 		out, err = a.countedBlock(ctx, hours)
 	}
 	if err != nil {
 		return decisionsPayload{}, err
 	}
-	if behind && hours != decisionHours {
-		out.Before, out.ApprovalsBefore = nil, nil
+	if behind && !day {
 		if out.Counting, err = a.countedThrough(ctx, cur); err != nil {
 			return decisionsPayload{}, err
 		}
 	}
-	if window == overviewWindowHour {
+	if p.window == overviewWindowHour {
 		hour, err := a.minutesBlock(ctx)
 		if err != nil {
 			return decisionsPayload{}, err
 		}
 		out.Minutes, out.Stopped = hour.Minutes, hour.Stopped
+		out.Approved, out.ApprovedOther = hour.Approved, hour.ApprovedOther
 		out.Approvals, out.Servers = hour.Approvals, hour.Servers
 		// The period before and the cut names describe the day's lists,
 		// which the hour's replace.
@@ -145,7 +152,14 @@ func (a *App) countedThrough(ctx context.Context, cur store.HourlyCursor) (*coun
 	return out, nil
 }
 
-// countedBlock answers countedRead of hours, cached per length for
+// lastHours answers the last hours hour-aligned hours, ending with the hour
+// of now, as the start of the first and the end of the last.
+func lastHours(hours int, now time.Time) (since, until time.Time) {
+	until = now.Truncate(time.Hour).Add(time.Hour)
+	return until.Add(-time.Duration(hours) * time.Hour), until
+}
+
+// countedBlock answers countedRead of the last hours, cached per length for
 // decisionsCacheTTL.
 func (a *App) countedBlock(ctx context.Context, hours int) (decisionsPayload, error) {
 	v, _ := a.decisions.counted.LoadOrStore(hours, &countedCache{})
@@ -156,7 +170,8 @@ func (a *App) countedBlock(ctx context.Context, hours int) (decisionsPayload, er
 	if !c.at.IsZero() && now.Sub(c.at) < decisionsCacheTTL {
 		return c.block, nil
 	}
-	out, err := a.countedRead(ctx, hours, now)
+	since, until := lastHours(hours, now)
+	out, err := a.countedRead(ctx, since, until, true)
 	if err != nil {
 		return decisionsPayload{}, err
 	}
@@ -164,22 +179,20 @@ func (a *App) countedBlock(ctx context.Context, hours int) (decisionsPayload, er
 	return out, nil
 }
 
-// countedRead reads the last hours hour-aligned hours, ending with the hour
-// of now, from the hourly count: the buckets, the calls stopped most often
-// with the reason of the newest record of each, the holds that ended, the
-// busiest servers, whether an hour had more names than it keeps apart, and
-// the calls and the holds that ended in the period of the same length
-// before. A row dated after the hour of now counts nowhere, as in the walk.
-func (a *App) countedRead(ctx context.Context, hours int, now time.Time) (decisionsPayload, error) {
-	span := time.Duration(hours) * time.Hour
-	since := now.Truncate(time.Hour).Add(time.Hour - span)
-	until := since.Add(span)
+// countedRead reads the hours from since to until, both hour-aligned, from
+// the hourly count: the buckets, the calls stopped most often with the
+// reason of the newest record of each, the tools with the most approved
+// requests, the holds that ended, the busiest servers, whether an hour had
+// more names than it keeps apart, and with before the calls and the holds
+// that ended in the period of the same length before. A row dated at or
+// after until counts nowhere, as in the walk.
+func (a *App) countedRead(ctx context.Context, since, until time.Time, before bool) (decisionsPayload, error) {
 	h := a.store.AuditHourly()
 	totals, err := h.Totals(ctx, since)
 	if err != nil {
 		return decisionsPayload{}, err
 	}
-	out := decisionsPayload{Since: since, Buckets: hourlyBuckets(totals, since, hours)}
+	out := decisionsPayload{Since: since, Buckets: hourlyBuckets(totals, since, int(until.Sub(since)/time.Hour))}
 	groups, err := h.Stopped(ctx, since, until, decisionStoppedMax)
 	if err != nil {
 		return decisionsPayload{}, err
@@ -191,6 +204,10 @@ func (a *App) countedRead(ctx context.Context, hours int, now time.Time) (decisi
 			return decisionsPayload{}, err
 		}
 		out.Stopped = append(out.Stopped, stoppedCallPayload{App: g.App, Tool: g.Tool, Outcome: g.Outcome, Count: int(g.N), Reason: reason, Seq: g.LastSeq})
+	}
+	approved, err := h.Approved(ctx, since, until, decisionApprovedMax)
+	if err != nil {
+		return decisionsPayload{}, err
 	}
 	servers, err := h.Servers(ctx, since, until, decisionServersMax)
 	if err != nil {
@@ -208,12 +225,19 @@ func (a *App) countedRead(ctx context.Context, hours int, now time.Time) (decisi
 		return decisionsPayload{}, err
 	}
 	out.Approvals = approvalsOf(ended)
-	before, err := h.Sums(ctx, hourlyTotal, since.Add(-span), since)
+	if out.Approved, out.ApprovedOther, err = a.approvedTools(ctx, approved, out.Approvals.Approved); err != nil {
+		return decisionsPayload{}, err
+	}
+	if !before {
+		return out, nil
+	}
+	then := since.Add(since.Sub(until))
+	calls, err := h.Sums(ctx, hourlyTotal, then, since)
 	if err != nil {
 		return decisionsPayload{}, err
 	}
-	out.Before = &beforePayload{Allowed: int(before[outcomeAllowed]), Approval: int(before[outcomeApproval]), Denied: int(before[outcomeDenied])}
-	if ended, err = h.Sums(ctx, foldApproval, since.Add(-span), since); err != nil {
+	out.Before = &beforePayload{Allowed: int(calls[outcomeAllowed]), Approval: int(calls[outcomeApproval]), Denied: int(calls[outcomeDenied])}
+	if ended, err = h.Sums(ctx, foldApproval, then, since); err != nil {
 		return decisionsPayload{}, err
 	}
 	endedBefore := approvalsOf(ended)

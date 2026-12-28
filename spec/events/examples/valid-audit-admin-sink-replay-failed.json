@@ -1,0 +1,17 @@
+{
+  "specversion": "1.0",
+  "id": "d04f8a6b-1c92-4e37-8b5d-8b9c0d1e2fd8",
+  "type": "straza.audit.admin",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-23T10:04:55.731Z",
+  "data": {
+    "action": "sink.replay",
+    "actor": "alice",
+    "actorId": "0197fa3d-1111-7abc-9def-000000000001",
+    "actorVia": "session",
+    "sink": "siem",
+    "replayed": 37,
+    "outcome": "failed",
+    "reason": "events: dead-letter stream: nats: connection closed"
+  }
+}

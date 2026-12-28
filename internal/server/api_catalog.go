@@ -304,7 +304,7 @@ func (a *App) previewEntries(sub policy.Subject, appFilter string, assume []stri
 		}
 		seen[view.Name] = true
 		matchers, bound := matchersByApp[view.Name]
-		running := view.Status == manager.StatusRunning || view.Status == manager.StatusDegraded
+		running := manager.Served(view.Status)
 		// A bound app that cannot serve (not running, or running with no
 		// known tools) is one app-level row carrying the probe reason; an
 		// unbound one is simply invisible, no row.

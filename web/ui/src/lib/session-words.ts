@@ -5,8 +5,8 @@ import { HARNESS_WORD } from "./harness-words";
 // Attestation vocabulary, the wire's real value set: managed, advisory,
 // none. One sentence each, on the badge's tooltip and in the sheet.
 export const ATT_TITLE: Record<string, string> = {
-  managed: "Managed install: every artifact the registry lists for this harness and platform reported a hash from its allowed set.",
-  advisory: "User-mode install: hashes are recorded but not verified against the registry, or nothing relevant is registered to check them against.",
+  managed: "Managed install: only an administrator can change its files, and none of them differs from what the registry lists for this harness and platform.",
+  advisory: "User-mode install, or a managed one with no hash in the registry for its hook configuration and platform. Its hashes are recorded and not checked.",
   none: "Nothing measured, or a managed claim failed: tamper evidence.",
 };
 export const attTone = (a: string | undefined): "ok" | "warn" | "danger" => (a === "managed" ? "ok" : a === "advisory" ? "warn" : "danger");
@@ -17,7 +17,7 @@ export const WIRING_TITLE: Record<string, string> = {
   current: "The managed hook configuration matches the version Straza publishes.",
   allowed: "An earlier or custom approved configuration. Re-run install --managed.",
   mismatch: "This hash matches no registered row: tampered or never registered. With the attestation floor at managed, it is refused.",
-  unmeasured: "No managed measurement: a user-mode install.",
+  unmeasured: "No managed measurement: a user-mode install, or an agent that runs no hooks.",
 };
 export const wiringTone = (w: string | undefined): "ok" | "warn" | "danger" | "plain" => (w === "current" ? "ok" : w === "allowed" ? "warn" : w === "mismatch" ? "danger" : "plain");
 export const shortHash = (h: string | undefined) => (h ? h.replace(/^sha256:/, "").slice(0, 12) + "…" : "");
@@ -121,6 +121,17 @@ export const ADMIN_HEALTH_TITLE = "A session of the console, of the self-service
 
 // ADMIN_HARNESSES are the harness names of a session that runs no agent.
 const ADMIN_HARNESSES = ["console", "self-service", "strazactl"];
+// HOOKLESS_HARNESSES are the harness names of an agent that runs no hooks,
+// so its hook configuration is never measured.
+const HOOKLESS_HARNESSES = ["exec-wrapper", "python-sdk"];
+
+type HealthFacts = Pick<SessionRow, "harness" | "attestation" | "wiring_status">;
+
+// managedWithoutHooks reports whether a session is a managed one of an agent
+// that runs no hooks. Its unmeasured hook configuration is no doubt then,
+// because there is none to measure.
+export const managedWithoutHooks = (row: HealthFacts) =>
+  row.attestation === "managed" && row.wiring_status === "unmeasured" && HOOKLESS_HARNESSES.includes(row.harness.split("/")[0]);
 
 // sentence is the sentence a map holds for a wire value, and nothing for a
 // value it does not hold, inherited names included.
@@ -129,9 +140,10 @@ const sentence = (map: Record<string, string>, key: string) => (Object.hasOwn(ma
 // healthOf reads a session's attestation and hook configuration as one
 // Health. The first case that fits wins: an admin harness, then the client,
 // then the hook configuration, the failures before the doubts. Only a
-// managed client with the current hook configuration is verified, so a
-// status the console does not know never reads as verified.
-export function healthOf(row: Pick<SessionRow, "harness" | "attestation" | "wiring_status">): Health {
+// managed client with the current hook configuration is verified, or one
+// that runs no hooks and so has none to measure. A status the console does
+// not know never reads as verified.
+export function healthOf(row: HealthFacts): Health {
   const name = row.harness.split("/")[0];
   if (ADMIN_HARNESSES.includes(name)) return { level: "plain", word: HEALTH_WORD.admin, title: ADMIN_HEALTH_TITLE };
   const att = row.attestation;
@@ -142,7 +154,7 @@ export function healthOf(row: Pick<SessionRow, "harness" | "attestation" | "wiri
   if (wiring === "mismatch") return said("danger", HEALTH_WORD.hookUnknown);
   if (att === "advisory") return said("warn", HEALTH_WORD.clientNot);
   if (wiring === "allowed") return said("warn", HEALTH_WORD.hookOld);
-  if (wiring === "current") return said("ok", HEALTH_WORD.verified);
+  if (wiring === "current" || managedWithoutHooks(row)) return said("ok", HEALTH_WORD.verified);
   return said("warn", HEALTH_WORD.hookUnmeasured);
 }
 
@@ -218,6 +230,7 @@ export const WAITING_PLAIN = "Waiting for a person's answer.";
 export const approvedBy = (who: string) => "Approved by " + who + ".";
 export const deniedBy = (who: string) => "Denied by " + who + ".";
 export const NOBODY_DECIDED = "Nobody decided in time. The call was denied.";
+export const RULE_CHANGED = "The rule or its deciders changed before anybody decided. The call was denied.";
 export const noRoleReaches = (who: string) => "No role of " + who + " reaches this tool.";
 export const ruleLine = (rule: string, policy: string) => "Policy rule " + rule + (policy ? " in " + policy : "");
 export const throughRole = (role: string) => "Allowed through " + role + ".";
@@ -228,16 +241,18 @@ export const NEWEST_RECORDS = "Open all records in Audit";
 // The Health card.
 export const HEALTH = "Health";
 export const CLIENT_ROW: Record<string, [string, string]> = {
-  managed: ["Client verified", "The installed client matches the registry."],
-  advisory: ["Client not verified", "Its hashes were reported and could not be checked against the registry."],
+  managed: ["Client verified", "It is a managed install, and nothing in the registry contradicts it."],
+  advisory: ["Client not verified", "It is a user-mode install, or the registry holds no hash for its hook configuration and platform. Its hashes are not checked."],
   none: ["Client unmeasured or failed", "Nothing was measured, or a managed claim failed its check."],
 };
 export const HOOK_ROW: Record<string, [string, string]> = {
   current: ["Hook configuration current", "It matches what Straza publishes."],
   allowed: ["Hook configuration not current", "An approved configuration of an earlier version or a custom installation."],
   mismatch: ["Hook configuration not registered", "Its hash matches no registered configuration."],
-  unmeasured: ["Hook configuration not measured", "A user-mode install is not measured."],
+  unmeasured: ["Hook configuration not measured", "A user-mode install is not measured, and an agent without hooks has none."],
 };
+// NO_HOOKS_ROW stands in for HOOK_ROW where managedWithoutHooks holds.
+export const NO_HOOKS_ROW: [string, string] = ["No hooks", "This kind of agent runs no hooks, so there is no hook configuration to measure."];
 export const NOT_MEASURED_ROW: [string, string] = ["Not measured", "A session of the console, of the self-service page or of strazactl runs no agent."];
 export const IDS_AND_HASHES = "Ids and hashes";
 export const ID_FACT = { id: "Session id", client: "Client build", hook: "Hook configuration", started: "Started", seen: "Last seen" };
@@ -245,7 +260,7 @@ export const ID_FACT = { id: "Session id", client: "Client build", hook: "Hook c
 // The Recording card.
 export const RECORDING = "Recording";
 export const RECORDED: Record<string, string> = { verbatim: "Recorded, word for word", redact: "Recorded, secrets masked", mixed: "Recorded, partly masked" };
-export const turnsSoFar = (n: number) => (n === 1 ? "1 turn so far." : n + " turns so far.");
+export const turnsSoFar = (n: number, more = false) => (n === 1 ? "1 turn so far." : n + (more ? "+" : "") + " turns so far.");
 export const NOT_RECORDED = "Not recorded";
 export const NOT_RECORDED_LINE = "No policy records this session.";
 export const OPEN_TRANSCRIPT = "Open transcript";

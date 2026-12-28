@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"sort"
 	"strings"
@@ -423,5 +424,48 @@ func TestOpenSnapshotRefusesReachingBuiltin(t *testing.T) {
 	var refusal *RefusedBuiltinError
 	if !errors.As(err, &refusal) || err.Error() != refusedSentence("http.send", 4, reachWhy) {
 		t.Errorf("OpenSnapshot error = %v, want the http.send refusal", err)
+	}
+}
+
+// TestAskModules pins what the modules answer about an event with a
+// decision the caller hands in: they read that decision and not the
+// engine's own, they only tighten it, and a module that fails denies.
+func TestAskModules(t *testing.T) {
+	const pkg = "package straza.ext\n\n"
+	denyDefault := pkg + `deny contains "only a rule may allow" if { input.decision.default }`
+	contractor := Subject{User: "bob", Roles: []string{"contractors"}}
+	other := Event{Kind: EventToolPre, Tool: ToolOther, ToolName: "NewShell"}
+	byRule := Decision{Effect: EffectAllow, RuleID: "r1", SetName: "s1", ServerCheck: true}
+	question := Decision{Effect: EffectAllow, RuleID: "r2", Approve: &ApproveSpec{Roles: []string{"straza-admin"}}}
+	rows := []struct {
+		name, module string
+		sub          Subject
+		in           Decision
+		reason       string // the module's deny, "" when the decision comes back as it went in
+	}{
+		{"a module that denies the event", pkg + `deny contains "no other" if { input.event.tool == "other" }`, contractor, byRule, "Straza: no other"},
+		{"a module that denies defaults, asked about a rule's allow", denyDefault, contractor, byRule, ""},
+		{"a module that denies defaults, asked about a default", denyDefault, contractor, Decision{Effect: EffectAllow, Default: true}, "Straza: only a rule may allow"},
+		{"a module that reads the rule of the decision", pkg + `deny contains "not r1" if { input.decision.ruleId == "r1" }`, contractor, byRule, "Straza: not r1"},
+		{"a module that lets a question pass", pkg + `deny contains "ask first" if { not input.decision.approve }`, contractor, question, ""},
+		{"a module that wants a question", pkg + `deny contains "ask first" if { not input.decision.approve }`, contractor, byRule, "Straza: ask first"},
+		{"a module of a set that is not the subject's", pkg + `deny contains "all"`, Subject{User: "kim"}, byRule, ""},
+		{"a deny, which no module changes", pkg + `deny contains "all"`, contractor, Decision{Effect: EffectDeny, RuleID: "r3"}, ""},
+		{"a module that fails", pkg + "v := 1 if { input.event.tool == \"other\" }\nv := 2 if { input.event.tool == \"other\" }\ndeny contains \"two values\" if { v == 3 }",
+			contractor, byRule, "Straza: policy escape evaluation failed (escape-set); fail closed"},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			want := row.in
+			if row.reason != "" {
+				want = Decision{Effect: EffectDeny, RuleID: "rego", SetName: "escape-set", Reason: row.reason}
+			}
+			if got := regoSet(t, row.module).AskModules(other, row.sub, row.in); !reflect.DeepEqual(got, want) {
+				t.Errorf("answer %+v, want %+v", got, want)
+			}
+		})
+	}
+	if got := (&Engine{}).AskModules(other, contractor, byRule); !reflect.DeepEqual(got, byRule) {
+		t.Errorf("an engine with no set answers %+v, want the decision as it went in", got)
 	}
 }

@@ -193,9 +193,7 @@ func (a *App) handleDecide(w http.ResponseWriter, r *http.Request) {
 	// check-in exemption of the human clients from becoming a decide bypass.
 	if minAtt := a.cfg.Governance.MinAttestation; minAtt != "" &&
 		config.AttestationRank(claims.Attestation) < config.AttestationRank(minAtt) {
-		a.denyBeforeEvaluation(r.Context(), w, start, claims, req, cur.ID, "attestation", fmt.Sprintf(
-			"Straza: attestation level %q is below the required level %q. "+managedInstallStep,
-			claims.Attestation, minAtt))
+		a.denyBeforeEvaluation(r.Context(), w, start, claims, req, cur.ID, "attestation", attestationDenied(claims, minAtt))
 		return
 	}
 

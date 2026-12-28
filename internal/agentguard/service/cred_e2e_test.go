@@ -21,6 +21,7 @@ import (
 	"github.com/strazahq/straza/internal/agentguard"
 	"github.com/strazahq/straza/internal/agentguard/localapi"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/server"
@@ -47,7 +48,7 @@ spec:
 // and admin roles, and the block-rm policy active. It returns the base URL.
 func realStrazad(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -215,7 +216,7 @@ func TestCredAgainstRealStrazad(t *testing.T) {
 		if !slices.Contains(ses.Roles, "dev") || ses.SnapshotID == "" {
 			t.Fatalf("session %+v lacks its role or pin", ses)
 		}
-		if ses.StartText == nil || *ses.StartText != agentguard.StartText("kim", true) {
+		if ses.StartText == nil || *ses.StartText != agentguard.StartText {
 			t.Fatalf("session start text %v, want strazad's", ses.StartText)
 		}
 	}
@@ -311,6 +312,54 @@ func TestCredAgainstRealStrazad(t *testing.T) {
 		t.Fatal(err)
 	}
 	assertSavedTokensBound(t, r.savedPath(alice), o.res.KeyThumbprint)
+
+	// The service renews after a refused upload when it reads one of these
+	// two sentences, so they are part of what a client and a server agree on.
+	a, hs, err := r.s.held(sessions[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, api, err := a.ready()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := a.tokenOf(hs)
+	users := realAdmin(t, base, admin, http.MethodGet, "/v1/admin/users", "", "", http.StatusOK)
+	for _, revoke := range []struct{ method, path, want string }{
+		{http.MethodPost, "/v1/admin/sessions/" + sessions[1].ID + "/revoke", uploadSessionRefusal},
+		{http.MethodDelete, "/v1/admin/users/" + userID(t, users, "kim") + "/devices/" + o.res.DeviceID, uploadIdentityRefusal},
+	} {
+		realAdmin(t, base, admin, revoke.method, revoke.path, "application/json", `{}`, http.StatusOK)
+		_, err := api.AuditBatch(ctx, token, []json.RawMessage{json.RawMessage(`{"type":"straza.audit.tool","data":{}}`)})
+		var refuse *agentguard.StatusError
+		if !errors.As(err, &refuse) || refuse.Status != http.StatusForbidden || refuse.Msg != revoke.want {
+			t.Fatalf("an upload after %s: %v, want 403 %q", revoke.path, err, revoke.want)
+		}
+	}
+	// Each revoke is saved into the state directory the cleanup removes.
+	waitFor(t, "every window to hear of the device's revoke", func() bool {
+		return !slices.ContainsFunc(r.s.Status(alice).Sessions, func(s localapi.SessionStatus) bool { return s.Revoked == "" })
+	})
+}
+
+// userID returns the id of the user name in list, the answer of the users
+// list.
+func userID(t *testing.T, list []byte, name string) string {
+	t.Helper()
+	var users []struct {
+		ID       string `json:"id"`
+		Username string `json:"username"`
+	}
+	if err := json.Unmarshal(list, &users); err != nil {
+		t.Fatalf("the users list %s: %v", list, err)
+	}
+	for _, u := range users {
+		if u.Username == name {
+			return u.ID
+		}
+	}
+	t.Fatalf("no user %s in %s", name, list)
+	return ""
 }
 
 // assertSavedTokensBound checks that every token in the sessions file at

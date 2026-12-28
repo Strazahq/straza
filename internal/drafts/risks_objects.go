@@ -84,16 +84,16 @@ func rowCoverage(w World, role, server string) (every bool, objects []ObjectName
 	return false, objects
 }
 
-// coversRisks answers role.covers-wider, a tick, for each entry of cov
-// whose role someone holds and that did not cover every object and comes
+// coversRisks answers role.covers-wider, a tick, for each entry of coverage
+// whose role someone holds, now or from a later start, and that did not cover every object and comes
 // to cover every object, or an object id it did not cover, so a renamed
 // object is no change. The sentence names the objects it adds and never a
-// holder or a count, which the client reads from cov. Before and After are
+// holder or a count, which the client reads from the entry. Before and After are
 // the values covered now and after, or every and the type.
-func coversRisks(cov []Coverage) []Finding {
+func (c *check) coversRisks() []Finding {
 	var out []Finding
-	for _, cv := range cov {
-		if cv.HolderCount == 0 || cv.EveryBefore {
+	for _, cv := range c.v.Objects {
+		if !c.heldEver(cv.Role) || cv.EveryBefore {
 			continue
 		}
 		var added []string

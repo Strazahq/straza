@@ -10,6 +10,21 @@
 set -eu
 cd "$(dirname "$0")"
 
+# compose.yaml sets a healthcheck start_interval, which Docker Engine 25 and
+# Compose 2.24 are the first to run.
+if ! command -v docker >/dev/null 2>&1; then
+  echo "The demo stack runs in Docker, and this machine has no docker command. Install Docker Engine 25 or later with Compose 2.24 or later, then run up.sh again." >&2
+  exit 1
+fi
+if ! docker version >/dev/null; then
+  echo "Docker is installed but does not answer. Start Docker, or run up.sh as a user who may use it." >&2
+  exit 1
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  echo "Docker runs, but it has no docker compose command. Install the Compose plugin 2.24 or later, then run up.sh again." >&2
+  exit 1
+fi
+
 if [ -z "${STRAZA_APPROVER_TLS_PUBLIC_URL:-}" ]; then
   ip=""
   if command -v ip >/dev/null 2>&1; then

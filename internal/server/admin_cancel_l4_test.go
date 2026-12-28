@@ -15,6 +15,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -147,7 +148,7 @@ func (l leavingSessions) Revoke(ctx context.Context, ids []string, reason string
 // logs to log, and answers the App, its base URL and the store.
 func testAppLeaving(t *testing.T, log *slog.Logger) (*App, string, *leavingStore) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,

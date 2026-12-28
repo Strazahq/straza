@@ -146,16 +146,17 @@ type CheckinResponse struct {
 	// machine's git host file. An older server, or one with no git app,
 	// omits it.
 	GitUpstreams []string `json:"git_upstreams,omitempty"`
-	// StartText is the governance paragraph the agent reads at session
+	// StartText is the sentence the agent reads at session
 	// start. An older server omits it, so it stays nil and the client's own
-	// StartText stands. An empty text turns the paragraph off.
+	// StartText stands. An empty text turns it off.
 	StartText *string `json:"start_text,omitempty"`
 }
 
 // Checkin starts a session with an ID token. host and folder name the
-// machine and the folder the session started in, and each is left out of
-// the body when empty.
-func (c *Client) Checkin(ctx context.Context, idToken, deviceID, harnessName, harnessVersion string, att Attestation, host, folder string) (CheckinResponse, error) {
+// machine and the folder the session started in, conversation is the
+// harness's own id of the conversation the session belongs to, and each is
+// left out of the body when empty.
+func (c *Client) Checkin(ctx context.Context, idToken, deviceID, harnessName, harnessVersion string, att Attestation, host, folder, conversation string) (CheckinResponse, error) {
 	body := map[string]any{
 		"id_token":    idToken,
 		"client":      clientStamp(),
@@ -168,6 +169,9 @@ func (c *Client) Checkin(ctx context.Context, idToken, deviceID, harnessName, ha
 	}
 	if folder != "" {
 		body["folder"] = folder
+	}
+	if conversation != "" {
+		body["conversation"] = conversation
 	}
 	return c.checkin(ctx, body)
 }

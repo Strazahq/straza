@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -206,6 +205,7 @@ func TestIdentityWritesChainAdminRecords(t *testing.T) {
 			},
 			want: func() map[string]any {
 				return map[string]any{"action": "approver.enroll", "target": got["device"],
+					"state": "allowed", "reason": "the person has no allowed phone",
 					"user": kim.ID, "username": "kim", "device": got["device"], "platform": "browser", "name": "kim-edge",
 					"actor": "kim", "actorId": kim.ID, "actorVia": "enroll-token"}
 			},
@@ -366,7 +366,6 @@ func TestIdentityRecordsSurviveACancelledRequest(t *testing.T) {
 	ada := mkHuman(t, app, "ada")
 	ctx, cancel := context.WithCancel(withActor(context.Background(), auditActor{Name: "kim", ID: "kim-id", Via: "login"}))
 	cancel()
-	enrolled := approval.EnrollResult{DeviceID: "device-id", UserID: ada.ID, Username: ada.Username}
 	for _, tc := range []struct {
 		action string
 		write  func()
@@ -374,7 +373,6 @@ func TestIdentityRecordsSurviveACancelledRequest(t *testing.T) {
 		{actionUserCreate, func() { app.auditUserCreate(ctx, ada, store.OriginAdmin) }},
 		{actionUserUpdate, func() { app.auditUserUpdate(ctx, ada, []string{"email"}) }},
 		{actionEnrollTokenCreate, func() { app.auditEnrollTokenCreate(ctx, ada, "") }},
-		{actionApproverEnroll, func() { app.auditApproverEnroll(ctx, enrolled, "browser", "Edge on work laptop") }},
 		{actionNHIKeySet, func() { app.auditNHIKeySet(ctx, ada, "AAAA") }},
 		{actionNHIKeyRemoved, func() { app.auditNHIKeyRemoved(ctx, ada.ID) }},
 	} {

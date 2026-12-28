@@ -20,6 +20,7 @@ import (
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/dpop"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/identity"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -77,7 +78,7 @@ func newRebuildWorld(t *testing.T, mutators ...func(*config.Config)) rebuildWorl
 func coldReplica(t *testing.T, a *App, baseA string, pre ...func(*App)) (*App, string, *countingStore, *syncBuffer) {
 	t.Helper()
 	cfg := a.cfg
-	cfg.DataDir, cfg.Server.Listen = t.TempDir(), "127.0.0.1:0"
+	cfg.DataDir, cfg.Server.Listen = eventstest.Dir(t), "127.0.0.1:0"
 	cfg.Secrets.KEKFile = a.cfg.KEKFile()
 	cs := &countingStore{inner: a.store}
 	log, logs := captureLogger()
@@ -542,7 +543,7 @@ func rebuildRows(b *App, unread *usersUnread) []rebuildRow {
 			why: "the user %s is an agent, and only a person can open a console session. Sign in as yourself in your own browser"},
 		{name: "an attestation level below the minimum", level: config.AttestationNone, decide: "200 deny attestation",
 			refresh: http.StatusForbidden,
-			why:     fmt.Sprintf("attestation level %q is below the required level %q. "+managedInstallStep, config.AttestationNone, config.AttestationAdvisory),
+			why:     fmt.Sprintf("attestation level %q is below the required level %q. "+managedInstallStep, config.AttestationNone, config.AttestationAdvisory, "claude-code"),
 			reason:  fmt.Sprintf("attestation level %q is below the required level %q", config.AttestationNone, config.AttestationAdvisory)},
 	}
 }
@@ -618,7 +619,7 @@ func TestSubjectRebuildRefusesWhatRefreshRefuses(t *testing.T) {
 			if _, cached := b.subjects.lookup(ses.ID); rebuilt == refused || cached == refused {
 				t.Errorf("a rebuild asked for directly answered %v and cached %v, want %v", rebuilt, cached, !refused)
 			}
-			if why, _ := b.subjects.missToLog(ses.ID); why != tc.reason {
+			if why, _ := b.subjects.missToLog(ses.ID, claims.JTI); why != tc.reason {
 				t.Errorf("the rebuild's reason = %q, want the gate's %q", why, tc.reason)
 			}
 
@@ -1016,14 +1017,14 @@ func TestSubjectRebuildInsideTheTools(t *testing.T) {
 		call func() string // the refusal, "" when the tool served the call
 	}{
 		{name: "the whoami tool", call: func() string {
-			res, msg := w.a.whoami(ctx, claims, held.sub)
+			res, msg := w.a.whoami(ctx, claims, held.sub, nil)
 			if msg == "" && res == nil {
 				return "no result"
 			}
 			return msg
 		}},
 		{name: "the drafting gate", call: func() string {
-			_, msg := w.a.draftingSubject(ctx, claims, nativeToolDraftStatus)
+			_, msg := w.a.draftingSubject(ctx, claims, nativeToolDraftStatus, nil)
 			return msg
 		}},
 	} {
@@ -1051,7 +1052,7 @@ func TestDraftingSubjectJudgesTheTokensRoles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, msg := w.a.draftingSubject(ctx, claims, nativeToolDraftStatus); msg == "" {
+	if _, msg := w.a.draftingSubject(ctx, claims, nativeToolDraftStatus, nil); msg == "" {
 		t.Fatal("control: kim's token without the drafting role passed the drafting gate")
 	}
 	role, err := w.a.store.Roles().GetByName(ctx, DraftConfigRole)
@@ -1064,7 +1065,7 @@ func TestDraftingSubjectJudgesTheTokensRoles(t *testing.T) {
 	w.a.resolver.Bump()
 	w.a.holdingChanged(ctx, w.kim.ID)
 
-	_, msg := w.a.draftingSubject(ctx, claims, nativeToolDraftStatus)
+	_, msg := w.a.draftingSubject(ctx, claims, nativeToolDraftStatus, nil)
 	if want := fmt.Sprintf(draftRoleRefusal, nativeAppName+"__"+nativeToolDraftStatus, DraftConfigRole); msg != want {
 		t.Errorf("the drafting gate answered %q for a token whose rol claim lacks %s, want %q", msg, DraftConfigRole, want)
 	}
@@ -1132,7 +1133,7 @@ func TestSubjectRebuildSurvivesItsLeaderLeaving(t *testing.T) {
 	}
 	if _, ok := b.subjectFor(context.Background(), claims); !ok {
 		b.subjects.mu.RLock()
-		m := b.subjects.misses[claims.Session]
+		m := b.subjects.misses[claims.Session][claims.JTI]
 		b.subjects.mu.RUnlock()
 		t.Errorf("the next request of the healthy session is refused: remembered miss %q", m.reason)
 	}
@@ -1192,7 +1193,7 @@ func TestSubjectRebuildEndsAtItsBound(t *testing.T) {
 	if took := time.Since(start); took < rebuildBound {
 		t.Errorf("the rebuild ended after %s, before its bound %s", took, rebuildBound)
 	}
-	if reason, _ := b.subjects.missToLog(claims.Session); reason != reasonStoreOutage {
+	if reason, _ := b.subjects.missToLog(claims.Session, claims.JTI); reason != reasonStoreOutage {
 		t.Errorf("the remembered reason = %q, want %q", reason, reasonStoreOutage)
 	}
 }

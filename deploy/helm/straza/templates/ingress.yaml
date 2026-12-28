@@ -4,6 +4,9 @@ kind: Ingress
 metadata:
   name: {{ include "straza.fullname" . }}
   labels: {{- include "straza.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations: {{- toYaml . | nindent 4 }}
+  {{- end }}
 spec:
   {{- if .Values.ingress.className }}
   ingressClassName: {{ .Values.ingress.className }}

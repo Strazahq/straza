@@ -11,6 +11,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/strazahq/straza/internal/ctl"
+	"github.com/strazahq/straza/internal/drafts"
 	"github.com/strazahq/straza/internal/manager"
 )
 
@@ -44,8 +45,8 @@ func appsSecretCmd(client func() *ctl.Client) *cobra.Command {
 			"replaces the stored value. A server whose manifest leaves no use for a static secret,\n" +
 			"such as one that declares no credential, refuses it and names the manifest change.\n\n" +
 			"For a REST API server that gets its own token, the value is the client secret or the\n" +
-			"private key Straza gets the token with. A private key has many lines and the prompt\n" +
-			"reads one, so set it from its file with STRAZA_SECRET_VALUE=\"$(cat FILE)\".\n\n" +
+			"private key Straza gets or signs the token with. A private key has many lines and the\n" +
+			"prompt reads one, so set it from its file with STRAZA_SECRET_VALUE=\"$(cat FILE)\".\n\n" +
 			"With --listing the value is the listing credential: Straza lists the server's objects\n" +
 			"with it every 10 minutes and never sends it on a tool call. Only a remote server whose\n" +
 			"manifest names a credential takes one.",
@@ -149,8 +150,10 @@ func listingWithRole(verb string) error {
 // gets its own token with a private key: the key has many lines and the
 // prompt reads one, so the other lines would run in the shell. It reads the
 // apps list, and a list it cannot read stops the command before the prompt,
-// because the set would go to the same server. A server the list does not
-// hold, or whose manifest it cannot read, gets the prompt.
+// because the set would go to the same server. A server that signs its own
+// token takes no key for a role, so a role gets the server's own refusal. A
+// server the list does not hold, or whose manifest it cannot read, gets the
+// prompt.
 func keyPromptRefusal(ctx context.Context, c *ctl.Client, ref, role string) error {
 	apps, err := c.Apps(ctx)
 	if err != nil {
@@ -161,9 +164,11 @@ func keyPromptRefusal(ctx context.Context, c *ctl.Client, ref, role string) erro
 			continue
 		}
 		mf, err := manager.FromJSON(string(app.Manifest))
-		if err != nil || mf.CredentialKind() != manager.CredentialServiceToken || mf.Straza.Credential.ServiceToken == nil ||
-			mf.Straza.Credential.ServiceToken.Grant != "assertion" {
+		if err != nil || !mf.ServiceToken().TakesKey() {
 			return nil
+		}
+		if role != "" && mf.ServiceToken().SignsItself() {
+			return errors.New(drafts.OneKeyMessage(app.Name))
 		}
 		msg := app.Name + ` takes a private key, which has many lines, and the hidden prompt reads only one. ` +
 			`Paste it on the server's page in the console, or set it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set ` + app.Name

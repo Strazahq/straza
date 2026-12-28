@@ -12,6 +12,7 @@ import { KIND_ICON, KindTile } from "@/components/kind-icon";
 import { NoRole, RoleChip } from "@/components/status-badge";
 import { SHOWN_VALUES, coversCell } from "@/lib/access-object-words";
 import { coversOf, partial } from "@/lib/access-covers";
+import { mayEditAccess } from "@/lib/access-read";
 import { type ApiError, type AppRow, type BindingRow, type RoleRow, type ToolRow, deleteRole, listBindings } from "@/lib/api";
 import { notify } from "@/lib/notify";
 import { type Nouns, cap, nounsOf } from "@/lib/object-words";
@@ -39,6 +40,7 @@ import {
   reachHead,
   unheldLine,
 } from "@/lib/server-roles-words";
+import { mayChange, mayWrite } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { matchesTool } from "@/lib/words";
 
@@ -82,6 +84,9 @@ export function ServerRolesTab({ app, roles, tools, bindings, globalAdmin, onCha
   const [refusal, setRefusal] = React.useState<Refusal | null>(null);
   const [ask, setAsk] = React.useState<RoleRow | null>(null);
   const [busy, setBusy] = React.useState(false);
+  // A role is made and deleted on the identity area, or by whoever may
+  // change the server that owns it.
+  const canAdd = mayWrite("identity") || mayChange(app);
 
   const known = tools.filter((t) => t.app === app.name);
   const toolRows: ToolRow[] = known.length ? known : (app.tools || []).map((n) => ({ id: n, app: app.name, app_id: app.id, name: n, description: "" }));
@@ -149,7 +154,7 @@ export function ServerRolesTab({ app, roles, tools, bindings, globalAdmin, onCha
     return (
       <div data-server-roles={app.name}>
         {refusal && <RefusedError subject={refusal.subject} message={refusal.message} />}
-        <EmptyState icon={KIND_ICON["role-application"]} title={EMPTY_TITLE} action={<Button onClick={add}><PlusIcon /> {ADD_ROLE}</Button>}>
+        <EmptyState icon={KIND_ICON["role-application"]} title={EMPTY_TITLE} action={canAdd ? <Button onClick={add}><PlusIcon /> {ADD_ROLE}</Button> : undefined}>
           {emptyBody(app.name)}
         </EmptyState>
         {sheetParts}
@@ -159,9 +164,11 @@ export function ServerRolesTab({ app, roles, tools, bindings, globalAdmin, onCha
 
   return (
     <div className="flex flex-col gap-3" data-server-roles={app.name}>
-      <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" className="ml-auto" onClick={add}><PlusIcon /> {ADD_ROLE}</Button>
-      </div>
+      {canAdd && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button size="sm" className="ml-auto" onClick={add}><PlusIcon /> {ADD_ROLE}</Button>
+        </div>
+      )}
 
       {refusal && <RefusedError subject={refusal.subject} message={refusal.message} />}
 
@@ -238,28 +245,32 @@ export function ServerRolesTab({ app, roles, tools, bindings, globalAdmin, onCha
                     </TableCell>
                     <TableCell className="py-4 text-right align-baseline whitespace-nowrap">
                       <span className="inline-flex gap-1.5">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-disabled={frozen || undefined}
-                          title={frozen ? frozenTools(r.name, r.holder_count || 0, covered) : held ? certifiedHint(r.holder_count || 0) : undefined}
-                          className={cn(frozen && "opacity-60")}
-                          disabled={busy}
-                          onClick={() => (frozen ? setRefusal({ subject: EDIT_ACCESS, message: frozenTools(r.name, r.holder_count || 0, covered) }) : void edit(r))}
-                        >
-                          {EDIT_ACCESS}
-                        </Button>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-disabled={held || undefined}
-                          title={held ? heldDelete(r.name, r.holder_count || 0) : undefined}
-                          className={cn(DANGER, held && "opacity-60")}
-                          disabled={busy}
-                          onClick={() => (held ? setRefusal({ subject: DELETE_ROLE, message: heldDelete(r.name, r.holder_count || 0) }) : setAsk(r))}
-                        >
-                          {DELETE_ROLE}
-                        </Button>
+                        {mayEditAccess(app, !!r.tools?.length) && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-disabled={frozen || undefined}
+                            title={frozen ? frozenTools(r.name, r.holder_count || 0, covered) : held ? certifiedHint(r.holder_count || 0) : undefined}
+                            className={cn(frozen && "opacity-60")}
+                            disabled={busy}
+                            onClick={() => (frozen ? setRefusal({ subject: EDIT_ACCESS, message: frozenTools(r.name, r.holder_count || 0, covered) }) : void edit(r))}
+                          >
+                            {EDIT_ACCESS}
+                          </Button>
+                        )}
+                        {canAdd && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            aria-disabled={held || undefined}
+                            title={held ? heldDelete(r.name, r.holder_count || 0) : undefined}
+                            className={cn(DANGER, held && "opacity-60")}
+                            disabled={busy}
+                            onClick={() => (held ? setRefusal({ subject: DELETE_ROLE, message: heldDelete(r.name, r.holder_count || 0) }) : setAsk(r))}
+                          >
+                            {DELETE_ROLE}
+                          </Button>
+                        )}
                       </span>
                     </TableCell>
                   </TableRow>

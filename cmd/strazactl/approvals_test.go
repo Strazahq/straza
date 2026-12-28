@@ -221,7 +221,7 @@ func TestApprovalsListSaysWhereToDecide(t *testing.T) {
 				t.Fatalf("approvals list: %v", err)
 			}
 			want := "A person decides these requests in the console under Approvals at " + srv.URL + "/console/approvals, " +
-				"on the Requests tab of the self-service page at " + srv.URL + "/self-service/requests, or on their phone.\n"
+				"under Approvals on the self-service page at " + srv.URL + "/self-service/approvals, or on their phone.\n"
 			if stderr != want {
 				t.Errorf("stderr\n got %q\nwant %q", stderr, want)
 			}

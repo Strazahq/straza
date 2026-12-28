@@ -1,0 +1,32 @@
+# INVALID: types names application/octet-stream, which every file would fit.
+# Only sendAs may name it (revision 16). The API and its texts are made up
+# for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: file_add
+          access: write
+          description: Adds a file to a ticket.
+          request: {method: POST, path: /v1/files}
+          body:
+            type: object
+            properties:
+              file:
+                type: string
+                x-straza-file: {types: [application/octet-stream], maxBytes: 1048576}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

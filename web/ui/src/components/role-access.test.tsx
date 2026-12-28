@@ -41,7 +41,11 @@ vi.mock("@/components/draft-publish", () => ({
 // The session's admin grants: full by default, and the apps grants alone
 // in the case that proves the Policy column is read-only without policy.
 const sess = vi.hoisted(() => ({ grants: "full" }));
-vi.mock("@/lib/session", () => ({ snapshot: () => ({ user: "alice", roles: [], grants: sess.grants, expiresIn: 300, sessionID: "s1" }) }));
+vi.mock("@/lib/session", () => ({
+  snapshot: () => ({ user: "alice", roles: [], grants: sess.grants, expiresIn: 300, sessionID: "s1" }),
+  mayWrite: (area: string) => sess.grants === "full" || sess.grants.split(",").includes(area + ":write"),
+  mayChange: () => true,
+}));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn(), undo: vi.fn() } }));
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 

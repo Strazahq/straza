@@ -6,6 +6,7 @@
 import { configFragment, type ConfigScalar } from "./config-export";
 import type { ApprovalRow, ConfigAnswer, OverviewAnswer, SinkRow } from "./api";
 import { OUTCOME_LABEL, OUTCOME_WORD } from "./chip-words";
+import { COUNT_DAYS, type DecisionWindow, type FixedWindow, isOwn, ownDay, ownLength, ownWords } from "./own-period";
 import { AREA_WORD, needsArea } from "./say";
 
 // ---- durations and counts ----
@@ -114,7 +115,7 @@ export function configRows(c: ConfigAnswer): ConfigRow[] {
       help: "true creates a Straza user on the first successful sign-in. false means only provisioned identities can check in. Values: true, false.",
       cost: "anyone your identity provider signs in becomes a Straza user", strictWord: "sign-in creates no users" },
     { id: "floor", section: "Governance", name: "Client attestation floor", key: "governance.minAttestation", env: "STRAZA_MIN_ATTESTATION", value: floor, posture: floor === "managed" ? "strict" : "relaxed",
-      help: "The lowest proof of its install a client must give to get a session. none lets every client in. advisory asks for hashes and lets a mismatch through. managed refuses a client whose hashes are not in the registry.",
+      help: "The lowest proof of its install a client must give to get a session. none lets every client in. advisory asks for hashes and lets a mismatch through. managed refuses a user-mode install, and a client whose files differ from the registry.",
       cost: floor === "managed" ? undefined : floor === "none" ? RELAXED_SENTENCE.floorNone : RELAXED_SENTENCE.floorAdvisory,
       strictWord: "the attestation floor is managed" },
     { id: "grace", section: "Governance", name: "Offline grace", key: "governance.offlineGraceTTL", env: "", value: g.offline_grace_ttl_seconds ? secondsWords(g.offline_grace_ttl_seconds) : VALUE_WORD.none, posture: g.offline_grace_ttl_seconds ? "note" : "strict",
@@ -325,15 +326,27 @@ export const readLine = (ago: string) => "Updated " + ago + " · refreshes every
 // The windows of the Tool decisions switch, which every statistics panel
 // follows: the switch label, which is also each panel's window pill, the
 // words a sentence names the window by, and the period of the same length
-// before it.
-export type DecisionWindow = "hour" | "day" | "7d" | "30d";
-export const WINDOWS: DecisionWindow[] = ["hour", "day", "7d", "30d"];
-export const WINDOW_WORD: Record<DecisionWindow, { label: string; words: string; before: string }> = {
+// before it. windowWord answers them for a period of the reader's own too.
+export type { DecisionWindow } from "./own-period";
+export const WINDOWS: FixedWindow[] = ["hour", "day", "7d", "30d"];
+export const WINDOW_WORD: Record<FixedWindow, { label: string; words: string; before: string }> = {
   hour: { label: "1 hour", words: "in the last hour", before: "the hour before" },
   day: { label: "24 hours", words: "in the last 24 hours", before: "the 24 hours before" },
   "7d": { label: "7 days", words: "in the last 7 days", before: "the 7 days before" },
   "30d": { label: "30 days", words: "in the last 30 days", before: "the 30 days before" },
 };
+// hourly says whether the bars of a period of the reader's own are hours:
+// up to 7 days they are, and above that they are days.
+export const hourly = (w: DecisionWindow) => isOwn(w) && ownLength(w) <= 7;
+export const windowWord = (w: DecisionWindow) => (isOwn(w) ? ownWords(w) : WINDOW_WORD[w]);
+// The fifth choice of the switch and its two fields. ownKept stands under
+// them and names the first day they take, and OWN_TROUBLE takes its place
+// while the days are no period.
+export const OWN_PERIOD = "Custom";
+export const FIRST_DAY = "First day";
+export const LAST_DAY = "Last day";
+export const ownKept = (min: string) => "Straza keeps these counts for " + COUNT_DAYS + " days, back to " + ownDay(min) + ".";
+export const OWN_TROUBLE = { late: "The last day is later than today.", reversed: "The first day is after the last day." };
 
 // HELD_RULE ends the help of the decisions panel in every window.
 const HELD_RULE = " A call that waited for a person counts as allowed once approved, as denied once denied or expired, and as needs approval while it waits. A read of the tool list runs no tool, so it is counted apart.";
@@ -341,31 +354,34 @@ export const DECIDED_TITLE = "Tool decisions · last 24 hours";
 export const DECIDED_HELP = "Tool decisions recorded by the gateway and hooks in the last 24 hours." + HELD_RULE;
 export const DECIDED_NONE = "No tool decisions recorded in the last 24 hours.";
 export const decidedHelp = (w: DecisionWindow) => w === "hour" ? LAST_HOUR_HELP : w === "day" ? DECIDED_HELP
-  : "Tool decisions recorded by the gateway and hooks " + WINDOW_WORD[w].words + ", one bar per " + (w === "7d" ? "hour" : "day") + "." + HELD_RULE;
-export const decidedNone = (w: DecisionWindow) => "No tool decisions recorded " + WINDOW_WORD[w].words + ".";
+  : "Tool decisions recorded by the gateway and hooks " + windowWord(w).words + ", one bar per " + (w === "7d" || hourly(w) ? "hour" : "day") + "." + HELD_RULE;
+export const decidedNone = (w: DecisionWindow) => "No tool decisions recorded " + windowWord(w).words + ".";
 // barTitle names one bar for a screen reader: its span, then its counts.
 export const barTitle = (head: string, allowed: number, approval: number, denied: number) => head + ": " + allowed + " allowed, " + approval + " needs approval, " + denied + " denied";
 export const bucketTitle = (from: string, to: string, allowed: number, approval: number, denied: number, running = false) => barTitle(from + " to " + to + " UTC" + (running ? SO_FAR : ""), allowed, approval, denied);
 // beforeLine is the pill of the period before under a total.
-export const beforeLine = (n: number, w: DecisionWindow) => nfmt(n) + " " + WINDOW_WORD[w].before;
-export const STOPPED_TITLE = "Calls denied or needing approval";
-export const stoppedHelp = (w: DecisionWindow) => "The tools with the most calls denied or needing approval " + WINDOW_WORD[w].words + ".";
-export const stoppedNone = (w: DecisionWindow) => "No call was denied or needed approval " + WINDOW_WORD[w].words + ".";
-export const reasonLine = (w: DecisionWindow) => "Newest recorded reason for this tool and outcome " + WINDOW_WORD[w].words + ".";
+export const beforeLine = (n: number, w: DecisionWindow) => nfmt(n) + " " + windowWord(w).before;
+export const STOPPED_TITLE = "Calls denied or sent for approval";
+export const stoppedHelp = (w: DecisionWindow) => "The tools with the most calls denied or sent for approval " + windowWord(w).words + ".";
+export const stoppedNone = (w: DecisionWindow) => "No call was denied or sent for approval " + windowWord(w).words + ".";
+// OTHER_TOOLS is the last row of the approved ones: the tools past the
+// five the server names.
+export const OTHER_TOOLS = "other tools";
+export const reasonLine = (w: DecisionWindow) => "Newest recorded reason for this tool and outcome " + windowWord(w).words + ".";
 // NAMES_CUT stands beside a panel that counts names when an hour of its
 // window held more names than the server counts.
 export const NAMES_CUT = "500 names an hour counted";
 export const APPROVALS_TITLE = "Approval requests";
-export const approvalsHelp = (w: DecisionWindow) => "Approval requests that ended " + WINDOW_WORD[w].words + ", by how they ended. An expired request got no answer in time.";
-export const approvalsNone = (w: DecisionWindow) => "No approval request ended " + WINDOW_WORD[w].words + ".";
+export const approvalsHelp = (w: DecisionWindow) => "Approval requests that ended " + windowWord(w).words + ", by how they ended. An expired request got no answer in time.";
+export const approvalsNone = (w: DecisionWindow) => "No approval request ended " + windowWord(w).words + ".";
 export const APPROVAL_LABEL = { approved: "Approved", denied: "Denied", expired: "Expired" };
 export const SERVERS_TITLE = "Calls by server";
-export const serversHelp = (w: DecisionWindow) => "The MCP servers with the most tool calls " + WINDOW_WORD[w].words + ". Failed counts calls that ran and ended in an error or a timeout.";
-export const serversNone = (w: DecisionWindow) => "No tool call recorded " + WINDOW_WORD[w].words + ".";
+export const serversHelp = (w: DecisionWindow) => "The MCP servers with the most tool calls " + windowWord(w).words + ". Failed counts calls that ran and ended in an error or a timeout.";
+export const serversNone = (w: DecisionWindow) => "No tool call recorded " + windowWord(w).words + ".";
 export const SERVER_COLUMN = { server: "Server", calls: "Calls", denied: "Denied", failed: "Failed" };
 export const HARNESS_TOOLS = "Harness tools";
 // While the server still counts older records, oldest first, the 7 and 30
-// day views say so and name the day it has counted up to.
+// day views and a period of the reader's own say so and name the day it has counted up to.
 export const COUNTING_CHIP = "Counting older records";
 export const countedUpTo = (day: string) => "counted up to " + day;
 export const outcomeWord = (o: string) => (o === "approval" ? OUTCOME_WORD.approval : OUTCOME_WORD.denied);
@@ -547,7 +563,7 @@ export const CONFIG_UNREAD = "The configuration did not load.";
 export const CONFIG_PARTIAL = "Some values are missing from Straza's answer. Settings › Configuration marks them Unavailable.";
 export const CONFIG_DENIED = "Your role cannot read the configuration. Ask an administrator for a role that can.";
 export const DECIDED_UNREAD = "Decision counts did not load.";
-export const STOPPED_UNREAD = "The calls denied or needing approval did not load.";
+export const STOPPED_UNREAD = "The calls denied or sent for approval did not load.";
 export const SESSIONS_UNREAD = "The active sessions did not load.";
 export const CHANGES_UNREAD = "The recent changes did not load.";
 export const TILE_UNREAD = "The deployment counts did not load.";

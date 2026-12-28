@@ -7,9 +7,10 @@
 # @NAME@ is the registration key, which is what decides the model-facing
 # prefix and therefore what straza sees:
 #   github  → mcp__github__get_item  → tier-1 conformance ALLOW (g3-live)
-#   straza  → mcp__straza__get_item  → normalize.go GatewayProxied, whole
-#             decision deferred to the gateway PEP (g4-e2e)
-# @BIN@ is the lane's g4boot binary in -mode mcp-echo.
+#   straza  → mcp__straza__get_item  → denied, because the gateway never
+#             listed this tool and only the server's name is Straza's (g4-e2e)
+# @BIN@ is the lane's g4boot binary in -mode mcp-echo, and @CALLS@ the file it
+# notes each tool call it ran in.
 [mcp_servers.@NAME@]
 command = "@BIN@"
-args = ["-mode", "mcp-echo", "-name", "@NAME@"]
+args = ["-mode", "mcp-echo", "-name", "@NAME@", "-out", "@CALLS@"]

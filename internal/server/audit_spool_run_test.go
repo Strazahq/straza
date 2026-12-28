@@ -17,6 +17,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -25,7 +26,7 @@ import (
 // captured log and the context whose end stops Run.
 func spoolApp(t *testing.T) (*App, config.Config, store.Store, *syncBuffer, context.Context, context.CancelFunc) {
 	t.Helper()
-	cfg := spoolTestConfig(t, t.TempDir())
+	cfg := spoolTestConfig(t, eventstest.Dir(t))
 	st, err := store.Open(cfg)
 	if err != nil {
 		t.Fatal(err)

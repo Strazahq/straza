@@ -18,6 +18,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
@@ -61,7 +62,7 @@ func (a useHookApprovals) MarkConsumed(ctx context.Context, id, consumedBy strin
 // loopback upstreams allowed so an in-process MCP server can be installed.
 func testAppUseHook(t *testing.T) (*App, *useHookStore) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,
@@ -150,8 +151,10 @@ func TestApprovalUseClientGone(t *testing.T) {
 			ctx, leave := context.WithCancel(ctxWithCapture(context.Background(), log, "use-gone"))
 			defer leave()
 			hs.arm(leave)
-			claims := authn.Claims{Session: "sess-1", Subject: kim.ID}
+			claims := authn.Claims{Session: "sess-1", Subject: kim.ID, Expiry: time.Now().Add(time.Hour)}
 			sub := policy.Subject{User: "kim", Roles: []string{"dev"}}
+			// A held call reads the session's subject again after its approval.
+			app.subjects.put(claims.Session, sub, time.Time{})
 
 			var reason string
 			var runs *atomic.Int32
@@ -163,9 +166,9 @@ func TestApprovalUseClientGone(t *testing.T) {
 				}
 				if tc.approve == ticket {
 					d.Approve = ticketDecision().Approve
-					seedTicketGrant(t, app, kim.ID, d.SetName, d.RuleID, ev)
+					seedTicketGrant(t, app, kim.ID, d.SetName, d.RuleID, d.Approve.Roles, ev)
 				} else {
-					seedHoldApproval(t, app, kim.ID, d.SetName, d.RuleID, ev)
+					seedHoldApproval(t, app, kim.ID, d.SetName, d.RuleID, d.Approve.Roles, ev)
 				}
 				dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 				if dec.Effect != policy.EffectDeny {
@@ -246,9 +249,9 @@ spec:
 	switch {
 	case held:
 	case strings.Contains(approve, "ticket"):
-		seedTicketGrant(t, app, claims.Subject, "gone", "gated", ev)
+		seedTicketGrant(t, app, claims.Subject, "gone", "gated", []string{"sec-approvers"}, ev)
 	default:
-		seedHoldApproval(t, app, claims.Subject, "gone", "gated", ev)
+		seedHoldApproval(t, app, claims.Subject, "gone", "gated", []string{"sec-approvers"}, ev)
 	}
 
 	body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echoapp__echo","arguments":{"text":"hi"}}}`

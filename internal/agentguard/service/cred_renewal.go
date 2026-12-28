@@ -43,3 +43,34 @@ func (s *credStore) renewAfter(ctx context.Context, a *account, hs *heldSession,
 	class, detail := renewalClass(s.renewNow(ctx, a, hs))
 	s.recordRenewal(a, hs, class, detail)
 }
+
+// renewRefused renews hs after strazad refused an audit upload under token
+// as one of a revoked session, user or device, and the renewal's own 401 and
+// 403 rules decide. It does nothing when hs holds another token by then or
+// was revoked. It also does nothing for a token vouched for: strazad renewed
+// that session for the same refusal and has taken no upload of it since, so
+// asking again brings nothing before the next regular renewal. Two renewals
+// here are at least drainEvery apart, whatever the first one brought, because
+// each recorded call starts a drain at once.
+func (s *credStore) renewRefused(ctx context.Context, a *account, hs *heldSession, token string) {
+	if err := hs.lock.lock(ctx); err != nil {
+		return
+	}
+	defer hs.lock.unlock()
+	a.mu.Lock()
+	id := hs.s.ID
+	settled := hs.token != token || hs.vouched == token || s.now().Before(hs.askAgain)
+	a.mu.Unlock()
+	if settled {
+		return
+	}
+	reacquired, err := s.renewNow(ctx, a, hs)
+	class, detail := renewalClass(reacquired, err)
+	s.recordRenewal(a, hs, class, detail)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	hs.askAgain = s.now().Add(s.drainEvery)
+	if err == nil && hs.s.ID == id {
+		hs.vouched = hs.token
+	}
+}

@@ -22,6 +22,9 @@ type Props = {
   id: string;
   name: string;
   posture: KeyPosture;
+  // starts says the agent starts its sessions without a key here, so none is
+  // missing. It is absent from an older server.
+  starts?: boolean;
   onRevoke: () => void;
   // onChanged reads the page again after a key was registered.
   onChanged: () => void;
@@ -30,7 +33,7 @@ type Props = {
 // UserKey is the Assertion key fact of an AI agent: the key registered
 // since a day with its fingerprint, Rotate key and Revoke key, or no key
 // and Register key. The form to register or rotate opens in place.
-export function UserKey({ id, name, posture, onRevoke, onChanged }: Props) {
+export function UserKey({ id, name, posture, starts, onRevoke, onChanged }: Props) {
   const [form, setForm] = React.useState<"" | "register" | "rotate">("");
   const [value, setValue] = React.useState("");
   const [miss, setMiss] = React.useState(false);
@@ -85,7 +88,7 @@ export function UserKey({ id, name, posture, onRevoke, onChanged }: Props) {
       ) : (
         <div className="flex flex-wrap items-center gap-2">
           <Chip tone="warn" data-key="no key">{NO_KEY}</Chip>
-          <span>{NO_KEY_LINE}</span>
+          {!starts && <span>{NO_KEY_LINE}</span>}
           {form === "" && <Button ref={opener} size="sm" onClick={() => open("register")}>{REGISTER_KEY}</Button>}
         </div>
       )}

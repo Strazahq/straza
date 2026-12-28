@@ -193,13 +193,13 @@ func TestRestCallerCredentialRecords(t *testing.T) {
 	joeTok, _ := agentCheckin(t, app, base, "joe")
 	kimTok, _ := checkinTokenAs(t, base, "console")
 
-	const page = "on their credentials page at " + testConnectPage
+	const page = "on their MCP servers page at " + testConnectPage
 	unsafe := "Straza: the call was not sent to the MCP server tickets, because the credential Straza holds for it has a line break or another character that an HTTP header cannot carry. " +
 		"Tell the user, so that the user connects to tickets again with straza connect tickets."
 	runCallerRows(t, app, base, "tickets", api, []callerRow{
 		{name: "alice with her row", tok: aliceTok, user: alice.ID, tool: "own", source: "own", credID: aliceRow.ID, outcome: "ok", status: 200, text: "caller alice", hits: 1},
 		{name: "bob with no row while alice has one", tok: bobTok, user: bob.ID, tool: "none",
-			deny: "MCP server tickets needs your own token and none is stored for you. Run straza connect tickets, or paste one on your credentials page at " + testConnectPage},
+			deny: "MCP server tickets needs your own token and none is stored for you. Run straza connect tickets, or paste one on your MCP servers page at " + testConnectPage},
 		{name: "joe before alice's opt-in", tok: joeTok, user: joe.ID, tool: "sponsor_off",
 			deny: "agent joe has no token for app tickets, and its sponsor alice has not allowed agents on their tickets connection. alice allows it " + page +
 				", or an administrator sets the agent's own with strazactl connect tickets --user joe"},
@@ -313,9 +313,9 @@ func TestRestCallerSignInRecords(t *testing.T) {
 	runCallerRows(t, app, base, "desk", api, []callerRow{
 		{name: "alice with her grant", tok: aliceTok, user: alice.ID, tool: "own", source: "own", credID: aliceRow.ID, outcome: "ok", status: 200, text: "caller alice", hits: 1},
 		{name: "bob with no grant", tok: bobTok, user: bob.ID, tool: "none",
-			deny: "MCP server desk needs your own keycloak sign-in and you have not connected. Run straza connect desk, or sign in on your credentials page at " + testConnectPage},
+			deny: "MCP server desk needs your own keycloak sign-in and you have not connected. Run straza connect desk, or sign in on your MCP servers page at " + testConnectPage},
 		{name: "bob with an expired grant", tok: bobTok, user: bob.ID, tool: "expired",
-			deny: "your sign-in for app desk expired on " + past.UTC().Format("2006-01-02") + " (as it was recorded). Sign in again on your credentials page at " + testConnectPage,
+			deny: "your sign-in for app desk expired on " + past.UTC().Format("2006-01-02") + " (as it was recorded). Sign in again on your MCP servers page at " + testConnectPage,
 			before: func(t *testing.T) {
 				t.Helper()
 				if _, err := app.broker.SetGrant(ctx, row.ID, bob.ID, secrets.Grant{AccessToken: "gr-bob-old"}, secrets.GrantMeta{Provider: "keycloak", ExpiresAt: &past}); err != nil {

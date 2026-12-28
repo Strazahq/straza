@@ -175,6 +175,30 @@ func TestApprovalDecideTokenAndRepeat(t *testing.T) {
 	}
 }
 
+// TestDecisionReasonOverTheLimit pins that a reason over 500 bytes is refused
+// with its limit, also when the body is so long that the server reads only a
+// part of it, and that nothing is decided.
+func TestDecisionReasonOverTheLimit(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	user := seedIdentity(t, app) // kim holds role dev
+	grantAdmin(t, app, user.ID)
+	tok, _ := checkinTokenAs(t, base, "console")
+	rec := seedApproval(t, app, "u-other", []string{"dev"})
+	for _, n := range []int{501, 5000} {
+		var out struct {
+			Error string `json:"error"`
+		}
+		code := adminReq(t, "POST", base+"/v1/admin/approvals/"+rec.ID+"/deny", tok, map[string]any{"reason": strings.Repeat("a", n)}, &out)
+		if code != http.StatusBadRequest || !strings.Contains(out.Error, "reason must be at most 500 bytes") {
+			t.Errorf("a reason of %d bytes = %d %q, want 400 with the limit", n, code, out.Error)
+		}
+	}
+	if got, err := app.approval.Get(context.Background(), rec.ID); err != nil || got.State != approval.StatePending {
+		t.Errorf("the request is %v, %v, want it to wait still", got.State, err)
+	}
+}
+
 // TestApprovalsStateFilterAndGet pins the ?state= contract:
 // concrete states pass through to the store filter instead of silently
 // coercing to pending, an unknown value answers 400 naming the valid set, and
@@ -282,7 +306,7 @@ func TestDecideRoutesRefuseCodingHarness(t *testing.T) {
 				if cur.State != approval.StatePending {
 					t.Errorf("a refused decide left state %q, want pending", cur.State)
 				}
-				for _, want := range []string{tc.harness, "/self-service/"} {
+				for _, want := range []string{tc.harness, "/self-service/approvals"} {
 					if !strings.Contains(out.Error, want) {
 						t.Errorf("refusal %q does not name %q", out.Error, want)
 					}
@@ -323,7 +347,7 @@ func TestOwnRequestRefusedOnTheConsoleRoute(t *testing.T) {
 	if code := adminReq(t, "POST", base+"/v1/admin/approvals/"+own.ID+"/approve", tok, nil, &out); code != http.StatusForbidden {
 		t.Fatalf("own request on the console route = %d, want 403", code)
 	}
-	for _, want := range []string{"your own request", "under Requests on the self-service page", "/self-service/", "set up to approve", "approval.unsignedOwnDecisions"} {
+	for _, want := range []string{"your own request", "under Approvals on the self-service page", "/self-service/approvals", "set up to approve", "approval.unsignedOwnDecisions"} {
 		if !strings.Contains(out.Error, want) {
 			t.Errorf("refusal %q does not name %q", out.Error, want)
 		}

@@ -40,7 +40,7 @@ func TestApprovalRateOnEveryLane(t *testing.T) {
 		defer cancel()
 		ev := mcp
 		ev.Args = args(i)
-		o := app.gateApprove(cctx, app.approval, claims, policy.Subject{User: "kim"}, ev, d, "", ev.Args, approval.Object{}, false)
+		o := app.gateApprove(cctx, app.approval, claims, policy.Subject{User: "kim"}, ev, d, "", ev.Args, approval.Object{}, false, sameAccess)
 		return o.reason, o.ref
 	}
 	hook := func(app *App, ctx context.Context, claims authn.Claims, d policy.Decision, i int) (string, string) {

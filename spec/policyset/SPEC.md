@@ -1,10 +1,44 @@
-# PolicySet, v1beta1 (revision 29)
+# PolicySet, v1beta1 (revision 31)
 
 Status: **beta**. The specification began as v1alpha1, and the move to
 beta changed no wire format. Schema: `policyset.schema.json`. Examples:
 `examples/valid-*.yaml`, `examples/invalid-*.yaml`. The platform parser
 MUST agree with the schema on every example. Decision semantics are
 exercised by the decision-table fixtures in `spec/conformance/decisions/`.
+
+Revision 31 (2026-12-23): **the window of an approval counts from the
+start of the upload for a call that sends a file** (PEP semantics only; no
+field, document shape or decision changes, so documents keep parsing and
+deciding under every revision-30 client). A client describes a file first
+and sends it when the gateway asks for it (spec/file-send). The request
+that describes the file asks for the approval and uses nothing. The
+request that sends it uses the approval right before the end of the first
+file goes to the server, which can be long after `retryTTLSeconds` or
+`grantTTLSeconds` when the file is large. An approval that could be used
+when that request arrived therefore still counts at that point, for this
+request alone. Everything else is judged when the approval is used: that
+no other call used it, that nobody denied the call since, and that the
+rule in force by then would accept it. An upload that breaks off before
+that point uses nothing. One that breaks off later has used the approval,
+because the server may have kept the first file. At the end of each later
+file the call and the person who approved it are judged once more, and the
+approval is not used a second time. Section 2 item 8 holds the rule.
+
+Revision 30 (2026-12-21): **a path pattern matches a path inside the
+workspace by its absolute name too, and a glob may write a Windows path
+as Windows does, and a letter outside ASCII matches itself** (evaluation
+only; no document-shape change). Section 4
+already asked for the first, and the platform engine matched such a path
+only as `${workspace}/...`. A deny on `/etc/**` therefore did not hold for
+an agent that worked in `/etc`, and an allow on that folder did not apply
+there. A glob that starts with an uppercase drive letter, or that holds a
+backslash or the leading `//` of a file share, matched nothing, and so did
+a path glob with a letter such as `ž`. The address of a `net.fetch` call is
+no file in the workspace, so it gets no absolute name there. A document
+keeps parsing. A rule that never fired for one of these reasons fires on
+an evaluator of this revision, and a revision-29 client decides as before
+until it is upgraded. The cases are in
+`spec/conformance/decisions/paths-forms-standalone.yaml`.
 
 Revision 29 (2026-12-05): **a ticket's grant, its pending ticket and its
 denial count only in the policy set of the rule that raised it** (PEP
@@ -611,7 +645,11 @@ An applying rule produces a **verdict**:
    decision, whichever uses it first, without re-prompting the human, and
    nothing beyond that one run. The held call was already waiting when the
    approval landed, so `retryTTLSeconds` does not bound it, and a held call
-   never uses a ticket's grant. The use is one atomic server-side write on
+   never uses a ticket's grant. For a call that sends a file, both
+   `retryTTLSeconds` and `grantTTLSeconds` are judged at the time the request
+   with the file arrived, and the approval is used right before the end of
+   the first file goes to the server (revision 31). The use is one
+   atomic server-side write on
    the approval record, so it holds across replicas and restarts. The `approve`
    block configures the gate: `roles` names the approver roles (resolved on
    the identity plane at decision time, not baked into the snapshot; since
@@ -718,7 +756,10 @@ An applying rule produces a **verdict**:
      `Task`.
    - A `shell.exec` event with no command and no argv, such as
      `BashOutput`, binds the harness tool name and the input the same way,
-     and no path or folder.
+     and no path or folder. A `shell.exec` event of Codex's `write_stdin`
+     binds them too, beside the text it types, because only its input says
+     which running shell gets the text (spec/hook-profile revision
+     2026-12-22).
    - Such a key is tagged `v2:call` when it binds the input. Without an
      input it is tagged `v2:paths` when it holds paths or a folder,
      with `binding_scope` `paths`, and otherwise `v2:tool`, with
@@ -876,6 +917,16 @@ as the `mode: approve` rule escalation (§2 item 8), never as an obligation.
   normalized to `/`, `.`/`..` segments resolved, `${workspace}` in the
   pattern substituted with the session's workspace root before compiling.
   Relative event paths are resolved against the workspace first.
+  A path inside the workspace therefore matches both by its absolute name
+  and by its `${workspace}` name, so a deny on a folder holds for a file in
+  it whatever folder the agent works in. A call is matched by the paths it
+  names. A search names the folder it starts in, so a search of a parent
+  folder is matched by the parent alone. A glob may write a Windows path
+  with backslashes, a drive letter in either case, and a file share as
+  `\\server\share` or `//server/share`. An `re:` pattern is used as written,
+  so it names a drive in lowercase and uses `/`.
+  The address of a `net.fetch` call is no file in the workspace, so it is
+  not matched by an absolute name there.
 - **Interpreter matching** (`interpreters`, revision 3) runs the same
   pattern language against the canonical event's `interpreter` attribute
   (see `spec/hook-profile`): the detected interpreter basename a

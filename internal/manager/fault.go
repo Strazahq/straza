@@ -16,6 +16,21 @@ func ServerFault(err error) bool {
 	return errors.As(err, new(*serverFault))
 }
 
+// ServerLeftError is the error of a call with files whose server closed the
+// connection before it had the whole request, and without an answer. Err is
+// what the network said, which can be Go's word for a write of Straza's own
+// after the server had left.
+type ServerLeftError struct {
+	Server string
+	Err    error
+}
+
+func (e *ServerLeftError) Error() string {
+	return "the server of " + e.Server + " closed the connection before it had the whole request: " + e.Err.Error()
+}
+
+func (e *ServerLeftError) Unwrap() error { return e.Err }
+
 // serverEnd wraps the error of a call that the server or the network to it
 // ended, where no error type in it says so, and keeps the error's text.
 type serverEnd struct{ err error }

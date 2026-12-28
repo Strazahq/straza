@@ -129,17 +129,18 @@ export function Tag({ icon: Icon, agent, title, className, children, ...data }: 
   );
 }
 
-type PillProps = Data & { icon?: LucideIcon; title?: string; className?: string; children: React.ReactNode };
+type PillProps = Data & { icon?: LucideIcon; agent?: boolean; title?: string; className?: string; children: React.ReactNode };
 
-// Pill is a count or a fact in a round shape with no border.
-export function Pill({ icon: Icon, title, className, children, ...data }: PillProps) {
+// Pill is a count or a fact in a round shape with no border. The one that
+// names who asked takes the teal of a machine for an AI agent.
+export function Pill({ icon: Icon, agent, title, className, children, ...data }: PillProps) {
   return (
     <span
       title={title}
-      className={cn("inline-flex items-center gap-[5px] rounded-pill bg-pill px-2.5 py-0.5 align-middle font-sans text-caption leading-5 whitespace-nowrap text-text-2", className)}
+      className={cn("inline-flex items-center gap-[5px] rounded-pill px-2.5 py-0.5 align-middle font-sans text-caption leading-5 whitespace-nowrap", agent ? "bg-teal-bg text-teal" : "bg-pill text-text-2", className)}
       {...data}
     >
-      {Icon && <Icon className="size-3.5 text-muted-foreground" aria-hidden="true" />}
+      {Icon && <Icon className={cn("size-3.5 shrink-0", !agent && "text-muted-foreground")} aria-hidden="true" />}
       {children}
     </span>
   );

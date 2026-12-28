@@ -55,21 +55,24 @@ func sessionsCmd(client func() *ctl.Client) *cobra.Command {
 				return err
 			}
 			if len(tr.Turns) == 0 {
-				fmt.Println("no recorded turns for this session (recording off, or nothing said)")
+				fmt.Fprintln(cmd.OutOrStdout(), "no recorded turns for this session (recording off, or nothing said)")
 				return nil
 			}
 			who := tr.Username
 			if who == "" {
 				who = "unknown"
 			}
-			fmt.Printf("session %s: %s, %d turns\n\n", tr.SessionID, who, len(tr.Turns))
+			fmt.Fprintf(cmd.OutOrStdout(), "session %s: %s, %d turns\n\n", tr.SessionID, who, len(tr.Turns))
 			for _, turn := range tr.Turns {
 				marker := ""
 				if turn.Truncated {
 					marker = " [truncated, full hash " + turn.ContentHash + "]"
 				}
-				fmt.Printf("[%s] %s (%s)%s\n%s\n\n",
-					turn.At.Format("15:04:05"), turn.Kind, turn.Mode, marker, turn.Content)
+				fmt.Fprintf(cmd.OutOrStdout(), "[%s] %s (%s)%s\n%s\n\n",
+					turn.At.Format("15:04:05"), turnLabel(turn), turn.Mode, marker, turn.Content)
+			}
+			if tr.More {
+				fmt.Fprintf(cmd.OutOrStdout(), "This session has more than %[1]d turns, and these are the first %[1]d. Transcripts in the console shows all of them.\n", len(tr.Turns))
 			}
 			return nil
 		},
@@ -88,4 +91,17 @@ func sessionsCmd(client func() *ctl.Client) *cobra.Command {
 		},
 	})
 	return sessions
+}
+
+// turnLabel names what a recorded turn is and who spoke: prompt or reply for
+// the main agent's own lane, and for a subagent's turn the reply or the task
+// it was given, with the subagent's type.
+func turnLabel(t ctl.ConversationTurn) string {
+	switch {
+	case t.AgentType == "":
+		return t.Kind
+	case t.Kind == "prompt":
+		return "task (" + t.AgentType + ")"
+	}
+	return t.Kind + " (" + t.AgentType + ")"
 }

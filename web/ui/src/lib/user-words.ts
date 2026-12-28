@@ -78,6 +78,11 @@ export const EMPTY_FILTERED = "No user matches these filters.";
 export const READING_LIST = "Reading the user list.";
 export const NEVER_SEEN = "no session has ever checked in";
 
+// NOT_GOVERNED marks an agent that has no way to start a session, wherever
+// its state shows, and NOT_GOVERNED_WHY explains the chip.
+export const NOT_GOVERNED = "not governed";
+export const NOT_GOVERNED_WHY = "Straza sees no call of this agent. It has no key, no enrolled machine and no linked account at your identity provider. An agent that runs somewhere else, such as in Copilot Studio, stays like this.";
+
 // A person's Sponsor cell carries its count as the link's text, so the
 // name of the link says what a click does.
 export const sponsorShow = (n: number, name: string) => "Show the " + sponsoringWords(n) + " " + name + " sponsors";

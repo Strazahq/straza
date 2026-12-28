@@ -15,6 +15,7 @@ import (
 
 	"github.com/strazahq/straza/internal/audit"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -50,7 +51,7 @@ func spoolTestConfig(t *testing.T, dir string) config.Config {
 // otherwise).
 func spoolTestStore(t *testing.T, driver string) store.Store {
 	t.Helper()
-	cfg := spoolTestConfig(t, t.TempDir())
+	cfg := spoolTestConfig(t, eventstest.Dir(t))
 	if driver == config.DriverPostgres {
 		cfg.Store = config.Store{Driver: config.DriverPostgres, DSN: freshPostgresDSN(t)}
 	}

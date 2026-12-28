@@ -109,8 +109,12 @@ func (f *fakeStrazad) keyCheckin(w http.ResponseWriter, r *http.Request, deviceI
 		return
 	}
 	f.mu.Lock()
-	refuse := f.checkinRefuse
+	refuse, fail := f.checkinRefuse, f.lanes.checkinFail
 	f.mu.Unlock()
+	if fail != 0 {
+		f.fail(w, fail, "Straza: too many requests in flight.")
+		return
+	}
 	if refuse != "" {
 		f.fail(w, http.StatusForbidden, refuse)
 		return
@@ -148,12 +152,20 @@ func (f *fakeStrazad) keyCheckin(w http.ResponseWriter, r *http.Request, deviceI
 func (f *fakeStrazad) refresh(w http.ResponseWriter, r *http.Request, token string) {
 	f.mu.Lock()
 	ses, ok := f.sessions[token]
-	refuse := f.refreshRefuse
+	if ok && f.clock.Now().Sub(ses.exp) > refreshRefusedAfter {
+		f.git.late++
+	}
+	ok = ok && !f.git.revoked[ses.id]
+	refuse, fail := f.refreshRefuse, f.lanes.refreshFail
 	f.refreshes++
 	hold := f.refreshHold
 	f.mu.Unlock()
 	if hold != nil {
 		<-hold
+	}
+	if fail != 0 {
+		f.fail(w, fail, "the answer of a proxy")
+		return
 	}
 	if refuse != "" {
 		f.fail(w, http.StatusForbidden, refuse)

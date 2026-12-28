@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"slices"
 )
 
 type appRepo struct{ s *sqlStore }
@@ -237,17 +239,36 @@ func (r credentialRepo) Create(ctx context.Context, c Credential) (Credential, e
 // Put inserts the row of c's owner or replaces it in place. The unique
 // index on app, scope and owner makes the insert and the replace one
 // statement, so two puts at once leave one row. A replaced row takes the
-// time the insert would have stored as its rotation time.
+// time the insert would have stored as its rotation time. A person's row is
+// selected from the person's own account while it is active, so with no such
+// account the statement writes nothing.
 func (r credentialRepo) Put(ctx context.Context, c Credential) (Credential, error) {
 	if c.OAuthMeta == "" {
 		c.OAuthMeta = "{}"
 	}
+	from := `VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`
+	args := []any{newID(), c.AppID, c.Scope, c.OwnerID, c.Kind, c.EncPayload, c.OAuthMeta, r.s.tArg(now())}
+	if c.Scope == CredScopeUser {
+		from = `SELECT $1, $2, $3, $4, $5, $6, $7, $8 FROM users WHERE id = $9 AND status = $10 AND deleted_at IS NULL`
+		args = append(args, c.OwnerID, UserActive)
+		if r.s.d == dialectPostgres {
+			// The share lock makes a deactivation of the same account at the
+			// same moment and this write wait for each other. Either the
+			// deactivation commits first and this statement selects nothing,
+			// or this row commits first and the removal of the person's rows
+			// that follows the deactivation finds it. SQLite runs one
+			// statement at a time, which gives the same order.
+			from += ` FOR SHARE`
+		}
+	}
 	row, err := scanCredential(r.s.queryRow(ctx, `INSERT INTO credentials (id, app_id, scope, owner_id, kind, enc_payload, oauth_meta, created_at)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`+from+`
 		ON CONFLICT (app_id, scope, owner_id) DO UPDATE SET kind = excluded.kind, enc_payload = excluded.enc_payload,
 			oauth_meta = excluded.oauth_meta, rotated_at = excluded.created_at
-		RETURNING `+credentialCols,
-		newID(), c.AppID, c.Scope, c.OwnerID, c.Kind, c.EncPayload, c.OAuthMeta, r.s.tArg(now())))
+		RETURNING `+credentialCols, args...))
+	if c.Scope == CredScopeUser && errors.Is(err, ErrNotFound) {
+		return Credential{}, ErrOwnerNotActive
+	}
 	if err != nil {
 		return Credential{}, r.s.mapErr(err)
 	}
@@ -296,19 +317,43 @@ func (r credentialRepo) ListByOwner(ctx context.Context, scope, ownerID string) 
 	return out, rows.Err()
 }
 
-// Update writes the payload and meta of the row with c's id and kind. A put
-// can replace a row in place with the other kind after c was read, so the
-// kind is matched too, and such a row answers ErrNotFound and is left as
-// the put wrote it.
-func (r credentialRepo) Update(ctx context.Context, c Credential) (Credential, error) {
-	err := mustAffect(r.s.exec(ctx, `UPDATE credentials SET enc_payload = $1, oauth_meta = $2, rotated_at = $3
-		WHERE id = $4 AND kind = $5`, c.EncPayload, c.OAuthMeta, r.s.tArg(now()), c.ID, c.Kind))
+// Update compares the row with was inside the one statement that writes it,
+// so nothing can change the row between the check and the write. On Postgres
+// oauth_meta and the value it is compared with are jsonb, so the text the
+// row was read as matches whatever its spacing.
+func (r credentialRepo) Update(ctx context.Context, was, next Credential) (Credential, error) {
+	row, err := scanCredential(r.s.queryRow(ctx, `UPDATE credentials SET enc_payload = $1, oauth_meta = $2, rotated_at = $3
+		WHERE id = $4 AND kind = $5 AND enc_payload = $6 AND oauth_meta = $7
+		RETURNING `+credentialCols,
+		next.EncPayload, next.OAuthMeta, r.s.tArg(now()), was.ID, was.Kind, was.EncPayload, was.OAuthMeta))
 	if err != nil {
-		return Credential{}, err
+		return Credential{}, r.s.mapErr(err)
 	}
-	return r.GetByID(ctx, c.ID)
+	return row, nil
 }
 
 func (r credentialRepo) Delete(ctx context.Context, id string) error {
 	return mustAffect(r.s.exec(ctx, `DELETE FROM credentials WHERE id = $1`, id))
+}
+
+func (r credentialRepo) DeleteByOwner(ctx context.Context, scope, ownerID string) ([]Credential, error) {
+	rows, err := r.s.query(ctx, `DELETE FROM credentials WHERE scope = $1 AND owner_id = $2 RETURNING `+credentialCols, scope, ownerID)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Credential
+	for rows.Next() {
+		c, err := scanCredential(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// The statement answers the rows in no set order.
+	slices.SortFunc(out, func(a, b Credential) int { return a.CreatedAt.Compare(b.CreatedAt) })
+	return out, nil
 }

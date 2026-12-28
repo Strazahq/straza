@@ -89,12 +89,14 @@ export const own = (r: Pick<ApprovalRow, "username">, seat: Seat): boolean => !!
 
 // stuck says whether nobody at all can decide a waiting record: it names
 // no user, and every role it names has no holder. holders maps a role name
-// to its holder count as the roles list answers it.
+// to its holder count as the roles list answers it. A role it leaves out is
+// unknown and not empty, because the read failed, is still out or answered a
+// part of the list, so such a record is not stuck.
 export function stuck(r: ApprovalRow, holders: Record<string, number>): boolean {
   if (r.state !== "pending") return false;
   const d = decidersOf(r);
   if (d.kind !== "role") return false;
-  return d.roles.every((x) => (holders[x] || 0) === 0);
+  return d.roles.every((x) => holders[x] === 0);
 }
 
 export type Phase = "waiting" | "approved" | "granted" | "used" | "lapsed" | "denied" | "expired";
@@ -113,6 +115,12 @@ export function phaseOf(r: ApprovalRow, now = Date.now()): Phase {
   return "lapsed";
 }
 
+// closedEarly says that a request ended with no decision before its own time
+// ran out: a later call found that the rule, or whom it asks, had changed,
+// and closed it.
+export const closedEarly = (r: Pick<ApprovalRow, "state" | "decidedAt" | "expiresAt">) =>
+  r.state === "expired" && Date.parse(r.decidedAt || "") < Date.parse(r.expiresAt);
+
 const pad = (n: number) => String(n).padStart(2, "0");
 
 // secondsLeft is the whole seconds until iso, 0 once it has passed or when
@@ -122,20 +130,19 @@ export function secondsLeft(iso: string | null | undefined, now = Date.now()): n
   return Number.isNaN(t) ? 0 : Math.max(0, Math.floor((t - now) / 1000));
 }
 
-// holdLeft is the clock of a call held in place: seconds, then minutes and
-// seconds, then the word expired.
+// holdLeft is the clock of a call held in place: seconds, or minutes and
+// seconds. At its end it stays at zero, as dayLeft does, since only the
+// server says that a request ended: the browser's clock may run ahead.
 export function holdLeft(iso: string | null | undefined, now = Date.now()): string {
   const s = secondsLeft(iso, now);
-  if (s <= 0) return "expired";
   if (s < 60) return s + " s left";
   return Math.floor(s / 60) + " m " + pad(s % 60) + " s left";
 }
 
 // dayLeft is the clock of a standing approval: days and hours, hours and
-// minutes, minutes, then the word expired.
+// minutes, minutes, then seconds.
 export function dayLeft(iso: string | null | undefined, now = Date.now()): string {
   let s = secondsLeft(iso, now);
-  if (s <= 0) return "expired";
   const d = Math.floor(s / 86400);
   s -= d * 86400;
   const h = Math.floor(s / 3600);
@@ -183,78 +190,51 @@ export function windowWords(r: Pick<ApprovalRow, "createdAt" | "expiresAt">): st
   return durationWords(Math.round((Date.parse(r.expiresAt) - Date.parse(r.createdAt)) / 1000));
 }
 
-// Param is one row of the parameters table: the name, with nested names
-// joined by a dot, and the value as words.
-export type Param = { name: string; value: string };
+// HIDDEN matches a character that a reader cannot see: controls, formats,
+// halves of a pair, private and unassigned characters, line separators, the
+// characters Unicode lets a font leave out, the Braille blank and the object
+// replacement character. KEPT is the ones of them that stay: a line break, a
+// tab and the format characters that draw a sign people read. The server
+// escapes the same ones (hidden-characters.test.tsx names the shared list),
+// so what is written here is a record stored before it did.
+const HIDDEN = /[\p{C}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800\uFFFC]/u;
+const KEPT = /[\n\t\u0600-\u0605\u06DD\u0890\u0891\u08E2\u{110BD}\u{110CD}]/u;
+// SELECTOR is a character that picks the form of the one before it. picks
+// says whether it does: a Mongolian one after its own script, one up to
+// U+FE0F after any character beyond ASCII, and one past U+FFFF after an
+// ideograph. A run of them can hide a whole text, so one after another
+// picks nothing.
+const SELECTOR = /[\u180B-\u180D\u180F\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+const picks = (c: string, last: string) =>
+  last > "\u007F" && !SELECTOR.test(last) && (c < "\uD800" ? /\p{Script=Mongolian}/u.test(last) : c.length === 1 || /\p{Script=Han}/u.test(last));
+// ESCAPE is the length of one escape.
+export const ESCAPE = 6;
 
-// paramsOf reads the stored preview as a table when it is a JSON object:
-// nested objects flatten into dotted names, lists read as comma lists,
-// booleans as yes and no. Anything else, a shell command or a bare value,
-// answers null and the caller shows the text as it is.
-export function paramsOf(preview: string | undefined): Param[] | null {
-  if (!preview) return null;
-  // JSON.parse rounds an integer past 2^53, so an integer literal of 16 or
-  // more digits is read as a string of tag and its digits, and untag writes
-  // it back as the bare number. The tag is drawn for each preview, so no
-  // text of the agent's can carry it.
-  const tag = "n" + crypto.getRandomValues(new Uint32Array(2)).join("n") + "n";
-  const untag = (s: string) => s.replace(new RegExp('("?)' + tag + "(-?\\d+)\\1", "g"), "$2");
-  let obj: unknown;
-  try { obj = JSON.parse(preview.replace(TOKEN, (m, big?: string) => (big ? '"' + tag + big + '"' : m))); } catch { return null; }
-  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
-  const out: Param[] = [];
-  const walk = (o: Record<string, unknown>, prefix: string) => {
-    for (const [k, v] of Object.entries(o)) {
-      const name = prefix ? prefix + "." + k : k;
-      if (v && typeof v === "object" && !Array.isArray(v)) walk(v as Record<string, unknown>, name);
-      else out.push({ name: visible(name), value: visible(untag(wordsOf(v))) });
+// written answers a text as a person can read it, with an escape for each
+// character that nobody sees, and hidden, the places where those escapes
+// start. A character past U+FFFF reads as the two escapes of its UTF-16
+// pair, as the server writes it.
+export function written(raw: string): { text: string; hidden: number[] } {
+  let text = "";
+  const hidden: number[] = [];
+  let last = "";
+  for (const c of raw) {
+    if (SELECTOR.test(c) ? picks(c, last) : KEPT.test(c) || !HIDDEN.test(c)) {
+      text += c;
+      last = c;
+      continue;
     }
-  };
-  walk(obj as Record<string, unknown>, "");
-  return out;
-}
-
-// TOKEN matches a whole JSON string, an integer literal of 16 or more
-// digits outside a string, which it captures, or any other number, so the
-// walk over the text never starts inside a string or a number.
-const TOKEN = /"(?:[^"\\]|\\.)*"|(-?\d{16,})(?![\d.eE])|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
-
-// HIDDEN matches what the server's stored preview writes as an escape:
-// control characters but the line break and the tab, the soft hyphen, the
-// direction marks, embeddings, overrides and isolates, the zero-width
-// characters, the line and paragraph separators, the invisible operators,
-// the characters that draw only a blank and the tag characters. VARIATION
-// is a variation selector, which the server escapes after an ASCII
-// character, after an escape and at the start of the text, where it draws
-// nothing, and keeps after any other character, where it picks its form.
-// Reading the preview as JSON turns each escape back into its character,
-// so visible writes them as escapes again and no table cell draws one. A
-// character past U+FFFF reads as the two escapes of its UTF-16 pair, as
-// the server writes it. The call card escapes a stored command the same
-// way, for a record stored before the server escaped all of these.
-const HIDDEN = /[\u0000-\u0008\u000B-\u001F\u0080-\u009F\u00AD\u034F\u061C\u115F\u1160\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\u2800\u3164\uFEFF\uFFA0\u{E0000}-\u{E007F}]/u;
-const VARIATION = /[\uFE00-\uFE0F]/u;
-export function visible(s: string): string {
-  let out = "";
-  let ascii = true;
-  for (const c of s) {
-    if (HIDDEN.test(c) || (ascii && VARIATION.test(c))) {
-      for (let i = 0; i < c.length; i++) out += "\\u" + c.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0");
-      ascii = true;
-    } else {
-      out += c;
-      ascii = c.charCodeAt(0) < 0x80;
+    for (let i = 0; i < c.length; i++) {
+      hidden.push(text.length);
+      text += "\\u" + c.charCodeAt(i).toString(16).toUpperCase().padStart(4, "0");
     }
+    last = "";
   }
-  return out;
+  return { text, hidden };
 }
 
-function wordsOf(v: unknown): string {
-  if (v === null || v === undefined) return "none";
-  if (typeof v === "boolean") return v ? "yes" : "no";
-  if (Array.isArray(v)) return v.map((x) => (typeof x === "object" && x !== null ? JSON.stringify(x) : String(x))).join(", ");
-  return String(v);
-}
+// visible is that text alone, for a stored summary, command or preview.
+export const visible = (s: string) => written(s).text;
 
 const plural = (n: number, unit: string) => n + " " + unit + (n === 1 ? "" : "s");
 
@@ -269,6 +249,19 @@ export const STALE_DAYS = 30;
 export type DeviceFilter = "all" | "phones" | "browsers" | "mustcheck" | "unattested" | "stale";
 export const DEVICE_FILTERS: DeviceFilter[] = ["all", "phones", "browsers", "mustcheck", "unattested", "stale"];
 
+// canApprove says whether a device may approve. One that waits to be allowed
+// or was not allowed decides nothing.
+export const canApprove = (d: Pick<ApproverDeviceRow, "state">) => !d.state || d.state === "allowed";
+
+// canConfirm says whether a new device of the person can be allowed on this
+// one. Only strazad knows which app is new enough, so a row that does not say
+// it counts as no.
+export const canConfirm = (d: Pick<ApproverDeviceRow, "can_confirm">) => d.can_confirm === true;
+
+// DEVICE_POLL_MS is how often a page asks again while a new device waits to
+// be allowed on its person's phone.
+export const DEVICE_POLL_MS = 3000;
+
 // deviceSeenAt is the stamp the list sorts and ages by: the last contact,
 // or the enrolment when the device never came back.
 export const deviceSeenAt = (d: ApproverDeviceRow) => Date.parse(d.last_seen || d.enrolled_at) || 0;
@@ -279,7 +272,7 @@ export function devicePasses(d: ApproverDeviceRow, f: DeviceFilter, now = Date.n
   switch (f) {
     case "phones": return phone;
     case "browsers": return !phone;
-    case "mustcheck": return d.push_routes === 0;
+    case "mustcheck": return d.push_routes === 0 && canApprove(d);
     case "unattested": return phone && (d.attestation === "none" || !d.attestation);
     case "stale": return now - deviceSeenAt(d) >= STALE_DAYS * 86400000;
     default: return true;

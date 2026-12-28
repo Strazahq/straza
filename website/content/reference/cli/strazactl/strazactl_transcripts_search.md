@@ -18,6 +18,9 @@ sending it to the server: --value hashes locally (SHA-256) and matches turns
 whose FULL content equals the value. Output answers who leaked what, when.
 Then rotate the credential.
 
+If the server keeps recorded text in S3, a pattern does not search that text.
+With --value, strazactl finds a turn whose whole text is the value.
+
 ```
 strazactl transcripts search [pattern] [flags]
 ```

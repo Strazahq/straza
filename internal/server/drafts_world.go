@@ -273,6 +273,7 @@ func (a *App) readWorld(ctx context.Context) (drafts.World, error) {
 	w.Slack = a.cfg.Approval.Channels.Slack.Enabled
 	w.DockerOnPath = manager.DockerOnPath()
 	w.RefuseCommand = a.cfg.Profile == config.ProfileEnterprise
+	w.AllowLoopbackUpstreams = a.cfg.Apps.AllowLoopbackUpstreams
 	w.ServerAdminsCoverEvery = a.cfg.Admin.ServerAdminsCoverEvery
 	return w, nil
 }
@@ -465,7 +466,8 @@ func (a *App) readHolderCounts(ctx context.Context, w *drafts.World) error {
 // into w.Windows, sorted by role. Every row is read against one instant,
 // and an ended one is in neither. A holder is an agent when it is not a
 // person, as personUser reads both non-person signals, and carries its
-// identity typology, the sponsor who answers for it, and approver devices.
+// identity typology, the sponsor who answers for it, and the number of
+// approver devices that may approve for it.
 func (a *App) readHolders(ctx context.Context, w *drafts.World) error {
 	rows, err := a.store.Roles().ListAllAssignments(ctx)
 	if err != nil {
@@ -484,10 +486,7 @@ func (a *App) readHolders(ctx context.Context, w *drafts.World) error {
 	for _, u := range users {
 		byID[u.ID], byName[u.Username] = u, u
 	}
-	enrolled := map[string]int{}
-	for _, d := range devices {
-		enrolled[d.UserID]++
-	}
+	enrolled := allowedPerUser(devices)
 	lookup := func(name string) (store.User, error) {
 		if u, ok := byName[name]; ok {
 			return u, nil

@@ -17,7 +17,8 @@ An MCP stdio server whose backend is the Straza gateway (/mcp): role-computed
 tool catalog, server-side credential injection, rate limits, audit. The Straza
 background service keeps the rotating session token and its proof on the wire
 (the one thing a static MCP config cannot do), so the proxy holds no credential
-and joins the harness's newest governed session.
+and, when a harness window with Straza's hooks started it, runs under that
+window's session.
 
 With a server name, it serves that one server from its own gateway endpoint,
 with the server's own tool names and its views, for chat apps that show MCP

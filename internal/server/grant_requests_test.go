@@ -129,7 +129,8 @@ straza:
 func (r *grantRig) installGitServer(t *testing.T, name, upstream, ops string) {
 	t.Helper()
 	ctx := context.Background()
-	mf, err := managerParse(t, secondManifest(name, startGitUpstream(t).URL, upstream, ops))
+	r.upstreams[name] = startGitUpstream(t)
+	mf, err := managerParse(t, secondManifest(name, r.upstreams[name].URL, upstream, ops))
 	if err != nil {
 		t.Fatal(err)
 	}

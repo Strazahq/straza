@@ -1,46 +1,42 @@
-// The Devices tab of the self-service page: where the person's approvals
-// come from. This browser's row is read from its own record, so it shows
-// signed out too; the person's other devices come from the server's list,
-// which takes the sign-in session. Turning notifications on asks here
-// before the browser's own prompt, because that prompt is answered once
-// and remembered. Removing this browser deletes its key; removing another
-// device asks the server to forget it.
+// The Devices page of self-service: where the person's approvals come from.
+// This browser's row is read from its own record, and the person's other
+// devices come from the server's list. A browser that another person set up
+// is a row with Remove alone, and a person with nothing to approve with sees
+// one row that says so. Turning notifications on asks here before the
+// browser's own prompt, because that prompt is answered once and remembered.
+// Removing this browser deletes its key; removing another browser asks the
+// server to forget it, and a phone is not removed here.
 import * as React from "react";
-import { HourglassIcon, Loader2Icon, SmartphoneIcon } from "lucide-react";
+import { Loader2Icon } from "lucide-react";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
-import { Button, DANGER_FILL } from "@/components/ui/button";
-import { EmptyState } from "@/components/empty-state";
+import { DANGER_FILL } from "@/components/ui/button";
 import { RefusedError } from "@/components/error-state";
 import { HelpTip } from "@/components/help-tip";
 import { type ApiError, type SelfDevice, removeSelfDevice } from "@/lib/api";
 import { shortID } from "@/lib/approval-model";
-import { CANCEL } from "@/lib/approval-words";
+import { CANCEL, deviceName } from "@/lib/approval-words";
 import { notify } from "@/lib/notify";
-import { selfUnenroll } from "./approver-api";
-import { standingOf, useSelf } from "./context";
-import { OtherRow, type Push, ThisBrowserRow } from "./device-rows";
-import { disable, retireOldWorker, support, sync, teardown } from "./push";
+import { deviceWork, standingOf, useSelf } from "./context";
+import { NoDeviceRow, NoRoleRow, NotSetUpRow, OtherRow, OtherUserRow, type Push, RemoveButton, ThisBrowserRow } from "./device-rows";
+import { forgetBrowser } from "./forget-browser";
+import { List, Unread } from "./list";
+import { disable, retireOldWorker, support, sync } from "./push";
 import { turnOn as pushOn } from "./push-on";
-import { useDevices } from "./self-devices";
-import { SetupCard } from "./setup-card";
-import { type Enrollment, wipeEnrollment } from "./store";
+import { phonesOf } from "./self-devices";
+import type { Enrollment } from "./store";
+import { WaitingHere } from "./waiting-here";
 import * as W from "./words";
-
-const MUTED = "m-0 text-dense leading-relaxed text-muted-foreground";
-
-// UNENROLL_MS is how long Remove waits for the server to forget this
-// browser before it deletes the key anyway. The person's removal must never
-// be held up by a slow server, and the sentence stays honest either way.
-const UNENROLL_MS = 3000;
 
 const IDLE: Push = { available: false, why: "", on: false };
 
 type Ask = { kind: "push" } | { kind: "remove-here" } | { kind: "remove"; device: SelfDevice };
 
 export function DevicesTab() {
-  const { session, self, enrollment, storage, setEnrollment, openSignIn } = useSelf();
-  const signedIn = session.kind === "signed-in";
-  const devices = useDevices(signedIn);
+  const ctx = useSelf();
+  const { self, enrollment, pendingHere, othersHere, storage, devices, refreshSelf, setEnrollment, setSheet } = ctx;
+  // here is this browser's record, whether it can approve, still waits or is
+  // another person's.
+  const here = enrollment || pendingHere || othersHere;
 
   const [ask, setAsk] = React.useState<Ask | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -99,16 +95,9 @@ export function DevicesTab() {
     else notify.ok(W.NOTIFY_OFF_TOAST);
   };
 
-  // Removing this browser retires the server's row before the key dies,
-  // since the best-effort call may need the key-signed token refresh.
   const removeHere = async () => {
     setBusy(true);
-    const gone = await Promise.race([
-      selfUnenroll(),
-      new Promise<boolean>((res) => setTimeout(() => res(false), UNENROLL_MS)),
-    ]);
-    await teardown();
-    await wipeEnrollment();
+    const gone = await forgetBrowser();
     setEnrollment(null);
     setAsk(null);
     setBusy(false);
@@ -127,56 +116,50 @@ export function DevicesTab() {
       devices.reread();
     } catch (e) {
       const err = e as ApiError;
-      // A 401 has already ended the session, and the page redraws signed out.
+      // A 401 has already ended the session, and the page is the sign-in card.
       if (err.status !== 401) setRefusal(W.failedWhy(err));
     }
     setBusy(false);
   };
 
-  const others = (devices.list || []).filter((d) => !enrollment || d.id !== enrollment.deviceId);
-  const listed = !!enrollment || others.length > 0;
-  const name = enrollment ? nameOf(enrollment) : "";
-  const standing = standingOf({ session, self });
+  const others = (devices.list || []).filter((d) => !here || d.id !== here.deviceId);
+  const name = here ? nameOf(here) : "";
+  const standing = standingOf({ self });
+  const mayApprove = standing.kind !== "read" || standing.browser || standing.mobile;
+  const removeThis = () => setAsk({ kind: "remove-here" });
+  // The one row of a person with nothing to approve with stands in place of
+  // this browser's own, since it offers the same setup.
+  const bare = deviceWork(ctx) === "missing" && others.length === 0;
+  const rows = [
+    !mayApprove && <NoRoleRow key="no-role" />,
+    bare && <NoDeviceRow key="no-device" {...ctx} />,
+    pendingHere && <WaitingHere key="waiting" rec={pendingHere} devices={devices} act={<RemoveButton name={name} onRemove={removeThis} />} />,
+    ...others.map((d) => (
+      <OtherRow key={d.id} device={d} approves={mayApprove} phones={phonesOf(devices).map(deviceName)} onRemove={() => { setRefusal(""); setAsk({ kind: "remove", device: d }); }} />
+    )),
+    enrollment && (
+      <ThisBrowserRow
+        key="here"
+        name={name}
+        listed={(devices.list || []).find((d) => d.id === enrollment.deviceId)}
+        approves={mayApprove}
+        push={push}
+        lost={lost}
+        busy={busy}
+        onTurnOn={() => setAsk({ kind: "push" })}
+        onTurnOff={() => void turnOff()}
+        onRemove={removeThis}
+      />
+    ),
+    othersHere && <OtherUserRow key="other-user" name={name} onRemove={removeThis} />,
+    !here && (others.length > 0 || devices.failed) && standing.kind === "read" && standing.browser && <NotSetUpRow key="not-set-up" keeps={storage.usable} onSetUp={() => setSheet("enable", true)} />,
+  ].filter(Boolean);
 
   return (
     <div className="flex flex-col gap-4">
-      <SetupCard />
-      {!enrollment && others.length === 0 && storage.usable && standing.kind === "read" && !standing.browser && (
-        standing.mobile
-          ? <EmptyState icon={SmartphoneIcon} title={W.NO_PHONE_YET}>{W.PHONE_APPROVES}</EmptyState>
-          : <EmptyState icon={HourglassIcon} title={W.NO_ROLE_TITLE}>{W.NOT_ENROLLED_NO_ROLE}</EmptyState>
-      )}
-      {devices.failed && (
-        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-input bg-secondary px-4 py-2.5" data-devices-unread>
-          <p className="m-0 min-w-0 flex-1 text-dense leading-relaxed text-text-2">{W.DEVICES_UNREAD}</p>
-          <Button variant="outline" onClick={devices.reread}>{W.TRY_AGAIN}</Button>
-        </div>
-      )}
-      {listed && (
-        <ul className="m-0 flex list-none flex-col gap-2 p-0" data-devices>
-          {enrollment && (
-            <ThisBrowserRow
-              name={name}
-              user={personOf(enrollment)}
-              setUpAt={enrollment.enrolledAt}
-              push={push}
-              lost={lost}
-              busy={busy}
-              onTurnOn={() => setAsk({ kind: "push" })}
-              onTurnOff={() => void turnOff()}
-              onRemove={() => setAsk({ kind: "remove-here" })}
-            />
-          )}
-          {others.map((d) => <OtherRow key={d.id} device={d} onRemove={() => { setRefusal(""); setAsk({ kind: "remove", device: d }); }} />)}
-        </ul>
-      )}
-      {enrollment && !signedIn && (
-        <p className={MUTED + " flex flex-wrap items-center gap-2"} data-sign-in-for-devices>
-          {W.SIGN_IN_FOR_DEVICES}
-          <Button variant="outline" onClick={openSignIn}>{W.SIGN_IN}</Button>
-        </p>
-      )}
-      {listed && <p className={MUTED} data-devices-foot>{W.DEVICES_FOOT}</p>}
+      {standing.kind === "error" && !here && <Unread text={W.ELIGIBILITY_UNREAD} onRetry={() => void refreshSelf()} />}
+      {devices.failed && <Unread text={W.DEVICES_UNREAD} onRetry={devices.reread} />}
+      {rows.length > 0 && <List data-devices>{rows}</List>}
 
       <AlertDialog open={ask?.kind === "push"} onOpenChange={(o) => { if (!o) setAsk(null); }}>
         <AlertDialogContent className="sm:max-w-[560px]" data-consent>
@@ -248,7 +231,3 @@ function Confirm({ open, title, body, busy, refusal, onClose, onConfirm }: {
 }
 
 const nameOf = (rec: Enrollment) => rec.deviceName || shortID(rec.deviceId);
-
-// personOf names who this browser approves as: the setup answer's user, or
-// the identifier it carries when the server named no username.
-const personOf = (rec: Enrollment) => (rec.user && (rec.user.username || shortID(rec.user.id))) || "";

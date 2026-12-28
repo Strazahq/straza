@@ -1,7 +1,7 @@
 import type * as React from "react";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { AgentsPicker, CredentialRows, REST_CHOICES, Sends, SentAs, SentName, ServiceTokenFields, type TokenKey, credentialOff } from "@/components/wizard/credential-parts";
+import { AgentsPicker, CredentialRows, REST_CHOICES, Sends, SentAs, SentName, ServiceTokenFields, credentialOff, tokenRowId } from "@/components/wizard/credential-parts";
 import { MISSING } from "@/components/wizard/form-schema";
 import { CAPS, ERROR, Fold, FormRow, HINT } from "@/components/wizard/parts";
 import type { ManifestDoc, ProviderRow } from "@/lib/api";
@@ -9,20 +9,19 @@ import { SHARED_LINE, keepAsWritten } from "@/lib/change-words";
 import { HTTP_SENT, SENT_AS, TOKEN_SENT } from "@/lib/manifest";
 import { type CredentialEdit, defaultSent, readCredential } from "@/lib/manifest-edit";
 import { headerProblem } from "@/lib/rest-model";
-import { clientIdProblem, scopesProblem, tokenUrlProblem } from "@/lib/rest-wizard-words";
+import { type TokenKey, tokenFields, tokenProblem } from "@/lib/rest-wizard-words";
 import { headerMissing } from "@/lib/rest-words";
 import { sentWords } from "@/lib/server-words";
 import { ONLY_GLOBAL_CHANGES_TOKEN, ONLY_GLOBAL_SETS_TOKEN, credentialMore } from "@/lib/runtime-words";
-import { adminAreas } from "@/lib/session";
+import { mayWrite } from "@/lib/session";
 import { ENV_WARNING, ENV_WARNING_SHORT, HOW_THIS_WORKS, oauthMore } from "@/lib/words";
 import { type Miss, sayOf } from "./server-change-connection";
 
 // credentialMisses lists what the Credential card of a server of the
 // runtime kind cannot save without, in the order the card draws it. A REST
 // API server checks a named header as strazad does, since Straza itself
-// sends the request with that header. A field of a server's own token
-// that stays empty over a masked stored value keeps that value, so it
-// misses nothing.
+// sends the request with that header. A server's own token is asked for
+// the fields of its picked grant only.
 export function credentialMisses(c: CredentialEdit, runtime: string): Miss[] {
   const out: Miss[] = [];
   if (c.kind === "static" || c.kind === "token") {
@@ -31,14 +30,9 @@ export function credentialMisses(c: CredentialEdit, runtime: string): Miss[] {
     if (c.sent === "env" && !c.envName.trim()) out.push({ id: "cs-envname", text: MISSING.envName });
   }
   if (c.kind === "oauth" && !c.provider) out.push({ id: "cs-provider", text: MISSING.provider });
-  if (c.kind === "service_token") {
-    const kept = (key: string, value: string) => value === "" && c.hidden.includes(key);
-    const url = kept("tokenUrl", c.tokenUrl) ? "" : tokenUrlProblem(c.tokenUrl);
-    const client = kept("clientId", c.clientId) ? "" : clientIdProblem(c.clientId);
-    const scopes = kept("tokenScopes", c.tokenScopes) ? "" : scopesProblem(c.tokenScopes);
-    if (url) out.push({ id: "cs-token-url", text: url });
-    if (client) out.push({ id: "cs-client-id", text: client });
-    if (scopes) out.push({ id: "cs-token-scopes", text: scopes });
+  for (const key of c.kind === "service_token" ? tokenFields(c.grant) : []) {
+    const text = tokenProblem(key, c, c.hidden);
+    if (text) out.push({ id: tokenRowId("cs", key), text });
   }
   return out;
 }
@@ -65,8 +59,7 @@ export function CredentialFields({ base, c, set, misses, providers }: Props) {
   if (was.provider && !names.includes(was.provider)) names.unshift(was.provider);
   const prov = provs.find((p) => p.name === c.provider);
   const redirect = (prov && prov.redirect_uri) || "the redirect URI";
-  const areas = adminAreas();
-  const tokenHeld = runtime === "rest" && areas !== null && !areas.apps;
+  const tokenHeld = runtime === "rest" && !mayWrite("apps");
   const offLine = (kind: string) => {
     if (kind === was.kind) return "";
     if (tokenHeld && was.kind === "service_token") return ONLY_GLOBAL_CHANGES_TOKEN;
@@ -146,8 +139,7 @@ export function CredentialFields({ base, c, set, misses, providers }: Props) {
     const input = (key: TokenKey) => ({ value: c[key], onChange: (e: React.ChangeEvent<HTMLInputElement>) => set({ [key]: e.target.value }) });
     fields = (
       <div>
-        <ServiceTokenFields id="cs" inputs={{ tokenUrl: input("tokenUrl"), clientId: input("clientId"), tokenScopes: input("tokenScopes") }} grant={c.grant} onGrant={(grant) => set({ grant })}
-          errors={{ tokenUrl: sayOf(misses, "cs-token-url"), clientId: sayOf(misses, "cs-client-id"), tokenScopes: sayOf(misses, "cs-token-scopes") }}
+        <ServiceTokenFields id="cs" input={input} grant={c.grant} onGrant={(grant) => set({ grant })} error={(key) => sayOf(misses, tokenRowId("cs", key))}
           hidden={c.hidden.filter((k) => c[k as TokenKey] === "")} readOnly={tokenHeld} />
       </div>
     );

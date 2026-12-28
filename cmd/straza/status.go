@@ -86,9 +86,10 @@ func identityLine(e localapi.Enrollment) string {
 }
 
 // sessionLine renders one live session: its harness window, id, user, how
-// long the token lasts or how long ago it lapsed, and whether the
-// kill-switch push stream is up. A lapsed token renews at the next call,
-// unless keyStopped says the service stopped using the machine's key.
+// long the token lasts or how long ago it lapsed, whether the kill-switch
+// push stream is up, and after a refused policy when its calls stop. A
+// lapsed token renews at the next call, unless keyStopped says the service
+// stopped using the machine's key.
 func sessionLine(s localapi.SessionStatus, now time.Time, keyStopped bool) string {
 	h := s.Harness.Name
 	if s.Harness.Version != "" {
@@ -102,16 +103,24 @@ func sessionLine(s localapi.SessionStatus, now time.Time, keyStopped bool) strin
 		}
 		state = "token expired " + now.Sub(s.ExpiresAt).Round(time.Second).String() + " ago" + renews + ", kill switch " + s.Push
 	}
+	if s.PolicyRefused != "" && !s.PolicyDeadline.IsZero() {
+		state += ", policy refused, calls stop at " + s.PolicyDeadline.Local().Format("2006-01-02 15:04:05 -07:00")
+	}
 	if s.Revoked != "" {
 		state = "revoked: " + s.Revoked
 	}
 	return fmt.Sprintf("session    %s %s as %s (%s)", h, s.SessionID, s.User, state)
 }
 
-// spoolLine renders the audit backlog the service still has to upload.
+// spoolLine renders the audit backlog the service still has to upload, and
+// the lost records it has not reported to the server yet.
 func spoolLine(sp localapi.SpoolStatus) string {
-	if sp.Pending == 0 {
-		return "audit      nothing waiting to upload"
+	line := "audit      nothing waiting to upload"
+	if sp.Pending > 0 {
+		line = fmt.Sprintf("audit      %d record(s) waiting to upload", sp.Pending)
 	}
-	return fmt.Sprintf("audit      %d record(s) waiting to upload", sp.Pending)
+	if sp.Dropped > 0 {
+		line += fmt.Sprintf(", %d lost", sp.Dropped)
+	}
+	return line
 }

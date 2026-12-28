@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -13,11 +14,13 @@ import (
 
 	"github.com/strazahq/straza/internal/agentguard"
 	"github.com/strazahq/straza/internal/agentguard/localapi"
+	"github.com/strazahq/straza/internal/filesend"
 )
 
-// strippedHeaders are the caller's credentials, which never reach strazad.
-// The credential half's transport sets the session's own.
-var strippedHeaders = []string{"Authorization", "DPoP", "Cookie"}
+// strippedHeaders are the caller's credentials and what a bridge tells the
+// service alone, which never reach strazad. The credential half's transport
+// sets the session's own credentials.
+var strippedHeaders = []string{"Authorization", "DPoP", "Cookie", localapi.HeaderHarnessProcess, localapi.HeaderPeriodic, localapi.HeaderCall, filesend.HeaderSession}
 
 // connectRoot is strazad's connect route, which every connect path stays
 // under.
@@ -81,7 +84,8 @@ func (a *api) plainPath(w http.ResponseWriter, r *http.Request, route string) bo
 // the answer back with no buffering, which the standalone GET stream and
 // the gateway's approval hold need. The session comes from the harness
 // headers. Each refusal of its own made before the send carries
-// HeaderNotSent, and no answer from strazad does.
+// HeaderNotSent, and no answer from strazad does. The tools of a list that
+// strazad answers are noted on the way (watchTools).
 func (a *api) proxy(w http.ResponseWriter, r *http.Request, upstream string) {
 	// Every answer until the send below is a refusal made before it.
 	w.Header().Set(localapi.HeaderNotSent, "1")
@@ -93,8 +97,22 @@ func (a *api) proxy(w http.ResponseWriter, r *http.Request, upstream string) {
 	if !a.named(w, r, h) {
 		return
 	}
-	s, err := a.proxySession(r.Context(), callerOf(r), h)
+	list := strings.HasPrefix(upstream, "/mcp") && readsList(r)
+	c := callerOf(r)
+	c.Process, c.Periodic = boundProcess(r.Header.Get(localapi.HeaderHarnessProcess)), r.Header.Get(localapi.HeaderPeriodic) != ""
+	s, transport, err := a.proxyLane(r, c, h)
+	if errors.Is(err, errWindowIdle) {
+		// Nobody asked for this list, so nobody reads why it got no answer,
+		// the service's log included.
+		w.Header().Set(localapi.HeaderIdle, "1")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if err != nil {
+		// Only the refusal of a revoked window comes with a session.
+		if s.ID != "" && strings.HasPrefix(upstream, "/mcp") {
+			a.recordRefusedCall(c, s, r, strings.Trim(strings.TrimPrefix(upstream, "/mcp"), "/"), err.Error())
+		}
 		a.fail(w, r, http.StatusInternalServerError, err)
 		return
 	}
@@ -113,11 +131,20 @@ func (a *api) proxy(w http.ResponseWriter, r *http.Request, upstream string) {
 			for _, k := range strippedHeaders {
 				pr.Out.Header.Del(k)
 			}
+			if list {
+				// The transport then asks for a compressed answer itself, and
+				// hands it on as watchTools can read it.
+				pr.Out.Header.Del("Accept-Encoding")
+			}
 		},
-		Transport:     a.creds.Transport(s),
+		Transport:     transport,
 		FlushInterval: -1,
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del(localapi.HeaderNotSent)
+			resp.Header.Del(localapi.HeaderIdle)
+			if list {
+				watchTools(resp, func(names []string) { a.creds.NoteTools(c, h.Name, names) })
+			}
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
@@ -143,16 +170,38 @@ func (a *api) proxy(w http.ResponseWriter, r *http.Request, upstream string) {
 				"Straza server at %s (%v), so the request may or may not have run there. Check that this machine reaches the server, "+
 				"then run `straza doctor`.", s.ServerURL, err))
 		},
+		ErrorLog: log.New(brokenAnswer{a, r}, "", 0),
 	}
 	rp.ServeHTTP(w, r)
 }
 
+// brokenAnswer takes what the reverse proxy logs when strazad's answer to r
+// breaks off. A dropped notice stream is ordinary, as at every restart of
+// strazad, and the bridge opens it again, so it gets no line. Any other answer
+// gets one in the service log, at most once a minute for the same caller,
+// route and cause.
+type brokenAnswer struct {
+	a *api
+	r *http.Request
+}
+
+func (b brokenAnswer) Write(line []byte) (int, error) {
+	if b.r.Method == http.MethodGet && strings.HasPrefix(b.r.URL.Path, localapi.RouteMCP) {
+		return len(line), nil
+	}
+	msg, uid := strings.TrimSpace(string(line)), callerOf(b.r).UID
+	b.a.repeats.warn(b.a.log, repeatEvery, fmt.Sprintln(uid, b.r.URL.Path, msg), msg, "uid", uid, "route", b.r.URL.Path)
+	return len(line), nil
+}
+
 // proxySession returns the caller's session for h. A named window gets its
 // own session or the refusal, so a revoked window never checks in again
-// from the proxy, and only a session start re-acquires it. With no window
-// named, the caller's newest live session of the harness is used, and one
-// is started only when the lookup answers 409, because the harness holds
-// no window at all, which spends one of the caller's start tokens. Every
+// from the proxy, and only a session start re-acquires it. The window of
+// c.Process answers a caller that names none in the same way. Without one,
+// a live window of the harness is used, or the nameless session,
+// which the credential half checks in where only lapsed windows are held.
+// One is started here only when the lookup answers 409, because the harness
+// holds no window at all, which spends one of the caller's start tokens. Every
 // other refusal passes on, so a revoked window stays down on this lane too
 // until the harness starts a session.
 func (a *api) proxySession(ctx context.Context, c Caller, h localapi.Harness) (Session, error) {

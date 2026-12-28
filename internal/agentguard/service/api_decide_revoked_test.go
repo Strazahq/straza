@@ -48,6 +48,7 @@ func TestDecideRecordsCallInRevokedWindow(t *testing.T) {
 		event   policy.Event
 		refused string // the 403 sentence of the renewal that revokes the window, a push when empty
 		checkin bool   // the check-in after a refused refresh answers refused, not the refresh
+		unnamed bool   // the hook names no window, so its refusal has other words
 		full    bool   // the spool's folder refuses writes
 		flood   bool   // 2,000 calls of 64 KiB commands after decisions a failing upload keeps spooled
 		records int    // records each call spools
@@ -58,6 +59,9 @@ func TestDecideRecordsCallInRevokedWindow(t *testing.T) {
 		{name: "a disabled user", event: shell, refused: identityWords, records: 1, reason: identityWords},
 		{name: "a revoked device at the check-in again", event: shell, refused: identityWords, checkin: true, records: 1, reason: identityWords},
 		{name: "a user the store holds disabled", event: shell, refused: disabled, records: 1, reason: identityWords},
+		{name: "a push, for a hook that names no window", event: shell, unnamed: true, records: 1, reason: unknownWords},
+		{name: "a disabled user, for a hook that names no window", event: shell, refused: identityWords, checkin: true, unnamed: true, records: 1, reason: identityWords},
+		{name: "a user the store holds disabled, for a hook that names no window", event: shell, refused: disabled, checkin: true, unnamed: true, records: 1, reason: identityWords},
 		{name: "a window whose kind is not known", event: shell, refused: deadline, records: 1, reason: unknownWords},
 		{name: "a prompt", event: policy.Event{Kind: policy.EventPromptSubmit}},
 		{name: "a tool call with a full spool", event: shell, full: true},
@@ -93,7 +97,12 @@ func TestDecideRecordsCallInRevokedWindow(t *testing.T) {
 					before[rec.ID] = true
 				}
 			}
-			want := revokedSentence("kill-switch push from the server")
+			h, sentence := h, revokedSentence
+			if row.unnamed {
+				h.Session = ""
+				sentence = func(reason string) string { return revokedNamelessSentence(reason, h.Name) }
+			}
+			want := sentence("kill-switch push from the server")
 			if row.refused != "" {
 				// The first call renews the window, and the server's refusal
 				// revokes it.
@@ -104,8 +113,14 @@ func TestDecideRecordsCallInRevokedWindow(t *testing.T) {
 						r.srv.refreshRefuse = row.refused
 					}
 				})
-				r.clock.Advance(tokenLife - renewBefore)
-				want = revokedSentence(strings.TrimPrefix(row.refused, "Straza: "))
+				if row.unnamed {
+					// It renews no window, so the refusal reaches it once the
+					// window lapsed and a session of its own is checked in.
+					r.clock.Advance(tokenLife)
+				} else {
+					r.clock.Advance(tokenLife - renewBefore)
+				}
+				want = sentence(strings.TrimPrefix(row.refused, "Straza: "))
 			} else {
 				r.srv.pushEvents <- "revocation"
 				waitFor(t, "w1's revocation", func() bool {
@@ -292,6 +307,103 @@ func TestCaptureCountedInRevokedWindow(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestPromptCountedInRevokedWindow pins the prompt.submit event the decide
+// route refuses because the server revoked its window. The hook sends no
+// capture after that refusal, so the service counts the prompt itself, once
+// for each event, in the loss ledger as a capture refused in a revoked
+// window, when the policy it holds records the session's conversations. It
+// asks strazad nothing for that. With recording off, with no policy held, for
+// any other event and in a window that is live or that holds no session, it
+// counts nothing, and a tool call keeps its own record.
+func TestPromptCountedInRevokedWindow(t *testing.T) {
+	const live, noSession = "live", "no session"
+	rows := []struct {
+		name     string
+		mode     string // the capture mode of the policy, none when empty
+		event    string
+		window   string // what the window is, revoked when empty
+		nameless bool   // the hook names no window
+		noPolicy bool   // the service holds no snapshot
+		calls    int
+		counted  int
+		records  int
+	}{
+		{name: "recording on", mode: policy.CaptureModeVerbatim, event: policy.EventPromptSubmit, calls: 1, counted: 1},
+		{name: "recording on in redact mode", mode: policy.CaptureModeRedact, event: policy.EventPromptSubmit, calls: 1, counted: 1},
+		{name: "three prompts", mode: policy.CaptureModeVerbatim, event: policy.EventPromptSubmit, calls: 3, counted: 3},
+		{name: "a hook that names no window", mode: policy.CaptureModeVerbatim, event: policy.EventPromptSubmit, nameless: true, calls: 1, counted: 1},
+		{name: "recording off", event: policy.EventPromptSubmit, calls: 1},
+		{name: "no policy held", mode: policy.CaptureModeVerbatim, event: policy.EventPromptSubmit, noPolicy: true, calls: 1},
+		{name: "a tool call with recording on", mode: policy.CaptureModeVerbatim, event: policy.EventToolPre, calls: 1, records: 1},
+		{name: "the end of a turn", mode: policy.CaptureModeVerbatim, event: policy.EventSessionEnd, calls: 1},
+		{name: "a live window", mode: policy.CaptureModeVerbatim, event: policy.EventPromptSubmit, window: live, calls: 1},
+		{name: "a window with no session", mode: policy.CaptureModeVerbatim, event: policy.EventPromptSubmit, window: noSession, calls: 1},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			r := newCredRig(t)
+			r.srv.serveDoc(t, captureDoc(row.mode))
+			r.srv.with(func() { r.srv.roles = []string{"dev"} })
+			r.enroll(alice)
+			if _, err := r.start(alice, "w1"); err != nil {
+				t.Fatal(err)
+			}
+			r.waitStream(t, alice, "w1")
+			acct := r.s.account(alice.UID)
+			h, code := localapi.Harness{Name: "claude-code", Version: "2.1.0", Session: "w1"}, http.StatusForbidden
+			switch row.window {
+			case live:
+				code = http.StatusOK
+			case noSession:
+				h.Session, code = "w9", http.StatusConflict
+			default:
+				r.revokeWindow(t, alice, "w1")
+			}
+			if row.nameless {
+				h.Session = ""
+			}
+			if row.noPolicy {
+				acct.mu.Lock()
+				acct.snap = nil
+				acct.mu.Unlock()
+			}
+			a := newAPI(r.s, Options{Log: slog.New(slog.DiscardHandler)})
+			sent := len(r.sent.carrying(""))
+			for i := range row.calls {
+				w := serveAs(a, alice.UID, http.MethodPost, localapi.RouteDecide,
+					localapi.DecideRequest{Harness: h, Event: policy.Event{Kind: row.event, Tool: policy.ToolShellExec}})
+				if w.Code != code {
+					t.Fatalf("call %d answered %d %q, want %d", i+1, w.Code, w.Body.String(), code)
+				}
+			}
+			if now := r.sent.carrying(""); len(now) != sent {
+				t.Errorf("the decides sent strazad %q, want nothing", now[sent:])
+			}
+			if st := spool.Dropped(acct.dir); st.Refused != row.counted || st.RevokedCaptures != row.counted || st.Events != row.counted {
+				t.Errorf("ledger = %+v, want %d captures refused in a revoked window, each counted once", st, row.counted)
+			}
+			if got := spooled(t, acct.dir); len(got) != row.records {
+				t.Errorf("the spool holds %d records, want %d", len(got), row.records)
+			}
+		})
+	}
+}
+
+// serveDoc makes a snapshot of the policy document doc the one strazad
+// serves.
+func (f *fakeStrazad) serveDoc(t *testing.T, doc string) {
+	t.Helper()
+	snap, err := policy.Compile(policy.CompileInput{Documents: [][]byte{[]byte(doc)}, LocalDefault: policy.EffectAllow, MaxAge: 900, CreatedUnix: 1700000000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.snap, _, err = snap.Sign("k1", f.snapPriv); err != nil {
+		t.Fatal(err)
 	}
 }
 

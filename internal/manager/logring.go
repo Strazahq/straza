@@ -1,9 +1,22 @@
 package manager
 
 import (
+	"bytes"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/strazahq/straza/internal/redact"
+)
+
+// ringLineMax is the most bytes one line takes in a Ring, whose lines come
+// from an MCP server and its process. partMax is the most of a line that
+// Write holds until it ends, and partEdge what a line cut there loses of its
+// end: more than the start of a token has before redact knows its shape.
+const (
+	ringLineMax = 8 << 10
+	partMax     = 64 << 10
+	partEdge    = 64
 )
 
 // Entry is one runtime log line with the time the ring received it, which
@@ -23,7 +36,8 @@ type Ring struct {
 	times []time.Time
 	next  int
 	full  bool
-	part  strings.Builder // trailing partial line from Write
+	part  strings.Builder // trailing partial line from Write, at most partMax
+	over  bool            // part lost the end of its line
 }
 
 // NewRing returns a ring holding at most capacity lines.
@@ -42,9 +56,11 @@ func (r *Ring) Append(line string) {
 }
 
 // append keeps line as shown writes it, so no reader of the ring meets an
-// address's user information or query, or a credential shape redact knows.
+// address's user information or query, or a credential shape redact knows. A
+// line longer than ringLineMax is then cut in the middle, so no cut leaves a
+// part of a secret that has no such shape.
 func (r *Ring) append(line string) {
-	r.lines[r.next] = shown(line)
+	r.lines[r.next], _ = redact.Middle(shown(line), ringLineMax)
 	r.times[r.next] = time.Now()
 	r.next = (r.next + 1) % len(r.lines)
 	if r.next == 0 {
@@ -54,20 +70,28 @@ func (r *Ring) append(line string) {
 
 // Write implements io.Writer for process stderr/stdout streams: complete
 // lines are appended; a trailing partial line is buffered until its newline
-// arrives.
+// arrives. A line longer than partMax keeps its head and ends in "…".
 func (r *Ring) Write(p []byte) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.part.Write(p)
-	for {
-		s := r.part.String()
-		i := strings.IndexByte(s, '\n')
-		if i < 0 {
+	for rest, ended := p, true; ended; {
+		var chunk []byte
+		chunk, rest, ended = bytes.Cut(rest, []byte("\n"))
+		if room := partMax - r.part.Len(); len(chunk) > room {
+			chunk, r.over = chunk[:room], true
+		}
+		r.part.Write(chunk)
+		if !ended {
 			break
 		}
-		r.append(strings.TrimRight(s[:i], "\r"))
+		line := strings.TrimRight(r.part.String(), "\r")
+		if r.over {
+			line = shown(line)
+			line = strings.ToValidUTF8(line[:max(0, len(line)-partEdge)], "") + "…"
+		}
+		r.append(line)
 		r.part.Reset()
-		r.part.WriteString(s[i+1:])
+		r.over = false
 	}
 	return len(p), nil
 }

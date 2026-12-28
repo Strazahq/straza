@@ -46,7 +46,7 @@ export function SessionRecording({ id, allowed, read }: Props) {
           <MessagesSquareIcon className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
           <div className="min-w-0">
             <p className="m-0 text-dense font-semibold text-foreground">{RECORDED[recordedMode(turns)]}</p>
-            <p className="m-0 text-dense text-text-2">{turnsSoFar(turns.length)}</p>
+            <p className="m-0 text-dense text-text-2">{turnsSoFar(turns.length, read.data.more)}</p>
           </div>
         </div>
         <Button variant="outline" size="sm" className="self-start" onClick={() => navigate("transcripts", [id])}>{OPEN_TRANSCRIPT}</Button>

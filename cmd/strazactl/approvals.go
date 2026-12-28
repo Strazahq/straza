@@ -96,7 +96,7 @@ var errNoEnroll = errors.New("strazactl no longer enrolls approver phones, becau
 // request at server, in the console, on the self-service page or on the phone.
 func decideWhere(server string) string {
 	return "A person decides these requests in the console under Approvals at " + server + "/console/approvals, " +
-		"on the Requests tab of the self-service page at " + server + "/self-service/requests, or on their phone."
+		"under Approvals on the self-service page at " + server + "/self-service/approvals, or on their phone."
 }
 
 // printApprovalsTable renders the list view, one row per record. The summary

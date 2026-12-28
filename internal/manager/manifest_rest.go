@@ -3,6 +3,7 @@ package manager
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -37,12 +38,13 @@ type RestTool struct {
 	MaxResponseBytes int                  `yaml:"maxResponseBytes,omitempty" json:"maxResponseBytes,omitempty"`
 }
 
-// RestRequest is a tool's method, its path below the base URL and the
-// encoding of its body.
+// RestRequest is a tool's method, its path below the base URL or the address
+// it sends a file to, and the encoding of its body.
 type RestRequest struct {
-	Method   string `yaml:"method" json:"method"`
-	Path     string `yaml:"path" json:"path"`
-	Encoding string `yaml:"encoding,omitempty" json:"encoding,omitempty"`
+	Method   string       `yaml:"method" json:"method"`
+	Path     string       `yaml:"path,omitempty" json:"path,omitempty"`
+	Address  *RestAddress `yaml:"address,omitempty" json:"address,omitempty"`
+	Encoding string       `yaml:"encoding,omitempty" json:"encoding,omitempty"`
 }
 
 // RestParam is one argument of a tool and where the request carries it.
@@ -59,15 +61,6 @@ type RestParam struct {
 	// fixedNone holds when the document writes fixed with no value or null,
 	// which decodes as no fixed at all.
 	fixedNone bool
-}
-
-// ServiceTokenSpec is the credential.serviceToken block: the grant with
-// which Straza gets the server's own token at the token address.
-type ServiceTokenSpec struct {
-	Grant    string   `yaml:"grant" json:"grant"`
-	TokenURL string   `yaml:"tokenUrl" json:"tokenUrl"`
-	ClientID string   `yaml:"clientId" json:"clientId"`
-	Scopes   []string `yaml:"scopes,omitempty" json:"scopes,omitempty"`
 }
 
 // The limits of a rest runtime and a service token (SPEC.md section 9).
@@ -322,6 +315,7 @@ func (c *restCheck) tools(ts []RestTool) {
 		}
 		seen[t.Name] = true
 		c.tool(t, label)
+		c.sources(t, label, c.m.Straza.Runtime.Rest.BaseURL, ts)
 	}
 }
 
@@ -360,10 +354,10 @@ func (c *restCheck) tool(t *RestTool, tool string) {
 	default:
 		c.fail("the tool %s has the method %s. Write GET, POST, PUT, PATCH or DELETE in upper case", tool, quoteCut(t.Request.Method))
 	}
-	places, pathOK := c.path(tool, t.Request.Path)
+	places, pathOK := c.target(t, tool)
 	if e := t.Request.Encoding; e != "" {
-		if e != "json" && e != "form" && e != "form_brackets" {
-			c.fail("the tool %s has the encoding %s. Write json, form or form_brackets", tool, quoteCut(e))
+		if !slices.Contains(restEncodings, e) {
+			c.fail("the tool %s has the encoding %s. Write json, form, form_brackets, multipart, raw or related", tool, quoteCut(e))
 		}
 		if t.Body == nil {
 			c.fail("the tool %s has request.encoding and no body, and the encoding says how the body is sent. Remove request.encoding, or add the body", tool)
@@ -463,70 +457,6 @@ func (c *restCheck) answerHeaders(hs []string, tool string) {
 			c.fail("the tool %s passes back the response header %s, which carries the API's session cookie. Remove it, because an agent must not hold the session the credential opened", tool, h)
 		}
 		seen[low] = true
-	}
-}
-
-// validateServiceToken checks a credential of kind service_token against
-// SPEC.md section 3 and stores the token address in canonical form.
-func validateServiceToken(m *Manifest, fail func(string, ...any)) {
-	c := m.Straza.Credential
-	switch rk := m.Straza.Runtime.Kind; rk {
-	case RuntimeCommand, RuntimeRemote, RuntimeOCI:
-		fail("credential.kind service_token works on a rest runtime only, because Straza itself must make the call that carries the token. Use kind static on a %s runtime", rk)
-	}
-	if c.Inject != nil {
-		fail("credential.kind service_token takes no inject block, because the token always travels as Authorization: Bearer. Remove credential.inject")
-	}
-	if c.OAuth != nil {
-		fail("credential.oauth does not go with kind service_token, because Straza gets the token itself at credential.serviceToken.tokenUrl. Remove credential.oauth")
-	}
-	if c.Agents != "" {
-		fail("credential.agents is only valid with kind oauth or token")
-	}
-	s := c.ServiceToken
-	if s == nil {
-		fail("credential.kind service_token needs credential.serviceToken, because Straza must know where to get the token and for which client. Add serviceToken with grant, tokenUrl and clientId")
-		return
-	}
-	if s.Grant != "secret" && s.Grant != "assertion" {
-		fail("credential.serviceToken.grant is %s. Write secret when the identity provider takes the client secret, or assertion when it takes a JWT signed with a private key", quoteCut(s.Grant))
-	}
-	if u, err := restURL(tokenURLWords, s.TokenURL, true); err != nil {
-		fail("%v", err)
-	} else {
-		s.TokenURL = u
-	}
-	switch n := utf8.RuneCountInString(s.ClientID); {
-	case n == 0:
-		fail("credential.serviceToken.clientId is empty, so the identity provider would not know which client asks. Write the client id the provider issued")
-	case n > 256:
-		fail("credential.serviceToken.clientId is %d characters long, and the limit is 256. Write the client id the provider issued", n)
-	default:
-		if f := textFault(s.ClientID, true); f != "" {
-			fail("credential.serviceToken.clientId %s. Remove it", f)
-		}
-	}
-	switch n := len(s.Scopes); {
-	case n == 0:
-		s.Scopes = nil // stored as absent, so it reopens as absent
-	case n > maxRestScopes:
-		fail("credential.serviceToken.scopes lists %d scopes, and the limit is 32. Keep the scopes the tools need", n)
-		return
-	}
-	// Only the first bad and the first repeated scope are reported.
-	seen, bad, twice := map[string]bool{}, false, false
-	for _, sc := range s.Scopes {
-		switch {
-		case !scopeRe.MatchString(sc):
-			if !bad {
-				fail("credential.serviceToken.scopes lists %s, which is not a scope. Write 1 to 256 printable ASCII characters without space, \" and \\", quoteCut(sc))
-			}
-			bad = true
-		case seen[sc] && !twice:
-			twice = true
-			fail("credential.serviceToken.scopes lists %s twice. Keep one entry for it", sc)
-		}
-		seen[sc] = true
 	}
 }
 

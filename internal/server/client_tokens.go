@@ -19,6 +19,10 @@ func (a agentTokens) Token(ctx context.Context, r manager.ClientTokenRequest) (s
 	return a.lane.Token(ctx, clientcredentials.Request(r))
 }
 
+func (a agentTokens) Ready(r manager.ClientTokenRequest) error {
+	return a.lane.Ready(clientcredentials.Request(r))
+}
+
 // buildClientTokens constructs the client credentials lane and returns the
 // names of the providers in it. The lane takes every setting from the
 // operator's config: a provider is in it only when its clientCredentials

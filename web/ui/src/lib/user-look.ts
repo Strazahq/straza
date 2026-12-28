@@ -43,6 +43,14 @@ export function userState(u: Pick<UserRow, "status" | "locks">): UserState {
   return { disabled, locks: disabled ? rows.filter((l) => !byDisable(l)) : rows };
 }
 
+// notGoverned says whether an agent takes the not governed chip beside its
+// state: the server says it has no way to start a session. A disabled agent
+// and one with a status word Straza does not know show their state alone,
+// and an answer without the field marks nobody.
+export function notGoverned(u: Pick<UserRow, "status" | "locks" | "kind" | "user_type" | "can_start_session">): boolean {
+  return userKind(u) === "agent" && u.can_start_session === false && u.status === "active" && !userState(u).disabled;
+}
+
 // refusal says why the gateway refuses every call of a user before any
 // policy runs, or undefined when the calls reach policy. served is the
 // cause the preview answer carries, if any. Every revocation row of an

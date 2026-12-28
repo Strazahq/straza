@@ -1,6 +1,7 @@
 package agentguard
 
 import (
+	"cmp"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -32,6 +33,11 @@ type fakeService struct {
 	journal *localapi.Journal
 	// decision, when set, is the decision every decide answer carries.
 	decision *policy.Decision
+	// fileRead is what a decide answer says of the read of a file that a tool
+	// call sends, FileReadJudged when empty.
+	fileRead string
+	// older makes this a service without RouteDecideFile.
+	older bool
 	// session is the answer to a session start.
 	session localapi.SessionAnswer
 	// status is the answer to a status request.
@@ -53,6 +59,11 @@ type fakeService struct {
 	captures []localapi.CaptureRequest
 	enrolls  []localapi.EnrollRequest
 	proxied  []http.Header
+	lost     []localapi.CaptureRequest // the texts it refused, which the service counts
+	// takesText makes it take a text although refuse is set, as after a
+	// window that started again between the two.
+	takesText bool
+	process   string // the harness process of the last decide request
 }
 
 // newFakeService starts a fake service and points STRAZA_HOME at its home,
@@ -108,13 +119,22 @@ func (f *fakeService) routes() http.Handler {
 		f.mu.Unlock()
 		_ = writeJSON(w, f.session)
 	})
-	mux.HandleFunc(localapi.RouteDecide, func(w http.ResponseWriter, r *http.Request) {
+	decide := func(w http.ResponseWriter, r *http.Request) {
+		sendsFile := r.URL.Path == localapi.RouteDecideFile
+		if sendsFile && f.older {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(localapi.Refusal{Error: "The Straza background service has no route " + r.URL.Path +
+				". Update Straza so the client and the service are the same version."})
+			return
+		}
 		var req localapi.DecideRequest
 		if !f.read(w, r, &req) {
 			return
 		}
+		req.SendsFile = sendsFile
 		f.mu.Lock()
 		f.decides = append(f.decides, req)
+		f.process = r.Header.Get(localapi.HeaderHarnessProcess)
 		f.mu.Unlock()
 		d := policy.Decision{Effect: policy.EffectAllow, Default: true}
 		enforced := req.Event.Kind == policy.EventToolPre || req.Event.Kind == policy.EventPermissionRequest
@@ -128,11 +148,26 @@ func (f *fakeService) routes() http.Handler {
 		if f.journal != nil {
 			j = *f.journal
 		}
-		_ = writeJSON(w, localapi.DecideAnswer{Decision: d, Capture: f.capture, Journal: j})
-	})
+		ans := localapi.DecideAnswer{Decision: d, Capture: f.capture, Journal: j}
+		if req.SendsFile {
+			ans.FileRead = cmp.Or(f.fileRead, localapi.FileReadJudged)
+		}
+		_ = writeJSON(w, ans)
+	}
+	mux.HandleFunc(localapi.RouteDecide, decide)
+	mux.HandleFunc(localapi.RouteDecideFile, decide)
 	mux.HandleFunc(localapi.RouteCapture, func(w http.ResponseWriter, r *http.Request) {
 		var req localapi.CaptureRequest
-		if !f.read(w, r, &req) {
+		if f.refuse != "" && !f.takesText {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			f.mu.Lock()
+			f.lost = append(f.lost, req)
+			f.mu.Unlock()
+			f.refused(w)
+			return
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		f.mu.Lock()
@@ -228,6 +263,13 @@ func (f *fakeService) decided() []localapi.DecideRequest {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return append([]localapi.DecideRequest(nil), f.decides...)
+}
+
+// asker returns the harness process that the last decide request named.
+func (f *fakeService) asker() string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.process
 }
 
 // captured returns the capture requests the service has seen.

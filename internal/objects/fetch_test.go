@@ -2,6 +2,7 @@ package objects
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -12,6 +13,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/manager"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -169,6 +171,52 @@ func TestFetchRefusals(t *testing.T) {
 	}
 }
 
+// TestFetchReadsNumberIDs pins the ids a server sends as a JSON number, read
+// from the answer as the MCP client decodes it: a whole number from 0 to 2^53
+// keeps its digits, one written with a point or an exponent is the number it
+// names, and any other is refused, a neighbour of 2^53 that float64 would
+// round to it among them.
+func TestFetchReadsNumberIDs(t *testing.T) {
+	t.Parallel()
+	rows := []struct{ sent, want string }{
+		{"0", "0"},
+		{"9012332", "9012332"},
+		{"9007199254740991", "9007199254740991"},
+		{"9007199254740992", "9007199254740992"},
+		{"123.0", "123"},
+		{"1.23e2", "123"},
+		{"1E3", "1000"},
+		{"0.0", "0"},
+		{"9007199254740991.0", "9007199254740991"},
+		{"9007199254740993", ""},
+		{"9007199254740993.0", ""},
+		{"9007199254740992.0", ""},
+		{"18446744073709551616", ""},
+		{"1e21", ""},
+		{"1e400", ""},
+		{"123.5", ""},
+		{"1e-3", ""},
+		{"-1", ""},
+		{"-0", ""},
+		{"-0.0", ""},
+		{"true", ""},
+		{"[1]", ""},
+	}
+	for _, row := range rows {
+		res := new(mcp.CallToolResult)
+		if err := json.Unmarshal([]byte(`{"content":[],"structuredContent":{"objects":[{"value":"x","id":`+row.sent+`}]}}`), res); err != nil {
+			t.Fatalf("%s: %v", row.sent, err)
+		}
+		objs, reason := fetchWith(t, map[string]*mcp.CallToolResult{"": res})
+		switch {
+		case row.want == "" && reason != "repo_list returned an id that is neither a string nor a whole number from 0 to 2^53, so the listing was refused as a whole and the last good list stays.":
+			t.Errorf("the id %s: reason %q and %+v, want it refused", row.sent, reason, objs)
+		case row.want != "" && (len(objs) != 1 || objs[0].ID != row.want):
+			t.Errorf("the id %s: %+v and %q, want the id %s", row.sent, objs, reason, row.want)
+		}
+	}
+}
+
 // TestFetchDropsExactRepeats pins the paging shift of a server that pages
 // by number: an item read again with the same value, id, title and
 // attributes is kept once and the listing counts, also when the repeat
@@ -243,6 +291,10 @@ func TestFetchServerRules(t *testing.T) {
 			f.errs["objects-demo"] = &manager.RefusedError{Server: "objects-demo", Status: 403}
 		},
 			want: "objects-demo answered the call to repo_list with HTTP 403 Forbidden, so Straza could not list its repos. Check objects-demo's logs on its Activity tab, then refresh."},
+		{name: "a listing tool that asks for input", setup: func(f *fakeCaller, _ *Lists) {
+			f.errs["objects-demo"] = fmt.Errorf("shown: %w", &mcphold.InputRequiredError{Server: "objects-demo"})
+		},
+			want: "repo_list asked for more input instead of listing objects-demo's repos, and Straza does not pass such a request on. The server's author must make it answer the list without asking."},
 		{name: "a page over its time", setup: func(f *fakeCaller, l *Lists) { f.block, l.pageTimeout = true, 20*time.Millisecond },
 			want: "repo_list did not answer within 30 seconds on page 1."},
 		{name: "a listing over its time", setup: func(f *fakeCaller, l *Lists) { f.block, l.listTimeout = true, 20*time.Millisecond },

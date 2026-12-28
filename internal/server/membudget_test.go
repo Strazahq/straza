@@ -435,7 +435,8 @@ func TestRequestCostFormula(t *testing.T) {
 // one call in a fresh process at GOGC=100. No row is charged less than
 // either. Zero bytes cost nothing, and round numbers pin the
 // formula: 12/5 of the answer's bytes plus 18 times its printed length with
-// the scan and 9 times without.
+// the scan and 9 times without, or what its decoded values hold plus 8 times
+// its printed length with the scan and 5 times without, whichever is more.
 func TestAnswerCost(t *testing.T) {
 	t.Parallel()
 	const mib = 1 << 20
@@ -473,7 +474,7 @@ func TestAnswerCost(t *testing.T) {
 	for _, row := range peaks {
 		t.Run(fmt.Sprintf("%s scan %v", row.body, row.scan), func(t *testing.T) {
 			t.Parallel()
-			cost := float64(answerCost(row.answer, row.printed, row.scan))
+			cost := float64(answerCost(row.answer, row.printed, 0, row.scan))
 			for _, peak := range []float64{row.liveMiB, row.mapMiB} {
 				if cost < peak*mib {
 					t.Errorf("answerCost = %.2f MiB, under the measured peak of %.1f MiB", cost/mib, peak)
@@ -482,23 +483,26 @@ func TestAnswerCost(t *testing.T) {
 		})
 	}
 	formula := []struct {
-		name            string
-		answer, printed int64
-		scan            bool
-		want            int64
+		name                    string
+		answer, printed, values int64
+		scan                    bool
+		want                    int64
 	}{
-		{"nothing read, with the scan", 0, 0, true, 0},
-		{"nothing read, without the scan", 0, 0, false, 0},
-		{"answer bytes only, while it is read", 5_000, 0, false, 12_000},
-		{"answer bytes only, with the scan", 5_000, 0, true, 12_000},
-		{"one printed byte with the scan", 0, 1, true, 18},
-		{"one printed byte without the scan", 0, 1, false, 9},
-		{"both with the scan", 100_000, 120_000, true, 240_000 + 2_160_000},
-		{"both without the scan", 100_000, 120_000, false, 240_000 + 1_080_000},
+		{"nothing read, with the scan", 0, 0, 0, true, 0},
+		{"nothing read, without the scan", 0, 0, 0, false, 0},
+		{"answer bytes only, while it is read", 5_000, 0, 0, false, 12_000},
+		{"answer bytes only, with the scan", 5_000, 0, 0, true, 12_000},
+		{"one printed byte with the scan", 0, 1, 0, true, 18},
+		{"one printed byte without the scan", 0, 1, 0, false, 9},
+		{"both with the scan", 100_000, 120_000, 0, true, 240_000 + 2_160_000},
+		{"both without the scan", 100_000, 120_000, 0, false, 240_000 + 1_080_000},
+		{"values that hold less than the price of the text", 100_000, 120_000, 720_000, false, 240_000 + 1_080_000},
+		{"values that hold more, without the scan", 100_000, 120_000, 720_001, false, 720_001 + 600_000},
+		{"values that hold more, with the scan", 100_000, 120_000, 2_000_000, true, 2_000_000 + 960_000},
 	}
 	for _, row := range formula {
-		if got := answerCost(row.answer, row.printed, row.scan); got != row.want {
-			t.Errorf("%s: answerCost(%d, %d, %v) = %d, want %d", row.name, row.answer, row.printed, row.scan, got, row.want)
+		if got := answerCost(row.answer, row.printed, row.values, row.scan); got != row.want {
+			t.Errorf("%s: answerCost(%d, %d, %d, %v) = %d, want %d", row.name, row.answer, row.printed, row.values, row.scan, got, row.want)
 		}
 	}
 }

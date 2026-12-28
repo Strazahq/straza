@@ -118,7 +118,7 @@ The Deployment is where the runtime footprint is decided. Trimmed to the lines t
         runAsUser: 65532
       containers:
         - name: strazad
-          image: ghcr.io/strazahq/straza:2.5.0
+          image: ghcr.io/strazahq/straza:2.6.0
           args: ["serve", "--profile", "enterprise", "--listen", "0.0.0.0:8420"]
           env:
             - name: STRAZA_PUBLIC_URL
@@ -153,12 +153,12 @@ The pod runs as user 65532 with a read-only root filesystem and every capability
 - The persistent volume claims belong to the bundled backends, 5Gi for NATS and 20Gi for Postgres by default.
 - Until you pin `image.tag`, the image tag is the chart's `appVersion`, the release the chart ships with.
 - The database password never lands in the manifest. The DSN references it through a variable the kubelet expands from the Secret.
-- The pod gets 30 seconds to stop, which strazad needs to finish requests and write its last audit records.
+- The pod gets 30 seconds to stop, which is enough for strazad to finish requests and write its last audit records.
 
 During a database outage in the enterprise profile, each server decision can wait up to 25 seconds for room in the audit queue, and each waiting decision holds memory. The default memory limit of 512 MiB covers about 250 decisions per second, so raise `resources.limits.memory` if your peak rate is higher.
 
 
-strazad reads that limit at start and sets Go's memory limit to four fifths of it, so `resources.limits.memory` is the one value you change. Half of that Go limit, 204 MiB under the default 512Mi, is the [memory budget for requests in flight]({{< relref "reference/requirements-and-sizing.md#requests-in-flight" >}}) on the MCP gateway with the answers of its servers, on `POST /v1/decide`, on the drafts routes and on the import of an OpenAPI file. A request that does not fit is told to retry, and an answer that does not fit is dropped. Raise `resources.limits.memory` when `straza_memory_refused_total` keeps rising. The bundled NATS pod has a limit of 256Mi and runs with `GOMEMLIMIT=200MiB`. [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#enterprise" >}}) says what both mean for large audit records.
+strazad reads that limit at start and sets Go's memory limit to four fifths of it, so `resources.limits.memory` is the one value you change. Half of that Go limit, 204 MiB under the default 512Mi, is the [memory budget for requests in flight]({{< relref "reference/requirements-and-sizing.md#requests-in-flight" >}}) on the MCP gateway with the answers of its servers, on `POST /v1/decide`, on the drafts routes and on the import of an OpenAPI file. A request that does not fit is told to retry, and an answer that does not fit is dropped. Raise `resources.limits.memory` when `straza_memory_refused_total` keeps rising. The bundled NATS pod has a limit of 512Mi and runs with `GOMEMLIMIT=400MiB`. [Requirements and sizing]({{< relref "reference/requirements-and-sizing.md#enterprise" >}}) says what both mean for large audit records.
 
 ## Set the values that change behavior
 
@@ -188,6 +188,7 @@ strazad reads that limit at start and sets Go's memory limit to four fifths of i
 | `service.type` | The type of the strazad Service. The default is `ClusterIP`. |
 | `autoscaling.enabled` | Renders a HorizontalPodAutoscaler between `autoscaling.minReplicas` and `autoscaling.maxReplicas`, which scales on CPU at `autoscaling.targetCPUUtilizationPercentage`. It is off by default, with 2, 10 and 70 as the other three values. |
 | `ingress.className` | The ingress class of the rule that `ingress.enabled` renders. Empty by default. |
+| `ingress.annotations` | Annotations of the Ingress, a map that goes onto it as it stands. Your ingress controller reads its size limit and its time limits there. Write a number in quotes. Empty by default. |
 | `ingress.host` | The host of that rule. While `ingress.enabled` is on and `publicUrl` is empty, the chart builds `publicUrl` from it, with https when `ingress.tls` is on. The default is `straza.example.com`. |
 | `ingress.tls` | Adds TLS to the rule with the certificate in the Secret `<release>-straza-tls`, which you or cert-manager create. The default is `false`. |
 | `demoTools.enabled` | Runs the demo MCP server of the demo stack as its own pod, so a fresh install has a server to register. While `networkPolicy.enabled` is on, a NetworkPolicy admits only the strazad pods to it, if your network plugin enforces NetworkPolicy. With `networkPolicy.enabled` set to false, every pod in the cluster can reach it. Leave it off in a real deployment. The default is `false`. |
@@ -215,10 +216,51 @@ helm template straza deploy/helm/straza --set profile=standalone --set replicaCo
 Error: execution error at (straza/templates/deployment.yaml:4:4): straza: profile=standalone cannot scale past one replica: each pod would run its own sqlite store and embedded events. Set replicaCount=1 (and autoscaling ceilings), or use profile=enterprise.
 ```
 
+### An ingress for files {#an-ingress-for-files}
+
+
+When a tool [sends a file]({{< relref "guides/serve-mcp-apps/send-a-file.md" >}}), all files of the call pass your ingress in one request. The NGINX ingress refuses a request body over 1 MB by default. An agent then reads that a proxy in front of the Straza server refused the file because of its size.
+
+The chart puts the map `ingress.annotations` onto its Ingress as it stands. Add these to your values file:
+
+```yaml
+ingress:
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: 200m
+    nginx.ingress.kubernetes.io/proxy-request-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "300"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "300"
+```
+
+Write a number in quotes, because Kubernetes takes only text there, and `off` too, because YAML reads it as false. Then run `helm upgrade` with the file. Each annotation does this:
+
+| Annotation | Default | What it does here |
+|---|---|---|
+| `proxy-body-size` | `1m` | The largest request. `200m` fits a call with one file of 200 MB. One request carries all files of a call, so add them up. |
+| `proxy-request-buffering` | `on` | With `off`, the file goes to strazad as it arrives. Otherwise the ingress takes in the whole file first and can write it to its disk. |
+| `proxy-read-timeout` | 60 | The seconds the ingress waits for strazad to answer. A held call is quiet for up to 120 seconds. |
+| `proxy-send-timeout` | 60 | The seconds between two writes to strazad. |
+
+Both timeouts count only the time in which nothing moves, so a slow upload does not reach them while its bytes flow.
+
+These annotations are for the NGINX ingress of the Kubernetes project. It has had no maintenance since March 2026, so take them as an example and not as a recommendation. The NGINX Ingress Controller of F5 is another product, and its annotations have other names, which begin with `nginx.org/`.
+
+Traefik sets no size limit and passes the file on as it arrives, unless you attach its Buffering middleware. Its limit is the time: an entry point reads a whole request, body included, for at most 60 seconds, and then the upload breaks off. The agent then reads that a proxy in front of the Straza server broke it off. Raise that limit in Traefik's static configuration, here for an entry point named `websecure`:
+
+```yaml
+entryPoints:
+  websecure:
+    transport:
+      respondingTimeouts:
+        readTimeout: 600s
+```
+
+A file of 200 MB arrives within 600 seconds at 2.7 Mbit a second or faster. The value `0` removes the limit, and then a client that stalls can hold a connection to Traefik open.
+
 ## Verify
 
 
-After `helm install`, the release notes print a health check against `publicUrl`. Before DNS points at the cluster, forward the Service port in one terminal and ask `/readyz` from a second one. It reports the store, the event bus, the audit relay and the audit chain. The readiness and liveness probes hit the same two endpoints on the container port, and switch to HTTPS when `tls.existingSecret` is set. When a pod's audit relay has failed for 30 seconds without getting an audit record through, its `/readyz` answers 503 with `relay` as `unavailable`, and the Service sends that pod no calls until audit records flow again. The lines in the pod's log that start with `relay: drain` tell you why. The same holds for `chain` when the worker that writes the audit chain has failed for 30 seconds without writing a record, and there the lines that start with `audit: append batch` or `The audit consumer stopped` tell you why.
+After `helm install`, the release notes print a health check against `publicUrl`. Before DNS points at the cluster, forward the Service port in one terminal and ask `/readyz` from a second one. It reports the store, the event bus, the audit relay and the audit chain. The readiness probe asks `/readyz` and the liveness probe asks `/healthz`, both on the container port, over HTTPS when `tls.existingSecret` is set. When a pod's audit relay has failed for 30 seconds without getting an audit record through, its `/readyz` answers 503 with `relay` as `unavailable`, and the Service sends that pod no calls until audit records flow again. The lines in the pod's log that start with `relay: drain` tell you why. The same holds for `chain` when the worker that writes the audit chain has failed for 30 seconds without writing a record, and there the lines that start with `audit: append batch`, `The audit consumer stopped` or `The audit consumer cannot start` tell you why.
 
 {{< command terminal="Terminal 1" purpose="port-forward, keep it running" >}}
 ```sh
@@ -237,12 +279,15 @@ curl -sk https://localhost:8420/readyz
 
 Two replicas, the default, can start together on a new database or on a database that an earlier release migrated. When one is migrating as the other starts, the other logs `another strazad is migrating this database, so this one waits for it` and goes on when the first is done. The store keeps one active signing key for sessions and one for policy snapshots between them.
 
+
+A pod's log is gone after a redeploy, so send it to a log store if you want to look back. Each line names its pod in the field `pod`.
+
 ## Upgrade and roll back {.nostep}
 
 
 `helm upgrade` with a newer chart or `image.tag` rolls the Deployment, and each new pod migrates the store at start, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) describes. A pod that starts while another one migrates waits for it, because both take one lock in the database. A pod of an earlier release takes the same lock, so an old pod and a new pod never migrate at the same time. The chart keeps the default rolling update, so for a moment an old pod and a new pod serve side by side. The upgrade from 2.2.0 to 2.3.0 is the exception. A 2.2.0 pod crashes on the signing keys a 2.3.0 pod has sealed, so stop every 2.2.0 pod before the first 2.3.0 pod starts, as [its upgrade steps]({{< relref "guides/operate/backup-and-upgrade.md#upgrade-from-220-to-230" >}}) say.
 
-For the upgrade from 2.4.0 to 2.5.0, follow [its upgrade steps]({{< relref "guides/operate/backup-and-upgrade.md#upgrade-from-240-to-250" >}}). A 2.4.0 pod does not start a REST API server, and the way back deletes data. For the upgrade from 2.3.0 to 2.4.0, follow [its upgrade steps]({{< relref "guides/operate/backup-and-upgrade.md#upgrade-from-230-to-240" >}}), because its first start can take minutes and the 2.4.0 chart gives a starting pod one hour.
+For the upgrade from 2.5.0 to 2.6.0, follow [its upgrade steps]({{< relref "guides/operate/backup-and-upgrade.md#upgrade-from-250-to-260" >}}). The 2.6.0 chart names a newer NATS image and gives NATS more memory. For the upgrade from 2.4.0 to 2.5.0, follow [its upgrade steps]({{< relref "guides/operate/backup-and-upgrade.md#upgrade-from-240-to-250" >}}). A 2.4.0 pod does not start a REST API server, and the way back deletes data. For the upgrade from 2.3.0 to 2.4.0, follow [its upgrade steps]({{< relref "guides/operate/backup-and-upgrade.md#upgrade-from-230-to-240" >}}), because its first start can take minutes and the 2.4.0 chart gives a starting pod one hour.
 
 Run these commands from a clone of the release you upgrade to, with the values of your install. The first two commands scale the Deployment to zero and wait until its pods are gone, and only the upgrade from 2.2.0 to 2.3.0 needs them. For every other upgrade, run `helm upgrade` and `kubectl rollout status` alone.
 
@@ -268,12 +313,17 @@ kubectl -n straza rollout status deployment/straza-straza --timeout=3m
 A plain `helm upgrade` without the scale to zero also ends with a sealed database and the same keys. Each 2.2.0 pod that is still running at its next key reload, which comes every 30 seconds, crashes with `panic: ed25519: bad seed length`, and the rollout finishes by itself. In three such upgrades with two replicas, clients saw between 0 and 6 seconds of refused connections. More replicas were not tested.
 
 
-A rollback moves the schema down with the newer image before the older one starts, because an older strazad refuses a database that a newer one migrated. This release carries migrations 37 to 55. Each step down gives up what its migration added, and [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md#roll-back" >}}) lists every step. These are the steps back to 2.3.0:
+A rollback moves the schema down with the newer image before the older one starts, because an older strazad refuses a database that a newer one migrated. This release carries migrations 37 to 60. Each step down gives up what its migration added, and [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md#roll-back" >}}) lists every step. These are the steps back to 2.3.0:
 
 | Step | What strazad forgets |
 |---|---|
+| 60 to 59 | The index that finds a user by a name in any upper and lower case. No row changes. |
+| 59 to 58 | The Overview's approved calls by tool, until the next upgrade. |
+| 58 to 57 | The conversations of the Transcripts page. The next upgrade builds them again from the sessions, the recorded text and the audit log, which stay. |
+| 57 to 56 | Each approver device that still waits for its confirmation on a phone or was denied. The person sets it up again. |
+| 56 to 55 | The conversation of each session and the subagent of each recorded turn. When a bucket keeps the recorded text, the older server can report text recorded since the upgrade as missing. |
 | 55 to 54 | The kind `service_token` and the limit of one stored secret for each owner. Only a server's and a role's secrets change: one stored for a kind its server's manifest no longer names is deleted, and every other `service_token` secret becomes `static` again. |
-| 54 to 53 | Every REST API server, deleted with its stored secrets, its roles, their memberships and access rows. No audit record shows it. |
+| 54 to 53 | Every REST API server, deleted with its stored secrets, its roles, their memberships and access rows. With an image newer than 2.5.0, the audit record of the step names the servers and the roles. |
 | 53 to 52 | A pending approval request with a newer twin under another policy set. It is marked expired, and its call asks again. |
 | 52 to 51 | The Overview's hourly counts, until the next upgrade. |
 | 51 to 50 | The type of each audit record. The next upgrade writes it into every record again. |
@@ -283,21 +333,20 @@ A rollback moves the schema down with the newer image before the older one start
 
 A release older than migration 37 comes back only through a restore of the database.
 
-The commands set two shell variables. `NEW_IMAGE` is the image you upgraded to. `REVISION` is the Helm revision that ran the release you return to. The example's 1 is right only for an install that began with that release. `helm -n straza history straza` lists the revisions, and `helm -n straza get values straza --revision 1` shows the values of one, `image.tag` included when you set it. The loop names each migration to step down to, newest first. From 2.5.0 back to 2.4.0, those are 54, 53 and 52. To go on back to 2.3.0, add 51, 50, 49, 48 and 47 at the end of the list, and for 2.2.0 add 46, 45, 44, 43 and 42 after them.
+The commands set two shell variables. `NEW_IMAGE` is the image you upgraded to. `REVISION` is the Helm revision that ran the release you return to. The example's 1 is right only for an install that began with that release. `helm -n straza history straza` lists the revisions, and `helm -n straza get values straza --revision 1` shows the values of one, `image.tag` included when you set it. The loop names each migration to step down to, newest first. From 2.6.0 back to 2.5.0, those are 59, 58, 57, 56 and 55. To go on back to 2.4.0, add 54, 53 and 52 at the end of the list, for 2.3.0 add 51, 50, 49, 48 and 47 after them, and for 2.2.0 also 46, 45, 44, 43 and 42.
 
 Take three steps:
 
 1. Scale the Deployment to zero. `strazad migrate` cannot see other pods. A pod left running can keep serving from memory what a step down deleted, until a change made on another pod makes it reload. A pod that restarts migrates the database up again.
-2. Run `strazad migrate --to` once per migration in a pod built from the release's own pod spec, so that it reads the same database settings and passes the same NetworkPolicy.
+2. Run `strazad migrate --to` once per migration in a pod built from the release's own pod spec, so that it reads the same database settings and passes the same NetworkPolicy. With an image newer than 2.5.0, each run leaves a `database.step-down` record of what it deleted, which reaches the audit log when strazad starts again.
 3. Roll the release back to the named revision.
 
-{{< command terminal="Terminal" purpose="kubectl and helm against the cluster" >}}
+{{< command terminal="Terminal" purpose="kubectl against the cluster" >}}
 ```sh
-NEW_IMAGE=ghcr.io/strazahq/straza:2.5.0
-REVISION=1
+NEW_IMAGE=ghcr.io/strazahq/straza:2.6.0
 kubectl -n straza scale deployment/straza-straza --replicas=0
 kubectl -n straza wait --for=delete pod -l app.kubernetes.io/name=straza,app.kubernetes.io/instance=straza --timeout=2m
-for TARGET in 54 53 52; do
+for TARGET in 59 58 57 56 55; do
   kubectl -n straza get deployment straza-straza -o json \
     | jq --arg to "$TARGET" --arg image "$NEW_IMAGE" '{apiVersion: "v1", kind: "Pod",
            metadata: {name: "straza-migrate", labels: .spec.template.metadata.labels},
@@ -310,23 +359,31 @@ for TARGET in 54 53 52; do
   kubectl -n straza logs pod/straza-migrate
   kubectl -n straza delete pod straza-migrate
 done
-helm -n straza rollback straza "$REVISION"
 ```
 {{< /command >}}
 
 {{< see >}}Two log lines per run: the migration it undoes, and a sentence that names the migration the database is at now, the next step back and the release to start. A run to 46 adds a line that starts `Opened` and counts the signing keys it stored unsealed for the older server.{{< /see >}}
 
-`NEW_IMAGE` goes into the pod itself, because after a `helm rollback` that ran too early the Deployment holds the older image, whose migrate refuses with `knows migrations up to 52`. `REVISION` goes into the rollback, because `helm rollback` without one returns to the previous revision, and after any later `helm upgrade` that is a revision of the newer image, whose pods migrate the database back up and seal the keys again.
+When the last run says that the database is at the migration you want, roll the release back:
+
+{{< command terminal="Terminal" purpose="helm against the cluster" >}}
+```sh
+REVISION=1
+helm -n straza rollback straza "$REVISION"
+```
+{{< /command >}}
+
+`NEW_IMAGE` goes into the pod itself, because after a `helm rollback` that ran too early the Deployment holds the older image, whose migrate refuses with `knows migrations up to 55`. `REVISION` goes into the rollback, because `helm rollback` without one returns to the previous revision, and after any later `helm upgrade` that is a revision of the newer image, whose pods migrate the database back up and seal the keys again.
 
 The scale returns before the old pods exit, so the first `wait` holds the migrate pod back until no strazad pod serves. Its label selector matches the strazad pods only, since the bundled backends carry the names `straza-nats` and `straza-postgres`. The pod carries the template's labels, which the NetworkPolicy admits, and no ReplicaSet adopts it, because it lacks the hash label a ReplicaSet selects on.
 
-Each run moves one migration, so the loop runs one pod for each step. When a run refuses, the pod fails, `kubectl wait` runs out of time and the loop stops with the pod in place. `kubectl -n straza logs pod/straza-migrate` then names what to fix. Delete the pod, fix the cause, and run the loop again with its list starting at the migration the log names.
+When a run refuses, the pod fails, `kubectl wait` runs out of time and the loop stops with the pod in place. `kubectl -n straza logs pod/straza-migrate` then names what to fix. Delete the pod, fix the cause, and run the loop again with its list starting at the migration the log names.
 
-Rolling back to the named revision brings back the older image and the replica count. With `autoscaling.enabled` the Deployment carries no replica count, and the autoscaler does not scale a Deployment at zero. Scale it back to `autoscaling.minReplicas` yourself, with `kubectl -n straza scale deployment/straza-straza --replicas=2` for the default of two. [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) compares this way back with a restore.
+Rolling back to the named revision brings back the older image, the replica count and the older chart's NATS image and memory limit. When those differ, the bundled NATS pod restarts as well. With `autoscaling.enabled` the Deployment carries no replica count, and the autoscaler does not scale a Deployment at zero. Scale it back to `autoscaling.minReplicas` yourself, with `kubectl -n straza scale deployment/straza-straza --replicas=2` for the default of two. [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) compares this way back with a restore.
 
 {{< fails >}}
-`the database is at migration 55, and this strazad knows migrations up to 52, so it did not start`
-: A 2.4.0 pod started on a database that 2.5.0 migrated, usually because `helm rollback` ran before the migrate pods. Take the three steps above, which move the database down to 52 with the 2.5.0 image and then roll back. The loop names the newer image, so it works while the Deployment holds the older one.
+`the database is at migration 60, and this strazad knows migrations up to 55, so it did not start`
+: A 2.5.0 pod started on a database that 2.6.0 migrated, usually because `helm rollback` ran before the migrate pods. Take the three steps above, which move the database down to 55 with the 2.6.0 image and then roll back. The loop names the newer image, so it works while the Deployment holds the older one.
 
 `strazad: store: migrate up: no migration found for version 52: read down for version 52 migrations/postgres: file does not exist`
 : A 2.3.0 pod started on a database above its newest migration, 47. 2.3.0 does not check the database's migration itself, so the line comes from its migration library and names the migration the database is at. Run the loop down to 47 with the newer image, then roll back.

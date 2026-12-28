@@ -19,6 +19,32 @@ func (e *shownError) Error() string { return shown(e.err.Error()) }
 
 func (e *shownError) Unwrap() error { return e.err }
 
+// connectErrorMax is the most bytes of the error of a failed connect, ping or
+// tool listing that Straza keeps. It is half a ring line, so a line that
+// quotes the error keeps its own words.
+const connectErrorMax = ringLineMax / 2
+
+// shortError is an error whose text is that of err, which it wraps, as shown
+// writes it and cut in the middle.
+type shortError struct {
+	text string
+	err  error
+}
+
+func (e *shortError) Error() string { return e.text }
+
+func (e *shortError) Unwrap() error { return e.err }
+
+// shortErr answers err, wrapped as a shortError when its text is longer than
+// connectErrorMax, as a server that sends a long JSON-RPC error makes it.
+func shortErr(err error) error {
+	if err == nil || len(err.Error()) <= connectErrorMax {
+		return err
+	}
+	text, _ := redact.Middle(shown(err.Error()), connectErrorMax)
+	return &shortError{text: text, err: err}
+}
+
 // shownErr answers err wrapped as a shownError, and nil for nil.
 func shownErr(err error) error {
 	if err == nil {

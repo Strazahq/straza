@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"cmp"
 	"crypto/rsa"
 	"crypto/x509"
 	"encoding/base64"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -26,10 +28,23 @@ const assertionLife = 5 * time.Minute
 // empty for a PEM. Only an RSA key passes, because the assertion is RS256.
 // No error quotes the value or any part of it.
 func readSigningKey(stored string) (key *rsa.PrivateKey, clientEmail string, err error) {
-	text := strings.TrimSpace(stored)
+	text, clientEmail, err := keyText(stored)
+	if err != nil {
+		return nil, "", err
+	}
+	if key, err = pemKey(text); err != nil {
+		return nil, "", err
+	}
+	return key, clientEmail, nil
+}
+
+// keyText answers the text of the PEM block in a stored private key: the
+// private_key of Google's key file, with the file's client_email as it
+// stands, or the value itself. No error quotes the value.
+func keyText(stored string) (text, clientEmail string, err error) {
+	text = strings.TrimSpace(stored)
 	if !strings.HasPrefix(text, "{") {
-		key, err = pemKey(text)
-		return key, "", err
+		return text, "", nil
 	}
 	var file struct {
 		PrivateKey  string `json:"private_key"`
@@ -38,30 +53,21 @@ func readSigningKey(stored string) (key *rsa.PrivateKey, clientEmail string, err
 	// The decoder's own error can quote a character of the value, so it is
 	// dropped.
 	if json.Unmarshal([]byte(text), &file) != nil {
-		return nil, "", errors.New("the key file is not JSON")
+		return "", "", errors.New("the key file is not JSON")
 	}
 	if file.PrivateKey == "" {
-		return nil, "", errors.New("the key file holds no private_key")
+		return "", "", errors.New("the key file holds no private_key")
 	}
-	if key, err = pemKey(file.PrivateKey); err != nil {
-		return nil, "", err
-	}
-	return key, file.ClientEmail, nil
+	return file.PrivateKey, file.ClientEmail, nil
 }
 
 // pemKey reads an RSA private key from one PEM block, PRIVATE KEY in PKCS#8
 // or RSA PRIVATE KEY in PKCS#1. The parsers' own errors are dropped, so no
 // error carries a byte of the key.
 func pemKey(text string) (*rsa.PrivateKey, error) {
-	text = strings.TrimSpace(text)
-	var der []byte
-	if block, _ := pem.Decode([]byte(text)); block != nil {
-		if block.Type != "PRIVATE KEY" && block.Type != "RSA PRIVATE KEY" {
-			return nil, errors.New("the PEM block is not a private key")
-		}
-		der = block.Bytes
-	} else if der = unbrokenPEM(text); der == nil {
-		return nil, errors.New("the value holds no PEM private key")
+	der, err := keyDER(text, "PRIVATE KEY", "RSA PRIVATE KEY")
+	if err != nil {
+		return nil, err
 	}
 	if k, err := x509.ParsePKCS8PrivateKey(der); err == nil {
 		rk, ok := k.(*rsa.PrivateKey)
@@ -76,11 +82,28 @@ func pemKey(text string) (*rsa.PrivateKey, error) {
 	return nil, errors.New("the private key is neither PKCS#8 nor PKCS#1")
 }
 
-// unbrokenPEM reads a PEM private key whose line breaks were removed, as an
-// HTML password input removes them: the text between the armor lines, read
-// as base64 with all white space dropped. It answers nil for anything else.
-func unbrokenPEM(text string) []byte {
-	for _, label := range []string{"PRIVATE KEY", "RSA PRIVATE KEY"} {
+// keyDER answers the bytes of the one PEM block in text, which carries one
+// of labels, also with its line breaks removed.
+func keyDER(text string, labels ...string) ([]byte, error) {
+	text = strings.TrimSpace(text)
+	if block, _ := pem.Decode([]byte(text)); block != nil {
+		if !slices.Contains(labels, block.Type) {
+			return nil, errors.New("the PEM block is not a private key")
+		}
+		return block.Bytes, nil
+	}
+	if der := unbrokenPEM(text, labels); der != nil {
+		return der, nil
+	}
+	return nil, errors.New("the value holds no PEM private key")
+}
+
+// unbrokenPEM reads a PEM block of one of labels whose line breaks were
+// removed, as an HTML password input removes them: the text between the
+// armor lines, read as base64 with all white space dropped. It answers nil
+// for anything else.
+func unbrokenPEM(text string, labels []string) []byte {
+	for _, label := range labels {
 		body, ok := strings.CutPrefix(text, "-----BEGIN "+label+"-----")
 		if !ok {
 			continue
@@ -124,14 +147,17 @@ func looksLikeKey(value string) bool {
 }
 
 // signAssertion signs the RS256 assertion of a service_token server with
-// grant assertion: iss the client id, aud the token address as stored and
-// written as one JSON string, scope the scopes joined by a space and left
-// out when there are none, iat now and exp five minutes later, and no sub.
-// The flat audience is set on this token alone: jwt.Settings would change
-// every token internal/authn builds.
+// grant assertion: iss the client id, aud the document's audience, else the
+// token address as stored, written as one JSON string, sub the document's
+// subject, scope the scopes joined by a space, each left out when there is
+// none, iat now and exp five minutes later. The flat audience is set on this
+// token alone: jwt.Settings would change every token internal/authn builds.
 func signAssertion(key *rsa.PrivateKey, st ServiceTokenSpec, now time.Time) (string, error) {
-	b := jwt.NewBuilder().Issuer(st.ClientID).Audience([]string{st.TokenURL}).
+	b := jwt.NewBuilder().Issuer(st.ClientID).Audience([]string{cmp.Or(st.Audience, st.TokenURL)}).
 		IssuedAt(now).Expiration(now.Add(assertionLife))
+	if st.Subject != "" {
+		b = b.Subject(st.Subject)
+	}
 	if len(st.Scopes) > 0 {
 		b = b.Claim("scope", strings.Join(st.Scopes, " "))
 	}
@@ -148,35 +174,40 @@ func signAssertion(key *rsa.PrivateKey, st ServiceTokenSpec, now time.Time) (str
 }
 
 // CheckServiceKey refuses a secret that does not fit the grant of a
-// service_token server, in both directions. Under grant assertion it refuses
-// a value readSigningKey cannot read, or a key file whose client_email is
-// set and differs from the document's clientId. Under grant secret it
-// refuses a value that looksLikeKey takes for a private key, which the grant
-// would send to the token address as the password. It answers nil for every
-// other manifest. The refusal names the server, and for a key file of
-// another client its client_email and the clientId, and no other part of
-// the value.
+// service_token server. Under grant assertion it refuses a value
+// readSigningKey cannot read, under grant self_signed one readOwnTokenKey
+// cannot read, and under either a key file whose client_email is set and
+// differs from the client or the issuer the document names. Under grant
+// secret it refuses a value that looksLikeKey takes for a private key, which
+// the grant would send to the token address as the password. It answers nil
+// for every other manifest. The refusal names the server, and for a key file
+// of another account its client_email and the document's, and no other part
+// of the value.
 func CheckServiceKey(mf Manifest, value string) error {
-	c := mf.Straza.Credential
-	if c == nil || c.Kind != CredentialServiceToken || c.ServiceToken == nil {
+	st, name := mf.ServiceToken(), mf.Metadata.Name
+	var email, account, msg, foreign string
+	var err error
+	switch {
+	case st.SignsItself():
+		_, _, email, err = readOwnTokenKey(value)
+		account = st.Issuer
+		msg = fmt.Sprintf("%s signs its own token with a private key, and the value is not one Straza can sign with. Store an RSA private key of 2048 bits or more in PEM form, or a P-256 key such as Apple's .p8 file.", name)
+		foreign = "This key file belongs to %s, and %s signs its token as %s. Store the key file of that issuer, or change issuer in the server document."
+	case st.TakesKey():
+		_, email, err = readSigningKey(value)
+		account = st.ClientID
+		msg = fmt.Sprintf("%s takes a private key, and the value is not one Straza can read. Store an RSA private key in PEM form, or Google's key file as it was downloaded.", name)
+		foreign = "This key file belongs to %s, and %s asks for its token as %s. Store the key file of that client, or change clientId in the server document."
+	case st.Grant == grantSecret && looksLikeKey(value):
+		msg = fmt.Sprintf("%s takes a client secret, and the value is a private key. Store the client secret the provider issued for %s.", name, name)
+		return errors.New(msg)
+	default:
 		return nil
 	}
-	if c.ServiceToken.Grant == "secret" {
-		if looksLikeKey(value) {
-			msg := fmt.Sprintf("%s takes a client secret, and the value is a private key. Store the client secret the provider issued for %s.", mf.Metadata.Name, mf.Metadata.Name)
-			return errors.New(msg)
-		}
-		return nil
-	}
-	if c.ServiceToken.Grant != "assertion" {
-		return nil
-	}
-	_, email, err := readSigningKey(value)
 	if err != nil {
-		msg := fmt.Sprintf("%s takes a private key, and the value is not one Straza can read. Store an RSA private key in PEM form, or Google's key file as it was downloaded.", mf.Metadata.Name)
 		return errors.New(msg)
 	}
-	if email == "" || email == c.ServiceToken.ClientID {
+	if email == "" || account == "" || email == account {
 		return nil
 	}
 	n := 0
@@ -187,7 +218,6 @@ func CheckServiceKey(mf Manifest, value string) error {
 		}
 		n++
 	}
-	msg := fmt.Sprintf("This key file belongs to %s, and %s asks for its token as %s. Store the key file of that client, or change clientId in the server document.",
-		visible(email), mf.Metadata.Name, visible(c.ServiceToken.ClientID))
+	msg = fmt.Sprintf(foreign, visible(email), name, visible(account))
 	return errors.New(msg)
 }

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { OUTAGE_SAID, STORED_SAID, outageError, storedError } from "@/test/stored-fixture";
 import { ApiError, type ServerRow, connectAgents, connectDelete, connectFinish, connectStart, connectToken, selfServers } from "@/lib/api";
 import { notify } from "@/lib/notify";
 import { refresh } from "@/lib/session";
@@ -10,11 +11,11 @@ import { leaveFor } from "./come-back";
 import { CredentialsTab } from "./credentials-tab";
 import type { SelfState } from "./context";
 import * as W from "./credential-words";
-import { NO_ANSWER } from "./words";
+import { CAME_BACK_SIGNED_OUT, NO_ANSWER } from "./words";
 
-// The Credentials tab against a mocked /v1/self/servers lane and a mocked
-// shell: the bands and the one line of every kind of row, the sentence
-// behind each row's help icon, the paste that sends the value once and
+// The MCP servers page against a mocked /v1/self/servers lane and a mocked
+// shell: the block of each server, the account of every kind of row, the
+// sentence behind each row's help icon, the paste that sends the value once and
 // keeps none of it, the confirms, the agents switch on the person's own
 // row, and the provider sign-in that leaves in this tab and is finished
 // when the tab comes back.
@@ -67,23 +68,23 @@ function agentRows(): ServerRow[] {
 // SIGN_IN_ROW is a server the person has not signed in to yet.
 const SIGN_IN_ROW: ServerRow = sig();
 
-const setCount = vi.fn();
-const openSignIn = vi.fn();
+const setServers = vi.fn();
+const readServers = vi.fn();
 
 function shell(over: Partial<SelfState> = {}): SelfState {
   return {
-    session: { kind: "signed-in", user: "alice", grants: "", servers: 0 },
+    session: { user: "alice", grants: "", servers: 0 },
     self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [AGENT] },
     refreshSelf: vi.fn(),
     enrollment: null,
     setEnrollment: vi.fn(),
     storage: { usable: true, outlook: "unknown" },
-    openSignIn,
     notice: null,
     setNotice: vi.fn(),
     sheets: { enable: false, phone: false },
     setSheet: vi.fn(),
-    setCount,
+    setServers,
+    readServers,
     ...over,
   } as SelfState;
 }
@@ -102,23 +103,21 @@ function show() {
   );
 }
 
-// lines reads the table the way a person reads it: each band caption in
-// place, and the row names between them.
-const lines = () =>
-  [...document.querySelectorAll("tbody tr")].map((tr) => {
-    const band = tr.querySelector("[data-band]");
-    return band ? "band:" + band.getAttribute("data-band") : tr.getAttribute("data-credential");
-  });
+// blocks reads the table the way a person reads it: each server's name, with
+// who calls it.
+const blocks = () =>
+  [...document.querySelectorAll("tbody[data-server]")].map((b) =>
+    (b.querySelector("th[scope=rowgroup]") as HTMLElement).textContent + ": " + [...b.querySelectorAll("[data-caller]")].map((c) => c.textContent).join(", "));
 
 const rowOf = (name: string) => document.querySelector('[data-credential="' + name + '"]') as HTMLElement;
-const statusOf = (name: string) => (rowOf(name).querySelector("[data-status]") as HTMLElement).textContent;
+const accountOf = (name: string) => (rowOf(name).querySelector("[data-account]") as HTMLElement).textContent;
 const agentRow = (app: string) => rowOf(app + " for " + AGENT);
 const cellOf = (name: string, column: string) => rowOf(name).querySelector('[data-column="' + column + '"]') as HTMLElement;
 const ready = (name: string) => waitFor(() => expect(rowOf(name)).toBeTruthy());
 
-// helpOf opens the help icon beside a row's status and reads its sentence.
+// helpOf opens the help icon beside a row's account and reads its sentence.
 async function helpOf(name: string): Promise<string> {
-  await userEvent.click(within(cellOf(name, "status")).getByRole("button", { name: "Help: " + W.whyName(name) }));
+  await userEvent.click(within(cellOf(name, "account")).getByRole("button", { name: "Help: " + W.whyName(name) }));
   return (await screen.findByRole("tooltip")).textContent || "";
 }
 
@@ -138,131 +137,142 @@ const actionsOf = (name: string) =>
 beforeEach(() => {
   vi.clearAllMocks();
   held.state = shell();
-  window.history.replaceState(null, "", "/self-service/credentials");
+  window.history.replaceState(null, "", "/self-service/servers");
 });
 
 afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe("the Credentials tab", () => {
-  it("bands the rows, one read for the person and one for each agent", async () => {
+describe("the MCP servers page", () => {
+  it("draws a block for each server, the ones with a problem first, with one read for the person and one for each agent", async () => {
     answers(ownRows());
     show();
     await ready("github for " + AGENT);
 
-    expect(lines()).toEqual([
-      "band:Needs you", "github", "github for " + AGENT, "jira", "midpoint",
-      "band:Set", "filesystem", "filesystem for " + AGENT, "sentry",
-      "band:Nothing you can do here", "midpoint for " + AGENT,
-      "band:Out of reach", "gitlab",
+    expect(blocks()).toEqual([
+      "github: you, " + AGENT, "jira: you", "midpoint: you, " + AGENT,
+      "demo-tools: you", "filesystem: you, " + AGENT, "sentry: you",
+      "gitlab: you",
     ]);
-    const counts = [...document.querySelectorAll("[data-band]")].map((b) => {
-      const n = b.querySelector("[data-band-count]") as HTMLElement;
-      expect(n.className).toContain("font-mono");
-      return b.getAttribute("data-band") + " " + n.textContent;
-    });
-    expect(counts).toEqual(["Needs you 4", "Set 3", "Nothing you can do here 1", "Out of reach 1"]);
+    expect([...document.querySelectorAll("thead th")].map((th) => th.textContent)).toEqual([W.COL_SERVER, W.COL_CALLER, W.COL_ACCOUNT, W.COL_ACTIONS]);
+    // The name of a server heads every line of its block.
+    expect(document.querySelector('[data-server="github"] th')?.getAttribute("rowspan")).toBe("2");
     expect(vi.mocked(selfServers).mock.calls).toEqual([[""], [AGENT]]);
-    // The person's github, jira and midpoint wait, and so does the agent's
-    // github, which has no token and no switch to run on.
-    expect(setCount).toHaveBeenLastCalledWith("credentials", 4);
+    // The menu's count and Home read the rows this page holds.
+    expect(setServers.mock.lastCall?.[0]).toHaveLength(ownRows().length + agentRows().length);
+    expect(readServers).not.toHaveBeenCalled();
     // Whoever must act on these rows is a person, and this page is their
     // way to act, so no sentence here sends them to a command line.
     expect(document.body.textContent).not.toContain("strazactl");
-    expect(document.querySelector("[data-row-count]")).toBeNull();
+    expect(screen.queryByRole("group")).toBeNull();
   });
 
-  it("draws a band only when a row is in it", async () => {
-    answers([tok({ connected: true })], []);
+  it("starts a new sign-in from the row of one past its expiry", async () => {
+    answers([sig({ connected: true, expires_at: PAST })], []);
+    vi.mocked(connectStart).mockResolvedValue({ authorize_url: "https://idp.example/authorize", expires_in: 300 });
     show();
-    await ready("github");
+    await ready("midpoint");
 
-    expect(lines()).toEqual(["band:Set", "github"]);
+    await userEvent.click(within(cellOf("midpoint", "actions")).getByRole("button", { name: W.actionName(W.SIGN_IN_AGAIN, "midpoint") }));
+    await waitFor(() => expect(vi.mocked(connectStart)).toHaveBeenCalledWith("midpoint"));
   });
 
-  it("says who each row is for, with the agent's tile and name", async () => {
+  it("keeps a sign-in signed in while the page stays open past the expiry it read", async () => {
+    // Straza renews the sign-in meanwhile, and the page has not read that.
+    answers([sig({ connected: true, expires_at: new Date(Date.now() + 200).toISOString() })], []);
+    const page = show();
+    await ready("midpoint");
+    await new Promise((r) => setTimeout(r, 250));
+    held.state = shell();
+    page.rerender(<TooltipProvider><CredentialsTab /></TooltipProvider>);
+
+    expect(accountOf("midpoint")).toBe(W.YOUR_SIGN_IN);
+  });
+
+  it("says who calls the server, the agent by its pill", async () => {
     answers(ownRows());
     show();
     await ready("github for " + AGENT);
 
-    expect(cellOf("github", "for").textContent).toBe(W.YOU);
-    expect(cellOf("github", "for").querySelector("[data-kind-icon]")).toBeNull();
-    const agent = cellOf("github for " + AGENT, "for");
+    expect(cellOf("github", "caller").textContent).toBe(W.YOU);
+    expect(cellOf("github", "caller").querySelector("svg")).toBeNull();
+    const agent = cellOf("github for " + AGENT, "caller");
     expect(agent.textContent).toBe(AGENT);
-    expect(agent.querySelector('[data-kind-icon="agent"]')).toBeTruthy();
-    expect(cellOf("github", "server").querySelector('[data-kind-icon="server"]')).toBeTruthy();
-    expect(cellOf("github", "server").querySelector("[data-server]")?.getAttribute("data-server")).toBe("github");
+    expect(agent.querySelector("svg")).toBeTruthy();
   });
 
-  type StatusCase = {
-    name: string; own: ServerRow[]; agent?: ServerRow[]; row: string;
-    uses: string; word: string; tone: string; muted: string | null; help: string | null;
-  };
-  const STATUS: StatusCase[] = [
+  type AccountCase = { name: string; own: ServerRow[]; agent?: ServerRow[]; row: string; word: string; tone: string; help: string | null };
+  const ACCOUNT: AccountCase[] = [
     { name: "the person's row out of reach", own: [tok({ reached: false, connected: true, updated_at: UPDATED })], row: "github",
-      uses: "Your own token", word: W.OUT_OF_REACH, tone: "plain", muted: null, help: W.leftover("github", "", "token") },
+      word: "Out of reach", tone: "plain", help: "Your roles no longer reach github, so nothing uses this token." },
+    { name: "the person's row out of reach, with an agent on it", own: [tok({ agents: "sponsor", reached: false, connected: true, allow_agents: true })], agent: [tok({ agents: "sponsor" })], row: "github",
+      word: "Out of reach", tone: "plain", help: "Your roles no longer reach github. " + AGENT + " still calls github as you with this token." },
+    { name: "the person's sign-in out of reach, with an agent on it", own: [sig({ agents: "sponsor", reached: false, connected: true, allow_agents: true })], agent: [sig({ agents: "sponsor" })], row: "midpoint",
+      word: "Out of reach", tone: "plain", help: "Your roles no longer reach midpoint. " + AGENT + " still calls midpoint as you with this sign-in." },
     { name: "an agent's sign-in out of reach", own: [], agent: [sig({ reached: false, connected: true })], row: "midpoint for " + AGENT,
-      uses: "A sign-in at keycloak", word: W.OUT_OF_REACH, tone: "plain", muted: null, help: W.leftover("midpoint", AGENT, "sign-in") },
-    { name: "a shared secret", own: [shared("sentry")], row: "sentry",
-      uses: "One shared secret", word: W.SHARED, tone: "plain", muted: W.SHARED_LINE, help: null },
-    { name: "a command server", own: [shared("filesystem", "command")], row: "filesystem",
-      uses: "One shared secret", word: W.SHARED_ONLY, tone: "plain", muted: W.SHARED_LINE, help: null },
-    { name: "a container server", own: [shared("fetch", "oci")], row: "fetch",
-      uses: "One shared secret", word: W.SHARED_ONLY, tone: "plain", muted: W.SHARED_LINE, help: null },
-    { name: "the person's sign-in, connected", own: [sig({ connected: true, expires_at: FUTURE, updated_at: UPDATED, scopes: ["openid"] })], row: "midpoint",
-      uses: "Your own sign-in at keycloak", word: W.SIGNED_IN, tone: "ok", muted: W.RENEWS_LINE, help: null },
+      word: "Out of reach", tone: "plain", help: AGENT + "'s roles no longer reach midpoint, so nothing uses this sign-in." },
+    { name: "a server that needs no account", own: [{ app: "demo-tools", runtime: "remote", kind: "none", reached: true, connected: false }], row: "demo-tools",
+      word: "No account needed", tone: "plain", help: null },
+    { name: "a shared secret", own: [shared("sentry")], row: "sentry", word: "Shared account", tone: "plain", help: null },
+    { name: "a shared secret, for an agent", own: [], agent: [shared("sentry")], row: "sentry for " + AGENT, word: "Shared account", tone: "plain", help: null },
+    { name: "a command server", own: [shared("filesystem", "command")], row: "filesystem", word: "Shared account", tone: "plain", help: null },
+    { name: "a container server", own: [shared("fetch", "oci")], row: "fetch", word: "Shared account", tone: "plain", help: null },
+    { name: "a kind that this page does not know", own: [{ app: "odd", runtime: "remote", kind: "service_token", reached: true, connected: false }], row: "odd", word: "Shared account", tone: "plain", help: null },
+    { name: "the person's sign-in", own: [sig({ connected: true, expires_at: FUTURE, updated_at: UPDATED, scopes: ["openid"] })], row: "midpoint",
+      word: "Your sign-in", tone: "ok", help: null },
+    { name: "the person's sign-in with no expiry", own: [sig({ connected: true, updated_at: UPDATED })], row: "midpoint", word: "Your sign-in", tone: "ok", help: null },
+    { name: "the person's sign-in, not renewed before it expired", own: [sig({ connected: true, expires_at: PAST, updated_at: UPDATED })], row: "midpoint",
+      word: "Expired", tone: "warn", help: "The sign-in stopped working on " + dayWord(PAST) + ". Calls are refused. Sign in again to fix this." },
     { name: "the person's sign-in, not connected", own: [sig()], row: "midpoint",
-      uses: "Your own sign-in at keycloak", word: W.NOT_SIGNED_IN, tone: "warn", muted: null, help: W.ownNotSignedIn("midpoint", "keycloak") },
-    { name: "the person's token, set until a day", own: [tok({ connected: true, set_by: "alice", updated_at: UPDATED, expires_at: LATER, fingerprint: "3f9a" })], row: "github",
-      uses: "Your own token", word: W.SET, tone: "ok", muted: W.untilLine(dayWord(LATER)), help: W.setSentence("", dayWord(UPDATED), "you") },
-    { name: "the person's token, set with no end", own: [tok({ connected: true, set_by: "alice", updated_at: UPDATED })], row: "github",
-      uses: "Your own token", word: W.SET, tone: "ok", muted: W.sinceLine(dayWord(UPDATED)), help: W.setSentence("", dayWord(UPDATED), "you") },
-    { name: "the person's token, expired", own: [tok({ connected: true, expires_at: PAST, updated_at: UPDATED })], row: "github",
-      uses: "Your own token", word: W.EXPIRED, tone: "danger", muted: dayWord(PAST), help: W.expiredSentence("github", dayWord(PAST), "") },
-    { name: "the person's token, not set", own: [tok()], row: "github",
-      uses: "Your own token", word: W.NOT_SET, tone: "warn", muted: null, help: W.ownNotSet("github") },
-    { name: "an agent's token, set", own: [], agent: [tok({ connected: true, set_by: "bob", updated_at: UPDATED })], row: "github for " + AGENT,
-      uses: "Its own token", word: W.SET, tone: "ok", muted: W.sinceLine(dayWord(UPDATED)), help: W.setSentence(AGENT, dayWord(UPDATED), "bob") },
-    { name: "an agent's token, expired", own: [], agent: [tok({ connected: true, set_by: "alice", expires_at: PAST })], row: "github for " + AGENT,
-      uses: "Its own token", word: W.EXPIRED, tone: "danger", muted: dayWord(PAST), help: W.expiredSentence("github", dayWord(PAST), AGENT) },
-    { name: "an agent's token, lent the person's", own: [tok({ agents: "sponsor", connected: true, allow_agents: true, updated_at: UPDATED })], agent: [tok({ agents: "sponsor" })], row: "github for " + AGENT,
-      uses: "Your token", word: W.USES_YOURS, tone: "ok", muted: null, help: W.lentSentence(AGENT, "github") },
-    { name: "an agent's sign-in, lent the person's", own: [sig({ agents: "sponsor", connected: true, allow_agents: true })], agent: [sig({ agents: "sponsor" })], row: "midpoint for " + AGENT,
-      uses: "Your sign-in", word: W.USES_YOURS, tone: "ok", muted: null, help: W.lentSentence(AGENT, "midpoint") },
-    { name: "an agent's token, on the shared account", own: [], agent: [tok({ agents: "shared" })], row: "github for " + AGENT,
-      uses: "Its own token", word: W.SHARED_ACCOUNT, tone: "plain", muted: null, help: W.sharedAccountSentence(AGENT, "github") },
-    { name: "an agent's token, not set, the switch off", own: [tok({ agents: "sponsor", connected: true, allow_agents: false })], agent: [tok({ agents: "sponsor" })], row: "github for " + AGENT,
-      uses: "Its own token", word: W.NOT_SET, tone: "warn", muted: null, help: W.agentNotSet(AGENT, "github", true) },
-    { name: "an agent's token, not set, each caller its own", own: [], agent: [tok()], row: "github for " + AGENT,
-      uses: "Its own token", word: W.NOT_SET, tone: "warn", muted: null, help: W.agentNotSet(AGENT, "github", false) },
+      word: "Not signed in", tone: "warn", help: W.ownNotSignedIn("midpoint", "keycloak") },
+    { name: "an agent's own sign-in", own: [], agent: [sig({ connected: true })], row: "midpoint for " + AGENT, word: "Its own sign-in", tone: "ok", help: null },
+    { name: "an agent's sign-in, with an account of its own", own: [sig({ agents: "client_credentials" })], agent: [sig({ agents: "client_credentials" })], row: "midpoint for " + AGENT,
+      word: "Its own account", tone: "ok", help: AGENT + " calls midpoint with an account of its own, which Straza signs in for it." },
+    { name: "the person's sign-in, not connected, where agents have accounts of their own", own: [sig({ agents: "client_credentials" })], agent: [sig({ agents: "client_credentials" })], row: "midpoint",
+      word: "Not signed in", tone: "warn", help: W.ownNotSignedIn("midpoint", "keycloak") },
+    { name: "an agent's sign-in, the person's expired", own: [sig({ agents: "sponsor", connected: true, allow_agents: true, expires_at: PAST })], agent: [sig({ agents: "sponsor" })], row: "midpoint for " + AGENT,
+      word: "Cannot sign in", tone: "warn", help: W.cannotSignIn(AGENT, "midpoint", true) },
     { name: "an agent's sign-in, each caller its own", own: [], agent: [sig()], row: "midpoint for " + AGENT,
-      uses: "A sign-in at keycloak", word: W.CANNOT_SIGN_IN, tone: "warn", muted: null, help: W.cannotSignIn(AGENT, "midpoint", false) },
+      word: "Cannot sign in", tone: "warn", help: W.cannotSignIn(AGENT, "midpoint", false) },
     { name: "an agent's sign-in, the person not signed in", own: [sig({ agents: "sponsor" })], agent: [sig({ agents: "sponsor" })], row: "midpoint for " + AGENT,
-      uses: "A sign-in at keycloak", word: W.CANNOT_SIGN_IN, tone: "warn", muted: null, help: W.cannotSignIn(AGENT, "midpoint", true) },
+      word: "Cannot sign in", tone: "warn", help: W.cannotSignIn(AGENT, "midpoint", true) },
+    { name: "an agent's sign-in, lent the person's", own: [sig({ agents: "sponsor", connected: true, allow_agents: true })], agent: [sig({ agents: "sponsor" })], row: "midpoint for " + AGENT,
+      word: "Your sign-in", tone: "ok", help: W.lentSentence(AGENT, "midpoint") },
+    { name: "the person's token, set until a day", own: [tok({ connected: true, set_by: "alice", updated_at: UPDATED, expires_at: LATER, fingerprint: "3f9a" })], row: "github",
+      word: "Your token", tone: "ok", help: "Your agents call the server as you with this token. Set by you on " + dayWord(UPDATED) + ", until " + dayWord(LATER) + "." },
+    { name: "the person's token, set with no end", own: [tok({ connected: true, set_by: "alice", updated_at: UPDATED })], row: "github",
+      word: "Your token", tone: "ok", help: "Your agents call the server as you with this token. Set by you on " + dayWord(UPDATED) + "." },
+    { name: "the person's token, expired", own: [tok({ connected: true, expires_at: PAST, updated_at: UPDATED })], row: "github",
+      word: "Expired", tone: "warn", help: W.expiredSentence("github", dayWord(PAST), "") },
+    { name: "the person's token, not set", own: [tok()], row: "github", word: "No token", tone: "warn", help: W.ownNotSet("github") },
+    { name: "an agent's token, set by somebody else", own: [], agent: [tok({ connected: true, set_by: "bob", updated_at: UPDATED })], row: "github for " + AGENT,
+      word: "Its own token", tone: "ok", help: W.setSentence(AGENT, dayWord(UPDATED), "bob") },
+    { name: "an agent's token, expired", own: [], agent: [tok({ connected: true, set_by: "alice", expires_at: PAST })], row: "github for " + AGENT,
+      word: "Expired", tone: "warn", help: W.expiredSentence("github", dayWord(PAST), AGENT) },
+    { name: "an agent's token, lent the person's", own: [tok({ agents: "sponsor", connected: true, allow_agents: true, updated_at: UPDATED })], agent: [tok({ agents: "sponsor" })], row: "github for " + AGENT,
+      word: "Your token", tone: "ok", help: W.lentSentence(AGENT, "github") },
+    { name: "an agent's token, on the shared account", own: [], agent: [tok({ agents: "shared" })], row: "github for " + AGENT,
+      word: "Shared account", tone: "plain", help: W.sharedAccountSentence(AGENT, "github") },
+    { name: "an agent's token, not set, the switch off", own: [tok({ agents: "sponsor", connected: true, allow_agents: false })], agent: [tok({ agents: "sponsor" })], row: "github for " + AGENT,
+      word: "No token", tone: "warn", help: W.agentNotSet(AGENT, "github", true) },
+    { name: "an agent's token, not set, each caller its own", own: [], agent: [tok()], row: "github for " + AGENT,
+      word: "No token", tone: "warn", help: W.agentNotSet(AGENT, "github", false) },
   ];
 
-  it.each(STATUS)("says the status of $name in one line", async ({ own, agent, row, uses, word, tone, muted, help }) => {
+  it.each(ACCOUNT)("says the account of $name", async ({ own, agent, row, word, tone, help }) => {
     answers(own, agent || []);
     show();
     await ready(row);
 
-    expect(cellOf(row, "uses").textContent).toBe(uses);
-    const chip = rowOf(row).querySelector("[data-status]") as HTMLElement;
-    expect(chip.textContent).toBe(word);
-    expect(chip.getAttribute("data-status")).toBe(word);
-    expect(chip.getAttribute("data-tone")).toBe(tone);
-    expect(word.split(" ").length).toBeLessThanOrEqual(3);
-    const line = cellOf(row, "status").querySelector("[data-status-line]");
-    expect(line ? line.textContent : null).toBe(muted);
+    const chip = rowOf(row).querySelector("[data-account]") as HTMLElement;
+    expect([chip.textContent, chip.getAttribute("data-tone")]).toEqual([word, tone]);
     if (help === null) {
-      expect(within(cellOf(row, "status")).queryByRole("button")).toBeNull();
+      expect(within(cellOf(row, "account")).queryByRole("button")).toBeNull();
     } else {
       expect(await helpOf(row)).toBe(help);
     }
-    // A row is one line: it has no Detail column and shows neither the
-    // fingerprint nor the scopes.
-    expect(cellOf(row, "detail")).toBeNull();
+    // Neither the fingerprint nor the scopes help a person here.
     expect(rowOf(row).textContent).not.toContain("3f9a");
     expect(rowOf(row).textContent).not.toContain("openid");
   });
@@ -270,21 +280,25 @@ describe("the Credentials tab", () => {
   type ActionCase = { name: string; own: ServerRow[]; agent?: ServerRow[]; row: string; actions: string[] };
   const LENDING = tok({ agents: "sponsor", connected: true, allow_agents: true });
   const ACTIONS: ActionCase[] = [
-    { name: "a token out of reach", own: [tok({ reached: false, connected: true })], row: "github", actions: ["Remove:ghost"] },
-    { name: "a sign-in out of reach", own: [sig({ reached: false, connected: true })], row: "midpoint", actions: ["Remove:ghost"] },
-    { name: "the person's token, not set", own: [tok()], row: "github", actions: ["Paste a token:default"] },
+    { name: "a token out of reach", own: [tok({ reached: false, connected: true })], row: "github", actions: ["Disconnect:ghost"] },
+    { name: "a sign-in out of reach", own: [sig({ reached: false, connected: true })], row: "midpoint", actions: ["Disconnect:ghost"] },
+    { name: "a server out of reach with nothing stored", own: [tok({ reached: false })], row: "github", actions: [] },
+    { name: "the person's token, not set", own: [tok()], row: "github", actions: ["Paste a token:outline"] },
     { name: "an agent's token, not set", own: [], agent: [tok()], row: "github for " + AGENT, actions: ["Paste a token:outline"] },
-    { name: "an agent's token, lent the person's", own: [LENDING], agent: [tok({ agents: "sponsor" })], row: "github for " + AGENT, actions: ["Paste a token:outline"] },
+    { name: "an agent's token, lent the person's", own: [LENDING], agent: [tok({ agents: "sponsor" })], row: "github for " + AGENT, actions: ["Paste a token:ghost"] },
+    { name: "an agent's token, on the shared account", own: [], agent: [tok({ agents: "shared" })], row: "github for " + AGENT, actions: ["Paste a token:ghost"] },
     { name: "the person's token, set", own: [tok({ connected: true })], row: "github", actions: ["Replace:ghost", "Remove:ghost"] },
     { name: "the person's token, set, where agents may run on it", own: [tok({ agents: "sponsor", connected: true })], row: "github", actions: ["switch", "Replace:ghost", "Remove:ghost"] },
     { name: "an agent's token, set", own: [LENDING], agent: [tok({ agents: "sponsor", connected: true })], row: "github for " + AGENT, actions: ["Replace:ghost", "Remove:ghost"] },
-    { name: "the person's token, expired", own: [tok({ agents: "sponsor", connected: true, expires_at: PAST })], row: "github", actions: ["Paste a new token:default", "Remove:ghost"] },
-    { name: "an agent's token, expired", own: [], agent: [tok({ connected: true, expires_at: PAST })], row: "github for " + AGENT, actions: ["Paste a new token:default", "Remove:ghost"] },
-    { name: "the person's sign-in, not connected", own: [sig()], row: "midpoint", actions: ["Sign in with keycloak:default"] },
+    { name: "the person's token, expired", own: [tok({ agents: "sponsor", connected: true, expires_at: PAST })], row: "github", actions: ["Paste a token:outline", "Remove:ghost"] },
+    { name: "an agent's token, expired", own: [], agent: [tok({ connected: true, expires_at: PAST })], row: "github for " + AGENT, actions: ["Paste a token:outline", "Remove:ghost"] },
+    { name: "the person's sign-in, not connected", own: [sig()], row: "midpoint", actions: ["Sign in:outline"] },
     { name: "the person's sign-in, connected", own: [sig({ connected: true })], row: "midpoint", actions: ["Disconnect:ghost"] },
+    { name: "the person's sign-in, expired", own: [sig({ agents: "sponsor", connected: true, expires_at: PAST })], row: "midpoint", actions: ["Sign in again:outline", "Disconnect:ghost"] },
     { name: "the person's sign-in, connected, where agents may run on it", own: [sig({ agents: "sponsor", connected: true })], row: "midpoint", actions: ["switch", "Disconnect:ghost"] },
     { name: "an agent's sign-in, lent the person's", own: [sig({ agents: "sponsor", connected: true, allow_agents: true })], agent: [sig({ agents: "sponsor" })], row: "midpoint for " + AGENT, actions: [] },
     { name: "an agent's sign-in, not connected", own: [], agent: [sig()], row: "midpoint for " + AGENT, actions: [] },
+    { name: "an agent's sign-in, with an account of its own", own: [], agent: [sig({ agents: "client_credentials" })], row: "midpoint for " + AGENT, actions: [] },
     { name: "a shared secret", own: [shared("sentry")], row: "sentry", actions: [] },
     { name: "a command server", own: [shared("filesystem", "command")], row: "filesystem", actions: [] },
   ];
@@ -296,6 +310,7 @@ describe("the Credentials tab", () => {
 
     expect(actionsOf(row)).toEqual(actions);
     if (!actions.length) expect(cellOf(row, "actions").childElementCount).toBe(0);
+    if (actions.includes("switch")) expect(screen.getByText("My agents may use it")).toBeTruthy();
     for (const b of cellOf(row, "actions").querySelectorAll("button:not([data-help]):not([role=switch])")) {
       expect(b.getAttribute("aria-label")).toBe(W.actionName(b.textContent || "", row));
     }
@@ -312,34 +327,14 @@ describe("the Credentials tab", () => {
     await ready("github for " + AGENT);
 
     const switches = [...document.querySelectorAll("[data-agents-switch]")];
-    expect(switches.map((s) => s.closest("tr")?.getAttribute("data-credential"))).toEqual(["github", "midpoint"]);
+    expect(switches.map((s) => s.closest("tr")?.getAttribute("data-credential"))).toEqual(["midpoint", "github"]);
     expect(within(cellOf("github", "actions")).getByText(W.SWITCH_LABEL)).toBeTruthy();
     expect(within(agentRow("github")).queryByRole("switch")).toBeNull();
     expect(within(agentRow("midpoint")).queryByRole("switch")).toBeNull();
     expect(await switchHelp("github")).toBe(W.switchOn([AGENT], "github", "token"));
   });
 
-  it("names the servers that need no credential under the table, and nothing else", async () => {
-    answers(ownRows());
-    show();
-    await ready("midpoint for " + AGENT);
-
-    const foot = document.querySelector("[data-credentials-foot]") as HTMLElement;
-    expect([...foot.querySelectorAll("p")].map((p) => p.textContent)).toEqual([W.noneLine(["demo-tools"], "")]);
-    expect(document.querySelector('[data-credential="demo-tools"]')).toBeNull();
-    // The table is four columns and an action, so it offers no column picker.
-    expect(screen.queryByRole("button", { name: "Columns" })).toBeNull();
-  });
-
-  it("draws no foot at all when there is nothing to say under the table", async () => {
-    answers([tok(), sig()], [tok()]);
-    show();
-    await ready("github for " + AGENT);
-
-    expect(document.querySelector("[data-credentials-foot]")).toBeNull();
-  });
-
-  it("cuts a long server name and a long agent name inside their fixed cells", async () => {
+  it("cuts a long server name and wraps a long agent name", async () => {
     const APP = "github-enterprise-cloud-for-the-platform-team";
     const LONG = "a-very-long-agent-name-that-runs-past-its-column";
     held.state = shell({ self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [LONG] } });
@@ -347,19 +342,12 @@ describe("the Credentials tab", () => {
     show();
     await ready(APP + " for " + LONG);
 
-    const server = cellOf(APP + " for " + LONG, "server").querySelector("[title]") as HTMLElement;
-    expect(server.textContent).toBe(APP);
-    expect(server.getAttribute("title")).toBe(APP);
+    const server = document.querySelector('[data-server="' + APP + '"] th [title]') as HTMLElement;
+    expect([server.textContent, server.title]).toEqual([APP, APP]);
     expect(server.className).toContain("truncate");
-    expect(server.className).toContain("min-w-0");
-    const agent = cellOf(APP + " for " + LONG, "for").querySelector("[title]") as HTMLElement;
+    const agent = cellOf(APP + " for " + LONG, "caller").querySelector("[data-caller]") as HTMLElement;
     expect(agent.textContent).toBe(LONG);
-    expect(agent.getAttribute("title")).toBe(LONG);
-    expect(agent.className).toContain("truncate");
-    const table = document.querySelector("table") as HTMLTableElement;
-    expect(table.className).toContain("table-fixed");
-    expect(table.style.minWidth).toBe("1200px");
-    expect([...table.querySelectorAll("col")].map((c) => c.style.width)).toEqual(["180px", "200px", "", "240px", "380px"]);
+    expect(agent.className).toContain("wrap-anywhere");
   });
 
   it("sends a pasted token once, with its expiry, and keeps none of it", async () => {
@@ -387,9 +375,9 @@ describe("the Credentials tab", () => {
     });
     await user.click(screen.getByRole("button", { name: W.SAVE_TOKEN }));
 
-    await waitFor(() => expect(statusOf("github")).toBe(W.SET));
+    await waitFor(() => expect(accountOf("github")).toBe(W.YOUR_TOKEN));
     expect(vi.mocked(connectToken).mock.calls).toEqual([["github", SECRET, "2026-12-31T00:00:00Z", ""]]);
-    expect(cellOf("github", "status").querySelector("[data-status-line]")?.textContent).toBe(W.untilLine(dayWord("2026-12-31T00:00:00Z")));
+    expect(await helpOf("github")).toBe(W.setSentence("", dayWord(new Date().toISOString()), "you", dayWord("2026-12-31T00:00:00Z")));
     expect(notify.ok).toHaveBeenCalledWith(W.tokenSaved("github", "", true));
     expect(document.body.textContent).not.toContain(SECRET);
   });
@@ -406,7 +394,7 @@ describe("the Credentials tab", () => {
     await user.type(screen.getByLabelText(W.TOKEN_LABEL), SECRET);
     await user.click(screen.getByRole("button", { name: W.SAVE_TOKEN }));
 
-    await waitFor(() => expect(statusOf("github for " + AGENT)).toBe(W.SET));
+    await waitFor(() => expect(accountOf("github for " + AGENT)).toBe(W.ITS_TOKEN));
     expect(vi.mocked(connectToken).mock.calls).toEqual([["github", SECRET, "", AGENT]]);
     expect(notify.ok).toHaveBeenCalledWith(W.tokenSaved("github", AGENT, true));
     expect(await helpOf("github for " + AGENT)).toBe(W.setSentence(AGENT, dayWord(new Date().toISOString()), "you"));
@@ -439,7 +427,7 @@ describe("the Credentials tab", () => {
     await user.type(screen.getByLabelText(W.TOKEN_LABEL), SECRET);
     await user.click(screen.getByRole("button", { name: W.SAVE_TOKEN }));
 
-    await waitFor(() => expect(statusOf(name)).toBe(W.SET));
+    await waitFor(() => expect(accountOf(name)).toBe(who ? W.ITS_TOKEN : W.YOUR_TOKEN));
     expect(vi.mocked(notify.ok).mock.calls).toEqual([[toast]]);
   });
 
@@ -461,7 +449,7 @@ describe("the Credentials tab", () => {
     });
     expect(block.textContent).toBe(W.NOT_SAVED + " Straza refused it: github refused the token or did not answer (401 Unauthorized). Check the token and try again. If this keeps happening, tell your administrator.");
     expect((screen.getByLabelText(W.TOKEN_LABEL) as HTMLInputElement).value).toBe("");
-    expect(statusOf("github")).toBe(W.NOT_SET);
+    expect(accountOf("github")).toBe(W.NO_TOKEN);
     expect(document.body.textContent).not.toContain(SECRET);
   });
 
@@ -479,14 +467,14 @@ describe("the Credentials tab", () => {
 
     await user.click(screen.getByRole("button", { name: W.CANCEL }));
     await waitFor(() => expect(screen.queryByText(W.removeTokenTitle("github", ""))).toBeNull());
-    expect(statusOf("github")).toBe(W.SET);
+    expect(accountOf("github")).toBe(W.YOUR_TOKEN);
 
     await user.click(screen.getByRole("button", { name: W.actionName(W.REMOVE, "github") }));
     const confirm = await screen.findByRole("button", { name: W.REMOVE_TOKEN });
     // The confirm's button carries the red that no button of the table does.
     expect(confirm.className).toContain("bg-danger");
     await user.click(confirm);
-    await waitFor(() => expect(statusOf("github")).toBe(W.NOT_SET));
+    await waitFor(() => expect(accountOf("github")).toBe(W.NO_TOKEN));
     expect(vi.mocked(connectDelete).mock.calls).toEqual([["github", ""]]);
     expect(notify.ok).toHaveBeenCalledWith(W.TOKEN_REMOVED);
   });
@@ -502,7 +490,7 @@ describe("the Credentials tab", () => {
     expect(await screen.findByText(W.removeTokenTitle("github", AGENT))).toBeTruthy();
     expect(screen.getByText(W.removeTokenBody("github", AGENT))).toBeTruthy();
     await user.click(screen.getByRole("button", { name: W.REMOVE_TOKEN }));
-    await waitFor(() => expect(statusOf("github for " + AGENT)).toBe(W.NOT_SET));
+    await waitFor(() => expect(accountOf("github for " + AGENT)).toBe(W.NO_TOKEN));
     expect(vi.mocked(connectDelete).mock.calls).toEqual([["github", AGENT]]);
   });
 
@@ -513,14 +501,32 @@ describe("the Credentials tab", () => {
     show();
     await ready("gitlab");
 
-    await user.click(within(rowOf("gitlab")).getByRole("button", { name: W.actionName(W.REMOVE, "gitlab") }));
+    await user.click(within(rowOf("gitlab")).getByRole("button", { name: W.actionName(W.DISCONNECT, "gitlab") }));
     expect(await screen.findByText(W.leftoverTitle("gitlab", "token"))).toBeTruthy();
-    expect(screen.getByText(W.leftoverBody("gitlab", ""))).toBeTruthy();
+    expect(screen.getByText("Your roles no longer reach gitlab, so nothing uses it.")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: W.REMOVE_TOKEN }));
 
     await waitFor(() => expect(rowOf("gitlab")).toBeNull());
     expect(vi.mocked(connectDelete).mock.calls).toEqual([["gitlab", ""]]);
     expect(notify.ok).toHaveBeenCalledWith(W.LEFTOVER_GONE);
+  });
+
+  it.each([
+    { name: "one agent, on a token", kind: tok, agents: [AGENT], says: "Your roles no longer reach github. " + AGENT + " still calls github as you with this token." },
+    { name: "several agents, on a token", kind: tok, agents: [AGENT, "otto"], says: "Your roles no longer reach github. 2 of your agents still call github as you with this token." },
+    { name: "several agents, on a sign-in", kind: sig, agents: [AGENT, "otto"], says: "Your roles no longer reach midpoint. 2 of your agents still call midpoint as you with this sign-in." },
+  ])("says before it removes what still runs on it: $name", async ({ kind, agents, says }) => {
+    const user = userEvent.setup();
+    const mine = kind({ agents: "sponsor", reached: false, connected: true, allow_agents: true });
+    held.state = shell({ self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: agents } });
+    answers([mine], [kind({ agents: "sponsor" })]);
+    show();
+    await ready(mine.app);
+
+    await user.click(within(rowOf(mine.app)).getByRole("button", { name: W.actionName(W.DISCONNECT, mine.app) }));
+    const asks = await screen.findByRole("alertdialog");
+    expect(within(asks).getByText(says + " Those calls are refused after this.")).toBeTruthy();
+    expect(asks.textContent).not.toContain("nothing uses");
   });
 
   it("asks before it disconnects a sign-in, and the switch goes with it", async () => {
@@ -536,11 +542,11 @@ describe("the Credentials tab", () => {
     expect(screen.getByText(W.disconnectBody("midpoint"))).toBeTruthy();
     await user.click(screen.getByRole("button", { name: W.DISCONNECT }));
 
-    await waitFor(() => expect(statusOf("midpoint")).toBe(W.NOT_SIGNED_IN));
+    await waitFor(() => expect(accountOf("midpoint")).toBe(W.NOT_SIGNED_IN));
     expect(vi.mocked(connectDelete).mock.calls).toEqual([["midpoint", ""]]);
     expect(notify.ok).toHaveBeenCalledWith(W.DISCONNECTED);
     expect(screen.queryByRole("switch")).toBeNull();
-    expect(actionsOf("midpoint")).toEqual(["Sign in with keycloak:default"]);
+    expect(actionsOf("midpoint")).toEqual(["Sign in:outline"]);
   });
 
   it("patches the agents switch once and says what it means", async () => {
@@ -551,15 +557,13 @@ describe("the Credentials tab", () => {
     await ready("github for " + AGENT);
 
     expect(await switchHelp("github")).toBe(W.switchOff([AGENT], "github", "token"));
-    expect(statusOf("github for " + AGENT)).toBe(W.NOT_SET);
-    expect(setCount).toHaveBeenLastCalledWith("credentials", 1);
+    expect(accountOf("github for " + AGENT)).toBe(W.NO_TOKEN);
     await user.click(screen.getByRole("switch", { name: W.SWITCH_LABEL }));
 
-    await waitFor(() => expect(statusOf("github for " + AGENT)).toBe(W.USES_YOURS));
+    await waitFor(() => expect(accountOf("github for " + AGENT)).toBe(W.YOUR_TOKEN));
     expect(vi.mocked(connectAgents).mock.calls).toEqual([["github", true, ""]]);
     expect(notify.ok).toHaveBeenCalledWith(W.switchedOn("github"));
-    expect(lines()).toEqual(["band:Set", "github", "github for " + AGENT]);
-    expect(setCount).toHaveBeenLastCalledWith("credentials", 0);
+    expect(setServers.mock.lastCall?.[0]).toEqual(expect.arrayContaining([expect.objectContaining({ app: "github", who: "", allow_agents: true })]));
     expect(await switchHelp("github")).toBe(W.switchOn([AGENT], "github", "token"));
   });
 
@@ -578,7 +582,7 @@ describe("the Credentials tab", () => {
       return el;
     });
     expect(block.textContent).toBe(W.SWITCH_NOT_CHANGED + " Straza refused it: github no longer lets agents run on a sponsor's token. If this keeps happening, tell your administrator.");
-    expect(statusOf("github for " + AGENT)).toBe(W.NOT_SET);
+    expect(accountOf("github for " + AGENT)).toBe(W.NO_TOKEN);
     expect(notify.ok).not.toHaveBeenCalled();
   });
 
@@ -587,7 +591,7 @@ describe("the Credentials tab", () => {
     show();
     await ready("midpoint");
 
-    expect(statusOf("midpoint")).toBe(W.SIGNED_IN);
+    expect(accountOf("midpoint")).toBe(W.YOUR_SIGN_IN);
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.getByRole("button", { name: W.actionName(W.DISCONNECT, "midpoint") })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Sign in again/ })).toBeNull();
@@ -606,12 +610,12 @@ describe("the Credentials tab", () => {
     show();
     await ready("midpoint");
 
-    await user.click(screen.getByRole("button", { name: W.actionName(W.signInWith("keycloak"), "midpoint") }));
+    await user.click(screen.getByRole("button", { name: W.actionName(W.SIGN_IN, "midpoint") }));
 
     await waitFor(() => expect(leaveFor).toHaveBeenCalledWith(AUTH));
     expect(order).toEqual(["refresh", "start", "leave"]);
     expect(open).not.toHaveBeenCalled();
-    expect(statusOf("midpoint")).toBe(W.NOT_SIGNED_IN);
+    expect(accountOf("midpoint")).toBe(W.NOT_SIGNED_IN);
   });
 
   it("finishes a sign-in that came back, with the address wiped before the request leaves", async () => {
@@ -625,12 +629,12 @@ describe("the Credentials tab", () => {
       return { app: "midpoint", provider: "keycloak", allow_agents: false };
     });
     held.state = shell({ self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [] } });
-    window.history.replaceState(null, "", "/self-service/credentials#connect&code=c0de&state=st4te");
+    window.history.replaceState(null, "", "/self-service/servers#connect&code=c0de&state=st4te");
     show();
 
-    await waitFor(() => expect(statusOf("midpoint")).toBe(W.SIGNED_IN));
+    await waitFor(() => expect(accountOf("midpoint")).toBe(W.YOUR_SIGN_IN));
     expect(vi.mocked(connectFinish).mock.calls).toEqual([["c0de", "st4te"]]);
-    expect(addressAtPost.endsWith("/self-service/credentials")).toBe(true);
+    expect(addressAtPost.endsWith("/self-service/servers")).toBe(true);
     expect(window.location.hash).toBe("");
     expect(notify.ok).toHaveBeenCalledWith(W.signedInToast("midpoint"));
     expect(document.querySelector("[data-finishing]")).toBeNull();
@@ -639,7 +643,7 @@ describe("the Credentials tab", () => {
   it("sends a code once, so a second mount of the tab finds nothing to finish", async () => {
     answers([SIGN_IN_ROW], []);
     vi.mocked(connectFinish).mockResolvedValue({ app: "midpoint" });
-    window.history.replaceState(null, "", "/self-service/credentials#connect&code=c0de&state=st4te");
+    window.history.replaceState(null, "", "/self-service/servers#connect&code=c0de&state=st4te");
     const first = show();
     await waitFor(() => expect(connectFinish).toHaveBeenCalledTimes(1));
     first.unmount();
@@ -653,7 +657,7 @@ describe("the Credentials tab", () => {
     const SENTENCE = "ivan started this sign-in to midpoint, and you are signed in as alice, so nothing was stored. If someone sent you the link, tell an administrator. To connect your own account, start the sign-in yourself";
     answers([SIGN_IN_ROW], []);
     vi.mocked(connectFinish).mockRejectedValue(new ApiError(SENTENCE, 403));
-    window.history.replaceState(null, "", "/self-service/credentials#connect&code=c0de&state=ivans");
+    window.history.replaceState(null, "", "/self-service/servers#connect&code=c0de&state=ivans");
     show();
 
     const block = await waitFor(() => {
@@ -664,57 +668,30 @@ describe("the Credentials tab", () => {
     expect(block.textContent).toBe(W.SIGN_IN_NOT_FINISHED + " Straza refused it: " + SENTENCE + ". If this keeps happening, tell your administrator.");
     expect(block.closest("tr")).toBeNull();
     await ready("midpoint");
-    expect(statusOf("midpoint")).toBe(W.NOT_SIGNED_IN);
+    expect(accountOf("midpoint")).toBe(W.NOT_SIGNED_IN);
     expect(notify.ok).not.toHaveBeenCalled();
   });
 
-  it("drops the code and says so when the tab came back signed out", async () => {
+  it("hands the signed-out card its notice when the session turns out to be over", async () => {
     answers([SIGN_IN_ROW], []);
+    vi.mocked(connectFinish).mockRejectedValue(new ApiError("session is no longer active", 401));
     const setNotice = vi.fn();
-    held.state = shell({ session: { kind: "signed-out" }, self: null, setNotice });
-    window.history.replaceState(null, "", "/self-service/credentials#connect&code=c0de&state=st4te");
+    held.state = shell({ setNotice });
+    window.history.replaceState(null, "", "/self-service/servers#connect&code=c0de&state=st4te");
     show();
 
-    await waitFor(() => expect(setNotice).toHaveBeenCalledWith({ tone: "warn", text: W.CAME_BACK_SIGNED_OUT }));
+    await waitFor(() => expect(setNotice).toHaveBeenCalledWith({ tone: "warn", text: CAME_BACK_SIGNED_OUT, signedOut: true }));
     expect(window.location.hash).toBe("");
-    expect(connectFinish).not.toHaveBeenCalled();
-    expect(screen.getByText(W.SIGNED_OUT_TITLE)).toBeTruthy();
-  });
-
-  it("holds a come-back while the session is still resuming", async () => {
-    answers([SIGN_IN_ROW], []);
-    vi.mocked(connectFinish).mockResolvedValue({ app: "midpoint" });
-    const setNotice = vi.fn();
-    held.state = shell({ session: { kind: "booting" }, self: null, setNotice });
-    window.history.replaceState(null, "", "/self-service/credentials#connect&code=c0de&state=st4te");
-    const view = show();
-    await act(async () => {});
-    expect(connectFinish).not.toHaveBeenCalled();
-    expect(setNotice).not.toHaveBeenCalled();
-
-    held.state = shell({ self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [] } });
-    view.rerender(<TooltipProvider><CredentialsTab /></TooltipProvider>);
-    await waitFor(() => expect(vi.mocked(connectFinish).mock.calls).toEqual([["c0de", "st4te"]]));
   });
 
   it("says what the provider answered when it said no", async () => {
     answers([SIGN_IN_ROW], []);
-    window.history.replaceState(null, "", "/self-service/credentials#connect&error=access_denied");
+    window.history.replaceState(null, "", "/self-service/servers#connect&error=access_denied");
     show();
 
     expect(await screen.findByText(W.providerSaidNo("access_denied"))).toBeTruthy();
     expect(connectFinish).not.toHaveBeenCalled();
     expect(window.location.hash).toBe("");
-  });
-
-  it("says so when the filter leaves no row", async () => {
-    const user = userEvent.setup();
-    answers(ownRows(), []);
-    show();
-    await ready("github");
-
-    await user.click(screen.getByRole("button", { name: W.chipAgent(AGENT) + " 0" }));
-    expect((await screen.findByText(W.EMPTY_FILTER)).hasAttribute("data-empty-text")).toBe(true);
   });
 
   it("says under the row when the sign-in could not be started", async () => {
@@ -724,37 +701,24 @@ describe("the Credentials tab", () => {
     show();
     await ready("midpoint");
 
-    await user.click(screen.getByRole("button", { name: W.actionName(W.signInWith("keycloak"), "midpoint") }));
+    await user.click(screen.getByRole("button", { name: W.actionName(W.SIGN_IN, "midpoint") }));
 
     expect(await within(rowOf("midpoint")).findByText(/no identity provider is configured for midpoint/)).toBeTruthy();
     expect(within(rowOf("midpoint")).getByText(W.SIGN_IN_NOT_STARTED)).toBeTruthy();
     expect(leaveFor).not.toHaveBeenCalled();
-    expect(statusOf("midpoint")).toBe(W.NOT_SIGNED_IN);
+    expect(accountOf("midpoint")).toBe(W.NOT_SIGNED_IN);
   });
 
-  it("offers the sign-in and reads nothing while the person is signed out", async () => {
-    const user = userEvent.setup();
-    answers(ownRows());
-    held.state = shell({ session: { kind: "signed-out" }, self: null });
-    show();
-
-    expect(screen.getByText(W.SIGNED_OUT_TITLE)).toBeTruthy();
-    await user.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(openSignIn).toHaveBeenCalled();
-    expect(selfServers).not.toHaveBeenCalled();
-  });
-
-  it("says it is reading, then shows the empty list when no role reaches a server", async () => {
+  it("says it is reading, then that there is none when no role reaches a server", async () => {
     let answer: (rows: ServerRow[]) => void = () => {};
     vi.mocked(selfServers).mockImplementation((user = "") => (user ? Promise.resolve([]) : new Promise((r) => { answer = r; })));
     show();
 
     expect(await screen.findByText(W.READING)).toBeTruthy();
     await act(async () => { answer([]); });
-    expect(await screen.findByText(W.emptyTitle(""))).toBeTruthy();
-    expect(screen.getByText(W.EMPTY_BODY)).toBeTruthy();
-    expect(document.querySelector("[data-data-table]")).toBeNull();
-    expect(setCount).toHaveBeenLastCalledWith("credentials", 0);
+    expect(await screen.findByText("No MCP server yet")).toBeTruthy();
+    expect(document.querySelector("table")).toBeNull();
+    expect(setServers.mock.calls).toEqual([[[]]]);
   });
 
   it("keeps the rows it has under the unreachable line when a read fails", async () => {
@@ -769,64 +733,98 @@ describe("the Credentials tab", () => {
     expect(document.body.textContent).not.toContain("strazad");
     expect(rowOf("github")).toBeTruthy();
     expect(agentRow("github")).toBeNull();
+    // Rows that miss an owner are not the whole, so Home does not count them.
+    expect(setServers).not.toHaveBeenCalled();
+    expect(readServers).toHaveBeenCalledTimes(1);
   });
 
-  it("never draws an empty list when the server did not answer at all", async () => {
+  it("never says that there is none when the server did not answer at all", async () => {
     vi.mocked(selfServers).mockRejectedValue(new ApiError("unreachable", 0, true));
     show();
 
     expect(await screen.findByText(NO_ANSWER, { exact: false })).toBeTruthy();
-    expect(document.querySelector("[data-data-table]")).toBeNull();
-    expect(setCount).toHaveBeenCalledWith("credentials", null);
+    expect(document.querySelector("table, [data-calm]")).toBeNull();
+    expect(setServers).not.toHaveBeenCalled();
   });
 
-  it("offers each owner with the count of their rows, and narrows the table to one", async () => {
-    const user = userEvent.setup();
-    answers(ownRows());
-    show();
-    await ready("github for " + AGENT);
-
-    const strip = screen.getByRole("group", { name: W.STRIP_LABEL });
-    expect(within(strip).getAllByRole("button").map((b) => b.textContent)).toEqual([
-      W.CHIP_ALL + " 9", W.CHIP_YOURS + " 6", W.chipAgent(AGENT) + " 3",
-    ]);
-    expect(within(strip).getByRole("button", { name: W.CHIP_ALL + " 9" }).getAttribute("aria-pressed")).toBe("true");
-
-    await user.click(within(strip).getByRole("button", { name: W.chipAgent(AGENT) + " 3" }));
-    await waitFor(() => expect(rowOf("github")).toBeNull());
-    expect(lines()).toEqual([
-      "band:Needs you", "github for " + AGENT,
-      "band:Set", "filesystem for " + AGENT,
-      "band:Nothing you can do here", "midpoint for " + AGENT,
-    ]);
-
-    await user.click(within(strip).getByRole("button", { name: W.CHIP_YOURS + " 6" }));
-    await waitFor(() => expect(agentRow("github")).toBeNull());
-    expect(rowOf("github")).toBeTruthy();
-    // The count the tab reports stays the whole of what waits, whatever
-    // the filter shows.
-    expect(setCount).toHaveBeenLastCalledWith("credentials", 4);
-  });
-
-  it("ranks an agent's row against the person's own even while the filter hides it", async () => {
-    const user = userEvent.setup();
-    answers([LENDING], [tok({ agents: "sponsor" })]);
-    show();
-    await ready("github for " + AGENT);
-
-    await user.click(screen.getByRole("button", { name: W.chipAgent(AGENT) + " 1" }));
-    await waitFor(() => expect(rowOf("github")).toBeNull());
-    expect(lines()).toEqual(["band:Set", "github for " + AGENT]);
-    expect(statusOf("github for " + AGENT)).toBe(W.USES_YOURS);
-  });
-
-  it("shows no filter to a person who sponsors no agent", async () => {
+  it("reads once for a person who sponsors no agent", async () => {
     held.state = shell({ self: { username: "alice", user_kind: "human", enroll_channels: ["browser"], sponsored: [] } });
     answers([tok()]);
     show();
     await ready("github");
 
-    expect(screen.queryByRole("group", { name: W.STRIP_LABEL })).toBeNull();
     expect(vi.mocked(selfServers).mock.calls).toEqual([[""]]);
+  });
+});
+
+// A connection route that stored the change and could not load it yet. The
+// rows are read again, the sheet or the confirm closes, and only Straza's
+// sentence stands above the table. Any other answer keeps the act's own
+// heading.
+describe("a connection change that Straza stored and could not load", () => {
+  const set = tok({ agents: "sponsor", connected: true, fingerprint: "3f9a", set_by: "alice", updated_at: UPDATED });
+  const press = async (name: string) => { await userEvent.click(within(rowOf("github")).getByRole("button", { name: W.actionName(name, "github") })); };
+  type Act = { name: string; fails: (err: ApiError) => void; before: ServerRow; after: ServerRow; heading: string; act: () => Promise<void> };
+  const acts: Act[] = [
+    { name: "a pasted token", fails: (err) => vi.mocked(connectToken).mockRejectedValue(err), before: tok({ agents: "sponsor" }), after: set, heading: W.NOT_SAVED, act: async () => {
+      await press(W.PASTE);
+      await userEvent.type(await screen.findByLabelText(W.TOKEN_LABEL), SECRET);
+      await userEvent.click(screen.getByRole("button", { name: W.SAVE_TOKEN }));
+    } },
+    { name: "the switch for agents", fails: (err) => vi.mocked(connectAgents).mockRejectedValue(err), before: set, after: { ...set, allow_agents: true }, heading: W.SWITCH_NOT_CHANGED, act: async () => {
+      await userEvent.click(screen.getByRole("switch", { name: W.SWITCH_LABEL }));
+    } },
+    { name: "a removed token", fails: (err) => vi.mocked(connectDelete).mockRejectedValue(err), before: set, after: tok({ agents: "sponsor" }), heading: W.TOKEN_NOT_REMOVED, act: async () => {
+      await press(W.REMOVE);
+      await userEvent.click(await screen.findByRole("button", { name: W.REMOVE_TOKEN }));
+    } },
+    { name: "a finished sign-in", fails: (err) => vi.mocked(connectFinish).mockRejectedValue(err), before: tok({ agents: "sponsor" }), after: set, heading: W.SIGN_IN_NOT_FINISHED, act: async () => undefined },
+  ];
+  const open = async (a: Act) => {
+    answers([a.before], []);
+    if (a.heading === W.SIGN_IN_NOT_FINISHED) window.history.replaceState(null, "", "/self-service/servers#connect&code=c0de&state=st4te");
+    show();
+    await ready("github");
+  };
+
+  it.each(acts)("shows Straza's sentence and the new row after $name", async (a) => {
+    a.fails(storedError());
+    await open(a);
+    const reads = vi.mocked(selfServers).mock.calls.length;
+    answers([a.after], []);
+    await a.act();
+    await waitFor(() => expect(document.querySelector("[data-stored-note]")?.textContent).toBe(STORED_SAID));
+    expect(document.querySelector("[data-stored-note]")?.closest("tr")).toBeNull();
+    expect(document.querySelector("[data-refused-error]")).toBeNull();
+    for (const role of ["dialog", "alertdialog"]) await waitFor(() => expect(screen.queryByRole(role)).toBeNull());
+    if (a.heading !== W.SIGN_IN_NOT_FINISHED) {
+      await waitFor(() => expect(vi.mocked(selfServers).mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(accountOf("github")).toBe(a.after.connected ? W.YOUR_TOKEN : W.NO_TOKEN));
+    } else {
+      await waitFor(() => expect(vi.mocked(selfServers).mock.calls.filter((c) => c[0] === "").length).toBe(2));
+    }
+    expect(notify.ok).not.toHaveBeenCalled();
+    expect(document.body.textContent).not.toContain(SECRET);
+  });
+
+  it.each(acts)("keeps the refusal of $name when another 503 stored nothing", async (a) => {
+    a.fails(outageError());
+    await open(a);
+    await a.act();
+    await waitFor(() => expect(document.querySelector("[data-refused-error]")?.textContent).toBe(a.heading + " Straza refused it: " + OUTAGE_SAID + ". If this keeps happening, tell your administrator."));
+    expect(document.querySelector("[data-stored-note]")).toBeNull();
+    expect(vi.mocked(selfServers).mock.calls.filter((c) => c[0] === "").length).toBe(1);
+  });
+
+  it("drops the sentence when the person starts the next act", async () => {
+    const a = acts[0];
+    a.fails(storedError());
+    await open(a);
+    answers([a.after], []);
+    await a.act();
+    await waitFor(() => expect(document.querySelector("[data-stored-note]")).not.toBeNull());
+    await waitFor(() => expect(accountOf("github")).toBe(W.YOUR_TOKEN));
+    await press(W.REMOVE);
+    await waitFor(() => expect(document.querySelector("[data-stored-note]")).toBeNull());
   });
 });

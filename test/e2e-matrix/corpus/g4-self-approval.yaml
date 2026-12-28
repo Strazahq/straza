@@ -221,7 +221,7 @@ steps:
       method: POST
       path: /v1/admin/approvals/${peerHold}/approve
       as: pat
-    want: {status: 403, bodyContains: "may not approve their own request"}
+    want: {status: 403, bodyContains: "so you cannot approve it yourself"}
   - name: the second refused decide is on the chain once, and its reason is her own request
     audit: {subject: pat, kind: straza.audit.approval, reasonContains: "own request", count: 1}
   - name: the peer-only record is still pending after the refused decide

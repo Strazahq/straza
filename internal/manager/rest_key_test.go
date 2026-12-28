@@ -312,6 +312,8 @@ func TestSignAssertion(t *testing.T) {
 		Scopes: []string{"https://www.googleapis.com/auth/androidpublisher", "openid"}}
 	noScopes := st
 	noScopes.Scopes = nil
+	withSubject := st
+	withSubject.Subject = "kim@example.com"
 
 	cases := []struct {
 		name string
@@ -330,6 +332,23 @@ func TestSignAssertion(t *testing.T) {
 			"aud": `"https://oauth2.googleapis.com/token"`,
 			"iat": `1800000000`,
 			"exp": `1800000300`,
+		}},
+		{name: "Google with a subject, for a person of a workspace", st: withSubject, want: map[string]string{
+			"iss":   `"sa@p.iam.gserviceaccount.com"`,
+			"sub":   `"kim@example.com"`,
+			"aud":   `"https://oauth2.googleapis.com/token"`,
+			"scope": `"https://www.googleapis.com/auth/androidpublisher openid"`,
+			"iat":   `1800000000`,
+			"exp":   `1800000300`,
+		}},
+		{name: "DocuSign, whose audience is not the token address", st: ServiceTokenSpec{Grant: "assertion", TokenURL: "https://account-d.docusign.com/oauth/token",
+			ClientID: "c1", Subject: "00000000-0000-0000-0000-000000000000", Audience: "account-d.docusign.com", Scopes: []string{"signature", "impersonation"}}, want: map[string]string{
+			"iss":   `"c1"`,
+			"sub":   `"00000000-0000-0000-0000-000000000000"`,
+			"aud":   `"account-d.docusign.com"`,
+			"scope": `"signature impersonation"`,
+			"iat":   `1800000000`,
+			"exp":   `1800000300`,
 		}},
 	}
 	for _, tc := range cases {

@@ -3,7 +3,7 @@
 // wizard and the publish dialog. Every surface sentence is short; the
 // sentence that explains a thing sits behind its help icon (HelpTip) or in
 // its dialog, never as prose on a table or a sheet.
-import type { Bucket, Lane, NewLane, Posture, Postures, RuleView, Who } from "./policy-model";
+import type { Bucket, IdentityKey, Lane, NewLane, Posture, Postures, RuleView, Who } from "./policy-model";
 import { CHANGE_WORD, OUTCOME_LABEL, OUTCOME_WORD, type Outcome } from "./chip-words";
 
 // ---- shared ----
@@ -60,6 +60,9 @@ export const BUCKET_HELP: Record<Bucket, string> = {
 export const LANE_WORD: Record<Lane, string> = { mcp: "mcp", shell: "shell", files: "files", net: "net", harness: "harness tool", other: "other", tools: "tools", all: "every lane" };
 export const LANE_LABEL: Record<NewLane, string> = { mcp: "MCP tool", shell: "Shell command", files: "File path", net: "Network", harness: "Harness tool" };
 export const EVERY_WORD: Record<Lane, string> = { mcp: "every tool", shell: "every command", files: "every path", net: "every fetch", harness: "every harness tool", other: "every call", tools: "every tool", all: "every call" };
+// callsTitle is the hover of a policy rule's tag: the calls the rule names,
+// or its lane's every-call word, as its Calls cell shows them.
+export const callsTitle = (r: RuleView) => (r.names && r.names.length ? r.names : [EVERY_WORD[r.lane]]).join(", ");
 
 // humSplit words the needs-approval bucket: 3 holds, 2 tickets, 1 checked
 // before it runs.
@@ -167,7 +170,10 @@ export const DELETE_LIVE_TITLE = "Only a policy that is off can be deleted. Turn
 export const PRIORITY_HELP = "Order never decides the outcome: a denial wins across every policy that matches. Priority only breaks a tie in which policy rule is reported as the reason.";
 export const metaRules = (p: Postures, total: number) => plural(total, "policy rule", "policy rules") + ": " + p.deny + " denied, " + p.hum + " needs approval, " + p.allow + " allowed";
 export const FACT = { applies: "Applies to", recording: "Recording", priority: "Priority", change: "Change" };
-export const APPLIES_FACT_HELP = "The application roles this policy names, however a session comes to hold them.";
+export const APPLIES_FACT_HELP = "The application roles and the users this policy names. A role counts however a session comes to hold it.";
+// identityPill says one identity list a policy's match names.
+const IDENTITY_WORD: Record<IdentityKey, string> = { userType: "user type: ", agencyMode: "agency mode: ", swarmId: "swarm: " };
+export const identityPill = (key: IdentityKey, values: string[]) => IDENTITY_WORD[key] + values.join(", ");
 export const RECORDING_FACT_HELP = "Whether the sessions this policy matches have their conversations recorded, word for word or with secrets masked.";
 export const NO_RECORDING = "no";
 export const MISSING_TITLE = "This policy does not exist.";

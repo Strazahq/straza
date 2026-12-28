@@ -2,11 +2,11 @@ package server
 
 import "context"
 
-// holdingChanged drops the cached subject of each session of the user
+// holdingChanged expires the cached subject of each session of the user
 // userID, after the roles the user holds changed, so the next call of each
 // session on this server checks in again and resolves its roles anew. An id
-// that names no user, such as a role's, has no sessions and drops nothing.
-// When the sessions cannot be listed nothing is dropped, and each session
+// that names no user, such as a role's, has no sessions and expires nothing.
+// When the sessions cannot be listed nothing is expired, and each session
 // keeps its roles until its token ends, at most 300 seconds, because
 // dropping every subject while the store fails would send every session of
 // this server to a check-in the store cannot answer.
@@ -21,7 +21,7 @@ func (a *App) holdingChanged(ctx context.Context, userID string) {
 		return
 	}
 	for _, s := range sessions {
-		a.subjects.drop(s.ID)
+		a.subjects.expire(s.ID)
 	}
 }
 

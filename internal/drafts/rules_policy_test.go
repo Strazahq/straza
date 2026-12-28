@@ -220,9 +220,9 @@ func TestByNameViolations(t *testing.T) {
 		{"a toolNames rule without other is not a by-name rule", "    - id: mcp\n      toolNames: { allow: [\"read_*\"] }\n", "", nil},
 		{"a classified name the live set allowed stays", handback, handback, nil},
 		{"a classified name on the allow side is refused", "    - id: bash\n      tools: [other]\n      toolNames: { allow: [Bash] }\n", "", []string{
-			`rule "bash": toolNames.allow names Bash, which Straza already classifies as shell.exec. Allow it with a shell.exec rule, so the rules for that kind keep governing it.`}},
+			`rule "bash": toolNames.allow names Bash, which Straza already classifies as shell.exec. Allow it with a shell.exec rule, so the rules for that kind keep governing it. A straza client that still reports the tool as unclassified is too old to know it, so upgrade that client.`}},
 		{"a newly added classified name is refused", handback, "    - id: handback\n      tools: [other]\n      toolNames: { deny: [SubagentHandback] }\n", []string{
-			`rule "handback": toolNames.allow names SubagentHandback, which Straza already classifies as task.spawn. Allow it with a task.spawn rule, so the rules for that kind keep governing it.`}},
+			`rule "handback": toolNames.allow names SubagentHandback, which Straza already classifies as task.spawn. Allow it with a task.spawn rule, so the rules for that kind keep governing it. A straza client that still reports the tool as unclassified is too old to know it, so upgrade that client.`}},
 		{"a pattern is refused", "    - id: subs\n      tools: [other]\n      toolNames: { allow: [\"Sub*\"], deny: [\"re:Cron.*\"] }\n", "", []string{
 			`rule "subs": toolNames on the other tool takes exact tool names only, and "Sub*", "re:Cron.*" are patterns. Straza compares these names whole, so a pattern matches no tool. Write each name in full, for example SubagentHandback.`}},
 		{"another tool kind is refused", "    - id: mixed\n      tools: [other, shell.exec]\n      toolNames: { deny: [FutureTool] }\n", "", []string{
@@ -253,5 +253,113 @@ func TestByNameViolations(t *testing.T) {
 	}
 	if got := ByNameViolations(parse(t, "    - id: plain\n      tools: [shell.exec]\n      effect: allow\n"), policy.Document{}, broken); got != nil {
 		t.Errorf("a set without a by-name rule read the table: %q", got)
+	}
+}
+
+// The words of a key that names nothing, after the rule and the set.
+const (
+	appsKeyWords  = "the apps key names no MCP server, and such a rule is read as one without an apps key, which is not limited to any server. Name the servers in it, for example apps: [github], or remove the key if the rule is meant for every server and for local tools."
+	toolsKeyWords = "the tools key names no tool, and such a rule is read as one without a tools key, which covers every tool. Name the tools in it, for example tools: [shell.exec], or remove the key if the rule is meant for every tool."
+)
+
+// TestKeyViolations pins the write gate of a key the policy parser reads as
+// something else than the text says: a tools or apps key that is there and
+// names nothing, in each way YAML can write that, a match list that names
+// nobody, and a priority or an approval window with a fraction. Every text
+// here parses, so nothing but this gate refuses it.
+func TestKeyViolations(t *testing.T) {
+	t.Parallel()
+	const head = "apiVersion: straza.dev/v1beta1\nkind: PolicySet\nmetadata: { name: keys }\nspec:\n"
+	rule := func(keys string) string {
+		return head + "  rules:\n    - id: one\n      effect: allow\n" + keys
+	}
+	apps := []string{`rule "one" of PolicySet "keys": ` + appsKeyWords}
+	tools := []string{`rule "one" of PolicySet "keys": ` + toolsKeyWords}
+	priority := func(got, cut string) []string {
+		return []string{`PolicySet "keys": spec.priority is ` + got + `, and a priority is a whole number, so Straza would cut it to ` + cut +
+			`. Write a whole number from 0 to 1000000, for example priority: ` + cut + `.`}
+	}
+	const one = "  rules:\n    - { id: one, effect: allow }\n"
+	const (
+		roles = `PolicySet "keys": match.roles is empty, so this policy would apply to everyone. If you want that, remove match.roles. If not, name the roles, for example roles: [dev].`
+		users = `PolicySet "keys": match.users is empty, so this policy would apply to everyone. If you want that, remove match.users. If not, name the users, for example users: [alice].`
+	)
+	approve := func(knobs string) string {
+		return head + "  rules:\n    - { id: one, tools: [shell.exec], effect: allow, mode: approve, approve: { " + knobs + " } }\n"
+	}
+	seconds := func(key, got, cut, example string) string {
+		return `rule "one" of PolicySet "keys": approve.` + key + ` is ` + got + `, and it is a whole number of seconds, so Straza would cut it to ` + cut +
+			`. Write a whole number, for example ` + key + `: ` + example + `.`
+	}
+	cases := []struct {
+		name, text string
+		want       []string
+	}{
+		{"a rule without either key passes", rule(""), nil},
+		{"a rule with both keys filled passes", rule("      tools: [mcp.call]\n      apps: [github]\n"), nil},
+		{"an empty apps list", rule("      apps: []\n"), apps},
+		{"an apps key with every entry commented out", rule("      apps:\n        # - github\n"), apps},
+		{"an apps key set to null", rule("      apps: null\n"), apps},
+		{"an apps key set to a tilde", rule("      apps: ~\n"), apps},
+		{"an empty tools list", rule("      tools: []\n"), tools},
+		{"a tools key with every entry commented out", rule("      tools:\n        # - shell.exec\n"), tools},
+		{"both keys empty, one line each", rule("      tools: []\n      apps: []\n"), []string{tools[0], apps[0]}},
+		{"an empty list behind an alias", head + "  rules:\n    - { id: one, effect: allow, events: &none [], apps: *none }\n", apps},
+		{"a filled list behind an alias passes", head + "  match: { users: &some [github] }\n  rules:\n    - { id: one, effect: allow, apps: *some }\n", nil},
+		{"an empty list a merge key brings in", head + "  rules:\n    - &one { id: zero, effect: deny, tools: [] }\n    - { <<: *one, id: one, effect: allow }\n",
+			[]string{`rule "zero" of PolicySet "keys": ` + toolsKeyWords, tools[0]}},
+		{"a rule's own list over an empty one a merge key brings in passes", head + "  rules:\n    - &one { id: zero, effect: deny, tools: [] }\n    - { <<: *one, id: one, effect: allow, tools: [file.read] }\n",
+			[]string{`rule "zero" of PolicySet "keys": ` + toolsKeyWords}},
+		{"every offending rule, in rule order", head + "  rules:\n    - { id: zero, effect: deny, apps: [] }\n    - { id: mid, effect: deny }\n    - { id: one, effect: allow, apps: [] }\n",
+			[]string{`rule "zero" of PolicySet "keys": ` + appsKeyWords, apps[0]}},
+		{"a priority with a fraction", head + "  priority: 1.5\n" + one, priority("1.5", "1")},
+		{"a fraction below zero, which the parser reads as zero", head + "  priority: -0.5\n" + one, priority("-0.5", "0")},
+		{"a fraction behind an alias", head + "  match: { users: [&p 2.5] }\n  priority: *p\n" + one, priority("2.5", "2")},
+		{"a whole priority passes", head + "  priority: 100\n" + one, nil},
+		{"a whole priority written as a float passes", head + "  priority: 1e3\n" + one, nil},
+		{"a priority with no value passes, because it reads as the default", head + "  priority:\n" + one, nil},
+		{"no match passes and applies to everyone", head + one, nil},
+		{"an empty match passes and applies to everyone", head + "  match: {}\n" + one, nil},
+		{"a match with no value passes and applies to everyone", head + "  match:\n" + one, nil},
+		{"filled match lists pass", head + "  match: { roles: [dev], users: [alice] }\n" + one, nil},
+		{"an empty roles list", head + "  match: { roles: [] }\n" + one, []string{roles}},
+		{"a roles key with every entry commented out", head + "  match:\n    roles:\n      # - dev\n" + one, []string{roles}},
+		{"a roles key set to null", head + "  match: { roles: null }\n" + one, []string{roles}},
+		{"an empty roles list behind an alias", head + "  match: { roles: &none [] }\n  rules:\n    - { id: one, effect: allow, tools: *none }\n", []string{roles, tools[0]}},
+		{"an empty users list", head + "  match: { users: [] }\n" + one, []string{users}},
+		{"both match lists empty, one line each", head + "  match: { roles: [], users: [] }\n" + one, []string{roles, users}},
+		// Another list still limits these sets, so the sentence would be wrong.
+		{"an empty roles list beside named users passes", head + "  match: { roles: [], users: [alice] }\n" + one, nil},
+		{"an empty users list beside named roles passes", head + "  match: { roles: [dev], users: [] }\n" + one, nil},
+		{"an empty roles list beside an identity passes", head + "  match: { roles: [], identity: { userType: [agent] } }\n" + one, nil},
+		{"an empty roles list beside an identity with no value", head + "  match: { roles: [], identity: null }\n" + one, []string{roles}},
+		{"whole seconds pass", approve("timeoutSeconds: 30, retryTTLSeconds: 60"), nil},
+		{"whole seconds written as a float pass", approve("timeoutSeconds: 30.0"), nil},
+		{"seconds with no value pass, because they read as the default", approve("timeoutSeconds: "), nil},
+		{"a timeout with a fraction", approve("timeoutSeconds: 30.9"), []string{seconds("timeoutSeconds", "30.9", "30", "30")}},
+		{"a timeout under one second, which would read as the default", approve("timeoutSeconds: 0.5"), []string{seconds("timeoutSeconds", "0.5", "0", "1")}},
+		{"a timeout just below zero", approve("timeoutSeconds: -0.5"), []string{seconds("timeoutSeconds", "-0.5", "0", "1")}},
+		{"a timeout of zero passes, because the parser takes it as the default", approve("timeoutSeconds: 0"), nil},
+		{"a retry window with a fraction", approve("retryTTLSeconds: 1.5"), []string{seconds("retryTTLSeconds", "1.5", "1", "1")}},
+		{"both windows of a ticket with a fraction, one line each", approve("class: ticket, grantTTLSeconds: 0.25, ticketTTLSeconds: 3600.5"),
+			[]string{seconds("ticketTTLSeconds", "3600.5", "3600", "3600"), seconds("grantTTLSeconds", "0.25", "0", "1")}},
+		{"the seconds of a rule that a person confirms", head + "  rules:\n    - { id: one, tools: [shell.exec], effect: allow, mode: confirm, approve: { timeoutSeconds: 45.5 } }\n",
+			[]string{seconds("timeoutSeconds", "45.5", "45", "45")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if _, err := policy.Parse([]byte(tc.text)); err != nil {
+				t.Fatalf("the parser refuses the text, so this row tests nothing: %v", err)
+			}
+			if got := KeyViolations(tc.text); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("violations\n got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+	// strazactl policy validate reads a file of more than one set.
+	stream := rule("      tools: []\n") + "---\n" + strings.Replace(rule("      apps: []\n"), "name: keys", "name: other", 1)
+	if got, want := KeyViolations(stream), []string{tools[0], strings.Replace(apps[0], `"keys"`, `"other"`, 1)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("violations of two sets\n got %q\nwant %q", got, want)
 	}
 }

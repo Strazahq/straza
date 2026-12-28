@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { BeforeSetup } from "./approval-dialog";
-import { RequestsTab } from "./approvals-requests";
+import { RequestsTab, adminSource } from "./approvals-requests";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import * as SW from "@/self-service/words";
 import { ApiError, type ApprovalRow, type RoleRow, decideApproval, getApproval, listApprovals, listRoles, pageApprovals } from "@/lib/api";
@@ -15,21 +15,23 @@ import {
   EMPTY_WAITING_TITLE,
   NOBODY_CAN,
   NOBODY_HOLDS,
+  NOT_LISTED,
   OPEN_SELF_SERVICE,
   OWN_REQUEST,
   OWN_REQUEST_WHERE,
   PHASE_WORD,
   REASON_LABEL,
   SUBJECT_REQUESTS,
+  USE_BROWSER,
   WAITING_LINE,
   YOURS,
   YOU_SPONSOR,
   atZero,
-  decideAction,
   decidedCount,
   decidesWord,
   requestsCount,
   requestTitle,
+  reviewAction,
   sponsoredWords,
   stateLine,
   waitingCount,
@@ -95,16 +97,34 @@ const mount = (openID?: string) => render(
   </TooltipProvider>,
 );
 
-// before mounts the queue as a page does before any device of the reader is
-// set up, with the self-service page's own words.
-const setUp = vi.fn();
 const closedQueue = vi.fn();
-const SETUP: BeforeSetup = { onSetUp: setUp, words: { row: SW.SETUP_TO_ANSWER, line: SW.ANSWER_NEEDS_DEVICE, button: SW.SETUP_BROWSER } };
-const before = (openID?: string) => render(
+// drawn mounts the queue as a page does that draws the requests itself, here
+// as the ids of each part. setup is that page before any device of the reader
+// is set up.
+const setUp = vi.fn();
+const SETUP: BeforeSetup = { onSetUp: setUp, line: SW.ANSWER_NEEDS_DEVICE, canSetUp: true };
+const drawn = ({ openID, setup }: { openID?: string; setup?: BeforeSetup } = {}) => render(
   <TooltipProvider>
-    <RequestsTab seat={seat} isMine={(r) => mine(r, seat)} openID={openID} onClose={closedQueue} beforeSetup={SETUP} onChanged={changed} />
+    <RequestsTab
+      seat={seat}
+      isMine={(r) => mine(r, seat)}
+      openID={openID}
+      onClose={closedQueue}
+      beforeSetup={setup}
+      onChanged={changed}
+      draw={(d) => (
+        <div data-drawn data-searching={d.searching}>
+          {d.bar}
+          <p data-part="waiting">{d.waiting ? d.waiting.map((r) => r.id).join(" ") : "hidden"}</p>
+          <p data-part="decided">{d.decided ? d.decided.map((r) => r.id).join(" ") : "hidden"}</p>
+          {d.more}
+          <button type="button" onClick={() => d.open(hold)}>open it</button>
+        </div>
+      )}
+    />
   </TooltipProvider>,
 );
+const parts = () => ["waiting", "decided"].map((p) => document.querySelector("[data-part=" + p + "]")?.textContent);
 
 const row = (name: string) => screen.getByRole("button", { name: "Open " + name });
 const counted = () => (document.querySelector("[data-row-count]") as HTMLElement).textContent;
@@ -117,6 +137,7 @@ describe("the requests queue", () => {
     vi.mocked(pageApprovals).mockResolvedValue({ items: [...waitingRows(), ...decidedRows()], next_cursor: "" });
     vi.mocked(listRoles).mockResolvedValue(roles);
     vi.mocked(decideApproval).mockResolvedValue({ approval: { ...hold, state: "denied" } });
+    vi.mocked(getApproval).mockReset();
     changed.mockClear();
     setUp.mockClear();
     closedQueue.mockClear();
@@ -140,12 +161,14 @@ describe("the requests queue", () => {
     expect(counted()).toBe(waitingCount(4, 2));
   });
 
-  it("offers Deny and Approve on the rows that are yours and says who decides the others", async () => {
+  it("offers one Review on the rows that are yours and says who decides the others", async () => {
     mount();
     await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
     const ownRow = row("get-sum for joe-java-developer-agent");
-    expect(within(ownRow).getByRole("button", { name: decideAction("deny", hold) })).toBeTruthy();
-    expect(within(ownRow).getByRole("button", { name: decideAction("approve", hold) })).toBeTruthy();
+    const buttons = within(ownRow).getAllByRole("button");
+    expect(buttons.map((b) => b.textContent)).toEqual(["Review"]);
+    expect(buttons[0].getAttribute("aria-label")).toBe("Review get-sum for joe-java-developer-agent");
+    expect(buttons[0].getAttribute("data-variant")).toBe("default");
     expect(within(ownRow).getByText(YOURS)).toBeTruthy();
 
     const bobs = row("get-env for sam-sre-agent");
@@ -161,7 +184,36 @@ describe("the requests queue", () => {
     expect(within(past).queryByRole("button")).toBe(null);
   });
 
-  it("gives the seat's own request a sentence and the door to the page that signs where the lane cannot sign, and the buttons where it may decide", async () => {
+  // The roles list needs the identity area, which an approver may not have,
+  // and a server's own admin reads a part of it.
+  it.each<[string, string[], () => Promise<RoleRow[]>]>([
+    ["is refused", ["sec-approvers"], () => Promise.reject(new ApiError("forbidden", 403))],
+    ["is still out", ["sec-approvers"], () => new Promise<RoleRow[]>(() => undefined)],
+    ["leaves the role out", ["sec-approvers"], () => Promise.resolve([roles[1]])],
+    ["counts one of two roles and leaves the other out", ["sec-approvers", "release-approvers"], () => Promise.resolve(roles)],
+  ])("never says that nobody holds the role when the roles read %s", async (_, named, read) => {
+    held.approverRoles = named;
+    vi.mocked(listRoles).mockImplementation(read);
+    vi.mocked(getApproval).mockResolvedValue({ approval: held });
+    const holder: Seat = { user: "alice", roles: ["sec-approvers"] };
+    render(
+      <TooltipProvider>
+        <RequestsTab seat={holder} isMine={(r) => mine(r, holder)} openID="apr_held" onChanged={changed} />
+      </TooltipProvider>,
+    );
+    const who = await waitFor(() => {
+      const el = document.querySelector("[data-who]");
+      if (!el) throw new Error("the request is not open yet");
+      return el;
+    });
+    await waitFor(() => expect(listRoles).toHaveBeenCalled());
+    await act(async () => { await Promise.resolve(); });
+    expect(who.textContent).toMatch(/^You, as a holder of /);
+    expect(document.querySelector("[data-stuck]")).toBe(null);
+    expect(screen.queryByText(NOBODY_CAN)).toBe(null);
+  });
+
+  it("gives the seat's own request a sentence and the door to the page that signs where the lane cannot sign, and Review where it may decide", async () => {
     const mineOwn: ApprovalRow = { ...base, id: "apr_own", user: "u-alice", username: "alice", mode: "confirm", approverUsers: undefined, createdAt: at(-10), expiresAt: at(110) };
     vi.mocked(listApprovals).mockResolvedValue({ approvals: [mineOwn] });
     const strict = render(
@@ -176,7 +228,7 @@ describe("the requests queue", () => {
     expect(cell.textContent).toBe(OWN_REQUEST + " " + OPEN_SELF_SERVICE);
     // The table's cells do not wrap by default, and a cell that does not wrap clips the link out of the 152 px column.
     expect(cell.className).toContain("whitespace-normal");
-    expect(within(cell).getByRole("link", { name: OPEN_SELF_SERVICE }).getAttribute("href")).toBe("/self-service/");
+    expect(within(cell).getByRole("link", { name: OPEN_SELF_SERVICE }).getAttribute("href")).toBe("/self-service/approvals");
 
     await userEvent.click(ownRow);
     const dialog = await screen.findByRole("dialog");
@@ -192,7 +244,7 @@ describe("the requests queue", () => {
     );
     const relaxed = await screen.findByRole("button", { name: "Open get-sum for alice" });
     expect(relaxed.querySelector("[data-own-request]")).toBe(null);
-    expect(within(relaxed).getByRole("button", { name: decideAction("approve", mineOwn) })).toBeTruthy();
+    expect(within(relaxed).getByRole("button", { name: reviewAction(mineOwn) })).toBeTruthy();
   });
 
   it("counts a held call down in seconds and a standing approval in hours", async () => {
@@ -210,16 +262,16 @@ describe("the requests queue", () => {
   });
 
   it.each([
-    ["a held call", "get-sum for joe-java-developer-agent", "hold", "text-warn", "text-warn", "the agent is waiting now"],
-    ["a standing approval", "get-env for joe-java-developer-agent", "ticket", "text-foreground", "text-foreground", "runs later, after a yes"],
-  ])("leads %s with its kind as a chip, the time left at body size and what the agent does beneath", async (_what, name, kind, chipTone, clockTone, does) => {
+    ["a held call", "get-sum for joe-java-developer-agent", "hold", "Agent blocked", "text-warn", "text-warn", "runs once, after a yes"],
+    ["a standing approval", "get-env for joe-java-developer-agent", "ticket", "Agent carries on", "text-foreground", "text-foreground", "runs later, after a yes"],
+  ])("leads %s with what the agent does as a chip, the time left at body size and when the call runs beneath", async (_what, name, kind, word, chipTone, clockTone, does) => {
     mount();
     await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
     const head = row(name).querySelector("[data-phase]") as HTMLElement;
     expect(head.getAttribute("data-phase")).toBe("waiting");
     const chip = head.firstElementChild as HTMLElement;
     expect(chip.getAttribute("data-kind")).toBe(kind);
-    expect(chip.textContent).toBe(kind);
+    expect(chip.textContent).toBe(word);
     expect(chip.className).toContain(chipTone);
     const clock = head.querySelector("[data-left]") as HTMLElement;
     expect(clock.className).toContain("text-body");
@@ -229,7 +281,7 @@ describe("the requests queue", () => {
   });
 
   // The chip's tooltip says where the call runs: an MCP call where its lane
-  // says, any other call on the agent's machine, as the request's own line does.
+  // says, any other call on the agent's machine.
   it.each([
     ["an MCP call through the gateway", "get-sum for joe-java-developer-agent", "Runs through the MCP gateway."],
     ["a command the hook held", "printf lf-q4-x for joe-java-developer-agent", "Runs on the agent's machine."],
@@ -250,7 +302,7 @@ describe("the requests queue", () => {
   });
 
   it.each([
-    ["a hold on the gateway", "get-sum for joe-java-developer-agent", "the agent is waiting now"],
+    ["a hold on the gateway", "get-sum for joe-java-developer-agent", "runs once, after a yes"],
     ["a hold the hook raised", "printf lf-q4-x for joe-java-developer-agent", "runs on the agent's retry, after a yes"],
   ])("says under %s what the agent does, by the lane", async (_what, name, does) => {
     mount();
@@ -395,13 +447,9 @@ describe("the requests queue", () => {
     deep.unmount();
   });
 
-  it.each([
-    ["Deny", "deny" as const],
-    ["Approve", "approve" as const],
-  ])("opens the request dialog from a row's %s and decides nothing", async (_what, verdict) => {
+  it("opens the request dialog from a row's Review and decides nothing", async () => {
     mount();
-    await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
-    await userEvent.click(screen.getByRole("button", { name: decideAction(verdict, hold) }));
+    await userEvent.click(await screen.findByRole("button", { name: reviewAction(hold) }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.getAttribute("data-request-dialog")).toBe("apr_hold");
     expect(within(dialog).getByRole("heading").firstChild!.textContent).toBe(requestTitle(hold));
@@ -411,9 +459,92 @@ describe("the requests queue", () => {
     expect(vi.mocked(decideApproval)).not.toHaveBeenCalled();
   });
 
+  it("reads a request that somebody answered elsewhere while its dialog is open as decided", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    build();
+    vi.mocked(listApprovals).mockResolvedValue({ approvals: waitingRows() });
+    vi.mocked(pageApprovals).mockResolvedValue({ items: waitingRows(), next_cursor: "" });
+    mount("apr_hold");
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    const dialog = screen.getByRole("dialog");
+    expect(within(dialog).getByRole("button", { name: APPROVE })).toBeTruthy();
+    const yes: ApprovalRow = { ...hold, state: "approved", decidedAt: at(0), decidedBy: "u-bob", decidedByName: "bob", channel: "phone" };
+    vi.mocked(listApprovals).mockResolvedValue({ approvals: [] });
+    vi.mocked(pageApprovals).mockResolvedValue({ items: [yes], next_cursor: "" });
+    await act(async () => { await vi.advanceTimersByTimeAsync(100000); });
+    expect(dialog.querySelector("[data-decided-line]")!.textContent).toMatch(/^Approved by bob from the phone/);
+    expect(dialog.querySelector("[data-ended]")).toBe(null);
+    expect((dialog.querySelector("[data-strip] [data-phase]") as HTMLElement).textContent).toBe("approved");
+    expect(within(dialog).queryByRole("button", { name: APPROVE })).toBe(null);
+  });
+
+  const ended = (): ApprovalRow => ({ ...hold, state: "expired", decidedAt: hold.expiresAt });
+  const open = async (source = adminSource) => {
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    build();
+    vi.mocked(listApprovals).mockResolvedValue({ approvals: waitingRows() });
+    vi.mocked(pageApprovals).mockResolvedValue({ items: waitingRows(), next_cursor: "" });
+    vi.mocked(getApproval).mockResolvedValue({ approval: hold });
+    const view = render(<TooltipProvider><RequestsTab seat={seat} source={source} isMine={(r) => mine(r, seat)} openID="apr_hold" onChanged={changed} /></TooltipProvider>);
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    return view;
+  };
+  const dialogNow = () => screen.getByRole("dialog");
+  // forward goes in short steps, since the page draws between two of them and not inside one.
+  const forward = async (ms: number) => { for (let t = 0; t < ms; t += 100) await act(async () => { await vi.advanceTimersByTimeAsync(100); }); };
+
+  // The polls come every 5 s, so the read at the end of the 92 s falls
+  // between the ones at 90 s and at 95 s.
+  it("reads the open request on its own at the end of its time and ends it before the next poll", async () => {
+    await open();
+    await forward(90500);
+    expect(vi.mocked(getApproval)).not.toHaveBeenCalled();
+    vi.mocked(getApproval).mockResolvedValue({ approval: ended() });
+    await forward(2600);
+    expect(vi.mocked(getApproval).mock.calls).toEqual([["apr_hold"]]);
+    expect(dialogNow().querySelector("[data-ended]")).not.toBe(null);
+    expect((dialogNow().querySelector("[data-strip] [data-phase]") as HTMLElement).textContent).toBe("Time ran out");
+  });
+
+  it("reads its lists at the end of the time where a page reads no request on its own", async () => {
+    await open({ ...adminSource, get: null });
+    await forward(90500);
+    const reads = vi.mocked(listApprovals).mock.calls.length;
+    vi.mocked(listApprovals).mockResolvedValue({ approvals: [] });
+    vi.mocked(pageApprovals).mockResolvedValue({ items: [ended()], next_cursor: "" });
+    await forward(2600);
+    expect(vi.mocked(listApprovals).mock.calls.length).toBe(reads + 1);
+    expect(dialogNow().querySelector("[data-ended]")).not.toBe(null);
+  });
+
+  it("keeps the buttons of a request and Review on its row at zero for as long as the server says that it waits", async () => {
+    const { container } = await open();
+    await forward(100000);
+    expect((dialogNow().querySelector("[data-time-left]") as HTMLElement).textContent).toBe("0 s left");
+    expect(within(dialogNow()).getByRole("button", { name: APPROVE })).toBeTruthy();
+    const line = container.querySelector('[data-request="get-sum for joe-java-developer-agent"]') as HTMLElement;
+    expect((line.querySelector("[data-left]") as HTMLElement).textContent).toBe("0 s left");
+    expect((line.querySelector("[data-phase]") as HTMLElement).getAttribute("data-phase")).toBe("waiting");
+    expect(line.querySelector("button")!.textContent).toBe("Review");
+  });
+
+  it("ends the open request with its record when it left the waiting list, though the browser's clock counts on", async () => {
+    const { container } = await open();
+    vi.mocked(listApprovals).mockResolvedValue({ approvals: [ticket] });
+    vi.mocked(pageApprovals).mockResolvedValue({ items: [ticket], next_cursor: "" });
+    vi.mocked(getApproval).mockResolvedValue({ approval: ended() });
+    await forward(5000);
+    expect(dialogNow().querySelector("[data-ended]")).not.toBe(null);
+    expect(within(dialogNow()).queryByRole("button", { name: APPROVE })).toBe(null);
+    expect(container.querySelector('[data-request="get-sum for joe-java-developer-agent"]')).toBe(null);
+    // The record is known, so no poll reads it again.
+    await forward(20000);
+    expect(vi.mocked(getApproval)).toHaveBeenCalledTimes(1);
+  });
+
   it("decides from the dialog through the admin lane, then closes it and reads the lists again", async () => {
     mount();
-    await userEvent.click(await screen.findByRole("button", { name: decideAction("deny", hold) }));
+    await userEvent.click(await screen.findByRole("button", { name: reviewAction(hold) }));
     const dialog = await screen.findByRole("dialog");
     await userEvent.type(within(dialog).getByLabelText(REASON_LABEL), "walk cleanup");
     const reads = vi.mocked(listApprovals).mock.calls.length;
@@ -429,7 +560,7 @@ describe("the requests queue", () => {
     vi.mocked(decideApproval).mockRejectedValue(new ApiError("already decided", 409));
     vi.mocked(getApproval).mockResolvedValue({ approval: elsewhere });
     mount();
-    await userEvent.click(await screen.findByRole("button", { name: decideAction("approve", hold) }));
+    await userEvent.click(await screen.findByRole("button", { name: reviewAction(hold) }));
     const dialog = await screen.findByRole("dialog");
     await userEvent.click(within(dialog).getByRole("button", { name: APPROVE }));
     await waitFor(() => expect(dialog.querySelector("[data-final]")).not.toBe(null));
@@ -439,49 +570,44 @@ describe("the requests queue", () => {
     expect(screen.getByRole("dialog")).toBe(dialog);
   });
 
-  it("ends a row the reader may decide in the page's words before setup, with its chip and no buttons, and says who decides the others", async () => {
-    before();
-    await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
-    for (const name of ["get-sum for joe-java-developer-agent", "get-env for joe-java-developer-agent"]) {
-      expect(within(row(name)).queryByRole("button")).toBe(null);
-      expect(within(row(name)).getByText(YOURS)).toBeTruthy();
-      expect((row(name).querySelector("[data-setup-to-answer]") as HTMLElement).textContent).toBe(SW.SETUP_TO_ANSWER);
-    }
-    const bobs = row("get-env for sam-sre-agent");
-    expect(within(bobs).getByText(decidesWord("bob"))).toBeTruthy();
-    expect(bobs.querySelector("[data-setup-to-answer]")).toBe(null);
-    await waitFor(() => expect(within(row("printf lf-q4-x for joe-java-developer-agent")).getByText(NOBODY_CAN)).toBeTruthy());
-    expect(counted()).toBe(waitingCount(4, 2));
+  it("hands both parts to a page that draws the requests itself, as the filter and the search leave them", async () => {
+    vi.mocked(pageApprovals).mockResolvedValue({ items: [...waitingRows(), ...decidedRows()], next_cursor: "c1" });
+    drawn();
+    const waits = "apr_held apr_hold apr_ticket apr_foreign";
+    const done = "apr_denied apr_granted apr_used apr_expired";
+    await waitFor(() => expect(parts()).toEqual([waits, done]));
+    expect(document.querySelector("[data-slot=table], [data-card], [data-row-count], [data-loaded]")).toBe(null);
+    expect(screen.getByRole("button", { name: "Load more" })).toBeTruthy();
+    await userEvent.click(seg("Waiting"));
+    expect(parts()).toEqual([waits, "hidden"]);
+    // Older requests are decided ones, so a list without them loads none.
+    expect(screen.queryByRole("button", { name: "Load more" })).toBe(null);
+    await userEvent.click(seg("Decided"));
+    expect(parts()).toEqual(["hidden", done]);
+    await userEvent.click(seg("All"));
+    await userEvent.type(screen.getByLabelText("Search requests"), "hold-printf");
+    expect(parts()).toEqual(["apr_held", "apr_expired"]);
+    expect(document.querySelector("[data-drawn]")!.getAttribute("data-searching")).toBe("true");
+    await userEvent.click(screen.getByRole("button", { name: "open it" }));
+    expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_hold");
   });
 
   it.each([
     ["with no request named", undefined],
     ["with a request named in the address", "apr_ticket"],
-  ])("draws no filter control before setup and lists the waiting requests only, %s", async (_what, openID) => {
-    const { container } = before(openID);
-    // A named request opens over the list, so the rows are read off the
-    // container rather than by role.
-    await waitFor(() => expect(container.querySelectorAll("[data-request]").length).toBe(4));
-    await waitFor(() => expect(vi.mocked(pageApprovals)).toHaveBeenCalled());
+  ])("offers no filter before setup and hands over the waiting requests only, %s", async (_what, openID) => {
+    const { container } = drawn({ openID, setup: SETUP });
+    await waitFor(() => expect(parts()).toEqual(["apr_held apr_hold apr_ticket apr_foreign", "hidden"]));
     expect(container.querySelector("[role=group]")).toBe(null);
-    expect([...container.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Decided");
-    expect(screen.getByLabelText("Search requests")).toBeTruthy();
-    const names = [...container.querySelectorAll("[data-request]")].map((el) => el.getAttribute("data-request"));
-    expect(names).toEqual([
-      "printf lf-q4-x for joe-java-developer-agent",
-      "get-sum for joe-java-developer-agent",
-      "get-env for joe-java-developer-agent",
-      "get-env for sam-sre-agent",
-    ]);
-    expect(counted()).toBe(waitingCount(4, 2));
+    expect(container.querySelector("#requests-search")).not.toBe(null);
   });
 
   it("offers the setup in the dialog of a request the reader may decide before setup", async () => {
-    before();
-    await userEvent.click(await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" }));
+    drawn({ setup: SETUP });
+    await userEvent.click(await screen.findByRole("button", { name: "open it" }));
     const dialog = await screen.findByRole("dialog");
     expect(dialog.querySelector("[data-reason-field]")).toBe(null);
-    await userEvent.click(within(dialog).getByRole("button", { name: SW.SETUP_BROWSER }));
+    await userEvent.click(within(dialog).getByRole("button", { name: USE_BROWSER }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBe(null));
     expect(setUp).toHaveBeenCalledTimes(1);
     expect(closedQueue).toHaveBeenCalledTimes(1);
@@ -510,6 +636,107 @@ describe("the requests queue", () => {
 
     view.rerender(tab("apr_hold"));
     expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_hold");
+  });
+
+  // The lists hold the waiting requests and the newest 100 of the rest, so
+  // an older request that the address names is read on its own.
+  it("opens a request the address names that is in no list, read on its own once", async () => {
+    vi.mocked(getApproval).mockResolvedValue({ approval: { ...denied, id: "apr_old" } });
+    mount("apr_old");
+    expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_old");
+    expect(vi.mocked(getApproval).mock.calls).toEqual([["apr_old"]]);
+    expect(document.querySelector("[data-not-listed]")).toBe(null);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBe(null));
+    expect(vi.mocked(getApproval)).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the row a person opened while the request the address names was read", async () => {
+    let answer: (v: { approval: ApprovalRow }) => void = () => undefined;
+    vi.mocked(getApproval).mockReturnValue(new Promise((r) => { answer = r; }));
+    mount("apr_old");
+    await waitFor(() => expect(vi.mocked(getApproval)).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: reviewAction(hold) }));
+    expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_hold");
+    await act(async () => { answer({ approval: { ...denied, id: "apr_old" } }); });
+    expect(screen.getByRole("dialog").getAttribute("data-request-dialog")).toBe("apr_hold");
+  });
+
+  it("reads no request on its own while a list holds the one the address names", async () => {
+    mount("apr_ticket");
+    expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_ticket");
+    expect(vi.mocked(getApproval)).not.toHaveBeenCalled();
+  });
+
+  it("says that a request the address names is not in the list when Straza does not have it, until the address names another one", async () => {
+    vi.mocked(getApproval).mockRejectedValue(new ApiError("no such approval", 404));
+    const tab = (openID?: string) => (
+      <TooltipProvider>
+        <RequestsTab seat={seat} isMine={(r) => mine(r, seat)} openID={openID} onClose={closedQueue} onChanged={changed} />
+      </TooltipProvider>
+    );
+    const view = render(tab("apr_gone"));
+    expect((await screen.findByText(NOT_LISTED)).getAttribute("role")).toBe("status");
+    expect(screen.queryByRole("dialog")).toBe(null);
+    // The list stays under the sentence.
+    expect(document.querySelectorAll("[data-request]").length).toBeGreaterThan(0);
+    view.rerender(tab("apr_ticket"));
+    expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_ticket");
+    expect(screen.queryByText(NOT_LISTED)).toBe(null);
+    expect(vi.mocked(getApproval)).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why when the request the address names cannot be read, and not that it is gone", async () => {
+    vi.mocked(getApproval).mockRejectedValue(new ApiError("get approval failed", 500));
+    mount("apr_old");
+    await waitFor(() => expect(document.querySelector("[data-fetch-error]")?.textContent).toBe("The request could not be read: get approval failed. Reload to try again."));
+    expect(screen.queryByText(NOT_LISTED)).toBe(null);
+    expect(document.querySelectorAll("[data-request]").length).toBeGreaterThan(0);
+  });
+
+  it("says that the request is not in the list where a page reads no request on its own, and with an empty list", async () => {
+    vi.mocked(listApprovals).mockResolvedValue({ approvals: [] });
+    vi.mocked(pageApprovals).mockResolvedValue({ items: [], next_cursor: "" });
+    render(
+      <TooltipProvider>
+        <RequestsTab seat={seat} source={{ ...adminSource, get: null }} isMine={(r) => mine(r, seat)} openID="apr_gone" onChanged={changed} />
+      </TooltipProvider>,
+    );
+    expect(await screen.findByText(NOT_LISTED)).toBeTruthy();
+    expect(vi.mocked(getApproval)).not.toHaveBeenCalled();
+  });
+
+  it("does not say that a request is not in the list when the second read of the lists fails", async () => {
+    vi.mocked(listApprovals).mockResolvedValueOnce({ approvals: [] }).mockRejectedValue(new ApiError("list approvals failed", 500));
+    vi.mocked(pageApprovals).mockResolvedValue({ items: [], next_cursor: "" });
+    render(
+      <TooltipProvider>
+        <RequestsTab seat={seat} source={{ ...adminSource, get: null }} isMine={(r) => mine(r, seat)} openID="apr_gone" onChanged={changed} />
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(document.querySelector("[data-fetch-error]")?.textContent).toContain("list approvals failed"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.queryByText(NOT_LISTED)).toBe(null);
+  });
+
+  // A notification can open an address before the page's next poll. The
+  // lists are read again first, so the new request opens and no sentence
+  // says that it is gone.
+  it("reads the lists again before it says so, and opens a request that came in meanwhile", async () => {
+    vi.mocked(listApprovals).mockResolvedValueOnce({ approvals: [] });
+    const said: boolean[] = [];
+    const seen = new MutationObserver(() => said.push(!!document.querySelector("[data-not-listed]")));
+    seen.observe(document.body, { childList: true, subtree: true });
+    vi.mocked(pageApprovals).mockResolvedValue({ items: [], next_cursor: "" });
+    render(
+      <TooltipProvider>
+        <RequestsTab seat={seat} source={{ ...adminSource, get: null }} isMine={(r) => mine(r, seat)} openID="apr_hold" onChanged={changed} />
+      </TooltipProvider>,
+    );
+    expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_hold");
+    seen.disconnect();
+    expect(said.length).toBeGreaterThan(0);
+    expect(said).not.toContain(true);
   });
 
   it("keeps the console's five columns and their headers, with the table's floor", async () => {
@@ -557,7 +784,7 @@ describe("the requests queue below the sm breakpoint", () => {
     expect(seg("Decided")).toBeTruthy();
   });
 
-  it("reads a waiting card top to bottom: who asked, what it wants to run and where, the time left, then the buttons", async () => {
+  it("reads a waiting card top to bottom: who asked, what it wants to run and where, the time left, then Review", async () => {
     mount();
     const card = await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
     const one = (s: string) => card.querySelector(s) as HTMLElement;
@@ -574,11 +801,9 @@ describe("the requests queue below the sm breakpoint", () => {
     expect(time.textContent!.endsWith(", " + atZero(hold))).toBe(true);
     expect(timeLeft(hold)).toMatch(/ left$/);
     expect(one("[data-drain]").getAttribute("aria-hidden")).toBe("true");
-    const deny = within(card).getByRole("button", { name: decideAction("deny", hold) });
-    const approve = within(card).getByRole("button", { name: decideAction("approve", hold) });
-    expect(deny.parentElement!.className).toContain("grid-cols-2");
-    for (const b of [deny, approve]) expect(b.className).toContain("h-11");
-    expect(deny.className).toContain("border-danger");
+    const buttons = within(card).getAllByRole("button");
+    expect(buttons.map((b) => b.getAttribute("aria-label"))).toEqual([reviewAction(hold)]);
+    for (const cls of ["h-11", "w-full"]) expect(buttons[0].className).toContain(cls);
   });
 
   it.each([
@@ -590,7 +815,7 @@ describe("the requests queue below the sm breakpoint", () => {
     expect((cardOf(name).querySelector("[data-card-meta]") as HTMLElement).textContent).toBe(meta);
   });
 
-  it("puts who decides, or that nobody can, in place of the buttons on a card the reader may not decide", async () => {
+  it("puts who decides, or that nobody can, in place of Review on a card the reader may not decide", async () => {
     mount();
     await screen.findByRole("button", { name: "Open get-env for sam-sre-agent" });
     expect(within(cardOf("get-env for sam-sre-agent")).queryByRole("button")).toBe(null);
@@ -609,24 +834,13 @@ describe("the requests queue below the sm breakpoint", () => {
     const card = await screen.findByRole("button", { name: "Open get-sum for alice" });
     expect(within(card).queryByRole("button")).toBe(null);
     expect((card.querySelector("[data-own-request]") as HTMLElement).textContent).toBe(OWN_REQUEST + " " + OPEN_SELF_SERVICE);
-    expect(within(card).getByRole("link", { name: OPEN_SELF_SERVICE }).getAttribute("href")).toBe("/self-service/");
+    expect(within(card).getByRole("link", { name: OPEN_SELF_SERVICE }).getAttribute("href")).toBe("/self-service/approvals");
   });
 
-  it("ends a card the reader may decide in the page's words before setup, with no buttons and no filter, and says who decides the others", async () => {
-    const { container } = before();
-    const card = await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
-    expect(within(card).queryByRole("button")).toBe(null);
-    expect((card.querySelector("[data-setup-to-answer]") as HTMLElement).textContent).toBe(SW.SETUP_TO_ANSWER);
-    expect(within(cardOf("get-env for sam-sre-agent")).getByText(decidesWord("bob"))).toBeTruthy();
-    expect(cardOf("get-env for sam-sre-agent").querySelector("[data-setup-to-answer]")).toBe(null);
-    expect(container.querySelector("[role=group]")).toBe(null);
-    expect(container.querySelectorAll("[data-card]").length).toBe(4);
-  });
-
-  it("opens the request dialog from the card and from its two buttons, and decides nothing", async () => {
+  it("opens the request dialog from the card and from its Review, and decides nothing", async () => {
     mount();
     const card = await screen.findByRole("button", { name: "Open get-sum for joe-java-developer-agent" });
-    await userEvent.click(within(card).getByRole("button", { name: decideAction("approve", hold) }));
+    await userEvent.click(within(card).getByRole("button", { name: reviewAction(hold) }));
     expect((await screen.findByRole("dialog")).getAttribute("data-request-dialog")).toBe("apr_hold");
     expect(vi.mocked(decideApproval)).not.toHaveBeenCalled();
     await userEvent.keyboard("{Escape}");

@@ -13,15 +13,16 @@ import (
 // not in it, because they also name what a call acts on, such as the object
 // of an S3 call, and an approver who cannot see that approves blind. So
 // password, GITHUB_TOKEN, x_api_key and aws_secret_access_key count, and
-// key, object_key, public_key, idempotency_key and auth do not.
+// key, object_key, public_key, idempotency_key and auth do not. session_id
+// is out for the same reason: it often names a browser session to act on.
 var previewSecretNames = []string{"token", "apikey", "api_key", "secret", "password", "passwd", "pwd", "pass", "passphrase",
 	"credential", "credentials", "access_token", "client_secret", "authorization", "private_key", "secret_key", "access_key",
-	"pw", "dbpass", "cookie", "otp", "pin"}
+	"pw", "pswd", "dbpass", "dbpwd", "userpass", "rootpw", "jwt", "bearer", "cookie", "otp", "pin"}
 
 // previewNumberNames are the entries of previewSecretNames under which a
 // number is a secret too, such as a numeric password or pin. A number under
 // any other entry stays, so max_tokens: 4096 and token_count: 3 still show.
-var previewNumberNames = []string{"password", "passwd", "pwd", "pw", "passphrase", "secret", "otp", "pin"}
+var previewNumberNames = []string{"password", "passwd", "pwd", "pw", "pswd", "dbpwd", "userpass", "rootpw", "passphrase", "secret", "otp", "pin"}
 
 // previewQualifiers are the last words that say how a secret is written and
 // not what it is, so secret_value, SecretString, password_confirmation and

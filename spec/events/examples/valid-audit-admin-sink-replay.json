@@ -1,0 +1,17 @@
+{
+  "specversion": "1.0",
+  "id": "9b7e2c40-d816-4f53-b0a4-7a8b9c0d1ec7",
+  "type": "straza.audit.admin",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-23T10:01:09.284Z",
+  "data": {
+    "action": "sink.replay",
+    "actor": "alice",
+    "actorId": "0197fa3d-1111-7abc-9def-000000000001",
+    "actorVia": "session",
+    "sink": "siem",
+    "replayed": 118,
+    "remaining": 0,
+    "stopped": ""
+  }
+}

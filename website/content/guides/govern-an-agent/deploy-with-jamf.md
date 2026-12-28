@@ -80,9 +80,9 @@ Open Computers, then Policies, and add a policy named `Straza`. Give it the Pack
 | Scripts | Straza server | Your server's address, such as `https://straza.example.com` |
 | Scripts | Harnesses | `claude-code`, or several separated by spaces, such as `claude-code codex` |
 
-{{< see >}}In the policy's logs, each Mac in scope shows the install of the pkg, then the script's output with a `managed config` line that names `/etc/straza/config.yaml`, a `managed binary` line that names `/opt/straza/bin/straza`, and the `managed wiring` and `managed mcp` lines of each harness.{{< /see >}}
+{{< see >}}In the policy's logs, each Mac in scope shows the install of the pkg, then the script's output with a `managed config` line that names `/etc/straza/config.yaml`, a `managed binary` line that names `/opt/straza/bin/straza`, and a `managed wiring` line for each harness. Claude Code also gets a `managed mcp` line, and codex a `user mcp` line that says why no registration was written.{{< /see >}}
 
-The priority After runs the script once the pkg is installed, so the managed install always finds the binary. A Mac where the pkg refused to install, such as one where accounts other than root can change `/opt`, gets the script's sentence about the missing binary in the log, and `/var/log/install.log` on that Mac says why the pkg stopped, as [Install]({{< relref "guides/operate/install.md#install-the-service-on-macos" >}}) shows.
+The priority After runs the script once the pkg is installed. A Mac where the pkg refused to install, such as one where accounts other than root can change `/opt`, gets the script's sentence about the missing binary in the log, and `/var/log/install.log` on that Mac says why the pkg stopped, as [Install]({{< relref "guides/operate/install.md#install-the-service-on-macos" >}}) shows.
 
 ## Keep the service switched on
 
@@ -100,9 +100,9 @@ The rule matches every login item whose code is signed by team WMPWM57KYK, which
 ## Upgrade and remove {.nostep}
 
 
-For a later release, upload its pkg, and add a second policy with only that pkg, at the frequency Once per computer and with the same scope. It upgrades each Mac in place while harness windows stay open, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) describes. The managed install needs no new run, because the upgrade keeps its configuration and wiring. Then put the new pkg in the first policy in place of the old one, so a Mac that enrolls later starts on the new release.
+For a later release, upload its pkg, and add a second policy with that pkg, at the frequency Once per computer and with the same scope. It upgrades each Mac in place while harness windows stay open, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) describes, and keeps the managed configuration and wiring. When the upgrade notes since your old release ask for a new managed install, as those of 2.1.0 do for Claude Code, add the script with both parameters and the priority After to this policy too. Then put the new pkg in the first policy in place of the old one, so a Mac that enrolls later starts on the new release.
 
-To take Straza off a Mac, remove it from the scope of the first policy and the profile. Then run a policy on it, at the frequency Once per computer, with a script that runs the uninstall of the binary itself.
+To take Straza off a Mac, remove it from the scope of the first policy and the profile. Then run a policy on it, at the frequency Once per computer, with this script.
 
 ```sh
 #!/bin/sh

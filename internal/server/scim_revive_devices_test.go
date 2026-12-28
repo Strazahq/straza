@@ -135,8 +135,8 @@ func TestSCIMReviveRefusesLeaversDevices(t *testing.T) {
 			if _, err := app.store.Devices().GetByID(ctx, h.device); !errors.Is(err, store.ErrNotFound) {
 				t.Errorf("the old machine key's row after the revive: err = %v, want ErrNotFound", err)
 			}
-			if code, out := h.checkin(); code != http.StatusForbidden || out["error"] != keyNotEnrolledMsg {
-				t.Errorf("the old machine key after the revive = %d %v, want 403 %q", code, out, keyNotEnrolledMsg)
+			if code, out := h.checkin(); code != http.StatusForbidden || out["error"] != unknownKeyText(app) {
+				t.Errorf("the old machine key after the revive = %d %v, want 403 %q", code, out, unknownKeyText(app))
 			}
 
 			for _, rec := range []struct {

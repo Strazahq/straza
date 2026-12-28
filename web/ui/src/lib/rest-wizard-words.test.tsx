@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { CLIENT_ID, GRANTS, PROOF_SECRET, SERVICE_TOKEN, TOKEN_SCOPES, TOKEN_URL, clientIdProblem, scopeTwice, scopesProblem, tokenUrlProblem } from "./rest-wizard-words";
+import { CLIENT_ID, SERVICE_TOKEN, TOKEN_SCOPES, TOKEN_URL, clientIdProblem, scopeTwice, scopesProblem, tokenUrlProblem } from "./rest-wizard-words";
 
 // The fields of a server's own token on a REST API server, and the
 // sentence the console says under each before strazad is asked, in the
@@ -16,10 +16,6 @@ describe("the fields of a server's own token", () => {
       https: "A token address is an https address.",
       parts: "A token address is https, a host and a path. Leave out the user, the query and the fragment.",
     });
-    expect(GRANTS).toEqual({
-      secret: { option: "A client secret", hint: "Sent to the token address with the client id.", pill: "a client secret" },
-      assertion: { option: "A private key", hint: "Signs each token request. The key is never sent. Google service accounts work this way.", pill: "a private key" },
-    });
     expect(CLIENT_ID).toEqual({ label: "Client id", hint: "The id the provider issued for this server.", empty: "Type the client id.", long: "A client id is at most 256 characters." });
     expect(TOKEN_SCOPES).toEqual({
       label: "Scopes",
@@ -29,10 +25,6 @@ describe("the fields of a server's own token", () => {
       bad: "A scope is 1 to 256 printable characters without a space, \" or \\.",
     });
     expect(scopeTwice("invoices.read")).toBe("invoices.read is listed twice. Keep one.");
-    expect(PROOF_SECRET).toEqual({
-      secret: { label: "Client secret", empty: "Type the client secret the token address expects." },
-      assertion: { label: "Private key", hint: "An RSA private key in PEM form or Google's key file as downloaded.", empty: "Paste the private key this server signs its token request with." },
-    });
   });
 
   // Each case is a token address and the sentence under it, "" for one the

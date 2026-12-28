@@ -73,7 +73,7 @@ services:
       retries: 10
 
   nats:
-    image: nats:2
+    image: nats:2.15.4
     command: ["-js", "-sd", "/data"]
     # Not published: the broker is pod-internal by design. The agents'
     # straza services get the <2 s kill-switch push and the policy nudge over
@@ -173,7 +173,8 @@ services:
     # while a beat is failing). Demo beats for a human:
     #   docker exec straza-sam sh /opt/sam/raise-ticket.sh   (day-scale gate)
     # Agent kill switch: disable sam in midPoint -> the heartbeat dies and
-    # `docker compose ps agent-sam` flips unhealthy. Re-enabling sam heals it.
+    # `docker compose ps agent-sam` flips unhealthy. The deactivation also
+    # removes sam's registered key, so register it again after re-enabling sam.
 
     # Host networking, with the same caveat as the demo overlay: Linux native,
     # and Docker Desktop needs 4.34+ with host networking enabled. The key
@@ -329,8 +330,8 @@ services:
       # (the connect flow). Env still wins over the file.
       STRAZA_CONFIG: /etc/straza/straza.yaml
       # Eval relaxation: the enterprise default is minAttestation=managed, which
-      # refuses plain `straza enroll` until a managed install + hash
-      # registration is done. For a first eval that ceremony is out of scope.
+      # refuses a session of a machine without the managed install. For a first
+      # eval that install is out of scope.
       STRAZA_MIN_ATTESTATION: none
       # Slack is off in the demo, because its buttons need an inbound tunnel
       # this stack does not ship. The channel remains a product feature: wire
@@ -397,8 +398,9 @@ services:
     volumes:
       - straza_data:/var/lib/straza
       - ./straza.rs-mode.yaml:/etc/straza/straza.yaml:ro,z
-    # strazad fails loudly by design if OIDC discovery cannot reach Keycloak.
-    # restart covers the healthy-but-not-yet-importing window.
+    # strazad starts without Keycloak and asks for the discovery document again
+    # by itself. It stops only when that document names another issuer or no
+    # usable jwks_uri.
     restart: unless-stopped
 
   mcp-midpoint-http:

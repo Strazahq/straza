@@ -67,8 +67,8 @@ func userKind(u store.User) string {
 // the SAME resolver every admin request runs (direct + implication
 // closure, truer than any client-side fold), last_seen from one batched
 // session read, locks from one batched revocations read so the console
-// never offers Lock on an already-locked user, and the sponsored count from
-// one grouped read.
+// never offers Lock on an already-locked user, and the sponsored count and
+// can_start_session from one read each.
 // Empty locks = not locked. writeUsersPage fills it.
 type pagedUserPayload struct {
 	userPayload
@@ -76,6 +76,7 @@ type pagedUserPayload struct {
 	Locks          []lockPayload `json:"locks"`
 	LastSeen       *time.Time    `json:"last_seen,omitempty"`
 	SponsoredCount int           `json:"sponsored_count"`
+	CanStart       *bool         `json:"can_start_session,omitempty"` // absent for a person
 }
 
 // userKindRefusedMsg is the 400 of a kind filter the users list does not
@@ -298,6 +299,7 @@ func (a *App) handleUsersGet(w http.ResponseWriter, r *http.Request) {
 	}
 	detail.Locks = []lockPayload{}
 	detail.Entra = a.entraAgentOf(r.Context(), u)
+	detail.CanStart = a.canStart(r.Context(), u)
 	if locks, err := a.store.Revocations().ListByTarget(r.Context(), store.RevokeUser, u.ID); err == nil {
 		for _, rv := range locks {
 			detail.Locks = append(detail.Locks, lockPayload{
@@ -357,6 +359,7 @@ type userDetailPayload struct {
 	} `json:"counts"`
 	NHIKeyRegistered *bool `json:"nhi_key_registered,omitempty"` // kind=nhi only
 	SponsoredCount   int   `json:"sponsored_count"`
+	CanStart         *bool `json:"can_start_session,omitempty"` // canStart: absent for a person and after a failed read
 	// Entra is what Microsoft Entra ID says about an agent Entra owns.
 	Entra *entraAgentPayload `json:"entra,omitempty"`
 }
@@ -572,9 +575,7 @@ func (a *App) handleUsersUpdate(w http.ResponseWriter, r *http.Request) {
 	if reactivated {
 		notice = a.enableLift(r.Context(), updated)
 	}
-	if before.EntraAgentID != u.EntraAgentID {
-		a.entraAgentIDChanged(r.Context(), updated.ID)
-	}
+	a.userFieldsChanged(r.Context(), updated.ID, userChanges(before, u, false))
 	a.identityChanged(r, "straza.identity.updated", updated.ID)
 	writeJSON(w, http.StatusOK, userUpdatePayload{userPayload: toUserPayload(updated), Notice: notice})
 }

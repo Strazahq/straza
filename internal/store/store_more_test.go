@@ -56,8 +56,9 @@ func TestAppsToolBindingsCredentials(t *testing.T) {
 		if err != nil || len(got.EncPayload) != 3 || got.EncPayload[2] != 0x03 {
 			t.Fatalf("ciphertext round-trip: %+v, %v", got, err)
 		}
-		got.EncPayload = []byte{0xFF}
-		upd, err := s.Credentials().Update(ctx, got)
+		next := got
+		next.EncPayload = []byte{0xFF}
+		upd, err := s.Credentials().Update(ctx, got, next)
 		if err != nil || upd.RotatedAt == nil || len(upd.EncPayload) != 1 {
 			t.Fatalf("Update = %+v, %v", upd, err)
 		}

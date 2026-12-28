@@ -13,10 +13,12 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -78,9 +80,11 @@ type ClientTokenRequest struct {
 
 // ClientTokens gets the upstream token of an agent's own client at the
 // server's OAuth provider. It answers from memory or asks the provider within
-// its own limit, and every failure is the sentence the agent reads.
+// its own limit, and every failure is the sentence the agent reads. Ready
+// answers such a failure when it is known without asking the provider.
 type ClientTokens interface {
 	Token(ctx context.Context, r ClientTokenRequest) (string, error)
+	Ready(r ClientTokenRequest) error
 }
 
 // Credential sources, recorded on every gateway call: the caller's own row,
@@ -129,7 +133,7 @@ type Options struct {
 	// an oauth-kind manifest naming any other provider is refused by
 	// CheckProvider before it installs.
 	OAuthProviders []string
-	// ConnectPageURL is the URL of a person's credentials page, named by
+	// ConnectPageURL is the URL of a person's MCP servers page, named by
 	// the deny sentences that ask a person to connect. Empty names the
 	// page without a URL.
 	ConnectPageURL string
@@ -150,6 +154,10 @@ type Options struct {
 	// no config key, because the child would share strazad's user, files and
 	// network.
 	RefuseCommand bool
+	// AddressKey is the key of the marks that prove an upload address came
+	// from a server's own API. Every replica has the same one. Without it no
+	// address gets a mark and every address is refused.
+	AddressKey []byte
 }
 
 // commandRefusedDetail is the degraded detail of a command server on a
@@ -242,11 +250,19 @@ type Manager struct {
 	// paused app is never resurrected. Guarded by mu.
 	paused map[string]bool
 	// adminMu serializes the admin verbs (Install, Remove, Disable, Enable),
-	// SecretUpdated, StopNamed, StartMissing and the load of the paused set,
-	// so none interleaves with another's read-modify-write of a row, an
-	// instance or the paused set. It is taken before mu and never while mu is
-	// held.
+	// SecretUpdated, SecretNotLoaded, StopNamed, StartMissing and the load of
+	// the paused set, so none interleaves with another's read-modify-write of
+	// a row, an instance or the paused set. It is taken before mu and never
+	// while mu is held.
 	adminMu sync.Mutex
+	// closing counts the retired remote servers whose sessions still close
+	// in the background, and stopping says that stopAll waits for them, so
+	// none may start any more. An addition reads stopping under mu.
+	closing  sync.WaitGroup
+	stopping bool
+	// secretsStale says that the last refresh of the credential cache
+	// failed (SecretsLoaded).
+	secretsStale atomic.Bool
 }
 
 // instance is one managed app. app is the row it started from and is never
@@ -276,9 +292,11 @@ type instance struct {
 	spawnEcho []string
 	// spawnRow is the stored row a command or oci process was started with,
 	// by its id alone, and nil when it started with none. Every call of the
-	// process names it, whatever the broker holds after. It is set with
+	// process names it, whatever the broker holds after. spawnSum is the
+	// SHA-256 of that row's value, for secretChanged. Both are set with
 	// spawnEcho and never written after.
 	spawnRow  *Secret
+	spawnSum  [sha256.Size]byte
 	echoTools string
 	// inputRefused names the tools the last probe left out for an input
 	// schema that is not an object schema, so a change is logged once.
@@ -429,7 +447,7 @@ func (m *Manager) Load(ctx context.Context) error {
 			m.opts.Log.Error("manager: stored manifest unreadable", "app", a.Name, "err", err)
 			continue
 		}
-		if err := m.startInstance(ctx, a, mf, true); err != nil {
+		if err := m.startInstance(ctx, a, mf, true, nil); err != nil {
 			m.opts.Log.Error("manager: restart failed", "app", a.Name, "err", err)
 		}
 	}
@@ -510,14 +528,16 @@ func (m *Manager) Install(ctx context.Context, mf Manifest, source string) (stor
 		return store.App{}, err
 	}
 
-	if err := m.startInstance(ctx, row, mf, false); err != nil {
+	if err := m.startInstance(ctx, row, mf, false, nil); err != nil {
 		return row, err
 	}
 	return row, nil
 }
 
-// startInstance registers and starts the runtime for an app row.
-func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest, booted bool) error {
+// startInstance registers and starts the runtime for an app row. was is the
+// instance a changed secret starts again on the same manifest, whose tools
+// the new one is held against (keepInventory), and nil on any other start.
+func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest, booted bool, was *instance) error {
 	inst := &instance{
 		app:      row,
 		manifest: mf,
@@ -543,11 +563,11 @@ func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest,
 		spec := *mf.Straza.Runtime.Command
 		if extra, echo, row := m.commandEnvSecret(inst); row != nil {
 			spec.Env = append(append([]EnvVar{}, spec.Env...), extra)
-			inst.spawnEcho, inst.spawnRow = echo, &Secret{ID: row.ID}
+			inst.spawnEcho, inst.spawnRow, inst.spawnSum = echo, &Secret{ID: row.ID}, sha256.Sum256([]byte(row.Value))
 		} else if mf.CredentialKind() != CredentialNone {
 			// Fail closed: never spawn a credentialed app uncredentialed.
 			m.register(inst)
-			m.setStatus(ctx, inst, StatusPending, "waiting for a credential (strazactl apps secret set)")
+			m.setStatus(ctx, inst, StatusPending, waitingForSecret)
 			return nil
 		}
 		rt := NewCommandRuntime(row.Name, spec, nil, inst.ring)
@@ -586,10 +606,10 @@ func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest,
 		var injectEnv *EnvVar
 		if e, echo, row := m.commandEnvSecret(inst); row != nil {
 			injectEnv = &e
-			inst.spawnEcho, inst.spawnRow = echo, &Secret{ID: row.ID}
+			inst.spawnEcho, inst.spawnRow, inst.spawnSum = echo, &Secret{ID: row.ID}, sha256.Sum256([]byte(row.Value))
 		} else if mf.CredentialKind() != CredentialNone {
 			m.register(inst)
-			m.setStatus(ctx, inst, StatusPending, "waiting for a credential (strazactl apps secret set)")
+			m.setStatus(ctx, inst, StatusPending, waitingForSecret)
 			return nil
 		}
 		rt, err := NewOCIRuntime(row.Name, *mf.Straza.Runtime.OCI, injectEnv, inst.ring)
@@ -619,6 +639,7 @@ func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest,
 		}
 		rt := NewRestRuntime(row.Name, *mf.Straza.Runtime.Rest, inject, inst.ring)
 		rt.AllowLoopback = m.opts.AllowLoopbackUpstreams
+		rt.marks = addressMarks{key: m.opts.AddressKey, app: row.ID}
 		if service && mf.Straza.Credential.ServiceToken != nil {
 			rt.withServiceToken(*mf.Straza.Credential.ServiceToken, m.opts.Log)
 		}
@@ -629,6 +650,9 @@ func (m *Manager) startInstance(ctx context.Context, row store.App, mf Manifest,
 		return nil
 	}
 
+	if was != nil {
+		inst.keepInventory(was)
+	}
 	m.register(inst)
 	if err := inst.runtime.Start(context.WithoutCancel(ctx)); err != nil {
 		m.setStatus(ctx, inst, StatusFailed, err.Error())
@@ -662,20 +686,41 @@ func (m *Manager) register(inst *instance) {
 	old := m.byName[inst.app.Name]
 	m.byName[inst.app.Name] = inst
 	m.mu.Unlock()
-	retire(old)
+	m.retire(old)
 }
 
 // retire marks an instance dead (so late callbacks become no-ops) and stops
-// its runtime.
-func retire(inst *instance) {
+// its runtime. The sessions of a remote server close in the background,
+// because each close waits for the calls on its session, and the caller may
+// hold the config lock that every check-in and publish waits for. A call
+// that runs still ends with its answer or by its own deadline.
+func (m *Manager) retire(inst *instance) {
 	if inst == nil {
 		return
 	}
 	inst.mu.Lock()
 	inst.dead = true
 	inst.mu.Unlock()
-	if inst.runtime != nil {
-		inst.runtime.Stop()
+	switch rt := inst.runtime.(type) {
+	case nil:
+	case *RemoteRuntime:
+		m.closeRemote(rt.halt())
+	default:
+		rt.Stop()
+	}
+}
+
+// closeRemote runs closeSessions in the background and counts it in closing,
+// or runs it before it returns once stopAll waits.
+func (m *Manager) closeRemote(closeSessions func()) {
+	m.mu.Lock()
+	stopping := m.stopping
+	if !stopping {
+		m.closing.Go(closeSessions)
+	}
+	m.mu.Unlock()
+	if stopping {
+		closeSessions()
 	}
 }
 
@@ -691,7 +736,7 @@ func (m *Manager) stop(ctx context.Context, name string) error {
 	if !ok {
 		return store.ErrNotFound
 	}
-	retire(inst)
+	m.retire(inst)
 	inst.mu.Lock()
 	inst.status = StatusStopped
 	row := inst.app
@@ -786,9 +831,13 @@ func (m *Manager) stopInstance(name string) {
 	inst := m.byName[name]
 	delete(m.byName, name)
 	m.mu.Unlock()
-	retire(inst)
+	m.retire(inst)
 }
 
+// stopAll stops every instance and returns once the sessions of every remote
+// server are closed, those of a server retired before it included, so each
+// upstream hears that its sessions ended. The remote servers come first,
+// because they close in the background and a process can take seconds to end.
 func (m *Manager) stopAll() {
 	m.mu.Lock()
 	insts := make([]*instance, 0, len(m.byName))
@@ -797,9 +846,17 @@ func (m *Manager) stopAll() {
 	}
 	m.byName = map[string]*instance{}
 	m.mu.Unlock()
-	for _, i := range insts {
-		retire(i)
+	for _, first := range []bool{true, false} {
+		for _, i := range insts {
+			if _, remote := i.runtime.(*RemoteRuntime); remote == first {
+				m.retire(i)
+			}
+		}
 	}
+	m.mu.Lock()
+	m.stopping = true
+	m.mu.Unlock()
+	m.closing.Wait()
 }
 
 // onRuntimeState maps command-runtime supervision onto the FSM.
@@ -834,7 +891,7 @@ func (m *Manager) probe(ctx context.Context, inst *instance) {
 	secret := m.appSecret(inst)
 	if _, rest := inst.runtime.(*RestRuntime); rest && m.opts.Secrets != nil && inst.manifest.CredentialKind() == CredentialServiceToken {
 		// A rest runtime sends nothing at a probe, so the server's own row,
-		// stored for its token address, only feeds the echo check below.
+		// stored to get or sign its token, only feeds the echo check below.
 		secret, _ = m.opts.Secrets.ForRole(inst.app.ID, "", CredentialServiceToken)
 	}
 	tools, err := inst.runtime.Tools(ctx, secret)
@@ -1042,30 +1099,6 @@ func (m *Manager) HealthCheckOne(ctx context.Context, name string) (AppView, boo
 	return inst.view(), true
 }
 
-// SecretUpdated re-resolves credentials for one app: pending credentialed
-// supervised apps (command and oci both park in StatusPending until a secret
-// arrives) get their (re)start from the row as stored now, others a fresh
-// probe.
-func (m *Manager) SecretUpdated(ctx context.Context, appID string) {
-	ctx = asked(ctx)
-	m.adminMu.Lock()
-	defer m.adminMu.Unlock()
-	for _, inst := range m.instances() {
-		if inst.app.ID != appID {
-			continue
-		}
-		inst.mu.Lock()
-		status := inst.status
-		inst.mu.Unlock()
-		supervised := inst.app.RuntimeKind == RuntimeCommand || inst.app.RuntimeKind == RuntimeOCI
-		if supervised && (status == StatusPending || inst.runtime == nil) {
-			m.restartParked(ctx, inst.app)
-			continue
-		}
-		m.probe(ctx, inst)
-	}
-}
-
 func (m *Manager) instances() []*instance {
 	m.mu.RLock()
 	out := make([]*instance, 0, len(m.byName))
@@ -1139,73 +1172,76 @@ func (m *Manager) Views() []AppView {
 	return out
 }
 
-// Credential resolves the credential a call to appName runs on, from
-// in-memory broker state (request path: no DB), and says where it came
-// from. A kind none app resolves to nothing. A static app resolves the
-// granting role's row, else the server's own, or a command or oci process's
-// own secret, and a service_token app the token got with that row, under
-// ctx. A caller-kind app (oauth or token) resolves the caller's own row; an
-// own row that exists but expired or cannot be opened denies and never
-// falls through. A human with no own row denies. An agent with no
-// own row follows the manifest's credential.agents value: own denies,
-// sponsor uses the sponsor's row when the sponsor allowed agents on it,
-// shared uses the static rows, client_credentials asks ClientTokens for the
-// token of the agent's own client, within that lane's limit under ctx. A
-// command or oci runtime never resolves an own or sponsor row or a client
-// token, whatever the manifest says, because one process is one identity.
-// Every deny names the fix.
-func (m *Manager) Credential(ctx context.Context, appName string, c Caller) (Resolved, error) {
+// planCredential resolves the credential a call to appName runs on from
+// in-memory broker state (request path: no DB) and says where it came from,
+// or answers what gets it when it is a token Straza asks for. A kind none
+// app resolves to nothing, a static app to the granting role's row, else the
+// server's own, or a command or oci process's own secret, and a
+// service_token app to the token got with that row, or signed with the
+// server's own. A caller-kind app (oauth or token) resolves the caller's own
+// row, and one that expired or cannot be opened denies and never falls
+// through. With none a human denies, and an
+// agent follows credential.agents: own denies, sponsor uses the sponsor's
+// row when the sponsor allowed agents on it, shared uses the static rows,
+// client_credentials gets the token of the agent's own client. A command or
+// oci runtime never resolves an own or sponsor row or a client token,
+// because one process is one identity. Every deny names the fix.
+func (m *Manager) planCredential(appName string, c Caller) (res Resolved, fetch *tokenFetch, err error) {
 	m.mu.RLock()
 	inst, ok := m.byName[appName]
 	m.mu.RUnlock()
 	if !ok || inst.runtime == nil {
-		return Resolved{}, notRunning(appName)
+		return Resolved{}, nil, notRunning(appName)
 	}
 	kind := inst.manifest.CredentialKind()
 	if kind == CredentialNone {
-		return Resolved{}, nil
+		return Resolved{}, nil, nil
 	}
 	if m.opts.Secrets == nil {
-		return Resolved{}, m.missingCredential(inst, kind, c.GrantingRole)
+		return Resolved{}, nil, m.missingCredential(inst, kind, c.GrantingRole)
 	}
 	if kind == CredentialServiceToken {
-		return m.serviceCredential(ctx, inst, c)
+		fetch, err = m.serviceCredential(inst, c)
+		return Resolved{}, fetch, err
 	}
 	if !inst.manifest.CallerKind() {
-		return m.sharedCredential(inst, c)
+		res, err = m.sharedCredential(inst, c)
+		return res, nil, err
 	}
 	if rk := inst.manifest.Straza.Runtime.Kind; rk != RuntimeRemote && rk != RuntimeRest {
-		return Resolved{}, fmt.Errorf("app %s runs as one %s process and cannot carry a credential per caller. Its manifest must use kind static", inst.app.Name, rk)
+		return Resolved{}, nil, fmt.Errorf("app %s runs as one %s process and cannot carry a credential per caller. Its manifest must use kind static", inst.app.Name, rk)
 	}
 	own := m.opts.Secrets.ForUser(inst.app.ID, c.UserID)
 	if own.Secret != nil {
-		return Resolved{Secret: own.Secret, Source: SourceOwn}, nil
+		return Resolved{Secret: own.Secret, Source: SourceOwn}, nil, nil
 	}
 	if own.Present {
-		return Resolved{}, m.unusableOwnRow(inst, "", own)
+		return Resolved{}, nil, m.unusableOwnRow(inst, "", own)
 	}
 	if !c.Agent {
-		return Resolved{}, m.missingCredential(inst, kind, c.GrantingRole)
+		return Resolved{}, nil, m.missingCredential(inst, kind, c.GrantingRole)
 	}
 	switch inst.manifest.AgentsSource() {
 	case AgentsSponsor:
-		return m.sponsorCredential(inst, c)
+		res, err = m.sponsorCredential(inst, c)
+		return res, nil, err
 	case AgentsShared:
-		res, err := m.sharedCredential(inst, c)
+		res, err = m.sharedCredential(inst, c)
 		if other := (*storedForOther)(nil); errors.As(err, &other) {
-			return Resolved{}, err
+			return Resolved{}, nil, err
 		}
 		if err != nil {
 			if inst.manifest.CredentialKind() == CredentialOAuth {
-				return Resolved{}, fmt.Errorf("%s and no shared secret is set for the server. An administrator sets %s", lack(inst, c), sharedFix(inst))
+				return Resolved{}, nil, fmt.Errorf("%s and no shared secret is set for the server. An administrator sets %s", lack(inst, c), sharedFix(inst))
 			}
-			return Resolved{}, fmt.Errorf("%s and no shared secret is set for the server. %s, or %s", lack(inst, c), m.agentFix(inst, c), sharedFix(inst))
+			return Resolved{}, nil, fmt.Errorf("%s and no shared secret is set for the server. %s, or %s", lack(inst, c), m.agentFix(inst, c), sharedFix(inst))
 		}
-		return res, nil
+		return res, nil, nil
 	case AgentsClientCredentials:
-		return m.clientCredential(ctx, inst, c)
+		fetch, err = m.clientCredential(inst, c)
+		return Resolved{}, fetch, err
 	default:
-		return Resolved{}, fmt.Errorf("%s. %s", lack(inst, c), m.agentFix(inst, c))
+		return Resolved{}, nil, fmt.Errorf("%s. %s", lack(inst, c), m.agentFix(inst, c))
 	}
 }
 
@@ -1233,24 +1269,28 @@ func (m *Manager) ProbeWith(ctx context.Context, appName string, secret *Secret)
 	return false, fmt.Errorf("app %s runs as one process and cannot take a credential per caller", appName)
 }
 
-// clientCredential resolves an agent's call onto the token of its own client
-// at the server's provider. The client id is the username of the verified
-// session and the Entra agent identity is the one its check-in read, and
-// nothing else, because whoever chooses them chooses the identity the
-// upstream sees. The secret id is stable per server and agent, so the
-// upstream session pool closes the old session when the token is renewed.
-func (m *Manager) clientCredential(ctx context.Context, inst *instance, c Caller) (Resolved, error) {
+// clientCredential answers what gets the token of an agent's own client at
+// the server's provider, which the agent's call runs on. The client id is
+// the username of the verified session and the Entra agent identity is the
+// one its check-in read, and nothing else, because whoever chooses them
+// chooses the identity the upstream sees. The secret id is stable per server
+// and agent, so the upstream session pool closes the old session when the
+// token is renewed.
+func (m *Manager) clientCredential(inst *instance, c Caller) (*tokenFetch, error) {
 	if m.opts.ClientTokens == nil {
-		return Resolved{}, &serverFault{fmt.Errorf("agent %s could not get a %s token, because this strazad started without its client credentials lane. An administrator reads the strazad log from its start", c.User, inst.app.Name)}
+		return nil, &serverFault{fmt.Errorf("agent %s could not get a %s token, because this strazad started without its client credentials lane. An administrator reads the strazad log from its start", c.User, inst.app.Name)}
 	}
-	token, err := m.opts.ClientTokens.Token(ctx, ClientTokenRequest{
+	req := ClientTokenRequest{
 		Provider: oauthProviderOf(inst.manifest), Server: inst.app.Name, ServerID: inst.app.ID,
 		UserID: c.UserID, ClientID: c.User, EntraAgentID: c.EntraAgentID, Session: c.Session,
-	})
-	if err != nil {
-		return Resolved{}, err
 	}
-	return Resolved{Secret: &Secret{ID: "client_credentials:" + inst.app.ID + ":" + c.UserID, Value: token}, Source: SourceClientCredentials}, nil
+	return &tokenFetch{ready: func() error { return m.opts.ClientTokens.Ready(req) }, get: func(ctx context.Context) (Resolved, error) {
+		token, err := m.opts.ClientTokens.Token(ctx, req)
+		if err != nil {
+			return Resolved{}, err
+		}
+		return Resolved{Secret: &Secret{ID: "client_credentials:" + inst.app.ID + ":" + c.UserID, Value: token}, Source: SourceClientCredentials}, nil
+	}}, nil
 }
 
 // sharedCredential resolves the stored static row a call runs on. A remote
@@ -1324,19 +1364,19 @@ func sharedFix(inst *instance) string {
 	return "a shared one with strazactl apps secret set " + inst.app.Name + ", which asks for the value at a hidden prompt"
 }
 
-// pageRef names the credentials page in a deny sentence, after the given
+// pageRef names the MCP servers page in a deny sentence, after the given
 // possessive (your or their), with its URL when the server knows one.
 func (m *Manager) pageRef(whose string) string {
 	if m.opts.ConnectPageURL == "" {
-		return whose + " credentials page"
+		return whose + " MCP servers page"
 	}
-	return whose + " credentials page at " + m.opts.ConnectPageURL
+	return whose + " MCP servers page at " + m.opts.ConnectPageURL
 }
 
 // agentFix is the sentence naming how an agent with no row of its own gets
 // a credential. On an oauth app an agent cannot sign in, so an administrator
 // routes it by the server's credential.agents value; on a token app its
-// sponsor pastes on their credentials page or an administrator pastes with
+// sponsor pastes on their MCP servers page or an administrator pastes with
 // strazactl.
 func (m *Manager) agentFix(inst *instance, c Caller) string {
 	if inst.manifest.CredentialKind() == CredentialOAuth {
@@ -1378,21 +1418,21 @@ func (m *Manager) unusableOwnRow(inst *instance, sponsor string, row UserCredent
 	return &serverFault{fmt.Errorf("%s %s for app %s cannot be opened by this server. %s on %s", whose, noun, inst.app.Name, back, page)}
 }
 
-// Call invokes one upstream tool for the verified Straza session and the
-// label of its MCP connection, conn (CallInput.Conn), with the
-// credential Credential resolved (nil for a kind none app) and the _meta
-// Straza sets on the call (nil for none). It fails closed: a credentialed
-// app is never called with a nil secret, and no app is called for an empty
-// session, which would put the caller on the upstream session Straza keeps
-// for itself. The runtime's error comes back as shown writes it, because the
-// gateway answers it to the AI agent. A reply or an error that holds the
-// credential Straza injected for the call, as echoes judges it, answers no
-// result and ErrCredentialEcho instead. A call that may have run logs the
-// runtime's own error at Warn, which its answer leaves out, an answer over
-// the cap or a tool's limit logs a Warn with the session, and only a rest
-// server's result keeps ai.straza/http-status. Every runtime's reply passes
-// here, so the echo check covers every runtime's credential alike.
-func (m *Manager) Call(ctx context.Context, session, conn, appName, tool string, args json.RawMessage, secret *Secret, meta map[string]any) (*mcp.CallToolResult, error) {
+// Do runs one tool of the MCP server appName with in, on the credential that
+// Credential resolved. It fails closed: a credentialed app is never called with
+// a nil secret, and no app is called for an empty session, which would put the
+// caller on the upstream session Straza keeps for itself. A call with files is
+// not sent to a server that runs on another runtime than rest by now. The
+// runtime's error comes back as shown writes it, because the gateway answers it
+// to the AI agent. A reply or an error that holds the credential Straza injected
+// for the call, as echoes judges it, answers no result and ErrCredentialEcho
+// instead. An answer that asks for input is a mcphold.InputRequiredError. A call
+// that may have run logs the runtime's own error at Warn, which its answer
+// leaves out, an answer over the cap or a tool's limit logs a Warn with the
+// session, and only a rest server's result keeps ai.straza/http-status. Every
+// runtime's reply passes here, so the echo check covers every credential alike.
+func (m *Manager) Do(ctx context.Context, appName string, in CallInput) (*mcp.CallToolResult, error) {
+	session, tool, secret := in.Session, in.Tool, in.Secret
 	m.mu.RLock()
 	inst, ok := m.byName[appName]
 	m.mu.RUnlock()
@@ -1411,11 +1451,19 @@ func (m *Manager) Call(ctx context.Context, session, conn, appName, tool string,
 	if secret != nil && secret.issuer != tokensOf(inst.runtime) {
 		return nil, &republished{name: appName}
 	}
+	// A process runs every call on the row it started with, and the call's
+	// record names the row the credential step resolved.
+	if secret != nil && inst.spawnRow != nil && secret.ID != inst.spawnRow.ID {
+		return nil, &SecretChangedError{Server: appName}
+	}
+	if _, rest := inst.runtime.(*RestRuntime); in.Files != nil && !rest {
+		return nil, notRunning(appName)
+	}
 	values := inst.echoValues(secret)
 	// The echo scan works only when a value is at least echoMin long, and
 	// every booking of the call carries whether it will, the read's too.
 	ctx = withAnswerScan(ctx, slices.ContainsFunc(values, func(v string) bool { return len(v) >= echoMin }))
-	res, err := inst.runtime.Call(ctx, CallInput{Tool: tool, Args: args, Secret: secret, Session: session, Conn: conn, Meta: meta})
+	res, err := inst.runtime.Call(ctx, in)
 	text := serverText(err)
 	res, err = onlyRestStatus(inst.runtime, res), shownErr(err)
 	// A result, or the text of any error, is booked whole on the charge ctx
@@ -1423,12 +1471,12 @@ func (m *Manager) Call(ctx context.Context, session, conn, appName, tool string,
 	// answers no result and ErrAnswerNoMemory, also for a call not sent.
 	switch {
 	case res != nil && err == nil:
-		answer, printed := answerSize(res)
-		if !chargeAnswer(ctx, answer, printed) {
+		answer, printed, values := answerSize(res)
+		if !chargeAnswer(ctx, answer, printed, values) {
 			return nil, ErrAnswerNoMemory
 		}
 	case err != nil:
-		if !chargeAnswer(ctx, int64(len(text)), printedLen(text)) {
+		if !chargeAnswer(ctx, int64(len(text)), printedLen(text), 0) {
 			return nil, ErrAnswerNoMemory
 		}
 	}
@@ -1451,7 +1499,16 @@ func (m *Manager) Call(ctx context.Context, session, conn, appName, tool string,
 		}
 		m.opts.Log.Warn("manager: a call may have run, and no answer Straza could read came back", "app", appName, "tool", tool, "err", cause)
 	}
-	return res, err
+	if err != nil {
+		return nil, err
+	}
+	return mcphold.FinishedCall(appName, res)
+}
+
+// Call is Do for a call that names no user and sends no file, with conn as its
+// CallInput.Conn and meta as its CallInput.Meta.
+func (m *Manager) Call(ctx context.Context, session, conn, appName, tool string, args json.RawMessage, secret *Secret, meta map[string]any) (*mcp.CallToolResult, error) {
+	return m.Do(ctx, appName, CallInput{Tool: tool, Args: args, Secret: secret, Session: session, Conn: conn, Meta: meta})
 }
 
 // echoValues answers what an answer of inst on secret must not hold: for a
@@ -1523,8 +1580,11 @@ func (m *Manager) missingCredential(inst *instance, kind, role string) error {
 		return fmt.Errorf("MCP server %s needs your own token and none is stored for you. Run straza connect %s, or paste one on %s",
 			inst.app.Name, inst.app.Name, m.pageRef("your"))
 	case CredentialServiceToken:
+		if inst.manifest.ServiceToken().SignsItself() {
+			return fmt.Errorf(tokenOwnMissing, inst.app.Name, inst.app.Name)
+		}
 		// A private key has many lines, which the hidden prompt cannot take.
-		if st := inst.manifest.Straza.Credential.ServiceToken; st != nil && st.Grant == "assertion" {
+		if inst.manifest.ServiceToken().TakesKey() {
 			if role != "" {
 				return fmt.Errorf(`MCP server %s gets its own token with a private key, and none is stored for the server or for the role %s, which lets you call this tool. An administrator pastes it on the server's page in the console, or sets it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set %s --role %s`,
 					inst.app.Name, role, inst.app.Name, role)
@@ -1552,14 +1612,14 @@ func (m *Manager) missingCredential(inst *instance, kind, role string) error {
 // agent on the shared secret lacks. Each pair is the server's row, then the
 // role's.
 const (
-	otherStatic     = "MCP server %[1]s sends a stored secret, and the one stored for the server was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s, which asks for the value at a hidden prompt"
-	otherStaticRole = "MCP server %[1]s sends a stored secret, and the one stored for the role %[2]s, which lets you call this tool, was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s --role %[2]s, which asks for the value at a hidden prompt"
+	otherStatic     = "MCP server %[1]s sends a stored secret, and the one stored for the server was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s, which asks for the value at a hidden prompt"
+	otherStaticRole = "MCP server %[1]s sends a stored secret, and the one stored for the role %[2]s, which lets you call this tool, was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s --role %[2]s, which asks for the value at a hidden prompt"
 	otherClient     = "MCP server %[1]s gets its own token with a client secret, and the secret stored for the server was saved to be sent as it is, so Straza does not use it at the token address. An administrator stores the client secret again with strazactl apps secret set %[1]s, which asks for the value at a hidden prompt"
 	otherClientRole = "MCP server %[1]s gets its own token with a client secret, and the secret stored for the role %[2]s, which lets you call this tool, was saved to be sent as it is, so Straza does not use it at the token address. An administrator stores the client secret again with strazactl apps secret set %[1]s --role %[2]s, which asks for the value at a hidden prompt"
 	otherKey        = `MCP server %[1]s gets its own token with a private key, and the secret stored for the server was saved to be sent as it is, so Straza does not sign with it. An administrator pastes the key on the server's page in the console, or sets it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set %[1]s`
 	otherKeyRole    = `MCP server %[1]s gets its own token with a private key, and the secret stored for the role %[2]s, which lets you call this tool, was saved to be sent as it is, so Straza does not sign with it. An administrator pastes the key on the server's page in the console, or sets it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set %[1]s --role %[2]s`
-	otherShared     = "%[3]s, and the shared secret stored for the server was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s, which asks for the value at a hidden prompt"
-	otherSharedRole = "%[3]s, and the secret stored for the role %[2]s, which lets it call this tool, was saved for a token address, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s --role %[2]s, which asks for the value at a hidden prompt"
+	otherShared     = "%[3]s, and the shared secret stored for the server was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s, which asks for the value at a hidden prompt"
+	otherSharedRole = "%[3]s, and the secret stored for the role %[2]s, which lets it call this tool, was saved for the server's own token, so Straza does not send it. An administrator stores it again with strazactl apps secret set %[1]s --role %[2]s, which asks for the value at a hidden prompt"
 )
 
 // storedForOther is the refusal of a call whose stored row was saved for
@@ -1577,7 +1637,7 @@ func (e *storedForOther) Error() string { return e.text }
 func otherKind(inst *instance, c Caller, scope string) error {
 	app, role := otherStatic, otherStaticRole
 	switch kind := inst.manifest.CredentialKind(); {
-	case kind == CredentialServiceToken && inst.manifest.Straza.Credential.ServiceToken != nil && inst.manifest.Straza.Credential.ServiceToken.Grant == "assertion":
+	case inst.manifest.ServiceToken().TakesKey():
 		app, role = otherKey, otherKeyRole
 	case kind == CredentialServiceToken:
 		app, role = otherClient, otherClientRole
@@ -1662,13 +1722,19 @@ func (m *Manager) commandEnvSecret(inst *instance) (EnvVar, []string, *Secret) {
 	return EnvVar{Name: in.Name, Value: strings.ReplaceAll(in.Template, SecretPlaceholder, secret.Value)}, echoValues(in.Template, secret.Value), secret
 }
 
+// Served reports whether the catalogs hold the tools of a server with this
+// status.
+func Served(status string) bool { return status == StatusRunning || status == StatusDegraded }
+
 // setStatus records an FSM transition (memory + the row's status column)
 // when it changes and reports whether it changed, so a caller can log the
 // probe that wrote the reason once per transition instead of once per tick.
 // Dead (replaced or removed) instances are ignored so late supervisor
 // callbacks cannot clobber their successor's state. The reason is kept as
 // shown writes it, because every app answer, the recheck record and the
-// drafts check read it.
+// drafts check read it. The catalog subscribers hear after each transition
+// that Served tells apart, because a catalog built before it lacks the
+// server or still holds it.
 func (m *Manager) setStatus(ctx context.Context, inst *instance, status, detail string) bool {
 	detail = shown(detail)
 	inst.mu.Lock()
@@ -1679,9 +1745,13 @@ func (m *Manager) setStatus(ctx context.Context, inst *instance, status, detail 
 	if inst.status != status {
 		inst.statusSince = time.Now()
 	}
+	moved := Served(inst.status) != Served(status)
 	inst.status = status
 	inst.detail = detail
 	inst.mu.Unlock()
+	if moved {
+		m.fireChange()
+	}
 
 	inst.ring.Append(fmt.Sprintf("status → %s %s", status, detail))
 	if err := m.opts.Store.Apps().SetStatus(ctx, inst.app.ID, status); err != nil {

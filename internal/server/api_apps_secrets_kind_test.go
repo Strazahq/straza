@@ -178,10 +178,10 @@ spec:
 
 	runCallerRows(t, app, base, "pick", api, []callerRow{
 		{name: "r1's tool on r1's row", tok: annTok, user: ann.ID, tool: "one",
-			deny: "MCP server pick sends a stored secret, and the one stored for the role r1, which lets you call this tool, was saved for a token address, so Straza does not send it. " +
+			deny: "MCP server pick sends a stored secret, and the one stored for the role r1, which lets you call this tool, was saved for the server's own token, so Straza does not send it. " +
 				"An administrator stores it again with strazactl apps secret set pick --role r1, which asks for the value at a hidden prompt"},
 		{name: "r2's tool on the server's row", tok: annTok, user: ann.ID, tool: "two",
-			deny: "MCP server pick sends a stored secret, and the one stored for the server was saved for a token address, so Straza does not send it. " +
+			deny: "MCP server pick sends a stored secret, and the one stored for the server was saved for the server's own token, so Straza does not send it. " +
 				"An administrator stores it again with strazactl apps secret set pick, which asks for the value at a hidden prompt"},
 	})
 	for tool, role := range map[string]string{"one": "r1", "two": "r2"} {

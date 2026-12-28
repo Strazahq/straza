@@ -232,12 +232,12 @@ func kimDenials(t *testing.T, app *App, kim store.User, session string, want int
 // that subject's roles. kim's session is cached on a and on b, dev is
 // removed and only b hears it, and kim's refresh lands on b, which mints a
 // token without dev. a has not heard the change and still holds the
-// subject from before, so each reader of the cache on a answers that token
-// with the check-in-again 401 and writes no record, a refresh that lands on
-// b again changes nothing on a, and once a heard the change and a refresh
-// lands on a the call meets the unknown tool with one deny record. Before
-// the removal a token b minted for the same roles is served on a with no
-// check-in.
+// subject from before, so a rebuilds the subject from the store, and each
+// reader of the cache on a serves that token without dev. A refresh that
+// lands on b again changes nothing on a, and once a heard the change and a
+// refresh lands on a the call meets the unknown tool again, with one deny
+// record for each echo call a refused. Before the removal a token b minted
+// for the same roles is served on a with no check-in.
 func TestReplicaServesOnlyTheTokensRoles(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -264,57 +264,98 @@ func TestReplicaServesOnlyTheTokensRoles(t *testing.T) {
 		replicaEvent{"straza.identity.updated", map[string]any{"id": w.kim.ID}}.payload(t, "strazad/c"))
 	tok = checkInAgain(t, w.baseB, tok)
 
-	errorOf := func(body map[string]any) string { s, _ := body["error"].(string); return s }
+	// answer is the status and what an answer says: its error, the tools
+	// it lists, or the effect of a decision.
+	answer := func(code int, body map[string]any) string {
+		switch e := body["error"].(type) {
+		case string:
+			return fmt.Sprint(code, " ", e)
+		case map[string]any:
+			return fmt.Sprint(code, " ", e["message"])
+		}
+		if res, _ := body["result"].(map[string]any); res != nil {
+			var names []string
+			tools, _ := res["tools"].([]any)
+			for _, tl := range tools {
+				m, _ := tl.(map[string]any)
+				names = append(names, fmt.Sprint(m["name"]))
+			}
+			return fmt.Sprint(code, " ", names)
+		}
+		return fmt.Sprint(code, " ", body["effect"])
+	}
+	unknownEcho := `200 unknown tool "echoapp__echo"`
 	for _, tc := range []struct {
 		name string
 		send func() (int, map[string]any)
+		want string
 	}{
 		{"a tools/call on /mcp", func() (int, map[string]any) {
 			code, body, _ := mcpCall(t, w.baseA, tok, "tools/call", echoParams)
 			return code, body
-		}},
+		}, unknownEcho},
 		{"a tools/list on /mcp", func() (int, map[string]any) {
 			code, body, _ := mcpCall(t, w.baseA, tok, "tools/list", nil)
 			return code, body
-		}},
+		}, "200 [straza__whoami]"},
 		{"a tools/call on the server's own endpoint", func() (int, map[string]any) {
 			code, body, _ := mcpPost(t, w.baseA+"/mcp/echoapp", tok, "tools/call", map[string]any{"name": "echo"})
 			return code, body
-		}},
+		}, `200 Straza: no MCP server named "echoapp" is in your catalog. Check the name, or ask an administrator for access to it.`},
 		{"a hook decision", func() (int, map[string]any) {
 			return decide(t, w.baseA, tok, map[string]any{"kind": "tool.pre", "tool": "shell.exec", "command": "ls"})
-		}},
+		}, "200 allow"},
 		{"a git grant", func() (int, map[string]any) {
 			return postJSONAuth(t, w.baseA+"/v1/grants", tok, map[string]any{})
-		}},
+		}, fmt.Sprint(http.StatusForbidden, " ", grantUnboundMsg)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if code, body := tc.send(); code != http.StatusUnauthorized || errorOf(body) != sessionStateExpiredMsg {
-				t.Errorf("a answered the token b minted without dev with %d %v, want 401 %q", code, body, sessionStateExpiredMsg)
+			if got := answer(tc.send()); got != tc.want {
+				t.Errorf("a answered the token b minted without dev with %s, want %s", got, tc.want)
 			}
 		})
 	}
+	if e, ok := w.a.subjects.lookup(session); !ok || slices.Contains(e.sub.Roles, "dev") {
+		t.Errorf("a holds %v (cached %v) for the token b minted without dev, want a subject without dev", e.sub.Roles, ok)
+	}
 
 	tok = checkInAgain(t, w.baseB, tok)
-	if code, body, _ := mcpCall(t, w.baseA, tok, "tools/call", echoParams); code != http.StatusUnauthorized || errorOf(body) != sessionStateExpiredMsg {
-		t.Errorf("after a second refresh on b, a answered %d %v, want 401 %q", code, body, sessionStateExpiredMsg)
+	code, body, _ := mcpCall(t, w.baseA, tok, "tools/call", echoParams)
+	if got := answer(code, body); got != unknownEcho {
+		t.Errorf("after a second refresh on b, a answered %s, want %s", got, unknownEcho)
 	}
 	w.a.convCons.Handle(ctx, "straza.identity.updated",
 		replicaEvent{"straza.identity.updated", map[string]any{"id": w.kim.ID}}.payload(t, w.b.instance))
 	tok = checkInAgain(t, w.baseA, tok)
-	_, body, raw := mcpCall(t, w.baseA, tok, "tools/call", echoParams)
-	if rpcErr, _ := body["error"].(map[string]any); rpcErr["message"] != `unknown tool "echoapp__echo"` {
-		t.Errorf("after a refresh on a, a answered %s, want the unknown tool", raw)
+	code, body, _ = mcpCall(t, w.baseA, tok, "tools/call", echoParams)
+	if got := answer(code, body); got != unknownEcho {
+		t.Errorf("after a refresh on a, a answered %s, want %s", got, unknownEcho)
 	}
-	kimDenials(t, w.a, w.kim, session, 1)
+	// Three echo calls on /mcp and one on the server's own endpoint, each
+	// refused with the reason of its lane.
+	recs := awaitMCPRecords(t, w.a, 4, func(d map[string]any) bool {
+		return d["session"] == session && d["app"] == "echoapp" && d["toolName"] == "echo" && d["effect"] == "deny"
+	})
+	reasons := map[string]int{}
+	for _, d := range recs {
+		if d["user"] != w.kim.ID {
+			t.Errorf("the deny record = %v, want kim's id", d)
+		}
+		reasons[fmt.Sprint(d["reason"])]++
+	}
+	want := map[string]int{`unknown tool "echoapp__echo": no access row for this session's roles admits it`: 3,
+		`Straza: no MCP server named "echoapp" is in your catalog. Check the name, or ask an administrator for access to it.`: 1}
+	if fmt.Sprint(reasons) != fmt.Sprint(want) {
+		t.Errorf("the deny records give the reasons %v, want %v", reasons, want)
+	}
 }
 
-// TestRefreshReadsRolesAgainAfterOneTokenLifetime pins the bound on a
-// replica that missed the identity event of a role removal: its resolver
-// keeps the roles it read for at most one session token lifetime, so a
-// refresh within it keeps the removed role and the first refresh after it
-// drops the role, and the call it then refuses writes one deny record.
-func TestRefreshReadsRolesAgainAfterOneTokenLifetime(t *testing.T) {
+// TestRefreshReadsRolesAReplicaMissed pins a refresh on a replica that
+// missed the identity event of a role removal: its resolver keeps the
+// roles it read for up to one session token lifetime, but a refresh reads
+// the store, so a refresh within that lifetime and one after it both drop
+// the role, and each call it then refuses writes one deny record.
+func TestRefreshReadsRolesAReplicaMissed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	clk := &edgeClock{t: time.Now()}
@@ -347,7 +388,7 @@ func TestRefreshReadsRolesAgainAfterOneTokenLifetime(t *testing.T) {
 		at   time.Duration
 		runs bool
 	}{
-		{"a refresh a second before one token lifetime", authn.DefaultTokenTTL - time.Second, true},
+		{"a refresh a second before one token lifetime", authn.DefaultTokenTTL - time.Second, false},
 		{"a refresh at one token lifetime", authn.DefaultTokenTTL, false},
 	} {
 		clk.set(t0.Add(tc.at))
@@ -357,5 +398,5 @@ func TestRefreshReadsRolesAgainAfterOneTokenLifetime(t *testing.T) {
 			t.Errorf("%s: the call answered %s, want it to run %v", tc.name, raw, tc.runs)
 		}
 	}
-	kimDenials(t, app, kim, session, 1)
+	kimDenials(t, app, kim, session, 2)
 }

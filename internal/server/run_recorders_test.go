@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/secrets"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -136,4 +138,116 @@ func recorderRows(t *testing.T, cfg config.Config, kid string) int {
 		}
 	}
 	return found
+}
+
+// heldRenewal holds every write of a renewed sign-in until release is
+// closed or the write's context ends, and closes sent at the first.
+type heldRenewal struct {
+	store.Store
+	sent, release chan struct{}
+	once          sync.Once
+}
+
+func (s *heldRenewal) Credentials() store.CredentialRepo {
+	return heldRenewalCreds{s.Store.Credentials(), s}
+}
+
+type heldRenewalCreds struct {
+	store.CredentialRepo
+	s *heldRenewal
+}
+
+func (r heldRenewalCreds) Update(ctx context.Context, was, next store.Credential) (store.Credential, error) {
+	r.s.once.Do(func() { close(r.s.sent) })
+	select {
+	case <-ctx.Done():
+		return store.Credential{}, ctx.Err()
+	case <-r.s.release:
+	}
+	return r.CredentialRepo.Update(ctx, was, next)
+}
+
+// TestRunWaitsForARenewalUnderWay pins what a stop does to a sign-in that is
+// being renewed. Run waits for the provider's answer and for the write, so
+// the store holds the renewed value after it returned, because the provider
+// may take the old refresh token only once. While the provider or the store
+// does not answer, Run waits no longer than for any other recorder.
+func TestRunWaitsForARenewalUnderWay(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		provider bool // the stop arrives during the provider's call, else during the write
+		answers  bool // the one that is waited for answers after the stop arrived
+		want     string
+	}{
+		{"the store answers", false, true, "renewed words"},
+		{"the store does not answer", false, false, "old words"},
+		{"the provider answers", true, true, "renewed words"},
+		{"the provider does not answer", true, false, "old words"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			app, cfg, _, buf, ctx, cancel := spoolApp(t)
+			user, err := app.store.Users().Create(context.Background(), store.User{Username: "ann"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			server, err := app.store.Apps().Create(context.Background(), store.App{Name: "srv", RuntimeKind: "remote", Manifest: "{}"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dueGrant(t, app, server.ID, user.ID, false)
+			held := &heldRenewal{Store: app.store, sent: make(chan struct{}), release: make(chan struct{})}
+			var renewing store.Store = held
+			var during func()
+			if tc.provider {
+				renewing = app.store
+				during = func() { close(held.sent); <-held.release }
+			}
+			var once sync.Once
+			release := func() { once.Do(func() { close(held.release) }) }
+			app.refresher, _ = renewalWorker(t, app, secrets.NewBroker(renewing, app.kek), "renewed words", during)
+			t.Cleanup(release)
+			done := runUntilStopped(t, app, ctx)
+			select {
+			case <-held.sent:
+			case <-time.After(10 * time.Second):
+				t.Fatal("the renewal did not start")
+			}
+			stopped := time.Now()
+			cancel()
+			if tc.answers {
+				time.Sleep(200 * time.Millisecond)
+				select {
+				case <-done:
+					t.Fatal("Run returned while the renewal was under way")
+				default:
+				}
+				release()
+			}
+			waitStopped(t, done)
+			if waited := time.Since(stopped); waited > recorderDrainTimeout+3*time.Second {
+				t.Errorf("Run returned after %s, want the bound of %s", waited, recorderDrainTimeout)
+			}
+			if strings.Contains(buf.String(), "background worker") {
+				t.Errorf("the log reports a worker that was still writing: %s", buf.String())
+			}
+			reopened, err := store.Open(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = reopened.Close() })
+			fresh := secrets.NewBroker(reopened, app.kek)
+			if err := fresh.Refresh(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if row := fresh.ForUser(server.ID, user.ID); row.Secret != nil {
+				got = row.Secret.Value
+			}
+			if got != tc.want {
+				t.Errorf("the store holds %q after the stop, want %q", got, tc.want)
+			}
+		})
+	}
 }

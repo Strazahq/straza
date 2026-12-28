@@ -2,12 +2,12 @@ package authn
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
@@ -43,6 +43,16 @@ func (e *LinkMismatchError) Error() string {
 	return fmt.Sprintf("authn: username %q is bound to another identity", e.User.Username)
 }
 
+// AmbiguousNameError is VerifyLogin's refusal of an IdP-verified identity
+// whose preferred_username several local users have in different upper and
+// lower case and none has exactly. Username is the name the identity
+// provider sent.
+type AmbiguousNameError struct{ Username string }
+
+func (e *AmbiguousNameError) Error() string {
+	return fmt.Sprintf("authn: several users have the username %q in another case", e.Username)
+}
+
 // signInInsertTimeout bounds the insert of a user row that a sign-in
 // creates, the bound of the server's audit record inserts.
 const signInInsertTimeout = 5 * time.Second
@@ -52,16 +62,23 @@ const signInInsertTimeout = 5 * time.Second
 //
 // Mapping order: external_id == oid when the issuer is an Entra tenant and
 // the token carries oid, then external_id == sub, then username ==
-// preferred_username. A user matched by username without an external_id
+// preferred_username, exactly or else in any upper and lower case. A user
+// matched by username without an external_id
 // gets the oid backfilled, or the sub where no oid is read (account
 // linking). With JIT enabled a missing user is created with the same value.
 // An active user matched by sub while the token carries an oid has its
 // external_id rewritten to the oid: the token proves that both name one
 // account.
 type ExternalVerifier struct {
-	verifier *oidc.IDTokenVerifier
-	users    store.UserRepo
-	jit      bool
+	issuerURL, discoveryURL string
+	config                  *oidc.Config
+	client                  *http.Client // for every request to the provider
+	// keys is the provider's key set, nil until a Discover has worked, and
+	// unread the newest reason why none has.
+	keys   atomic.Pointer[providerKeys]
+	unread atomic.Pointer[ProviderUnavailableError]
+	users  store.UserRepo
+	jit    bool
 	// linkOnOID says the issuer is an Entra tenant, whose oid claim links
 	// accounts (entraIssuer).
 	linkOnOID bool
@@ -87,60 +104,23 @@ type ExternalVerifier struct {
 	ProtectedUsername string
 }
 
-// NewExternalVerifier runs OIDC discovery against issuerURL and returns a
-// verifier for tokens with audience clientID. A non-empty discoveryURL is
-// where the discovery document is fetched instead (oidc.discoveryUrl); the
+// NewExternalVerifier returns a verifier for tokens with issuer issuerURL and
+// audience clientID. A non-empty discoveryURL is where the discovery document
+// is fetched instead of the issuer's own address (oidc.discoveryUrl). The
 // document must name issuerURL byte for byte, and tokens must carry it
-// either way. Discovery failure fails the boot: better a loud start than
-// silently unverifiable logins.
-func NewExternalVerifier(ctx context.Context, issuerURL, discoveryURL, clientID string, users store.UserRepo, jit bool) (*ExternalVerifier, error) {
-	var provider *oidc.Provider
-	var err error
-	if discoveryURL == "" {
-		provider, err = oidc.NewProvider(ctx, issuerURL)
-		if err != nil {
-			return nil, fmt.Errorf("authn: oidc discovery %s: %w", issuerURL, err)
-		}
-	} else if provider, err = discoverAt(ctx, issuerURL, discoveryURL); err != nil {
-		return nil, err
+// either way. The verifier takes no sign-in before a Discover has worked,
+// and NewExternalVerifier itself does not use the network.
+func NewExternalVerifier(issuerURL, discoveryURL, clientID string, users store.UserRepo, jit bool) *ExternalVerifier {
+	config := &oidc.Config{ClientID: clientID}
+	for _, alg := range signingAlgs {
+		config.SupportedSigningAlgs = append(config.SupportedSigningAlgs, string(alg))
 	}
-	verifier := provider.Verifier(&oidc.Config{
-		ClientID:             clientID,
-		SupportedSigningAlgs: []string{oidc.RS256, oidc.ES256, oidc.EdDSA},
-	})
-	return &ExternalVerifier{verifier: verifier, users: users, jit: jit, linkOnOID: entraIssuer(issuerURL)}, nil
-}
-
-// discoverAt fetches the discovery document at discoveryURL and builds the
-// provider from it once the document names issuerURL exactly. go-oidc's
-// InsecureIssuerURLContext would skip that comparison, so the document is
-// decoded and compared here instead: the provider's issuer, which the
-// verifier holds every token's iss to, is then the configured one.
-func discoverAt(ctx context.Context, issuerURL, discoveryURL string) (*oidc.Provider, error) {
-	const fix = "Point oidc.discoveryUrl at your identity provider's /.well-known/openid-configuration address"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, discoveryURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("authn: the discovery document address %s, set by oidc.discoveryUrl, is not usable: %w. %s", discoveryURL, err, fix)
+	v := &ExternalVerifier{
+		issuerURL: issuerURL, discoveryURL: discoveryURL, config: config, client: newProviderClient(),
+		users: users, jit: jit, linkOnOID: entraIssuer(issuerURL),
 	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("authn: reach the discovery document at %s, set by oidc.discoveryUrl: %w. Check that strazad can reach that address", discoveryURL, err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("authn: the discovery document at %s, set by oidc.discoveryUrl, answered HTTP %d. %s", discoveryURL, resp.StatusCode, fix)
-	}
-	var doc oidc.ProviderConfig
-	if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&doc); err != nil {
-		return nil, fmt.Errorf("authn: the discovery document at %s, set by oidc.discoveryUrl, is not OpenID Connect discovery JSON: %w. %s", discoveryURL, err, fix)
-	}
-	if doc.IssuerURL != issuerURL {
-		return nil, fmt.Errorf("authn: the discovery document at %s names issuer %q, but oidc.issuer is %q. Set oidc.issuer to the issuer your identity provider puts in its tokens, or point oidc.discoveryUrl at that provider's own discovery document", discoveryURL, doc.IssuerURL, issuerURL)
-	}
-	if doc.JWKSURL == "" {
-		return nil, fmt.Errorf("authn: the discovery document at %s names no jwks_uri, so strazad cannot check token signatures. %s", discoveryURL, fix)
-	}
-	return doc.NewProvider(ctx), nil
+	v.unread.Store(&ProviderUnavailableError{errors.New("authn: strazad has not read the identity provider's discovery document yet")})
+	return v
 }
 
 type externalClaims struct {
@@ -160,9 +140,14 @@ func (v *ExternalVerifier) VerifyLogin(ctx context.Context, rawIDToken string) (
 // local user per the mapping rules above, and returns the token's nonce and
 // auth_time beside the user. A user who is not active comes back as a
 // *DisabledUserError. An auth_time that is not a number refuses the token.
-// Every refusal returns the zero user and the zero facts.
+// A token that cannot be judged because the provider is not there comes back
+// as a *ProviderUnavailableError. Every error returns the zero user and the
+// zero facts.
 func (v *ExternalVerifier) VerifyLoginFacts(ctx context.Context, rawIDToken string) (store.User, LoginFacts, error) {
-	idToken, err := v.verifier.Verify(ctx, rawIDToken)
+	idToken, err := v.verifyToken(ctx, rawIDToken)
+	if errors.As(err, new(*ProviderUnavailableError)) {
+		return store.User{}, LoginFacts{}, err
+	}
 	if err != nil {
 		return store.User{}, LoginFacts{}, fmt.Errorf("authn: external id token rejected: %w", err)
 	}
@@ -170,7 +155,7 @@ func (v *ExternalVerifier) VerifyLoginFacts(ctx context.Context, rawIDToken stri
 	if err := idToken.Claims(&claims); err != nil {
 		return store.User{}, LoginFacts{}, fmt.Errorf("authn: parse claims: %w", err)
 	}
-	facts := LoginFacts{Nonce: idToken.Nonce}
+	facts := LoginFacts{Nonce: idToken.Nonce, Username: claims.Username}
 	if facts.AuthTime, err = numericDate(claims.AuthTime); err != nil {
 		return store.User{}, LoginFacts{}, fmt.Errorf("authn: external id token rejected: %w", err)
 	}
@@ -189,9 +174,10 @@ func (v *ExternalVerifier) VerifyLoginFacts(ctx context.Context, rawIDToken stri
 	return u, facts, nil
 }
 
-// protects reports whether username is the protected local account.
+// protects reports whether username is the protected local account, in any
+// upper and lower case.
 func (v *ExternalVerifier) protects(username string) bool {
-	return v.ProtectedUsername != "" && username == v.ProtectedUsername
+	return v.ProtectedUsername != "" && strings.EqualFold(username, v.ProtectedUsername)
 }
 
 func (v *ExternalVerifier) mapUser(ctx context.Context, sub, oid string, claims externalClaims) (store.User, error) {
@@ -240,7 +226,7 @@ func (v *ExternalVerifier) mapUser(ctx context.Context, sub, oid string, claims 
 		key string
 		fn  func() (store.User, error)
 	}{
-		{claims.Username, func() (store.User, error) { return v.users.GetByUsername(ctx, claims.Username) }},
+		{claims.Username, func() (store.User, error) { return v.users.GetByUsernameAnyCase(ctx, claims.Username) }},
 	} {
 		if lookup.key == "" {
 			continue
@@ -249,12 +235,20 @@ func (v *ExternalVerifier) mapUser(ctx context.Context, sub, oid string, claims 
 		if errors.Is(err, store.ErrNotFound) {
 			continue
 		}
+		if errors.Is(err, store.ErrConflict) {
+			return store.User{}, &AmbiguousNameError{Username: claims.Username}
+		}
 		if err != nil {
 			return store.User{}, err
 		}
 		// The row that was found decides, before anything is written to it.
 		if v.protects(u.Username) {
 			return store.User{}, ErrProtectedAccount
+		}
+		// An agent or a service signs in under its exact name alone, so a
+		// person whose name differs from it in case never becomes it.
+		if u.IsNHI() && u.Username != claims.Username {
+			return store.User{}, fmt.Errorf("%w: the username %q belongs to an agent or a service in another case", ErrUnknownIdentity, claims.Username)
 		}
 		if u.ExternalID == "" {
 			u.ExternalID = keys[0]

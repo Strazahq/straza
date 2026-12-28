@@ -26,11 +26,30 @@ const (
 	maxAttrBytes  = 128
 	maxAttrValues = 16
 	// maxIDNumber is the largest id a server may send as a JSON number,
-	// because the MCP client reads numbers as float64.
+	// because a reader that takes numbers as float64, as a browser does,
+	// cannot tell a larger one from its neighbour.
 	maxIDNumber = 1 << 53
 )
 
 var wholeRe = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
+
+// wholeID answers the digits of the whole number from 0 to maxIDNumber that
+// the JSON text lit names, and false for any other text. A number written with
+// a point or an exponent, such as 123.0, is read as a float64 and has to stay
+// under maxIDNumber, where a float64 already rounds a neighbour to it.
+func wholeID(lit string) (string, bool) {
+	limit := uint64(maxIDNumber)
+	if !wholeRe.MatchString(lit) {
+		f, err := strconv.ParseFloat(lit, 64)
+		if err != nil {
+			return "", false
+		}
+		raw, _ := json.Marshal(f)
+		lit, limit = string(raw), maxIDNumber-1
+	}
+	n, err := strconv.ParseUint(lit, 10, 64)
+	return lit, err == nil && n <= limit
+}
 
 // collector gathers the pages of one listing and stops it at the first
 // broken rule. keep names the attributes the declaration pins.
@@ -135,11 +154,11 @@ func (c *collector) object(item wireItem) (Object, string) {
 			return o, reasonLimit(c.tool, "a "+c.typ+" with an empty id")
 		}
 	default:
-		n, err := strconv.ParseUint(id, 10, 64)
-		if !wholeRe.MatchString(id) || err != nil || n > maxIDNumber {
+		whole, ok := wholeID(id)
+		if !ok {
 			return o, reasonLimit(c.tool, "an id that is neither a string nor a whole number from 0 to 2^53")
 		}
-		o.ID = id
+		o.ID = whole
 	}
 	if len(o.ID) > maxValueBytes {
 		return o, reasonLimit(c.tool, "an id longer than 512 bytes")

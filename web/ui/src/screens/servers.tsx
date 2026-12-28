@@ -8,7 +8,7 @@ import { type ApiError, type AppRow, type RoleRow, listApps, listRoles } from "@
 import { navigate } from "@/lib/router";
 import { routeByKey } from "@/lib/routes";
 import { serverAdminLine } from "@/lib/server-words";
-import { adminAreas } from "@/lib/session";
+import { adminAreas, mayWrite } from "@/lib/session";
 
 // A ready state keeps its data through a failed reload: problem carries
 // what went wrong and lastRead when the data was last confirmed (rule 22).
@@ -21,10 +21,11 @@ const route = routeByKey("servers");
 
 // Servers is the MCP servers screen: the list, with Reload and Add MCP
 // server as the page actions. A row opens the server's page, which holds
-// everything about it (rule 21), and the wizard is a route of its own. A
-// session that holds servers' admin roles and no apps grant sees the
-// servers strazad lists for it, Reload alone, and a line that says who
-// registers new servers.
+// everything about it (rule 21), and the wizard is a route of its own. Add
+// MCP server shows to a session that may write the apps area. A session
+// that holds servers' admin roles and no apps grant sees the servers
+// strazad lists for it, Reload alone, and a line that says who registers
+// new servers.
 export function Servers() {
   const [state, setState] = React.useState<State>({ kind: "loading" });
   const [, tick] = React.useState(0);
@@ -67,7 +68,7 @@ export function Servers() {
             <Button variant="ghost" size="sm" onClick={() => void load()} aria-label="Reload the list">
               <RefreshCwIcon /> Reload
             </Button>
-            {!serverAdmin && (
+            {mayWrite("apps") && (
               <Button size="sm" onClick={() => navigate("servers", ["new"])}>
                 <PlusIcon /> Add MCP server
               </Button>

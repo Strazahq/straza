@@ -167,6 +167,7 @@ var leakPatterns = []struct {
 	{"AWS access key id", redact.AWSKey},
 	{"PEM private key", pemPrivateKeyRe},
 	{"GitHub token", redact.GitHubToken},
+	{"GitHub fine-grained token", redact.GitHubFineGrained},
 	{"bearer token", redact.BearerToken},
 	{"Straza token", redact.StrazaToken},
 }

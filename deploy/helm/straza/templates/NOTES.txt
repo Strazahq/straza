@@ -53,7 +53,7 @@ the surface at the edge instead: publish /v1/approver/* (+ /readyz) only,
 rate-limited, and keep console/admin/gateway on a restricted one. Never let
 /metrics cross a public ingress: it answers anyone unless server.metricsToken
 is set in configYaml, it labels its counts by MCP server, sink, route, status,
-effect and lane, and it is best scraped in-cluster over the Service.
+effect, lane and door, and it is best scraped in-cluster over the Service.
 {{- end }}
 {{- if .Values.approverTLS.enabled }}
 

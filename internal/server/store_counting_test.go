@@ -14,6 +14,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -70,7 +71,7 @@ func (c *countingStore) Ping(ctx context.Context) error    { return c.inner.Ping
 func (c *countingStore) Migrate(ctx context.Context) error { return c.inner.Migrate(ctx) }
 func (c *countingStore) Close() error                      { return c.inner.Close() }
 
-// Repo getters: one per store.Store getter, all 20 instrumented.
+// Repo getters: one per store.Store getter, all 26 instrumented.
 func (c *countingStore) Users() store.UserRepo       { c.bump("users"); return c.inner.Users() }
 func (c *countingStore) Roles() store.RoleRepo       { c.bump("roles"); return c.inner.Roles() }
 func (c *countingStore) Devices() store.DeviceRepo   { c.bump("devices"); return c.inner.Devices() }
@@ -114,6 +115,14 @@ func (c *countingStore) AttestationHashes() store.AttestationRepo {
 func (c *countingStore) Conversations() store.ConversationRepo {
 	c.bump("conversations")
 	return c.inner.Conversations()
+}
+func (c *countingStore) ConversationList() store.ConversationListRepo {
+	c.bump("conversation_list")
+	return c.inner.ConversationList()
+}
+func (c *countingStore) SessionCalls() store.SessionCallRepo {
+	c.bump("session_calls")
+	return c.inner.SessionCalls()
 }
 func (c *countingStore) Approvals() store.ApprovalRepo {
 	c.bump("approvals")
@@ -197,6 +206,10 @@ var storeRepoLanes = map[string]repoRule{
 	"outbox":       {laneAsync, "the audit spool's drain goroutine and the relay own it (auditSpool.run, runRelay)"},
 	"audit":        {laneAsync, "the chain consumer appends off the request path"},
 	"audit_hourly": {laneAsync, "the hourly decision count follows the chain off the request path (runDecisionCount)"},
+	// The call follower's pass reads both on its own 5-second tick, and no
+	// request on a decision path reads either.
+	"conversation_list": {laneAsync, "the call follower files recorded sessions off the request path (runCallFollow)"},
+	"session_calls":     {laneAsync, "the call follower follows the chain off the request path (runCallFollow)"},
 }
 
 // controlPlaneRepos are the repos that MUST stay untouched during gateway
@@ -243,7 +256,7 @@ func assertNoRepoAccess(t *testing.T, cs *countingStore, phase string, before ma
 // may adjust the config before boot.
 func testAppCounting(t *testing.T, mutators ...func(*config.Config)) (*App, string, *countingStore) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,
@@ -365,8 +378,8 @@ func TestCountingStoreInstrumentsEveryRepo(t *testing.T) {
 			t.Errorf("storeRepoLanes classifies %q but store.Store has no such repo getter (stale entry)", repo)
 		}
 	}
-	if len(seen) != 24 {
-		t.Errorf("instrumented %d repos, store.Store carried 24 at the last re-baseline; update this pin deliberately", len(seen))
+	if len(seen) != 26 {
+		t.Errorf("instrumented %d repos, store.Store carried 26 at the last re-baseline; update this pin deliberately", len(seen))
 	}
 }
 

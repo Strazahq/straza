@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -13,7 +14,7 @@ type approverRepo struct{ s *sqlStore }
 
 const approverDeviceCols = "id, user_id, name, platform, key_alg, public_key, " +
 	"key_security_level, attestation_kind, attestation_blob, created_at, last_seen_at, token_id, " +
-	"app_version, app_build, prev_token_id"
+	"app_version, app_build, prev_token_id, state"
 
 func scanApproverDevice(row scanner) (ApproverDevice, error) {
 	var d ApproverDevice
@@ -21,14 +22,14 @@ func scanApproverDevice(row scanner) (ApproverDevice, error) {
 	var ls scanTimePtr
 	if err := row.Scan(&d.ID, &d.UserID, &d.Name, &d.Platform, &d.KeyAlg, &d.PublicKey,
 		&d.KeySecurityLevel, &d.AttestationKind, &d.AttestationBlob, &ca, &ls, &d.TokenID,
-		&d.AppVersion, &d.AppBuild, &d.PrevTokenID); err != nil {
+		&d.AppVersion, &d.AppBuild, &d.PrevTokenID, &d.State); err != nil {
 		return ApproverDevice{}, scanErr(err)
 	}
 	d.CreatedAt, d.LastSeenAt = ca.t, ls.t
 	return d, nil
 }
 
-func (r approverRepo) InsertDevice(ctx context.Context, d ApproverDevice) (ApproverDevice, error) {
+func (r approverRepo) InsertDevice(ctx context.Context, d ApproverDevice, events ...OutboxEvent) (ApproverDevice, error) {
 	if d.ID == "" {
 		d.ID = "apd_" + newID()
 	}
@@ -38,13 +39,16 @@ func (r approverRepo) InsertDevice(ctx context.Context, d ApproverDevice) (Appro
 	if d.AttestationKind == "" {
 		d.AttestationKind = "none"
 	}
-	_, err := r.s.exec(ctx, `INSERT INTO approver_devices
+	if d.State == "" {
+		d.State = ApproverAllowed
+	}
+	_, err := r.s.changeRow(ctx, events, `INSERT INTO approver_devices
 		(id, user_id, name, platform, key_alg, public_key, key_security_level,
-		 attestation_kind, attestation_blob, created_at, last_seen_at, app_version, app_build)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+		 attestation_kind, attestation_blob, created_at, last_seen_at, app_version, app_build, state)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 		d.ID, d.UserID, d.Name, d.Platform, d.KeyAlg, d.PublicKey, d.KeySecurityLevel,
 		d.AttestationKind, d.AttestationBlob, r.s.tArg(d.CreatedAt), r.s.tArgPtr(d.LastSeenAt),
-		d.AppVersion, d.AppBuild)
+		d.AppVersion, d.AppBuild, d.State)
 	if err != nil {
 		return ApproverDevice{}, err
 	}
@@ -83,7 +87,7 @@ func (r approverRepo) ListDevices(ctx context.Context, userID string) ([]Approve
 		var ls scanTimePtr
 		if err := rows.Scan(&info.ID, &info.UserID, &info.Name, &info.Platform, &info.KeyAlg,
 			&info.PublicKey, &info.KeySecurityLevel, &info.AttestationKind, &info.AttestationBlob,
-			&ca, &ls, &info.TokenID, &info.AppVersion, &info.AppBuild, &info.PrevTokenID, &info.PushRoutes); err != nil {
+			&ca, &ls, &info.TokenID, &info.AppVersion, &info.AppBuild, &info.PrevTokenID, &info.State, &info.PushRoutes); err != nil {
 			return nil, scanErr(err)
 		}
 		info.CreatedAt, info.LastSeenAt = ca.t, ls.t
@@ -92,8 +96,12 @@ func (r approverRepo) ListDevices(ctx context.Context, userID string) ([]Approve
 	return out, rows.Err()
 }
 
-func (r approverRepo) DeleteDevice(ctx context.Context, id string) error {
-	return mustAffect(r.s.exec(ctx, `DELETE FROM approver_devices WHERE id = $1`, id))
+func (r approverRepo) DeleteDevice(ctx context.Context, id string, events ...OutboxEvent) error {
+	gone, err := r.s.changeRow(ctx, events, `DELETE FROM approver_devices WHERE id = $1`, id)
+	if err == nil && !gone {
+		return ErrNotFound
+	}
+	return err
 }
 
 func (r approverRepo) TouchDevice(ctx context.Context, id string, at time.Time) error {
@@ -130,9 +138,109 @@ func (r approverRepo) ClearDevicePrevToken(ctx context.Context, id, tokenID stri
 	return err
 }
 
-func (r approverRepo) SetDeviceApp(ctx context.Context, id, version string, build int) error {
-	return mustAffect(r.s.exec(ctx, `UPDATE approver_devices SET app_version = $1, app_build = $2 WHERE id = $3`,
-		version, build, id))
+func (r approverRepo) SetDeviceApp(ctx context.Context, id string, from int, version string, build int, events ...OutboxEvent) (bool, error) {
+	return r.s.changeRow(ctx, events, `UPDATE approver_devices SET app_version = $1, app_build = $2
+		WHERE id = $3 AND app_build = $4`, version, build, id, from)
+}
+
+func (r approverRepo) SetDeviceState(ctx context.Context, id, from, to string, events ...OutboxEvent) (bool, error) {
+	return r.s.changeRow(ctx, events, `UPDATE approver_devices SET state = $1 WHERE id = $2 AND state = $3`, to, id, from)
+}
+
+// changeRow runs query, the insert, a guarded update or the delete of one
+// row, and writes events in the same transaction when it changed the row. So
+// a change stands with its records or not at all, and of two changes that
+// cross only the one that changed the row writes any. The bool reports the
+// change.
+func (s *sqlStore) changeRow(ctx context.Context, events []OutboxEvent, query string, args ...any) (bool, error) {
+	bounded := make([]OutboxEvent, len(events))
+	for i, e := range events {
+		e.CE = boundRecord(e.CE)
+		bounded[i] = e
+	}
+	changed := false
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.q(query), args...)
+		if err != nil {
+			return s.mapErr(err)
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n != 1 {
+			return err
+		}
+		changed = true
+		for _, e := range bounded {
+			if err := s.insertOutboxTx(ctx, tx, e); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return changed && err == nil, err
+}
+
+func (r approverRepo) ListWaitingDevices(ctx context.Context, userID string) ([]ApproverDevice, error) {
+	return r.devices(ctx, `SELECT `+approverDeviceCols+` FROM approver_devices
+		WHERE user_id = $1 AND state IN ('pending', 'ended') ORDER BY created_at DESC, id DESC`, userID)
+}
+
+func (r approverRepo) DeleteWaitingBefore(ctx context.Context, cutoff time.Time, record func(ApproverDevice) ([]OutboxEvent, error)) ([]ApproverDevice, error) {
+	waiting, err := r.devices(ctx, `SELECT `+approverDeviceCols+` FROM approver_devices
+		WHERE state IN ('pending', 'ended') AND created_at < $1 ORDER BY created_at, id`, r.s.tArg(cutoff))
+	if err != nil {
+		return nil, err
+	}
+	return r.deleteWaiting(ctx, waiting, record)
+}
+
+func (r approverRepo) DeleteWaitingOf(ctx context.Context, userID string, record func(ApproverDevice) ([]OutboxEvent, error)) ([]ApproverDevice, error) {
+	waiting, err := r.ListWaitingDevices(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+	return r.deleteWaiting(ctx, waiting, record)
+}
+
+// deleteWaiting deletes each row of waiting with its events in a
+// transaction of its own, so one row that fails holds no other back. record
+// runs before the transaction opens, so it may read the store. The state is
+// part of the delete, so a device that an answer moved since the read stays,
+// and its events, which describe the state that was read, are not written.
+func (r approverRepo) deleteWaiting(ctx context.Context, waiting []ApproverDevice, record func(ApproverDevice) ([]OutboxEvent, error)) ([]ApproverDevice, error) {
+	var gone []ApproverDevice
+	var failed []error
+	for _, d := range waiting {
+		events, err := record(d)
+		won := false
+		if err == nil {
+			won, err = r.s.changeRow(ctx, events, `DELETE FROM approver_devices WHERE id = $1 AND state = $2`, d.ID, d.State)
+		}
+		if err != nil {
+			failed = append(failed, fmt.Errorf("delete the approver device %s: %w", d.ID, err))
+		}
+		if won {
+			gone = append(gone, d)
+		}
+	}
+	return gone, errors.Join(failed...)
+}
+
+// devices reads the device rows that query answers.
+func (r approverRepo) devices(ctx context.Context, query string, args ...any) ([]ApproverDevice, error) {
+	rows, err := r.s.query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []ApproverDevice
+	for rows.Next() {
+		d, err := scanApproverDevice(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
 }
 
 // --- enroll tokens ---
@@ -178,6 +286,10 @@ func (r approverRepo) ConsumeEnrollToken(ctx context.Context, tokenHash string, 
 		}
 		return ApproverEnrollToken{}, ErrNotFound
 	}
+	return r.GetEnrollToken(ctx, tokenHash)
+}
+
+func (r approverRepo) GetEnrollToken(ctx context.Context, tokenHash string) (ApproverEnrollToken, error) {
 	var t ApproverEnrollToken
 	var ca, ea scanTime
 	var ua scanTimePtr
@@ -321,9 +433,11 @@ func (r approverRepo) DeletePush(ctx context.Context, deviceID, kind, tokenOrEnd
 // ListPushTargets joins every push registration to its owning user via the
 // device row. The join is inner, so a registration whose device was revoked
 // (row deleted) is silently excluded; the routing side never delivers to it.
+// A device that waits to be allowed or stopped waiting is left out too.
 func (r approverRepo) ListPushTargets(ctx context.Context) ([]ApproverPushTarget, error) {
 	rows, err := r.s.query(ctx, `SELECT p.id, p.device_id, p.kind, p.token_or_endpoint, p.created_at, d.user_id
 		FROM approver_push p JOIN approver_devices d ON d.id = p.device_id
+		WHERE d.state = 'allowed'
 		ORDER BY p.created_at`)
 	if err != nil {
 		return nil, err
@@ -342,10 +456,11 @@ func (r approverRepo) ListPushTargets(ctx context.Context) ([]ApproverPushTarget
 	return out, rows.Err()
 }
 
-// CountDevices reports the number of enrolled approver devices.
+// CountDevices reports the number of enrolled approver devices that may
+// approve.
 func (r approverRepo) CountDevices(ctx context.Context) (int, error) {
 	var n int
-	if err := r.s.queryRow(ctx, `SELECT COUNT(*) FROM approver_devices`).Scan(&n); err != nil {
+	if err := r.s.queryRow(ctx, `SELECT COUNT(*) FROM approver_devices WHERE state = 'allowed'`).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil

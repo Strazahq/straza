@@ -25,10 +25,12 @@ var (
 var outcomeRank = map[Outcome]int{OutcomeNotReachable: 0, OutcomeDenied: 0, OutcomeApproval: 1, OutcomeRuns: 2, OutcomeUnknown: 3}
 
 // gainRow is one Gain with the two probes behind it, which the risk and
-// warning rules compare.
+// warning rules compare, and whether somebody holds its role now or from a
+// later start, where HolderCount counts the holders in force.
 type gainRow struct {
 	Gain
 	b, a probe
+	held bool
 }
 
 // call is one tool of one server as a subject reaches it in each world:
@@ -62,7 +64,7 @@ func (c *check) whoGains() []gainRow {
 			if pairChanges(rc.p) {
 				rows = append(rows, gainRow{Gain: Gain{Role: r, Server: rc.server, Tool: rc.tool, Holders: holders, HolderCount: len(holders),
 					Before: rc.p[0].outcome, After: rc.p[1].outcome, BeforeWords: rc.p[0].words, AfterWords: rc.p[1].words,
-					BeforeGate: gateOf(rc.p[0]), AfterGate: gateOf(rc.p[1])}, b: rc.p[0], a: rc.p[1]})
+					BeforeGate: gateOf(rc.p[0]), AfterGate: gateOf(rc.p[1])}, b: rc.p[0], a: rc.p[1], held: c.heldEver(r)})
 			}
 		}
 	}
@@ -185,6 +187,15 @@ func (c *check) holdersOf(role string) []string {
 		return c.hA.byRole[role]
 	}
 	return c.hW.byRole[role]
+}
+
+// heldEver reports whether somebody holds role through any path, now or
+// from a later start, in the world holdersOf reads.
+func (c *check) heldEver(role string) bool {
+	if _, ok := c.after.Roles[role]; ok {
+		return c.hA.held(role)
+	}
+	return c.hW.held(role)
 }
 
 // reach answers what the subject pair sub gets before and after the draft

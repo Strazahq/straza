@@ -30,7 +30,6 @@ import {
   rendersWord,
   retireTitle,
   retiredToast,
-  retireBody,
   shortHash,
 } from "@/lib/settings-words";
 import { agoWord } from "@/lib/words";
@@ -39,6 +38,7 @@ const CLEAN_NOTE = "harness-config render (strazad v1.0.0-713-g62d5f87)";
 const DIRTY_NOTE = "harness-config render (strazad v1.0.0-681-g4d5d41a-dirty)";
 const CC = "5b1e0c7d9a44f2e6b3d18c0a7f5e2d9c4b6a1e8f0d3c5b7a9e1f2d4c6b8a0e3f";
 const CX = "0f3a7c1e5b9d2f4a6c8e0b2d4f6a8c0e2b4d6f8a0c2e4b6d8f0a2c4e6b8d0f2a";
+const PIN = "not-a-real-hash-of-a-client-binary";
 const CX_OLD = "e77d3b9f1c5a7e2d4b6f8a0c2e4b6d8f0a2c4e6b8d0f2a4c6e8b0d2f4a6c8e0b";
 
 // Five registrations that fold into three renders: one per artifact, and
@@ -150,11 +150,13 @@ describe("the Attestation registry tab", () => {
     vi.mocked(getConfig).mockResolvedValue(config("advisory"));
     mount();
     await screen.findByText(REGISTRY_ADVISORY_LINE);
+    expect(REGISTRY_ADVISORY_LINE).toMatch(/Set governance\.minAttestation to managed to require a managed installation whose files match this registry\.$/);
     expect(screen.getByText(REGISTRY_NONE_STRIP)).toBeTruthy();
 
     vi.mocked(getConfig).mockResolvedValue(config("managed"));
     mount();
     await waitFor(() => expect(screen.getAllByText(new RegExp(REGISTRY_LEDE_MANAGED)).length).toBeGreaterThan(0));
+    expect(REGISTRY_LEDE_MANAGED).toBe("Claude Code, Codex and Gemini must report approved hook configuration hashes to check in.");
     expect(screen.queryAllByText(REGISTRY_NONE_STRIP).length).toBe(1);
   });
 
@@ -163,13 +165,26 @@ describe("the Attestation registry tab", () => {
     await screen.findByText(REGISTRY_NONE_STRIP);
     await userEvent.click(within(row(CC)).getByRole("button", { name: RETIRE }));
     expect(await screen.findByText(retireTitle(shortHash(CC)))).toBeTruthy();
-    expect(screen.getByText(retireBody(2))).toBeTruthy();
+    expect(screen.getByText("A managed client with this hash is refused at its next check-in, on all 2 platforms. It stays refused after a restart, until the hash is registered again.")).toBeTruthy();
 
     await userEvent.click(screen.getByRole("button", { name: RETIRE_VERB }));
     await waitFor(() => expect(deleteAttestationHash).toHaveBeenCalledTimes(2));
     expect(vi.mocked(deleteAttestationHash).mock.calls.map((c) => c[0])).toEqual(["ah-1", "ah-2"]);
     expect(notify.ok).toHaveBeenCalledWith(retiredToast(shortHash(CC)));
     await waitFor(() => expect(screen.queryByText(retireTitle(shortHash(CC)))).toBeNull());
+  });
+
+  // Retiring the last hash of a binary ends its check and refuses nobody, so
+  // the question does not promise what it says of a hook configuration.
+  it.each([
+    ["self", "linux/amd64"],
+    ["config", undefined],
+  ])("says when the retired hash of a registered %s still refuses", async (artifact, platform) => {
+    vi.mocked(listAttestationHashes).mockResolvedValue([...hashes, { id: "ah-6", artifact, platform, hash: PIN, created_at: "2026-09-07T09:12:00Z" }]);
+    mount();
+    await screen.findByText(REGISTRY_NONE_STRIP);
+    await userEvent.click(within(row(PIN)).getByRole("button", { name: RETIRE }));
+    expect(await screen.findByText("A managed client with this hash is refused at its next check-in while another hash of this file applies to it. Once the last one is retired, Straza no longer checks the file.")).toBeTruthy();
   });
 
   it("keeps the dialog open with the server's own sentence when a retire is refused", async () => {

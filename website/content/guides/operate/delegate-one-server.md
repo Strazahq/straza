@@ -33,7 +33,7 @@ Every MCP server names one Straza role when it is registered, its server admin r
 
 Registering an MCP server creates a server admin role for it in the same step. Deleting that role on its own is refused, because the server would be left with no admin role. The name is the prefix `mcp-admin-` followed by the server's name, so the server `jira` gets `mcp-admin-jira`. A manifest's `metadata.namespace` plays no part in it. The link is set once and never changes. No route repoints a server at a different role, and no role is shared between two servers.
 
-Straza also creates one product role at boot, `straza-global-mcp-admin`, which administers every server and cannot be deleted. These are the four the demo stack carries after its seed, read as the root admin:
+Straza also creates the product role `straza-global-mcp-admin` at boot, which administers every server and cannot be deleted. After its seed the demo stack carries five roles that administer MCP servers. These are four of them, read as the root admin, and the fifth is `mcp-admin-objects-demo`:
 
 ```json
 {"name":"mcp-admin-demo-tools","kind":"straza","areas":null,"description":"Administers the MCP server demo-tools: its connection, credentials, settings and health, never its removal. It opens the console's MCP servers area for that server only."}
@@ -178,7 +178,14 @@ The fourth is the `rest` block of a REST API server, which holds its base addres
 ```
 
 
-Everything else about the object is hers. The server's health and its log answer carol as they answer the root admin, and a server admin may also pause and resume the server or change its version and its secrets. Two things stay above them. Removing the server is the global admin's alone, because removal also deletes the server admin role, so a server admin pauses a server they want out of the way. Membership is the identity manager's, always, which the next section is about.
+Four more changes are refused in the same way:
+
+- a change of `straza.exposure.views`
+- setting `credential.agents` to `client_credentials`, or changing the provider of a server that uses it
+- a change of `credential.kind` to or from `service_token`, or of a field under `credential.serviceToken`
+- a value written under `straza.runtime` at a place where Straza hides the stored one
+
+The rest of the object is hers, except the two pin changes that [Say which repositories your roles cover](#covers) names. The server's health and its log answer carol as they answer the root admin, and a server admin may also pause and resume the server or change its version and its secrets. Two things stay above them. Removing the server is the global admin's alone, because removal also deletes the server admin role, so a server admin pauses a server they want out of the way. Membership is the identity manager's, always, which the next section is about.
 
 ## Define the roles that reach your server
 
@@ -257,7 +264,7 @@ Two changes to the pin itself stay with a global admin while a role names reposi
 ## Retire a server admin role {.nostep}
 
 
-A server admin role lives exactly as long as its server, so deleting it on its own is refused, and the root admin reads the same sentence as anyone else:
+A server admin role lives exactly as long as its server, so nobody can delete it on its own. Even the root admin is refused:
 
 ```json
 {"error":"role \"mcp-admin-demo-tools\" is the admin role of server demo-tools and lives as long as the server does. Remove the server instead."}
@@ -274,7 +281,7 @@ After a global admin's removal, no role is named after the server any more, whil
 
 {{< shot name="server-remove" caption="The dialog names what goes with the server. Save draft keeps the removal for later." >}}
 
-The console publishes the removal through a draft.
+The publish dialog opens. Type `demo-tools` and press **Publish**.
 {{< /console >}}
 
 {{< cli >}}
@@ -292,6 +299,6 @@ removed demo-tools
 ## What the console shows a server admin {.nostep}
 
 
-A server admin's list of MCP servers holds only their own servers. A server's page carries the read-only **Server administration** card that names the role and who holds it.
+A server admin's list of MCP servers holds only their own servers. A server's page carries the read-only **Server administration** card that names the role and, with the scope `identity:read`, who holds it.
 
 On a server admin role's own page, the **Administers** tab lists the servers it opens. Server admin roles nobody holds fold away at the end of the Straza roles table, so an install with many servers does not read as a wall of empty roles. The server checks the authority again on every request, so all of that is display only.

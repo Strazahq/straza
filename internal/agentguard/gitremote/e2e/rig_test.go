@@ -29,6 +29,7 @@ import (
 	"github.com/strazahq/straza/internal/agentguard/localapi"
 	"github.com/strazahq/straza/internal/agentguard/service"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/server"
 	"github.com/strazahq/straza/internal/store"
@@ -166,7 +167,7 @@ func requireGit(t *testing.T) {
 // rig's proxy, seeds kim with the dev role, and returns the proxy to it.
 func startStrazad(t *testing.T, public string) *httputil.ReverseProxy {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	probe, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

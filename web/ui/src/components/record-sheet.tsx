@@ -4,17 +4,18 @@ import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Chip, Pill, Tag } from "@/components/chip";
+import { HelpTip } from "@/components/help-tip";
 import { Facts } from "@/components/sheet-parts";
 import { type PolicyDoor, openNewPolicy } from "@/components/policies-by-role";
 import { PolicyTest, type PolicyTestPrefill } from "@/components/policy-test";
 import { EngineFields } from "@/components/why-card";
 import { WhatRan } from "@/components/what-ran";
-import { CALL_FACT, COPIED, COPY_REFUSED, NOT_REHASHED, REHASHED, SENTINEL, type CallEnd, type Row, callOutcomeOf, callOutcomeTone, callOutcomeWord, errorClassWord, objectLabel, objectNote, objectOf, parseCE, rowLabel, rowType, sevTone, whyOf } from "@/lib/audit-words";
+import { CALL_FACT, COPIED, COPY_REFUSED, NOT_REHASHED, REHASHED, SENTINEL, type CallEnd, type Row, callOutcomeOf, callOutcomeTone, callOutcomeWord, errorClassHelp, errorClassWord, objectLabel, objectNote, objectOf, parseCE, rowLabel, rowType, sevTone, whyOf } from "@/lib/audit-words";
 import { type Fact, recordDetail, recordFacts } from "@/lib/record-facts";
-import { mayWritePolicy } from "@/lib/access-read";
 import { WRITE_RULE_FOR_CALL } from "@/lib/harness-words";
 import { TEST_THIS_CALL } from "@/lib/policy-words";
 import { notify } from "@/lib/notify";
+import { mayWrite } from "@/lib/session";
 import { absTime, NONE } from "@/lib/words";
 import { cn } from "@/lib/utils";
 
@@ -132,7 +133,7 @@ function endFacts(end: CallEnd | null, other: [string, React.ReactNode]): [strin
     [CALL_FACT.outcome, <Chip tone={callOutcomeTone(end.outcome)} data-call-outcome={end.outcome}>{callOutcomeWord(end.outcome)}</Chip>],
     [CALL_FACT.httpStatus, end.httpStatus && <Pill data-http-status>{end.httpStatus}</Pill>],
     [CALL_FACT.duration, end.duration && <Pill data-duration>{end.duration}</Pill>],
-    [CALL_FACT.error, end.errorClass && <Tag data-error-class>{errorClassWord(end.errorClass)}</Tag>],
+    [CALL_FACT.error, end.errorClass && <span className="inline-flex items-center gap-1"><Tag data-error-class>{errorClassWord(end.errorClass)}</Tag>{errorClassHelp(end.errorClass) && <HelpTip label={errorClassWord(end.errorClass)} text={errorClassHelp(end.errorClass)} />}</span>],
     other,
   ];
   return rows.filter(([, value]) => value);
@@ -286,7 +287,7 @@ export function RecordSheet({ row, open, onOpenChange, onRevoke, revoked, verifi
 
         <SheetFooter className="flex-row items-center border-t border-border">
           {prefill && <Button variant="outline" size="sm" onClick={() => setTesting(true)}>{TEST_THIS_CALL}</Button>}
-          {door && mayWritePolicy() && <Button variant="outline" size="sm" onClick={() => openNewPolicy(door)} data-write-rule>{WRITE_RULE_FOR_CALL}</Button>}
+          {door && mayWrite("policy") && <Button variant="outline" size="sm" onClick={() => openNewPolicy(door)} data-write-rule>{WRITE_RULE_FOR_CALL}</Button>}
           {clipboard && <Button variant="ghost" size="sm" onClick={copy}>Copy as JSON</Button>}
           <Button variant="outline" size="sm" className="ml-auto" onClick={() => onOpenChange(false)}>Close</Button>
         </SheetFooter>

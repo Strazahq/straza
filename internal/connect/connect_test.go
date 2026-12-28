@@ -63,7 +63,7 @@ type serverMock struct {
 	removed string
 	patched map[string]any
 	pasted  map[string]string
-	// pageURL is the Credentials tab a current strazad names in the start
+	// pageURL is the MCP servers page a current strazad names in the start
 	// answer; empty plays an older strazad.
 	pageURL string
 }
@@ -111,7 +111,7 @@ func (m *serverMock) server(t *testing.T, expiresIn int) httpAPI {
 
 // TestSignInWaitsForTheSignIn drives the fresh sign-in at its real polling
 // cadence: not connected on the first poll, connected on the second. A
-// current strazad names the Credentials tab, and the provider's link, which
+// current strazad names the MCP servers page, and the provider's link, which
 // any browser could finish, is never printed; an older strazad names no page
 // and gets its provider link.
 func TestSignInWaitsForTheSignIn(t *testing.T) {
@@ -121,7 +121,7 @@ func TestSignInWaitsForTheSignIn(t *testing.T) {
 	}{
 		{"a current strazad", "https://straza.example/self-service/credentials",
 			[]string{
-				"github uses your own sign-in at github, which you finish in a browser.\nOpen https://straza.example/self-service/credentials\nsign in to Straza there, and press Sign in with github on the github row.\n",
+				"github uses your own sign-in at github, which you finish in a browser.\nOpen https://straza.example/self-service/credentials\nsign in to Straza there, and press Sign in on the github row.\n",
 				"waiting for the sign-in…", "Connected: github → github",
 			},
 			[]string{"gh.example", "state="}},

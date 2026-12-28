@@ -93,10 +93,11 @@ func TestDecideRefusalByStatus(t *testing.T) {
 // more times inside the call's deadline. It never renews the session or
 // checks in, so the next call of the session is decided as usual. A 429 on
 // the last ask denies with strazad's sentence, or with serverBusy when the
-// answer carried none.
+// answer carried none. The asks go over a real socket, whose delays belong
+// to the machine, so the rows hold no upper bound on a wait.
+// TestDecideBusyWaits pins each wait to the instant.
 func TestDecideBusy(t *testing.T) {
 	const action, tail = "an approval-gated action", "Denied (fail-closed)"
-	const slack = 750 * time.Millisecond
 	rows := []struct {
 		name     string
 		busy     int           // 429s strazad answers before it decides
@@ -104,14 +105,16 @@ func TestDecideBusy(t *testing.T) {
 		after    string        // the 429's Retry-After
 		deadline time.Duration // the decide call's
 		asks     int           // decides strazad answered
-		wait     time.Duration // between two asks, at least and at most plus slack
+		wait     time.Duration // between two asks, at least
 		reason   string        // the deny's, empty for strazad's allow
 	}{
 		{"a 429 then a 200 is decided by the 200", 1, decideBusy, "1", 10 * time.Second, 2, time.Second, ""},
 		{"three 429s deny with strazad's sentence", 3, decideBusy, "1", 10 * time.Second, 3, time.Second, decideBusy},
 		{"three 429s with no body deny with the fallback sentence", 3, "", "1", 10 * time.Second, 3, time.Second, serverBusy},
 		{"a Retry-After of 60 waits 2 seconds", 1, decideBusy, "60", 10 * time.Second, 2, 2 * time.Second, ""},
-		{"a deadline shorter than the wait denies at the deadline", 3, decideBusy, "2", 500 * time.Millisecond, 1, 0, decideBusy},
+		// The deadline lies just inside the wait, so the first ask has as much
+		// time for its answer as Decide itself gives one.
+		{"a deadline shorter than the wait denies at the deadline", 3, decideBusy, "2", 1900 * time.Millisecond, 1, 0, decideBusy},
 	}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec}
 	for _, row := range rows {
@@ -146,8 +149,8 @@ func TestDecideBusy(t *testing.T) {
 					t.Errorf("reason = %q, want %q", got, row.reason)
 				}
 			}
-			if row.deadline < 10*time.Second && (took < row.deadline || took > row.deadline+slack) {
-				t.Errorf("decide took %v, want it to end at the deadline of %v", took, row.deadline)
+			if row.deadline < 10*time.Second && took < row.deadline {
+				t.Errorf("decide took %v, want it to wait until the deadline of %v", took, row.deadline)
 			}
 			var at []time.Time
 			r.srv.with(func() { at = append(at, r.srv.decideAt...) })
@@ -155,8 +158,8 @@ func TestDecideBusy(t *testing.T) {
 				t.Fatalf("strazad answered %d decides, want %d", len(at), row.asks)
 			}
 			for i := 1; i < len(at); i++ {
-				if gap := at[i].Sub(at[i-1]); gap < row.wait || gap > row.wait+slack {
-					t.Errorf("ask %d came %v after the one before, want %v", i+1, gap, row.wait)
+				if gap := at[i].Sub(at[i-1]); gap < row.wait {
+					t.Errorf("ask %d came %v after the one before, want at least %v", i+1, gap, row.wait)
 				}
 			}
 			// The session stays as it was: the next call is decided by
@@ -189,6 +192,7 @@ func TestDecideBusyAfterABounce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.waitStream(t, alice, "w1")
 	r.srv.expireSessions()
 	r.srv.with(func() { r.srv.decideBusy, r.srv.busyMsg, r.srv.busyAfter, r.srv.decideAt = 1, decideBusy, "1", nil })
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -277,9 +281,9 @@ func TestCheckinBodiesStayUnderTheDoorLimits(t *testing.T) {
 		Hashes: map[string]string{"self": hash, "config": hash, "hooks.claude-code": hash}}
 	bodies := map[string]any{
 		"the key lane, managed": keyCheckinBody{DeviceID: "dev-1", Counter: 42, Harness: harnessBody{Name: "claude-code", Version: "2.1.0"},
-			Attestation: managed, Client: clientStamp{Version: "2.3.0", Commit: strings.Repeat("c", 40)}, Host: "build-host", Folder: "~/work/project"},
+			Attestation: managed, Client: clientStamp{Version: "2.3.0", Commit: strings.Repeat("c", 40)}, Host: "build-host", Folder: "~/work/project", Conversation: "w1"},
 		"the key lane, this machine": keyCheckinBody{DeviceID: "dev-1", Counter: 42, Harness: harnessBody{Name: "claude-code", Version: "2.1.0"},
-			Attestation: measureAttestation("claude-code"), Client: clientStamp{Version: "2.3.0", Commit: "abc"}, Host: "build-host", Folder: "~"},
+			Attestation: measureAttestation("claude-code"), Client: clientStamp{Version: "2.3.0", Commit: "abc"}, Host: "build-host", Folder: "~", Conversation: "w1"},
 	}
 	for name, body := range bodies {
 		raw, err := json.Marshal(body)
@@ -298,7 +302,7 @@ func TestCheckinBodiesStayUnderTheDoorLimits(t *testing.T) {
 	t.Cleanup(srv.Close)
 	api := agentguard.NewClient(srv.URL)
 	ctx := context.Background()
-	if _, err := api.Checkin(ctx, "id-token", "dev-1", "claude-code", "2.1.0", managed, "build-host", "~/work/project"); err != nil {
+	if _, err := api.Checkin(ctx, "id-token", "dev-1", "claude-code", "2.1.0", managed, "build-host", "~/work/project", "w1"); err != nil {
 		t.Fatal(err)
 	}
 	checkUnderDoorLimits(t, "the ID-token lane", <-sent)

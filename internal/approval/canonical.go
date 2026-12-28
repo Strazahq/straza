@@ -170,12 +170,13 @@ func canonValue(dec *json.Decoder, buf *bytes.Buffer, depth int) error {
 	return nil
 }
 
-// canonNumber normalizes a number literal. int64-exact literals keep their
-// digits (never a lossy float round-trip); float-form literals render in Go's
-// shortest form, collapsing to integer digits when the value is integral and
-// exactly representable (|v| < 2^53); anything else (integer literals past
-// int64, unparseable exotica) stays verbatim, so two spellings of a huge
-// value remain distinct and fail toward re-prompting, never toward collision.
+// canonNumber normalizes a number literal. The result, read as a number, is
+// always the number that was written, so two numbers never share a form. An
+// int64 keeps its digits, and a number with a point or an exponent takes Go's
+// shortest form, or its whole digits up to 2^53, where that form is exact.
+// Where a float would round it, the form keeps every digit (exactNumber).
+// Anything else, such as a whole number past int64, stays verbatim, so some
+// spellings of one huge number differ and ask a person again.
 func canonNumber(n json.Number) string {
 	s := string(n)
 	if i, err := strconv.ParseInt(s, 10, 64); err == nil {
@@ -188,10 +189,60 @@ func canonNumber(n json.Number) string {
 	if err != nil {
 		return s
 	}
+	short := strconv.FormatFloat(f, 'g', -1, 64)
 	if f == float64(int64(f)) && f >= -1<<53 && f <= 1<<53 {
-		return strconv.FormatInt(int64(f), 10)
+		short = strconv.FormatInt(int64(f), 10)
 	}
-	return strconv.FormatFloat(f, 'g', -1, 64)
+	return exactNumber(s, short)
+}
+
+// exactNumber answers short, the short form of the JSON number s, when it is
+// that number, and otherwise the number without rounding: its whole digits
+// when it fits an int64, and else its digits without the zeros at both ends,
+// e and the power of ten of the last digit. An exponent of over 18 digits
+// stays verbatim.
+func exactNumber(s, short string) string {
+	neg, digits, exp, ok := splitNumber(s)
+	shortNeg, shortDigits, shortExp, _ := splitNumber(short)
+	switch {
+	case digits == "" && shortDigits == "", ok && neg == shortNeg && digits == shortDigits && exp == shortExp:
+		return short
+	case !ok:
+		return s
+	}
+	if neg {
+		digits = "-" + digits
+	}
+	if exp >= 0 && exp < 19 {
+		if i, err := strconv.ParseInt(digits+strings.Repeat("0", int(exp)), 10, 64); err == nil {
+			return strconv.FormatInt(i, 10)
+		}
+	}
+	return digits + "e" + strconv.FormatInt(exp, 10)
+}
+
+// splitNumber splits the JSON number s into its sign, its digits without
+// leading and trailing zeros, "" for zero, and the power of ten of the last
+// digit. ok is false for an exponent of over 18 digits, which it does not
+// read.
+func splitNumber(s string) (neg bool, digits string, exp int64, ok bool) {
+	s, neg = strings.CutPrefix(s, "-")
+	ok = true
+	if i := strings.IndexAny(s, "eE"); i >= 0 {
+		power, minus := strings.CutPrefix(s[i+1:], "-")
+		power = strings.TrimLeft(power, "+0")
+		if ok = len(power) <= 18; ok && power != "" {
+			exp, _ = strconv.ParseInt(power, 10, 64)
+		}
+		if minus {
+			exp = -exp
+		}
+		s = s[:i]
+	}
+	whole, fraction, _ := strings.Cut(s, ".")
+	digits = strings.TrimLeft(whole+fraction, "0")
+	trimmed := strings.TrimRight(digits, "0")
+	return neg, trimmed, exp - int64(len(fraction)) + int64(len(digits)-len(trimmed)), ok
 }
 
 // writeCanonString writes a string in Go's deterministic JSON escaping.

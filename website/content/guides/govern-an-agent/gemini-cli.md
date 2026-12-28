@@ -1,17 +1,17 @@
 ---
 title: Gemini CLI
-description: Gemini CLI on this machine hands every tool call to your Straza policy, and you have seen a destructive command denied with a reason.
+description: Gemini CLI on this machine hands every tool call to your Straza policy, and you have seen a sample command denied with a reason.
 summary: >-
   Gemini CLI passes every tool call to `straza hook` through its BeforeTool event, and the
   Straza background service decides it against a signed policy snapshot. Gemini runs no hooks
-  when they are switched off, or in a folder it does not trust, and `straza doctor` checks
-  both. An enterprise server requires the managed install by default.
+  when they are switched off, and it starts no governed session in a folder it does not trust.
+  `straza doctor` checks both. An enterprise server requires the managed install by default.
 pagetype: how-to
 weight: 30
 draft: false
 tested:
   version: v1.1.0-117-g106081a8
-  platform: An Alpine 3.20 container against a standalone server, as the local user alice enrolled by the device flow, where the SessionStart, BeforeTool deny, allow and no-session payloads and the managed-attestation refusal were fired and the four hook events were read from the server's rendered managed config, while straza install, the doctor's gemini-hooks line and straza uninstall were not run because this box never runs straza install and has no Gemini, and the demo stack's guardrails reason was read from its seed policy and the agent-sam log instead of fired, because the demo stack takes no writes
+  platform: An Alpine 3.20 container against a standalone server, as the local user alice enrolled by the device flow, where the SessionStart, BeforeTool deny, allow and no-session payloads and the managed-attestation refusal were fired and the four hook events were read from the server's rendered managed config, while straza install, the doctor's gemini-hooks line and straza uninstall were not run because this box never runs straza install and has no Gemini. On 2026-12-23 the call of the sample command ran in an Alpine 3.20 container against a standalone server that held the demo stack's guardrails
   date: 2026-10-06
   except: straza install, the doctor's gemini-hooks line and straza uninstall, which were not run
 applies_to: both
@@ -22,10 +22,10 @@ keywords: gemini cli hooks enroll install harness
 ---
 
 
-You wire Gemini CLI to Straza on the workstation where it runs. At the end, Gemini hands every tool call to Straza before it runs it, and you have seen a destructive command denied with a reason.
+You wire Gemini CLI to Straza on the workstation where it runs. At the end, Gemini hands every tool call to Straza before it runs it, and you have seen a sample command denied with a reason.
 
 
-Before Gemini runs a tool, it passes the call to `straza hook`, which hands it to `straza service`, the Straza background service on the machine, to decide against a signed policy snapshot the service holds. Gemini names the events its own way, such as `BeforeTool` for a tool call. It reads every answer as a strict JSON document on stdout, either `{"decision":"allow"}` or `{"decision":"deny"}` with a reason. Gemini can also turn hooks off in two ways, so this page has one step more than the Claude Code page.
+Before Gemini runs a tool, it passes the call to `straza hook`, which hands it to `straza service`, the Straza background service on the machine, to decide against a signed policy snapshot the service holds. Gemini names the events its own way, such as `BeforeTool` for a tool call. It reads every answer as a strict JSON document on stdout, either `{"decision":"allow"}` or `{"decision":"deny"}` with a reason. Gemini's own settings can also leave a session without hooks, so one step here checks them.
 
 ## Before you start {.nostep}
 
@@ -59,7 +59,7 @@ The wiring registers `straza hook --harness gemini` on four Gemini events: `Sess
 {{< /details >}}
 
 
-The command above is the user-mode install. A fleet machine takes the managed install instead. So does any machine whose server runs the enterprise profile, because an enterprise server refuses a user-mode session by default. Either install works against a standalone server and the demo stack.
+The command above is the user-mode install. A fleet machine takes the managed install instead. So does any machine whose server runs the enterprise profile, because an enterprise server refuses a user-mode session by default. An administrator first installs the Straza package, or the MSI on Windows, because the managed hooks run its binary. Either install works against a standalone server and the demo stack.
 
 {{< command terminal="Terminal" purpose="as an administrator" >}}
 ```sh
@@ -69,17 +69,20 @@ sudo straza install --managed --server https://straza.example.com gemini
 
 `--server` names the server that the root-owned layout pins for every user of the machine, and the install refuses to run without it. Use your own address in place of the example. Each person still enrolls once as themselves, so every call is decided and audited as the person who made it. The background service reads that server from the managed layout when a person enrolls, so after an administrator points the layout at another server, each person runs `straza enroll` again, as [Move a machine to another server]({{< relref "guides/govern-an-agent/enroll-a-machine.md#move-a-machine-to-another-server" >}}) shows. It reads the snapshot keys the layout pins each time it fetches a new policy and when it starts.
 
+
+The managed install registers no `straza mcp` server for Gemini. To use the gateway's tools, each person adds a server named `straza` under `mcpServers` in `~/.gemini/settings.json`, with the full path of the package's `straza` as `command` and `["mcp", "--harness", "gemini"]` as `args`.
+
 | Install | Who can change the wiring | Sessions attest as |
 |---|---|---|
 | User mode | You | `advisory` |
-| Managed | An administrator only. The system settings pin `hooksConfig.enabled = true`, which Gemini ranks above a user's opt-out | `managed`, when the server holds the hashes of its files |
+| Managed | An administrator only. The system settings pin `hooksConfig.enabled = true`, which Gemini ranks above a user's opt-out. A person who points `GEMINI_CLI_SYSTEM_SETTINGS_PATH` at another file starts Gemini with no Straza hook, as [Known limits]({{< relref "security/known-limits.md#a-person-can-start-gemini-cli-without-its-system-settings" >}}) says | `managed`, when the server holds the hashes of its files |
 
 A user-mode hook is advisory, because an agent that can run any command can also turn the hook off. The managed install writes the root-owned layout that the server checks for tampering at every check-in. When Gemini's folder trust is on, a managed install still needs the folder trusted, as the next step shows. [Attestation levels]({{< relref "guides/govern-an-agent/enroll-a-machine.md#attestation-levels" >}}) explains how the server sets the level.
 
 ## Check that Gemini runs the hooks
 
 
-Gemini runs no hooks at all when `hooksConfig.enabled` is `false`. When its folder trust is on, it also runs none in a folder it does not trust. The install warns about both in this note:
+Gemini runs no hooks at all when `hooksConfig.enabled` is `false`. When its folder trust is on, a headless Gemini refuses to start in a folder it does not trust, and an interactive one asks first unless the folder is recorded as untrusted. The user-mode install warns about both in this note:
 
 ```text
 NOTE: gemini refuses to start headless in an untrusted folder, and runs NO hooks anywhere if hooksConfig.enabled=false; `straza doctor` checks both (gemini-hooks). Trust the working folder inside gemini before relying on governance.
@@ -120,9 +123,9 @@ printf %s '{"hook_event_name":"SessionStart"}' | straza hook --harness gemini
 ```
 {{< /command >}}
 
-{{< see >}}`"decision":"allow"` and an `additionalContext` that begins `Straza governs this session as` with your username in quotes, and then says how the agent treats a denied call.{{< /see >}}
+{{< see >}}`"decision":"allow"` and an `additionalContext` that begins `When Straza denies a tool call`.{{< /see >}}
 
-That context is the banner the model reads at the start of each session. [What the agent reads back]({{< relref "guides/govern-an-agent/what-the-agent-reads-back.md" >}}) quotes it in full.
+The model reads that context at the start of each session. [What the agent reads back]({{< relref "guides/govern-an-agent/what-the-agent-reads-back.md" >}}) quotes it in full.
 
 {{< fails >}}
 `attestation level "advisory" is below the required level "managed"`
@@ -132,22 +135,22 @@ That context is the banner the model reads at the start of each session. [What t
 ## Check a deny and an allow
 
 
-Send the hook a shell call of a destructive command, the way Gemini sends it.
+Send the hook a shell call of a sample command, the way Gemini sends it.
 
 {{< command terminal="Terminal" purpose="on the agent's machine" >}}
 ```sh
-printf %s '{"hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"rm -rf /tmp/x"}}' | straza hook --harness gemini
+printf %s '{"hook_event_name":"BeforeTool","tool_name":"run_shell_command","tool_input":{"command":"echo straza-should-block-this"}}' | straza hook --harness gemini
 ```
 {{< /command >}}
 
-{{< see >}}A JSON document with `"decision":"deny"` and the policy's reason. Gemini acts on that field and ignores the exit code.{{< /see >}}
+{{< see >}}A JSON document with `"decision":"deny"` and the policy's reason. Gemini acts on that field, and the hook exits 0.{{< /see >}}
 
 ```text
-{"decision":"deny","reason":"Straza: destructive command denied by the agent guardrails"}
+{"decision":"deny","reason":"Straza: sample command denied by the agent guardrails"}
 ```
 
 
-That reason comes from the demo stack's guardrails policy. On a standalone server, the seeded `standalone-starter` PolicySet denies the same command for every identity, with the reason `Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.`
+That reason comes from the demo stack's guardrails policy. On a standalone server, the seeded `standalone-starter` PolicySet gives a reason that starts `Straza starter policy:`. On another server, send one your policy denies.
 
 
 Now send a safe command.
@@ -175,7 +178,7 @@ Run `straza uninstall gemini` to remove the hook entries and the MCP registratio
 ## When a hook seems silent {.nostep}
 
 
-On Gemini the usual cause is folder trust or the hooks switch. Run `straza doctor` in the working folder and read its `gemini-hooks` line, as the step above shows. Straza fails closed, so a missing snapshot or a background service that does not answer denies with a reason and never lets a call through.
+On Gemini the usual cause is folder trust or the hooks switch. Run `straza doctor` in the working folder and read its `gemini-hooks` line. Straza fails closed, so a missing snapshot or a background service that does not answer denies with a reason and never lets a call through.
 
 
 When the server cannot be reached, the service keeps deciding for the offline grace and then denies, as [Working offline]({{< relref "guides/govern-an-agent/enroll-a-machine.md#working-offline" >}}) explains.
@@ -183,7 +186,7 @@ When the server cannot be reached, the service keeps deciding for the offline gr
 ## When Gemini CLI adds a tool {.nostep}
 
 
-When a Gemini CLI release adds a tool that this Straza client does not know yet, the hook sends the tool as `other` with its own name and its input. Its audit record keeps that input as sent in `arguments`, as every tool's record does, so it can hold a secret the tool takes. An enterprise server denies it with a reason that names the tool and the rule that allows it, and a standalone server allows it by default. An admin allows, holds or denies exactly that tool with a rule of `tools: [other]` and `toolNames: {allow: [<name>]}`, with no Straza release, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows. A later Straza release puts the tool into its kind, and the rule keeps governing it.
+When a Gemini CLI release adds a tool that neither this Straza client nor your strazad knows yet, the hook sends the tool as `other` with its own name and its input. Its audit record keeps that input unmasked in `arguments`, shortened above 8 KiB, so it can hold a secret the tool takes. An enterprise server denies it with a reason that names the tool and the rule that allows it, and a standalone server allows it by default. An admin allows, holds or denies exactly that tool with a rule of `tools: [other]` and `toolNames: {allow: [<name>]}`, with no Straza release, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows. A later strazad puts the tool into its kind, and the rule keeps governing it.
 
 {{< details summary="Write the rule in the console" >}}
 

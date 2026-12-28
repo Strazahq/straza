@@ -41,11 +41,6 @@ var secretLists = map[string]string{
 // secret's own placeholder belongs.
 const injectTemplatePath = "straza.credential.inject.template"
 
-// tokenURLPath is the token address of a service_token server, which
-// authenticates nothing by itself: the token address asks for the client
-// secret or the signed assertion.
-const tokenURLPath = "straza.credential.serviceToken.tokenUrl" // #nosec G101 -- a field path, not a credential
-
 // secretKindWords names each kind the way the console does.
 var secretKindWords = map[Kind]string{KindApp: "server", KindRole: "role", KindPolicySet: "policy set"}
 
@@ -161,7 +156,8 @@ func ScanNote(note string) []Finding {
 // to compare with a stored manifest. rd holds the tree of the document when the
 // scan's caller read it, and is nil for a scan that reads it itself. The
 // walk's path is in steps, with the hash of its text and the steps kept
-// for a place at each step. tokenURL holds the token address the walk read.
+// for a place at each step. spared holds the addresses of a server's token
+// that the walk spared.
 type secretScan struct {
 	rd           *Read
 	steps        []pathStep
@@ -173,7 +169,7 @@ type secretScan struct {
 	object, noun string
 	why, tail    string
 	server       string
-	tokenURL     string
+	spared       tokenAddresses
 	app          bool
 	anyRefused   bool
 	marks        []secretMark
@@ -250,8 +246,7 @@ func (s *secretScan) node(n *yaml.Node, key string) {
 		switch {
 		case s.app && s.at(injectTemplatePath):
 			s.template(n)
-		case s.app && s.at(tokenURLPath):
-			s.tokenAddress(n)
+		case s.app && s.tokenAddress(n):
 		default:
 			s.text(n, false)
 		}
@@ -300,24 +295,6 @@ func (s *secretScan) text(n *yaml.Node, key bool) {
 	}
 }
 
-// tokenAddress reads the token address n with secretPasswords, which keeps
-// the credential shapes and the user information. The manifest refuses user
-// information and a query there itself. The scan keeps the address, so the
-// raw reading and the draft view spare it as well. Only a value that is
-// one address with no query and no fragment is spared. Anything else is
-// read with every rule and is not kept: a query or more text can carry a
-// secret, and this scan also reads text that no manifest check has seen.
-func (s *secretScan) tokenAddress(n *yaml.Node) {
-	if strings.ContainsAny(n.Value, "?#") || secretURLRe.FindString(n.Value) != n.Value {
-		s.text(n, false)
-		return
-	}
-	s.tokenURL = n.Value
-	for _, r := range secretTextRules(n.Value, secretPasswords) {
-		s.add(atPath, 0, n, r)
-	}
-}
-
 // raw reads the text as it is, line by line, with the rules of set.
 func (s *secretScan) raw(set secretRuleSet) {
 	for i, line := range strings.Split(s.doc, "\n") {
@@ -325,29 +302,6 @@ func (s *secretScan) raw(set secretRuleSet) {
 			s.add(atLine, i+1, nil, r)
 		}
 	}
-}
-
-// lineRules reads one line with the rules of set, as secretTextRules does,
-// except that an address equal to the token address the walk read is read
-// with secretPasswords. Every other address and every other rule on the
-// line read as secretTextRules reads them.
-func (s *secretScan) lineRules(line string, set secretRuleSet) []secretRule {
-	if set != secretAddresses || s.tokenURL == "" || !strings.Contains(line, s.tokenURL) {
-		return secretTextRules(line, set)
-	}
-	out := secretTextRules(line, secretShapesOnly)
-	if len(secretFreeValues(line)) > 0 {
-		out = append(out, secretAfterWord)
-	}
-	for _, u := range secretURLRe.FindAllString(line, -1) {
-		read := set
-		if u == s.tokenURL {
-			read = secretPasswords
-		}
-		rules, _ := secretAddress(u, read)
-		out = append(out, rules...)
-	}
-	return out
 }
 
 // lists reads the values of an env, header or argument list at path, or of

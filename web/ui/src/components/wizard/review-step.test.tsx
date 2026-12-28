@@ -84,7 +84,7 @@ describe("the Review of Add MCP server", () => {
   ];
   it.each(own)("reviews a server's own token with %s as facts", (_case, over, url, proof, client, scopes) => {
     mount(form({ ...REST, cred: "service_token", ...over }), OK, restOf(1));
-    expect(labels()).toEqual(["Name", "Runs", "Fixed headers", "Credential", "Token address", "Proves itself with", "Client id", "Scopes", "Tools", "Limits"]);
+    expect(labels()).toEqual(["Name", "Runs", "Fixed headers", "Credential", "Proves itself with", "Token address", "Client id", "Scopes", "Tools", "Limits"]);
     expect(lead("Credential")).toBe("Server's own token");
     expect(fact("Credential")?.querySelector("[data-secret-fate]")?.textContent).toBe("Stored encrypted after publishing. Never shown again.");
     expect(fact("Token address")?.querySelector(".font-mono")?.textContent).toBe(url);
@@ -92,6 +92,21 @@ describe("the Review of Add MCP server", () => {
     expect(fact("Client id")?.querySelector(".font-mono")?.textContent).toBe(client);
     if (scopes) expect(fact("Scopes")?.querySelector(".font-mono")?.textContent).toBe(scopes);
     else expect(fact("Scopes")?.querySelector(".rounded-pill")?.textContent).toBe("none");
+  });
+
+  // Each case is the answers of a token the server signs itself, a client id
+  // and a token address typed under another grant among them, and the facts
+  // Review says of it.
+  const signed: [string, Partial<Form>, [string, string][]][] = [
+    ["a subject", { keyId: "2X9R4HXF34", subject: "user", audience: "appstoreconnect-v1" }, [["Key id", "2X9R4HXF34"], ["Subject", "user"], ["Audience", "appstoreconnect-v1"]]],
+    ["an issuer alone", { issuer: " 57246542 " }, [["Issuer", "57246542"]]],
+  ];
+  it.each(signed)("reviews a token the server signs itself with %s as the facts that are set", (_case, over, want) => {
+    mount(form({ ...REST, cred: "service_token", grant: "self_signed", tokenUrl: "https://login.example.com/token", clientId: "invoices", ...over }), OK, restOf(1));
+    expect(labels()).toEqual(["Name", "Runs", "Fixed headers", "Credential", "Proves itself with", ...want.map(([label]) => label), "Tools", "Limits"]);
+    expect(fact("Proves itself with")?.querySelector(".rounded-pill")?.textContent).toBe("a token Straza signs");
+    for (const [label, value] of want) expect(fact(label)?.querySelector(".font-mono")?.textContent).toBe(value);
+    expect(document.body.textContent).not.toMatch(/client secret/i);
   });
 
   // Each case is how many of the invoices file's tools are ticked, and the
@@ -119,11 +134,11 @@ describe("the Review of Add MCP server", () => {
     ["one shared secret the process reads", { mode: "command", runtime: "command", url: "", exec: "/usr/local/bin/mcp-server", cred: "static", envName: "API_TOKEN" }, "One shared secret, which the process reads from API_TOKEN",
       "Stored encrypted after publishing. Never shown again."],
     ["each person's own token", { cred: "token", sentAs: "bearer" }, "Each person's own token, sent in the Authorization header",
-      "Nothing is stored now. Each person pastes their own token on the Credentials tab of their self-service page after publishing."],
+      "Nothing is stored now. Each person pastes their own token under MCP servers on their self-service page after publishing."],
     ["each person's own token with the agents' shared secret", { cred: "token", agents: "shared", sentAs: "bearer" }, "Each person's own token, sent in the Authorization header",
-      "The shared secret for agents is stored encrypted after publishing. Each person pastes their own token on the Credentials tab of their self-service page."],
+      "The shared secret for agents is stored encrypted after publishing. Each person pastes their own token under MCP servers on their self-service page."],
     ["each person's own sign-in", { cred: "oauth", agents: "sponsor", provider: "keycloak", scopes: "openid" }, "Each person's own sign-in through keycloak",
-      "Nothing is stored now. Each person signs in through keycloak on the Credentials tab of their self-service page."],
+      "Nothing is stored now. Each person signs in through keycloak under MCP servers on their self-service page."],
   ];
   it.each(credentials)("says the credential of %s, with what happens to the secret", (_case, over, want, fate) => {
     mount(form(over));

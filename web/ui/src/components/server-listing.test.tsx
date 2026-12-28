@@ -4,9 +4,13 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ObjectsRead, ObjectsReadContext, useListingFact } from "./server-listing";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { OUTAGE_SAID, STORED_SAID, outageError, storedError } from "@/test/stored-fixture";
 import { type AppRow, type ObjectsAnswer, removeListingCredential, setListingCredential } from "@/lib/api";
 import { notify } from "@/lib/notify";
 
+// The person of this suite may change the server. The seats that may not are
+// in read-only-seat.test.tsx.
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayChange: () => true }));
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), setListingCredential: vi.fn(), removeListingCredential: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 
@@ -179,6 +183,51 @@ describe("the listing credential row", () => {
     await waitFor(() => expect(within(row()).getByRole("alert").textContent).toBe("Straza refused it: ghapp pins no object type, so a listing credential has no use. Fix what it names, then try again."));
     expect(document.querySelector("[data-listing-field]")).not.toBeNull();
     expect(notify.ok).not.toHaveBeenCalled();
+  });
+
+  // A value that landed and that Straza could not load yet leaves nothing
+  // to enter: the field closes, the row is read again, and only Straza's
+  // sentence stands in it. Another 503 keeps the field and its refusal.
+  it.each([
+    ["stored but not loaded", storedError(), STORED_SAID, false, 1],
+    ["refused with another 503", outageError(), "Straza refused it: " + OUTAGE_SAID + ". Fix what it names, then try again.", true, 0],
+  ])("ends Store with Straza's words when the value is %s", async (_case, err, said, open, reads) => {
+    vi.mocked(setListingCredential).mockRejectedValue(err);
+    render(<Row app={appOf(GHAPP)} answer={pinned(GHAPP, "missing")} />);
+    const field = await openField();
+    await userEvent.type(within(field).getByLabelText("listing credential value"), "words");
+    await userEvent.click(within(field).getByRole("button", { name: "Store" }));
+    await waitFor(() => expect(within(row()).getByRole(open ? "alert" : "status").textContent).toBe(said));
+    expect(document.querySelector("[data-listing-field]") !== null).toBe(open);
+    expect(inDocument("words")).toBe(open);
+    expect(reload).toHaveBeenCalledTimes(reads);
+    expect(notify.ok).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["stored but not loaded", storedError(), "status", STORED_SAID, 1],
+    ["refused with another 503", outageError(), "alert", "Straza refused it: " + OUTAGE_SAID + ". Fix what it names, then try again.", 0],
+  ])("ends Remove with Straza's words when the removal is %s", async (_case, err, role, said, reads) => {
+    vi.mocked(removeListingCredential).mockRejectedValue(err);
+    render(<Row app={appOf(POSTGRES)} answer={pinned(POSTGRES, "set")} />);
+    await userEvent.click(within(row()).getByRole("button", { name: "Remove" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove credential" }));
+    await waitFor(() => expect(within(row()).getByRole(role).textContent).toBe(said));
+    expect(reload).toHaveBeenCalledTimes(reads);
+  });
+
+  it("keeps Straza's sentence on the row once the read answers the new state, until the next act", async () => {
+    vi.mocked(removeListingCredential).mockRejectedValue(storedError());
+    const view = render(<Row app={appOf(POSTGRES)} answer={pinned(POSTGRES, "set")} />);
+    await userEvent.click(within(row()).getByRole("button", { name: "Remove" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Remove credential" }));
+    await waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    view.rerender(<Row app={appOf(POSTGRES)} answer={pinned(POSTGRES, "missing")} />);
+    expect(row().textContent).toContain("Not set.");
+    expect(within(row()).getByRole("status").textContent).toBe(STORED_SAID);
+    await userEvent.type(within(await openField()).getByLabelText("listing credential value"), "words");
+    await userEvent.click(within(row()).getByRole("button", { name: "Store" }));
+    await waitFor(() => expect(within(row()).queryByRole("status")).toBeNull());
   });
 
   it("shows a stored credential with Set it again and Remove, and removes it after a confirm", async () => {

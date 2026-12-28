@@ -1,29 +1,36 @@
-// SetupDialog sets this browser up to approve. It names the browser, sends
-// the person to sign in when the page has no session and carries on with
-// the same name when the sign-in returns, and runs the setup: read what the
-// account may set up, mint a one-time code, make the key here, register its
-// public half, keep the record. The key is made only after the code is in
-// hand, so a cooldown or a refused sign-in leaves no orphan keys, and a
-// cancelled run never sets anything up: every step re-checks the generation
-// the Cancel bumped. A ticked notify box is the consent to notifications,
-// which are turned on once the setup has landed.
+// SetupDialog sets this browser up to approve. It names the browser and
+// runs the setup: check that no record stands here, read what the account
+// may set up, mint a one-time code, make the key here, register its public
+// half, keep the record. The key is made only after the code is in hand, so
+// a cooldown leaves no orphan keys, and a cancelled run never sets anything
+// up: every step re-checks the generation the Cancel bumped. A session that
+// ends takes the whole page with it, this dialog included. A ticked notify
+// box is the consent to notifications, which are turned on once the setup has
+// landed. When the person has a phone that confirms new devices, the setup
+// lands as a browser that waits, and the dialog shows its code until the
+// shell hears that the phone allowed it.
 import * as React from "react";
 import { Loader2Icon } from "lucide-react";
+import { Tag } from "@/components/chip";
+import { DeviceState } from "@/components/device-state";
+import { KIND_ICON } from "@/components/kind-icon";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { RefusedError } from "@/components/error-state";
 import { ApiError, type SelfAnswer, readSelf, selfEnrollToken } from "@/lib/api";
-import { CANCEL } from "@/lib/approval-words";
+import { CANCEL, CLOSE, deviceName, freesAt } from "@/lib/approval-words";
 import { notify } from "@/lib/notify";
-import { beginSignIn, takeResume } from "@/lib/session";
-import { type ApproverError, enrollDevice } from "./approver-api";
+import { type ApproverError, dropDevice, enrollDevice } from "./approver-api";
 import { useSelf } from "./context";
+import { forgetBrowser } from "./forget-browser";
 import { support } from "./push";
 import { couldNotify, turnOn } from "./push-on";
+import { phonesOf, useDevices } from "./self-devices";
 import { exportPublicKeyB64, generateDeviceKey } from "./sign";
 import { type Enrollment, type StorageOutlook, requestDurable, saveEnrollment } from "./store";
+import { DeviceCode } from "./waiting-here";
 import * as W from "./words";
 
 const HINT = "text-caption leading-snug text-muted-foreground";
@@ -32,7 +39,15 @@ const HINT = "text-caption leading-snug text-muted-foreground";
 // mint without saying how long.
 const COOLDOWN_S = 10;
 
-type Step = "name" | "signing-in" | "working" | "cooldown";
+// OVER_MS allows for the clocks of this browser and of strazad to differ. A
+// browser that stops waiting this close to its deadline ran out of time, so
+// it is never told that somebody denied it.
+const OVER_MS = 30000;
+
+// Step is where the dialog stands. held is a setup that Straza refused
+// because another new device waits, waiting is this browser until a phone
+// allows it, and denied and expired are the two ways it stops waiting.
+type Step = "name" | "working" | "cooldown" | "held" | "waiting" | "denied" | "expired";
 
 type Props = {
   open: boolean;
@@ -55,29 +70,33 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
   const [notifyMe, setNotifyMe] = React.useState(true);
   const [problem, setProblem] = React.useState("");
   const [left, setLeft] = React.useState(0);
+  const [removing, setRemoving] = React.useState(false);
 
   // gen is the cancellation token: Cancel, and every fresh open, bumps it,
   // and each step of the run stops when it no longer holds the live value.
   const gen = React.useRef(0);
-  // One fresh sign-in per run: a session that dies between the read and the
-  // mint is retried once in the same run, then the refusal stands.
-  const authRetried = React.useRef(false);
-  // The name a returning sign-in kept, held while the dialog is open, so a
-  // second run of the open effect carries on with it too.
-  const resumed = React.useRef<string | null>(null);
+  // shown is the record whose code the dialog shows, kept while the dialog
+  // closes, and watching says that its answer is still to come.
+  const shown = React.useRef<Enrollment | null>(null);
+  if (ctx.pendingHere) shown.current = ctx.pendingHere;
+  const watching = React.useRef(false);
 
   // Every open starts from the browser's own name and an empty run, so a
-  // dialog opened again never continues the last one.
+  // dialog opened again never continues the last one, and a browser that
+  // waits opens on its code. A closing dialog keeps what it shows until it is
+  // gone.
   React.useEffect(() => {
     gen.current++;
-    authRetried.current = false;
-    setStep("name");
+    if (!open) return;
     setProblem("");
+    if (ctx.pendingHere) {
+      setStep("waiting");
+      return;
+    }
+    setStep("name");
     setNameMissing(false);
     setNotifyMe(true);
-    resumed.current = open ? resumed.current || takeResume() : null;
-    setName(resumed.current || defaultDeviceName());
-    if (resumed.current) void advance(resumed.current, null);
+    setName(defaultDeviceName());
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The cooldown runs off its deadline rather than a counter, so a tick the
@@ -88,16 +107,28 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
     return () => clearInterval(t);
   }, [step]);
 
-  const { session, self, storage } = ctx;
-  // A session is what proves the mint will be authorised. The shell's own
-  // reading is one answer; a /v1/self answer in hand is the other.
-  const hasSession = session.kind === "signed-in" || (self !== null && self !== "error");
+  // The shell asks for the answer of the phone and moves the record. An
+  // allowed browser closes the dialog, and the shell says that it approves.
+  const { pendingHere, enrollment } = ctx;
+  React.useEffect(() => {
+    if (step !== "waiting") return;
+    if (pendingHere) {
+      watching.current = true;
+      return;
+    }
+    if (!watching.current) return;
+    watching.current = false;
+    const until = Date.parse(shown.current?.pendingUntil || "");
+    if (enrollment) onOpenChange(false);
+    else setStep(Date.now() >= until - OVER_MS ? "expired" : "denied");
+  }, [step, pendingHere, enrollment]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const { storage } = ctx;
   const canNotify = couldNotify(storage.outlook);
 
-  // advance runs the setup from the eligibility read onwards. It is entered
-  // with a session in hand, from the primary or from the sign-in card inside
-  // the dialog. asked is the browser's answer to the notification prompt
-  // the press raised, or null when the box was not ticked.
+  // advance runs the setup from the stored record onwards. asked is the
+  // browser's answer to the notification prompt the press raised, or null
+  // when the box was not ticked.
   const advance = async (runName: string, asked: Promise<NotificationPermission> | null) => {
     const mine = gen.current;
     const stop = () => mine !== gen.current;
@@ -105,16 +136,28 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
     setProblem("");
     setStep("working");
 
+    // Another tab may have set this browser up meanwhile, for this person or
+    // for another one. That record stands, and the page shows it.
+    let stands: boolean;
+    try {
+      stands = await shared.current.takeStored();
+    } catch (e) {
+      if (stop()) return;
+      setProblem(W.STORAGE_BROKEN(messageOf(e)));
+      setStep("name");
+      return;
+    }
+    if (stop()) return;
+    if (stands) {
+      onOpenChange(false);
+      return;
+    }
+
     let who: SelfAnswer;
     try {
       who = await readSelf();
     } catch (e) {
       if (stop()) return;
-      if (isStatus(e, 401) && !authRetried.current) {
-        authRetried.current = true;
-        setStep("signing-in");
-        return;
-      }
       setProblem(unreachable(e) ? W.NO_ANSWER : W.ELIGIBILITY_FAILED);
       setStep("name");
       return;
@@ -139,13 +182,7 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
         setStep("cooldown");
         return;
       }
-      if (isStatus(e, 401) && !authRetried.current) {
-        authRetried.current = true;
-        setStep("signing-in");
-        return;
-      }
-      setProblem(W.failedWhy(e as ApiError));
-      setStep("name");
+      failed(e as ApiError);
       return;
     }
     if (stop()) return;
@@ -182,8 +219,7 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
       });
     } catch (e) {
       if (stop()) return;
-      setProblem(W.failedWhy(e as ApproverError));
-      setStep("name");
+      failed(e as ApproverError);
       return;
     }
     if (stop()) return;
@@ -198,28 +234,46 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
       keys,
       deviceName: trimmed,
       enrolledAt: new Date().toISOString(),
+      pendingUntil: answer.state === "pending" ? answer.pending_until : undefined,
     };
+    let kept: boolean;
     try {
-      await saveEnrollment(rec);
+      kept = await saveEnrollment(rec);
     } catch (e) {
       // Straza now holds a device this browser cannot use, so the sentence
       // names it for the person to remove under Devices.
-      setProblem(W.storeRefused(messageOf(e), trimmed));
+      setProblem(W.storeRefused(messageOf(e), trimmed, freesAt(rec.pendingUntil)));
       setStep("name");
+      return;
+    }
+    if (!kept) {
+      // Another tab stored its record while this setup ran. That one stands,
+      // so Straza forgets the device this one enrolled. A record that cannot
+      // be read now leaves the page as it is, and the next setup reads it.
+      await dropDevice(rec.deviceToken);
+      if (stop()) return;
+      await shared.current.takeStored().catch(() => false);
+      onOpenChange(false);
       return;
     }
     if (stop()) return;
 
     shared.current.setEnrollment(rec);
-    onOpenChange(false);
-    notify.ok(W.setUpToast((rec.user && rec.user.username) || who.username));
+    if (rec.pendingUntil) {
+      setStep("waiting");
+    } else {
+      onOpenChange(false);
+      notify.ok(W.setUpToast((rec.user && rec.user.username) || who.username));
+    }
     if (asked) void notifyAfter(rec, asked, shared.current.storage.outlook);
   };
 
   // notifyAfter turns notifications on once the setup has landed. Neither a
-  // no at the browser's prompt nor a failure undoes the setup. A fresh copy
-  // of the record goes to the shell, so a tab that shows this browser reads
-  // the subscription.
+  // no at the browser's prompt nor a failure undoes the setup. strazad takes
+  // the registration of a browser that waits too. A fresh copy of the record
+  // goes to the shell, so a page that shows this browser reads the
+  // subscription, and it is the shell's own record, which a phone may have
+  // allowed meanwhile.
   const notifyAfter = async (rec: Enrollment, asked: Promise<NotificationPermission>, outlook: StorageOutlook) => {
     if ((await asked.catch(() => "default")) !== "granted") {
       notify.warn(W.NOTIFY_DECLINED);
@@ -230,7 +284,31 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
       notify.warn(can.why);
       return;
     }
-    if (await turnOn(rec)) shared.current.setEnrollment({ ...rec });
+    if (!(await turnOn(rec))) return;
+    const now = shared.current.enrollment || shared.current.pendingHere;
+    if (now && now.deviceId === rec.deviceId) shared.current.setEnrollment({ ...now, push: rec.push });
+  };
+
+  // failed is a refused code or a refused setup. A person whose other new
+  // device waits reads Straza's own sentence, and the dialog has nothing to
+  // try again.
+  const failed = (e: ApiError | ApproverError) => {
+    const waits = codeOf(e) === "device_waiting";
+    setProblem(waits ? e.message : W.failedWhy(e));
+    setStep(waits ? "held" : "name");
+  };
+
+  // remove takes this browser back while it waits, so the end of its wait is
+  // no answer of a phone.
+  const remove = async () => {
+    watching.current = false;
+    setRemoving(true);
+    const gone = await forgetBrowser();
+    setRemoving(false);
+    onOpenChange(false);
+    shared.current.setEnrollment(null);
+    if (gone) notify.ok(W.REMOVED_TOAST);
+    else notify.warn(W.REMOVE_UNCONFIRMED);
   };
 
   // begin is the primary's run: the name is checked here, since an empty one
@@ -243,24 +321,8 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
       return;
     }
     setNameMissing(false);
-    if (!hasSession) {
-      void leave();
-      return;
-    }
     const asked = canNotify && notifyMe ? Notification.requestPermission() : null;
     void advance(name, asked);
-  };
-
-  // leave sends the tab to sign in, carrying the name, and the dialog opens
-  // again with it when the sign-in returns.
-  const leave = async () => {
-    setProblem("");
-    try {
-      await beginSignIn({ back: window.location.pathname, sheet: name.trim() });
-    } catch (e) {
-      setProblem(unreachable(e) ? W.NO_ANSWER : messageOf(e));
-      setStep("name");
-    }
   };
 
   const cancel = () => {
@@ -269,17 +331,20 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
   };
 
   const primary = step === "name"
-    ? <Button onClick={begin} data-setup-run>{hasSession ? W.SET_UP : W.SIGN_IN}</Button>
+    ? <Button onClick={begin} data-setup-run>{W.SET_UP}</Button>
     : step === "cooldown"
       ? <Button disabled={left > 0} onClick={() => void advance(name, null)}>{W.TRY_AGAIN}</Button>
       : null;
+  // The steps after the setup was sent have nothing to cancel.
+  const over = step === "held" || step === "waiting" || step === "denied" || step === "expired";
+  const phones = phonesOf(useDevices(open && step === "waiting")).map(deviceName);
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) gen.current++; onOpenChange(o); }}>
-      <DialogContent className="flex max-h-[90vh] flex-col gap-0 p-0 sm:max-w-[520px]" data-setup-dialog={step} onCloseAutoFocus={onCloseAutoFocus}>
+      <DialogContent className="flex max-h-[90vh] flex-col gap-0 p-0 sm:max-w-[520px]" data-setup-dialog={step} onCloseAutoFocus={onCloseAutoFocus} {...(step === "held" ? { "aria-describedby": undefined } : {})}>
         <DialogHeader className="border-b border-border px-5 py-4 pr-12 text-left">
           <DialogTitle className="text-section leading-snug">{W.SETUP_BROWSER}</DialogTitle>
-          <DialogDescription className="leading-relaxed text-text-2">{W.SETUP_SUB}</DialogDescription>
+          {!over && <DialogDescription className="leading-relaxed text-text-2">{W.SETUP_SUB}</DialogDescription>}
         </DialogHeader>
 
         <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-5 py-4">
@@ -314,13 +379,6 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
             </>
           )}
 
-          {step === "signing-in" && (
-            <>
-              <p className="m-0 text-dense text-text-2" data-setup-step>{W.SHEET_SIGN_IN}</p>
-              <div><Button onClick={() => void leave()} data-setup-sign-in>{W.SIGN_IN}</Button></div>
-            </>
-          )}
-
           {step === "working" && (
             <p className="m-0 flex items-center gap-2 text-dense text-text-2" role="status" data-setup-step>
               <Loader2Icon className="size-4 animate-spin text-link" aria-hidden="true" />
@@ -330,12 +388,34 @@ export function SetupDialog({ open, onOpenChange, onCloseAutoFocus }: Props) {
 
           {step === "cooldown" && <Warning text={W.cooldownLine(left)} />}
 
+          {step === "waiting" && shown.current && (
+            <>
+              <DialogDescription className="text-body leading-relaxed text-foreground">{phones.length > 1 ? W.ALLOW_HERE_ON : W.allowHere(phones)}</DialogDescription>
+              {phones.length > 1 && (
+                <div className="flex flex-wrap gap-2">
+                  {phones.map((n, i) => <Tag key={i} icon={KIND_ICON.phone} data-allowing-phone>{n}</Tag>)}
+                </div>
+              )}
+              <DeviceCode rec={shown.current} large />
+              <DeviceState state="pending" until={shown.current.pendingUntil} />
+            </>
+          )}
+          {(step === "denied" || step === "expired") && (
+            <DialogDescription className="text-dense leading-relaxed text-text-2">{step === "denied" ? W.deniedHere(freesAt(shown.current?.pendingUntil)) : W.NOT_ALLOWED_IN_TIME}</DialogDescription>
+          )}
+
           {problem && <RefusedError subject="" heading={W.SETUP_FAILED} message={problem} />}
         </div>
 
         <DialogFooter className="border-t border-border px-5 py-3">
-          <Button variant="outline" onClick={cancel}>{CANCEL}</Button>
-          {primary}
+          {step === "waiting" && (
+            <Button variant="outline" aria-busy={removing || undefined} onClick={() => { if (!removing) void remove(); }}>
+              {removing && <Loader2Icon className="animate-spin" />} {W.REMOVE_THIS_BROWSER}
+            </Button>
+          )}
+          {over
+            ? <Button onClick={() => onOpenChange(false)}>{CLOSE}</Button>
+            : <><Button variant="outline" onClick={cancel}>{CANCEL}</Button>{primary}</>}
         </DialogFooter>
       </DialogContent>
     </Dialog>
@@ -381,6 +461,10 @@ export function defaultDeviceName(): string {
 // The two lanes this dialog calls throw different classes: the login-session
 // calls answer ApiError and the setup call answers ApproverError. Both carry
 // the status, the server's own sentence and whether it answered at all.
+function codeOf(e: ApiError | ApproverError): string {
+  return e instanceof ApiError ? (e.body as { code?: string } | undefined)?.code || "" : e.code;
+}
+
 function isStatus(e: unknown, status: number): boolean {
   return (e as ApiError | ApproverError).status === status;
 }

@@ -4,8 +4,10 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"sort"
+	"strings"
 
 	"github.com/fxamacker/cbor/v2"
 )
@@ -23,6 +25,10 @@ type Snapshot struct {
 	LocalDefault string   `cbor:"localDefault"` // profile default for local tools
 	MaxAgeSecs   int64    `cbor:"maxAgeSecs"`   // offline grace bound
 	CreatedUnix  int64    `cbor:"createdUnix"`
+	// ToolNames is nil for a snapshot that carries no table, and only nil
+	// leaves the field out of the bytes: omitempty never drops a type that
+	// encodes itself.
+	ToolNames ToolNames `cbor:"toolNames,omitzero"`
 }
 
 // SignedSnapshot wraps a CBOR-encoded Snapshot with an ed25519 signature.
@@ -40,11 +46,13 @@ type CompileInput struct {
 	LocalDefault string
 	MaxAge       int64 // seconds; snapshot embeds it as the grace bound
 	CreatedUnix  int64 // pass in (Date.now is unavailable in some contexts)
+	ToolNames    ToolNames
 }
 
 // Compile validates every document, canonicalizes them (sorted, re-encoded),
 // and returns the unsigned Snapshot. Validation failure aborts the compile:
-// a snapshot never contains an unparseable set.
+// a snapshot never contains an unparseable set, and never a table of tool
+// names with an entry that a client must drop.
 func Compile(in CompileInput) (Snapshot, error) {
 	if in.LocalDefault != EffectAllow && in.LocalDefault != EffectDeny {
 		return Snapshot{}, fmt.Errorf("policy: compile: localDefault must be allow or deny, got %q", in.LocalDefault)
@@ -73,13 +81,173 @@ func Compile(in CompileInput) (Snapshot, error) {
 	for i := range docs {
 		ordered[i] = docs[i].raw
 	}
+	names, err := compileToolNames(in.ToolNames)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("policy: compile: %w", err)
+	}
 	return Snapshot{
 		Format:       SnapshotFormat,
 		Documents:    ordered,
 		LocalDefault: in.LocalDefault,
 		MaxAgeSecs:   in.MaxAge,
 		CreatedUnix:  in.CreatedUnix,
+		ToolNames:    names,
 	}, nil
+}
+
+// The bounds of a snapshot's table of tool names: maxToolNames names over
+// every harness, each of at most maxToolNameBytes bytes.
+const (
+	maxToolNames     = 512
+	maxToolNameBytes = 256
+)
+
+// localKinds are the kinds a harness's own tool can be read as. mcp.call is
+// told by the tool's name and other is what an unknown name is.
+var localKinds = map[string]bool{
+	ToolShellExec: true, ToolFileRead: true, ToolFileWrite: true,
+	ToolFileEdit: true, ToolNetFetch: true, ToolTaskSpawn: true,
+}
+
+// ToolNames is the table of harness tool names a snapshot carries, by
+// harness name. A client reads it for a tool its own table does not know
+// (spec/hook-profile).
+type ToolNames map[string]HarnessToolNames
+
+// HarnessToolNames is the table of one harness: the canonical kind of each
+// of its own tool names, and the input keys of the names whose keys differ
+// from their kind's.
+type HarnessToolNames struct {
+	Kinds  map[string]string        `cbor:"kinds"`
+	Inputs map[string]ToolInputKeys `cbor:"inputs,omitempty"`
+}
+
+// ToolInputKeys names the keys of a tool's input that carry its command and
+// its paths, each list in the order they are tried. An entry with neither
+// says that the tool names no command and no path.
+type ToolInputKeys struct {
+	Command []string `cbor:"command,omitempty"`
+	Paths   []string `cbor:"paths,omitempty"`
+}
+
+// toolNamesMode sorts map keys by their encoded bytes. The snapshot id is a
+// hash of the payload, so equal tables must give equal bytes. Only the
+// table is encoded in it, because it would reorder the payload's own fields
+// and so change the bytes of a snapshot without a table.
+var toolNamesMode = func() cbor.EncMode {
+	mode, err := cbor.EncOptions{Sort: cbor.SortBytewiseLexical}.EncMode()
+	if err != nil {
+		panic(err)
+	}
+	return mode
+}()
+
+// MarshalCBOR encodes t with its keys in one fixed order.
+func (t ToolNames) MarshalCBOR() ([]byte, error) {
+	return toolNamesMode.Marshal(map[string]HarnessToolNames(t))
+}
+
+// UnmarshalCBOR decodes the table a snapshot carries and drops every entry
+// it cannot use, because a table a newer strazad wrote must never cost the
+// policy beside it. It answers no error. An entry whose input keys do not
+// decode goes with its kind, since the kind alone would hide the call's
+// command and paths from the rules. A table of more than maxToolNames names
+// is dropped whole.
+func (t *ToolNames) UnmarshalCBOR(data []byte) error {
+	*t = nil
+	var harnesses map[string]cbor.RawMessage
+	if cbor.Unmarshal(data, &harnesses) != nil {
+		return nil
+	}
+	out, total := ToolNames{}, 0
+	for harness, raw := range harnesses {
+		var table struct {
+			Kinds  map[string]cbor.RawMessage `cbor:"kinds"`
+			Inputs map[string]cbor.RawMessage `cbor:"inputs"`
+		}
+		if harness == "" || cbor.Unmarshal(raw, &table) != nil {
+			continue
+		}
+		if total += len(table.Kinds); total > maxToolNames {
+			return nil
+		}
+		h := HarnessToolNames{Kinds: map[string]string{}}
+		for name, rawKind := range table.Kinds {
+			var kind string
+			if cbor.Unmarshal(rawKind, &kind) != nil || checkToolName(name, kind) != nil {
+				continue
+			}
+			if rawKeys, ok := table.Inputs[name]; ok {
+				var keys ToolInputKeys
+				if cbor.Unmarshal(rawKeys, &keys) != nil {
+					continue
+				}
+				if h.Inputs == nil {
+					h.Inputs = map[string]ToolInputKeys{}
+				}
+				h.Inputs[name] = keys
+			}
+			h.Kinds[name] = kind
+		}
+		if len(h.Kinds) > 0 {
+			out[harness] = h
+		}
+	}
+	if len(out) > 0 {
+		*t = out
+	}
+	return nil
+}
+
+// checkToolName refuses a name and kind that a table must not hold. A name
+// with the prefix of an MCP tool is refused, because such a call is an
+// mcp.call whatever a table says.
+func checkToolName(name, kind string) error {
+	switch {
+	case name == "":
+		return errors.New("the table of harness tool names holds an empty name")
+	case len(name) > maxToolNameBytes:
+		return fmt.Errorf("the harness tool name %.40q... has %d bytes, and the most is %d", name, len(name), maxToolNameBytes)
+	case strings.HasPrefix(name, "mcp__"):
+		return fmt.Errorf("the harness tool name %q starts with mcp__, which only an MCP tool's name does", name)
+	case !localKinds[kind]:
+		return fmt.Errorf("the harness tool %s has the kind %q, which is not a kind of a local tool", name, kind)
+	}
+	return nil
+}
+
+// compileToolNames answers in without the harnesses that have no names, nil
+// when nothing is left, or the refusal of the first entry a client would
+// have to drop.
+func compileToolNames(in ToolNames) (ToolNames, error) {
+	var out ToolNames
+	total := 0
+	for harness, table := range in {
+		for name, kind := range table.Kinds {
+			if err := checkToolName(name, kind); err != nil {
+				return nil, err
+			}
+		}
+		for name := range table.Inputs {
+			if _, ok := table.Kinds[name]; !ok {
+				return nil, fmt.Errorf("the table of harness tool names has input keys for %q, which has no kind", name)
+			}
+		}
+		if len(table.Kinds) == 0 {
+			continue
+		}
+		if harness == "" {
+			return nil, errors.New("the table of harness tool names holds an empty harness name")
+		}
+		if total += len(table.Kinds); total > maxToolNames {
+			return nil, fmt.Errorf("the table of harness tool names holds more than %d names, the most a snapshot carries", maxToolNames)
+		}
+		if out == nil {
+			out = ToolNames{}
+		}
+		out[harness] = table
+	}
+	return out, nil
 }
 
 // Sign CBOR-encodes and ed25519-signs the snapshot, returning the wire bytes

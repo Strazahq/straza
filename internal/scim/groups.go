@@ -382,10 +382,9 @@ func (s *Server) planGroupOp(ctx context.Context, p *membershipPlan, op patchOp)
 		}
 		return nil
 	case "displayname":
-		// Revision 12: renaming access is Straza's act; the IdM can never
-		// rename a role over the wire (and policy references can never
-		// dangle against a drifting name).
-		return mutabilityError{"displayName is readOnly, because roles are born and renamed in Straza and policies reference them by name. Rename the role in Straza and the group follows"}
+		// Nothing renames a role, here or in Straza, so a policy that names
+		// it never dangles against a name that moved.
+		return mutabilityError{"A role's name never changes, because policies name it. For another name, create a new role in Straza, point the policies at it, move the members and delete the old role. Leave displayName out of this change."}
 	case "members":
 		members, err := decodeMembers(op.value)
 		if err != nil {

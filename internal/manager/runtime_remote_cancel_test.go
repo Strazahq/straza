@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -25,7 +26,8 @@ import (
 // stopped process, is held until its client gives up or the test ends. slow
 // delays the answer to a method, and redirectDelete answers every DELETE
 // with a redirect to /held, whose GET is held the same way. holdNextInit
-// holds one initialize until the test releases it.
+// holds one initialize until the test releases it. answers holds an answer
+// of its own for the next POST of a method.
 type methodUpstream struct {
 	*httptest.Server
 	mu             sync.Mutex
@@ -42,11 +44,13 @@ type methodUpstream struct {
 	started        chan struct{}
 	initGate       chan struct{} // the next initialize waits until it is closed
 	initArrived    chan struct{} // closed when that initialize waits
+	answers        map[string]func(w http.ResponseWriter, id string)
 }
 
 func newMethodUpstream(t *testing.T) *methodUpstream {
 	t.Helper()
-	u := &methodUpstream{started: make(chan struct{}, 1), release: make(chan struct{}), slow: map[string]time.Duration{}}
+	u := &methodUpstream{started: make(chan struct{}, 1), release: make(chan struct{}), slow: map[string]time.Duration{},
+		answers: map[string]func(http.ResponseWriter, string){}}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "method-upstream", Version: "1.0.0"}, nil)
 	mcp.AddTool(srv, &mcp.Tool{Name: "echo", Description: "echo"},
 		func(_ context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
@@ -63,15 +67,16 @@ func newMethodUpstream(t *testing.T) *methodUpstream {
 		})
 	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil)
 	u.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		method := r.Method
+		method, id := r.Method, ""
 		if r.Method == http.MethodPost {
 			body, _ := io.ReadAll(r.Body)
 			r.Body = io.NopCloser(bytes.NewReader(body))
 			var msg struct {
-				Method string `json:"method"`
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
 			}
 			_ = json.Unmarshal(body, &msg)
-			method = msg.Method
+			method, id = msg.Method, string(msg.ID)
 		}
 		u.mu.Lock()
 		u.methods = append(u.methods, method)
@@ -81,11 +86,17 @@ func newMethodUpstream(t *testing.T) *methodUpstream {
 			(method == "ping" && (u.hangPing == "*" || (u.hangPing != "" && r.Header.Get("Mcp-Session-Id") == u.hangPing)))
 		redirect := u.redirectDelete && method == http.MethodDelete
 		slow := u.slow[method]
+		answer := u.answers[method]
+		delete(u.answers, method)
 		var gate, arrived chan struct{}
 		if method == "initialize" {
 			gate, arrived, u.initGate, u.initArrived = u.initGate, u.initArrived, nil, nil
 		}
 		u.mu.Unlock()
+		if answer != nil {
+			answer(w, id)
+			return
+		}
 		if redirect {
 			http.Redirect(w, r, "/held", http.StatusFound)
 			return
@@ -139,6 +150,19 @@ func (u *methodUpstream) failToolCalls() {
 	u.mu.Lock()
 	u.failCalls = true
 	u.mu.Unlock()
+}
+
+// answerNext answers the next POST of method with answer, which gets the id
+// of its request, and leaves the ones after it to the server.
+func (u *methodUpstream) answerNext(method string, answer func(w http.ResponseWriter, id string)) {
+	u.mu.Lock()
+	u.answers[method] = answer
+	u.mu.Unlock()
+}
+
+// withStatus answers a request with an HTTP status and no JSON-RPC message.
+func withStatus(status int) func(http.ResponseWriter, string) {
+	return func(w http.ResponseWriter, _ string) { http.Error(w, http.StatusText(status), status) }
 }
 
 func (u *methodUpstream) hangSession(id string) {
@@ -211,9 +235,13 @@ func (u *methodUpstream) endHolds() {
 // call, and in both cases the pooled session stays, the upstream sees no
 // session termination and the next call reuses it. A call that reaches its
 // own deadline still evicts the session, so one that stops answering is
-// replaced on the next call, and so does an error of the session itself.
+// replaced on the next call, and so does an error of the session itself. An
+// answer that leaves the session as it was, a JSON-RPC error or HTTP 429,
+// keeps it, because the server may hold the caller's state in it.
 func TestRemoteRuntimeCallerCancelKeepsSession(t *testing.T) {
 	t.Parallel()
+	// errAnswered is a row's word that its call ended as the row wants.
+	errAnswered := errors.New("the server answered")
 	cases := []struct {
 		name string
 		// call runs one call whose caller leaves at the row's moment and
@@ -252,6 +280,50 @@ func TestRemoteRuntimeCallerCancelKeepsSession(t *testing.T) {
 			_, err := r.Call(ctx, CallInput{Tool: "echo"})
 			return err
 		}, context.DeadlineExceeded, 1, false, true},
+		{"the server answered with a JSON-RPC error", func(r *RemoteRuntime, u *methodUpstream, _ *mcp.ClientSession) error {
+			u.answerNext("tools/call", func(w http.ResponseWriter, id string) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"jsonrpc":"2.0","id":`+id+`,"error":{"code":-32602,"message":"no such project"}}`)
+			})
+			_, err := r.Call(context.Background(), CallInput{Tool: "echo"})
+			if !ServerAnswered(err) {
+				return fmt.Errorf("the call = %w, want the server's own error", err)
+			}
+			return errAnswered
+		}, errAnswered, 1, true, true},
+		{"the server answered with a JSON-RPC error in an event stream", func(r *RemoteRuntime, _ *methodUpstream, _ *mcp.ClientSession) error {
+			_, err := r.Call(context.Background(), CallInput{Tool: "no-such-tool"})
+			if !ServerAnswered(err) {
+				return fmt.Errorf("the call = %w, want the server's own error", err)
+			}
+			return errAnswered
+		}, errAnswered, 1, true, true},
+		{"the server answered with HTTP 429", func(r *RemoteRuntime, u *methodUpstream, _ *mcp.ClientSession) error {
+			u.answerNext("tools/call", withStatus(http.StatusTooManyRequests))
+			_, err := r.Call(context.Background(), CallInput{Tool: "echo"})
+			if refused := (*RefusedError)(nil); !errors.As(err, &refused) || refused.Status != http.StatusTooManyRequests {
+				return fmt.Errorf("the call = %w, want a refusal with 429", err)
+			}
+			return errAnswered
+		}, errAnswered, 1, true, true},
+		{"the call's own deadline passed and the notice of it got HTTP 429", func(r *RemoteRuntime, u *methodUpstream, shared *mcp.ClientSession) error {
+			u.hangSession(shared.ID())
+			u.answerNext("notifications/cancelled", withStatus(http.StatusTooManyRequests))
+			ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+			defer cancel()
+			_, err := r.Call(ctx, CallInput{Tool: "echo"})
+			return err
+		}, context.DeadlineExceeded, 1, false, true},
+		{"the server answered with HTTP 403", func(r *RemoteRuntime, u *methodUpstream, _ *mcp.ClientSession) error {
+			u.answerNext("tools/call", withStatus(http.StatusForbidden))
+			_, err := r.Call(context.Background(), CallInput{Tool: "echo"})
+			return err
+		}, nil, 1, false, true},
+		{"a proxy answered with HTTP 503", func(r *RemoteRuntime, u *methodUpstream, _ *mcp.ClientSession) error {
+			u.answerNext("tools/call", withStatus(http.StatusServiceUnavailable))
+			_, err := r.Call(context.Background(), CallInput{Tool: "echo"})
+			return err
+		}, ErrMayHaveRun, 1, false, true},
 		{"an upstream failure still evicts the session", func(r *RemoteRuntime, u *methodUpstream, _ *mcp.ClientSession) error {
 			u.failToolCalls()
 			_, err := r.Call(context.Background(), CallInput{Tool: "echo"})

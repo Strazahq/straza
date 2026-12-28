@@ -1,8 +1,11 @@
 package server
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // checkinTextMax is the most bytes of a harness name, a harness version, a
@@ -131,4 +134,19 @@ func checkinTextRefusal(req checkinRequest) string {
 		}
 	}
 	return ""
+}
+
+// keptConversation answers the conversation id that raw, the check-in's JSON
+// value, holds, and "" when it is not a string, is over checkinTextMax
+// bytes, or holds a control character or invalid UTF-8. Such a value counts
+// as absent and never refuses the check-in, unlike a host or a folder,
+// because the coding tool chooses the id and no person can correct it.
+func keptConversation(raw json.RawMessage) string {
+	var id string
+	// The decoder replaces invalid UTF-8, so only raw still shows it.
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &id) != nil ||
+		len(id) > checkinTextMax || strings.ContainsFunc(id, unicode.IsControl) {
+		return ""
+	}
+	return id
 }

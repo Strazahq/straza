@@ -112,18 +112,31 @@ func (a *App) submitRateRefusal(userID string) string {
 	return draftSubmitRateRefusal
 }
 
+// toolSubject answers the session's cache entry that a built-in tool reads
+// after the gateway decided the call: held, the entry the check after an
+// approval judged the call on, so that a role change the check allowed does
+// not refuse the call after its approval is used, and for a call that never
+// waited the entry subjectFor answers for its token.
+func (a *App) toolSubject(ctx context.Context, claims authn.Claims, held *cachedSubject) (cachedSubject, bool) {
+	if held != nil {
+		return *held, true
+	}
+	return a.subjectFor(ctx, claims)
+}
+
 // draftingSubject answers the session's cache entry for the drafting tool
 // tool, or the role refusal when the entry is gone or its roles lack
 // straza-draft-config. It answers no entry and no refusal for any other
 // tool. Each drafting handler asks before the gateway writes the call's
 // record, so a wrong role check refuses, and the record is its deny. The
 // entry is the one subjectFor answers for the call's token, so the gate
-// judges only roles the token carries.
-func (a *App) draftingSubject(ctx context.Context, claims authn.Claims, tool string) (cachedSubject, string) {
+// judges only roles the token carries, except for a call that waited for a
+// person, which is judged on held.
+func (a *App) draftingSubject(ctx context.Context, claims authn.Claims, tool string, held *cachedSubject) (cachedSubject, string) {
 	if !draftingTools[tool] {
 		return cachedSubject{}, ""
 	}
-	e, ok := a.subjectFor(ctx, claims)
+	e, ok := a.toolSubject(ctx, claims, held)
 	if !ok || !slices.Contains(e.sub.Roles, DraftConfigRole) {
 		return cachedSubject{}, fmt.Sprintf(draftRoleRefusal, nativeAppName+"__"+tool, DraftConfigRole)
 	}
@@ -203,7 +216,7 @@ type draftSubmitArgs struct {
 // nativeDraftSubmit runs both steps of judgeDraftSubmit with no record
 // between them and answers the tool result.
 func (a *App) nativeDraftSubmit(ctx context.Context, args json.RawMessage, claims authn.Claims) *mcp.CallToolResult {
-	save, no := a.judgeDraftSubmit(ctx, args, claims)
+	save, no := a.judgeDraftSubmit(ctx, args, claims, nil)
 	if save == nil {
 		return nativeToolError(no.text)
 	}
@@ -223,9 +236,10 @@ func (a *App) nativeDraftSubmit(ctx context.Context, args json.RawMessage, claim
 // check decides. The step stores a new draft of the straza-app door or the
 // next revision of the caller's own open one, unchecked and expiring in 14
 // days, writes its draft.create or draft.update with the caller as actor,
-// wakes the checker and answers DraftAgentStatus.
-func (a *App) judgeDraftSubmit(ctx context.Context, args json.RawMessage, claims authn.Claims) (func() *mcp.CallToolResult, nativeRefusal) {
-	e, msg := a.draftingSubject(ctx, claims, nativeToolDraftSubmit)
+// wakes the checker and answers DraftAgentStatus. entry is the held entry
+// toolSubject takes.
+func (a *App) judgeDraftSubmit(ctx context.Context, args json.RawMessage, claims authn.Claims, entry *cachedSubject) (func() *mcp.CallToolResult, nativeRefusal) {
+	e, msg := a.draftingSubject(ctx, claims, nativeToolDraftSubmit, entry)
 	if msg != "" {
 		return nil, plainRefusal(msg)
 	}
@@ -462,8 +476,8 @@ type draftStatusArgs struct {
 // agent reads that the check stored with it. Any other id answers
 // "no such draft", as approval_status does, so an agent never learns
 // whether another's draft exists.
-func (a *App) nativeDraftStatus(ctx context.Context, args json.RawMessage, claims authn.Claims) *mcp.CallToolResult {
-	if _, msg := a.draftingSubject(ctx, claims, nativeToolDraftStatus); msg != "" {
+func (a *App) nativeDraftStatus(ctx context.Context, args json.RawMessage, claims authn.Claims, held *cachedSubject) *mcp.CallToolResult {
+	if _, msg := a.draftingSubject(ctx, claims, nativeToolDraftStatus, held); msg != "" {
 		return nativeToolError(msg)
 	}
 	var in draftStatusArgs
@@ -496,7 +510,8 @@ func (a *App) nativeDraftStatus(ctx context.Context, args json.RawMessage, claim
 // agentStatus is DraftAgentStatus of the draft row: its id and revision
 // from the row, whether the current revision is checked, the lists of the
 // verdict an agent reads that the check stored, each finding keyed as the
-// schema asks, and the next step. The stored verdict names draft "" when
+// schema asks and no server's fingerprint in one, since no agent changes a
+// server, and the next step. The stored verdict names draft "" when
 // a create stored it, so the id always comes from the row. A checked
 // revision whose stored verdict does not read is an error.
 func agentStatus(row store.DraftRow) (map[string]any, error) {
@@ -506,6 +521,9 @@ func agentStatus(row store.DraftRow) (map[string]any, error) {
 	if checked {
 		if err := json.Unmarshal([]byte(row.AgentVerdict), &av); err != nil {
 			return nil, fmt.Errorf("the stored check of draft %s does not read: %w", id, err)
+		}
+		for i, f := range av.Risks {
+			av.Risks[i], _ = withoutPrint(f)
 		}
 	}
 	return map[string]any{"draft": id, "revision": row.Revision, "state": row.State, "checked": checked,

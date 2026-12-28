@@ -10,8 +10,8 @@ import (
 )
 
 // keyServer is a fake strazad whose apps list holds a rest server that gets
-// its own token with a private key, one that gets it with a client secret
-// and one that sends a static secret. It records each secret set, and with
+// its own token with a private key, one that gets it with a client secret,
+// one that signs it itself and one that sends a static secret. It records each secret set, and with
 // failList it answers the list with a 500.
 type keyServer struct {
 	failList bool
@@ -25,6 +25,8 @@ const keyApps = `[` +
 	`"straza":{"runtime":{"kind":"rest"},"credential":{"kind":"service_token","serviceToken":{"grant":"assertion","tokenUrl":"https://oauth2.googleapis.com/token","clientId":"sa@p.iam.gserviceaccount.com"}}}}},` +
 	`{"id":"a2","name":"graph","runtime":"rest","status":"running","manifest":{"apiVersion":"straza.dev/v1beta1","kind":"App","metadata":{"name":"graph"},` +
 	`"straza":{"runtime":{"kind":"rest"},"credential":{"kind":"service_token","serviceToken":{"grant":"secret","tokenUrl":"https://login.example/token","clientId":"c1"}}}}},` +
+	`{"id":"a4","name":"appstore","runtime":"rest","status":"running","manifest":{"apiVersion":"straza.dev/v1beta1","kind":"App","metadata":{"name":"appstore"},` +
+	`"straza":{"runtime":{"kind":"rest"},"credential":{"kind":"service_token","serviceToken":{"grant":"self_signed","keyId":"ABC123DEFG","subject":"user"}}}}},` +
 	`{"id":"a3","name":"notes","runtime":"rest","status":"running","manifest":{"apiVersion":"straza.dev/v1beta1","kind":"App","metadata":{"name":"notes"},` +
 	`"straza":{"runtime":{"kind":"rest"},"credential":{"kind":"static","inject":{"as":"header","name":"X-Key","template":"{{secret}}"}}}}}]`
 
@@ -58,7 +60,7 @@ func (s *keyServer) start(t *testing.T) *httptest.Server {
 // apps secret set for a server that gets its own token, after the one on
 // the fingerprint and before the one on --listing.
 func TestAppsSecretSetHelpNamesTheKeyFile(t *testing.T) {
-	const want = `For a REST API server that gets its own token, the value is the client secret or the private key Straza gets the token with. ` +
+	const want = `For a REST API server that gets its own token, the value is the client secret or the private key Straza gets or signs the token with. ` +
 		`A private key has many lines and the prompt reads one, so set it from its file with STRAZA_SECRET_VALUE="$(cat FILE)".`
 	stdout, _, err := runCLI(t, noCreds(t), "apps", "secret", "set", "--help")
 	if err != nil {
@@ -74,7 +76,8 @@ func TestAppsSecretSetHelpNamesTheKeyFile(t *testing.T) {
 // asks nothing at the hidden prompt for a server that gets its own token
 // with a private key, which has many lines, and refuses with the sentence
 // that names STRAZA_SECRET_VALUE and the console, before anything reaches
-// the server. With STRAZA_SECRET_VALUE or --value it sends the value. A
+// the server. A server that signs its own token takes no key for a role, and
+// the command says that in place of the prompt. With STRAZA_SECRET_VALUE or --value it sends the value. A
 // server that gets its token with a client secret, and one that sends a
 // static secret, still prompt. A list that cannot be read stops the
 // command before the prompt.
@@ -82,6 +85,9 @@ func TestAppsSecretSetRefusesThePromptForAPrivateKey(t *testing.T) {
 	const key = "the first line of a key file\nits second line\n"
 	const refusal = `gplay takes a private key, which has many lines, and the hidden prompt reads only one. ` +
 		`Paste it on the server's page in the console, or set it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set gplay`
+	const signs = `appstore takes a private key, which has many lines, and the hidden prompt reads only one. ` +
+		`Paste it on the server's page in the console, or set it from its file: STRAZA_SECRET_VALUE="$(cat FILE)" strazactl apps secret set appstore`
+	const oneKey = `appstore signs its own token under one key ID, so it takes one key for the whole server and none for a role. Store the key for the server itself.`
 	tests := []struct {
 		name      string
 		env       string
@@ -97,6 +103,10 @@ func TestAppsSecretSetRefusesThePromptForAPrivateKey(t *testing.T) {
 		{name: "STRAZA_SECRET_VALUE sends the key", env: key, args: []string{"apps", "secret", "set", "gplay"},
 			wantSets: []string{`gplay {"value":"the first line of a key file\nits second line\n"}`}},
 		{name: "--value sends the key", args: []string{"apps", "secret", "set", "gplay", "--value", "k"}, wantSets: []string{`gplay {"value":"k"}`}},
+		{name: "a server that signs its own token refuses the prompt", args: []string{"apps", "secret", "set", "appstore"}, wantErr: signs},
+		{name: "a server that signs its own token takes no key for a role", args: []string{"apps", "secret", "set", "appstore", "--role", "appstore-readers"}, wantErr: oneKey},
+		{name: "STRAZA_SECRET_VALUE sends the key of a server that signs its own token", env: key, args: []string{"apps", "secret", "set", "appstore"},
+			wantSets: []string{`appstore {"value":"the first line of a key file\nits second line\n"}`}},
 		{name: "a client secret server prompts", args: []string{"apps", "secret", "set", "graph"}, wantReads: 1, wantSets: []string{`graph {"value":"typed"}`}},
 		{name: "a static server prompts", args: []string{"apps", "secret", "set", "notes"}, wantReads: 1, wantSets: []string{`notes {"value":"typed"}`}},
 		{name: "a server the list does not hold prompts", args: []string{"apps", "secret", "set", "ghost"}, wantReads: 1, wantSets: []string{`ghost {"value":"typed"}`}},
@@ -115,8 +125,8 @@ func TestAppsSecretSetRefusesThePromptForAPrivateKey(t *testing.T) {
 				t.Fatalf("%v: %v", tc.args, err)
 			case tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)):
 				t.Fatalf("err = %v, want %q", err, tc.wantErr)
-			case tc.wantErr == refusal && err.Error() != refusal:
-				t.Fatalf("err = %q, want exactly %q", err, refusal)
+			case (tc.wantErr == refusal || tc.wantErr == signs || tc.wantErr == oneKey) && err.Error() != tc.wantErr:
+				t.Fatalf("err = %q, want exactly %q", err, tc.wantErr)
 			}
 			if *reads != tc.wantReads {
 				t.Errorf("hidden reads = %d, want %d", *reads, tc.wantReads)

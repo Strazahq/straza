@@ -67,11 +67,14 @@ func LocalCallKind(tool string) bool {
 
 // BindsInput reports whether an event's key binds the harness tool and the
 // input digest: the five kinds of LocalCallKind, whose input the event does
-// not carry, and a shell event with no command and no argv, such as
-// BashOutput or KillShell.
+// not carry, a shell event with no command and no argv, such as BashOutput
+// or KillShell, and one of Codex's write_stdin. Its command is the text it
+// types into a shell that already runs, and only the session_id of its input
+// says which shell that is, so an approval of the text alone would also run
+// it in another shell, or as a command of its own.
 func BindsInput(ev policy.Event) bool {
 	if ev.Tool == policy.ToolShellExec {
-		return ev.Command == "" && len(ev.Argv) == 0
+		return ev.Command == "" && len(ev.Argv) == 0 || ev.NativeTool == "write_stdin"
 	}
 	return LocalCallKind(ev.Tool)
 }
@@ -96,6 +99,31 @@ func BoundPaths(ev policy.Event) []string {
 			p = strings.TrimSuffix(ws, "/") + "/" + p
 		}
 		out[i] = cleanPath(p)
+	}
+	return out
+}
+
+// ShownPaths returns an event's paths as an approval shows them. They are
+// those of BoundPaths, except that a file path that holds a backslash or a
+// .. shows as it was sent, behind its folder when it is relative, unless the
+// call's folder is a Windows one. BoundPaths cleans both by text, but on a
+// Mac or Linux client a backslash is part of a name and .. after a symlink
+// leads somewhere else, so the cleaned path can name another file than the
+// one the client writes.
+func ShownPaths(ev policy.Event) []string {
+	out := BoundPaths(ev)
+	// The folder alone says that the client is a Windows one, because an
+	// agent on a Linux client can start a path with // or C:.
+	if ev.Tool == policy.ToolNetFetch || hasDrive(ev.Workspace) || strings.HasPrefix(ev.Workspace, `\\`) {
+		return out
+	}
+	for i, p := range ev.Paths {
+		if ev.Workspace != "" && !absPath(slashed(p)) {
+			p = strings.TrimSuffix(ev.Workspace, "/") + "/" + p
+		}
+		if strings.Contains(p, `\`) || slices.Contains(strings.Split(p, "/"), "..") {
+			out[i] = p
+		}
 	}
 	return out
 }

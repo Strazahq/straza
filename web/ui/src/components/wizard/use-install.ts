@@ -2,6 +2,7 @@ import * as React from "react";
 import { type ApiError, type AppRow, listApps, recheckApp, setListingCredential, setSecret } from "@/lib/api";
 import { notify } from "@/lib/notify";
 import { checkRow, notListed, publishRow } from "@/lib/save-words";
+import { storedNotLoaded } from "@/lib/say";
 import { didNotRun } from "@/lib/server-words";
 import { type HealthRead, healthRead, probeSay } from "@/lib/words";
 import type { Problem, Row, RowState } from "./parts";
@@ -30,6 +31,10 @@ export function problemOf(subject: string, err: ApiError, unreachable: string): 
   return { subject, unreachable: !!err.unreachable, text: err.unreachable ? unreachable : said.charAt(0).toUpperCase() + said.slice(1) + "." };
 }
 
+// landedOr is the row state of a store that answered an error: done when the
+// value landed and was only not loaded yet, else failed.
+export const landedOr = (err: ApiError): RowState => (storedNotLoaded(err) ? "done" : "failed");
+
 // findServer reads the server list for the server called name, null when
 // the list does not name it or cannot be read.
 export const findServer = (name: string) => listApps().then((all) => (all || []).find((a) => a.name === name) || null, () => null);
@@ -37,23 +42,27 @@ export const findServer = (name: string) => listApps().then((all) => (all || [])
 // Steps is one run of the sequence on a published server: its name, the
 // url the check's words name, the secret and the listing credential to
 // store or null, and the server when an earlier run found it. put reports
-// each row's state as it moves, and failed each step that did not land
-// with the call's error, which the list step never carries.
+// each row's state as it moves, and failed each step that did not answer
+// well with the call's error, which the list step never carries. A value
+// that landed and was not loaded reports its error too, on a done row.
+// stopOnRefusal leaves the probe out after a secret strazad refused.
 export type Steps = {
   name: string;
   url: string;
   secret: string | null;
   listing?: string | null;
   app: AppRow | null;
+  stopOnRefusal?: boolean;
   put: (key: Row["key"], state: RowState) => void;
   failed: (step: "list" | "secret" | "listing" | "check", err?: ApiError) => void;
 };
 
 // storeAndCheck runs what follows a publish: find the server by name unless
 // it is known, store the secret and the listing credential, then probe. A
-// store that did not land does not stop the probe. It answers the server
-// as the probe left it and that read in words, or a null server when the
-// list did not name it.
+// store that did not land does not stop the probe, unless stopOnRefusal is
+// set and strazad refused the secret. It answers the server as the probe
+// left it and that read in words, no read where no probe ran, or a null
+// server when the list did not name it.
 export async function storeAndCheck(s: Steps): Promise<{ app: AppRow | null; read: HealthRead | null }> {
   let app = s.app;
   if (!app) {
@@ -64,13 +73,15 @@ export async function storeAndCheck(s: Steps): Promise<{ app: AppRow | null; rea
       return { app: null, read: null };
     }
   }
+  let refused = false;
   if (s.secret !== null) {
     s.put("secret", "running");
     try {
       await setSecret(app.id, s.secret);
       s.put("secret", "done");
     } catch (e) {
-      s.put("secret", "failed");
+      refused = landedOr(e as ApiError) === "failed" && !(e as ApiError).unreachable;
+      s.put("secret", landedOr(e as ApiError));
       s.failed("secret", e as ApiError);
     }
   }
@@ -80,9 +91,13 @@ export async function storeAndCheck(s: Steps): Promise<{ app: AppRow | null; rea
       await setListingCredential(app.id, s.listing);
       s.put("listing", "done");
     } catch (e) {
-      s.put("listing", "failed");
+      s.put("listing", landedOr(e as ApiError));
       s.failed("listing", e as ApiError);
     }
+  }
+  if (refused && s.stopOnRefusal) {
+    s.put("check", "skipped");
+    return { app, read: null };
   }
   s.put("check", "running");
   try {
@@ -133,6 +148,9 @@ export function useInstall() {
       if (step === "list" || !err) {
         setProblem({ subject: "Check", unreachable: true, text: notListed(name) });
         notify.failed(notListed(name));
+      } else if (step === "secret" && storedNotLoaded(err)) {
+        setProblem({ subject: "Secret", unreachable: false, text: err.message, stored: true });
+        notify.warn(err.message);
       } else if (step === "secret") {
         refuse("Secret", err, SECRET_UNREACHABLE, "Storing the secret was refused: ", SECRET_UNSURE);
       } else {

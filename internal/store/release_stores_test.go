@@ -38,19 +38,25 @@ var releaseStores = []struct {
 	{"v2.2.0", 42},
 	{"v2.3.0", 47},
 	{"v2.4.0", 52},
+	{"v2.5.0", 55},
 }
 
 // rowCountChanges are the tables whose row count a migration of the head
 // changes on purpose. An entry applies to a store older than its migration
 // and names the count the table has after the jump. Every other table that
-// exists before and after the jump keeps its count. The list is empty while
-// no migration changes a count on these stores.
+// exists before and after the jump keeps its count.
 var rowCountChanges = []struct {
 	migration int64
 	table     string
 	reason    string
 	after     func(before map[string]int64) int64
-}{}
+}{
+	{59, "audit_hourly", "the hours are counted again with the approved requests by tool", emptied},
+	{59, "audit_hourly_cursor", "the hours are counted again with the approved requests by tool", emptied},
+}
+
+// emptied is the count of a table that a migration empties.
+func emptied(map[string]int64) int64 { return 0 }
 
 // releaseManifest is manifest.json of one release store folder.
 type releaseManifest struct {

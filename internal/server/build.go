@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"time"
@@ -41,7 +42,7 @@ import (
 // instrument request-path DB access).
 func build(ctx context.Context, cfg config.Config, log *slog.Logger, st store.Store) (*App, error) {
 	a := &App{cfg: cfg, log: log, instance: "strazad/" + uuid.NewString(),
-		ingestLimiter: ratelimit.New(), lifetime: ctx, draftsWake: make(chan struct{}, 1)}
+		ingestLimiter: ratelimit.New(), lifetime: ctx, draftsWake: make(chan struct{}, 1), transcriptReads: recordOnce{max: transcriptReadsMax}}
 	a.store = st
 	// Config notices (removed or ignored keys the operator should delete)
 	// are the first lines of the boot log, before any subsystem starts.
@@ -196,16 +197,7 @@ func (a *App) buildIdentity(ctx context.Context, cfg config.Config, log *slog.Lo
 	log.Info("project identity", "id", pid, "name", a.projectName())
 
 	if cfg.OIDC.Issuer != "" {
-		external, err := authn.NewExternalVerifier(ctx, cfg.OIDC.Issuer, cfg.OIDC.DiscoveryURL, cfg.OIDC.ClientID, st.Users(), cfg.OIDC.JITProvision)
-		if err != nil {
-			return err
-		}
-		external.BootstrapUsername, external.ProtectedUsername = cfg.OIDC.BootstrapAdmin, BreakGlassUsername
-		external.Relinked = a.signInRelinked
-		external.Created = a.signInCreated
-		a.external = external
-		log.Info("external OIDC configured", "issuer", cfg.OIDC.Issuer, "discoveryUrl", cfg.OIDC.DiscoveryURL,
-			"jit", cfg.OIDC.JITProvision, "bootstrapAdmin", cfg.OIDC.BootstrapAdmin != "")
+		return a.buildIdentityProvider(ctx, cfg, log, st)
 	}
 	return nil
 }
@@ -267,7 +259,7 @@ func (a *App) buildPolicySnapshots(ctx context.Context, cfg config.Config, log *
 			}
 		}
 	}, cfg.Governance.LocalToolDefault, int64(cfg.Governance.OfflineGraceTTL.Seconds()), log)
-	if err := a.snapshots.Load(ctx); err != nil {
+	if err := a.loadSnapshot(ctx, log); err != nil {
 		return fmt.Errorf("policy snapshot: %w", err)
 	}
 	log.Info("policy snapshot ready", "id", a.snapshots.Current().ID)
@@ -282,9 +274,9 @@ func (a *App) buildPolicySnapshots(ctx context.Context, cfg config.Config, log *
 	// Revision 16 honesty line: same contract for match.roles selectors
 	// that predate the application-only rule.
 	a.warnLegacyMatchRoles(ctx)
-	// Revision 18 honesty line: same contract for rules that carry the
-	// retired obligations list.
+	// Same contract for a retired obligations list and a key that names nothing.
 	a.warnLegacyObligations(ctx)
+	a.warnLegacyKeys(ctx)
 	return nil
 }
 
@@ -304,7 +296,11 @@ func (a *App) buildPDP(cfg config.Config, st store.Store) {
 	}
 	a.metrics = metrics.New(func() float64 { return float64(a.audit.dropped.Load()) },
 		func() float64 { return float64(a.audit.lost.Load()) })
+	if a.external != nil {
+		a.metrics.WatchIdentityProvider(a.external.Ready)
+	}
 	a.mem = newMemBudget(debug.SetMemoryLimit(-1), a.log, a.metrics)
+	a.uploads = newUploads(runtime.GOMAXPROCS(0), a.log)
 	// The mode:classify verdict backend: always the embedded heuristic, with
 	// no config surface.
 	a.classifier = classifier.NewHeuristic()
@@ -326,12 +322,14 @@ func (a *App) buildApproval(cfg config.Config, log *slog.Logger, st store.Store,
 	// check alone would let a locked user's phone keep minting capability.
 	a.approval.UserBlocked = a.denylist.userBlocked
 	a.approval.OnRecordLost = a.recordLost
+	a.approval.OnWaitExpired = a.waitExpired
 	a.relay = spine.NewRelay(st, bus, log, a.metrics.OutboxSetAside, spine.RelayBudget(debug.SetMemoryLimit(-1)))
 	return nil
 }
 
 // buildPushHub subscribes the gateway-edge push fan-out.
 func (a *App) buildPushHub(log *slog.Logger, bus *events.Bus) {
+	a.pushRefused = newPushRefusals(log)
 	// Gateway-edge push: one straza.push.> core subscription per
 	// pod, fanned out to this pod's SSE subscribers. A failed subscribe
 	// leaves pushHub nil; /v1/push then 503s and daemons ride their poll
@@ -462,6 +460,10 @@ func (a *App) buildManagerAndGateway(ctx context.Context, cfg config.Config, log
 	for name := range a.oauthProviders {
 		providers = append(providers, name)
 	}
+	addressKey, err := loadAddressKey(ctx, st.Settings())
+	if err != nil {
+		return err
+	}
 	withBlock := a.buildClientTokens(cfg, log)
 	a.manager = manager.New(manager.Options{
 		Store:                      st,
@@ -470,14 +472,15 @@ func (a *App) buildManagerAndGateway(ctx context.Context, cfg config.Config, log
 		Secrets:                    a.broker,
 		HealthInterval:             cfg.Apps.HealthInterval,
 		OAuthProviders:             providers,
-		ConnectPageURL:             strings.TrimRight(cfg.Server.PublicURL, "/") + "/self-service/credentials",
+		ConnectPageURL:             strings.TrimRight(cfg.Server.PublicURL, "/") + connectPagePath,
 		ClientCredentialsProviders: withBlock,
 		ClientTokens:               agentTokens{a.clientTokens},
 		AllowLoopbackUpstreams:     cfg.Apps.AllowLoopbackUpstreams,
 		RefuseCommand:              cfg.Profile == config.ProfileEnterprise,
+		AddressKey:                 addressKey,
 	})
 	a.runtimes = a.manager.Runtimes()
-	a.gateway = newGateway()
+	a.gateway = a.openGateway(log)
 	a.manager.OnChange(a.gateway.Invalidate)
 	if err := a.manager.Load(ctx); err != nil {
 		return err
@@ -530,6 +533,7 @@ func (a *App) buildMainListener(cfg config.Config) error {
 	// The event streams end when Shutdown starts, so Shutdown waits only for
 	// real requests and the audit spool's drain (run.go) starts in time.
 	a.http.RegisterOnShutdown(a.gateway.streams.close)
+	a.http.RegisterOnShutdown(a.uploads.close)
 	if a.pushHub != nil {
 		a.http.RegisterOnShutdown(a.pushHub.close)
 	}

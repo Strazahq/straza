@@ -35,13 +35,20 @@ func (a *App) previewEnabled() bool { return a.cfg.Approval.Preview.Enabled }
 // mcpArgsPreview builds the preview for a PROXIED mcp.call from its actual
 // (post-stripJustification) arguments. Absent/empty/null arguments render "{}":
 // the call genuinely has no arguments, and an empty preview must always mean
-// "no preview available", never "no arguments". Arguments over the cap are
+// "no preview available", never "no arguments". Arguments over the cap lose
+// their indent, which redact.Indented puts back in an answer, and are then
 // cut by redact.PreviewJSON inside their long text values, so the preview
 // stays valid JSON and the whole short arguments come first. Arguments that
-// are no JSON object, or that do not fit that way, are cut in the middle. Gated by the preview knob.
+// are no JSON object, or that do not fit that way, are cut in the middle. The
+// arguments of a call that sends files (fileMark) have more room and always
+// show each file whole. Gated by the preview knob.
 func (a *App) mcpArgsPreview(callArgs json.RawMessage) argsPreview {
 	if !a.previewEnabled() {
 		return argsPreview{}
+	}
+	if bytes.Contains(callArgs, []byte(fileMark)) {
+		p, tr, n := redact.PreviewFiles(renderMCPArgs(callArgs), fileMark, redact.PreviewFilesMaxBytes)
+		return argsPreview{p, tr, n}
 	}
 	p, tr, n := redact.PreviewJSON(renderMCPArgs(callArgs), redact.PreviewMaxBytes)
 	return argsPreview{p, tr, n}
@@ -233,40 +240,37 @@ func cutNote(chars, breaks int) string {
 	return fmt.Sprintf("… (+%d characters, %d more lines)", chars, breaks)
 }
 
-// localToolPreview builds the preview of a held call of the five kinds whose
-// key binds its paths and input. It starts with what the call acts on, so
-// the self-service page's one-line call reads it: a line per bound path or
-// address, the subagent type of a task, the folder of a file call that names
-// no path, or else the harness tool name. When bound says the key binds the
-// input, an empty line and the input as indented JSON follow. The password
-// of an address in it is masked where redact.URLPasswords masks it. The text is then
-// redacted, neutralized and cut in the middle by redact.Preview, and marked
-// cut whenever the client sent the input shortened under its hash, since the
-// key then binds more than the text shows. Gated by the preview knob.
+// localToolPreview builds the preview of a held call of the five kinds, or of
+// a shell call whose key binds its input. It starts with what the call acts
+// on, so the self-service page's one-line call reads it: a line per path, as
+// approval.ShownPaths writes it, or address, the subagent type of a task, the
+// folder of a file call that names no path, or else the harness tool name.
+// When bound says the key binds the input, an empty line and the input as
+// indented JSON follow. The text is redacted, neutralized and cut in the
+// middle by redact.PreviewCall, and marked cut whenever the client sent the
+// input shortened under its hash, since the key then binds more than the
+// text shows. Gated by the preview knob.
 func (a *App) localToolPreview(ev policy.Event, in *ToolInput, bound bool) argsPreview {
 	if !a.previewEnabled() {
 		return argsPreview{}
 	}
-	head := approval.BoundPaths(ev)
+	head := approval.ShownPaths(ev)
 	switch {
 	case len(head) > 0:
 	case ev.Tool == policy.ToolTaskSpawn && ev.Command != "":
 		head = []string{ev.Command}
-	case ev.Tool != policy.ToolTaskSpawn && ev.Tool != policy.ToolNetFetch && ev.Workspace != "":
+	case ev.Tool != policy.ToolTaskSpawn && ev.Tool != policy.ToolNetFetch && ev.Tool != policy.ToolShellExec && ev.Workspace != "":
 		head = []string{ev.Workspace}
 	case ev.NativeTool != "":
 		head = []string{ev.NativeTool}
 	}
-	text := strings.Join(head, "\n")
+	input := ""
 	if bound && in != nil {
-		if text != "" {
-			text += "\n\n"
-		}
-		text += renderMCPArgs(json.RawMessage(in.Text))
+		input = renderMCPArgs(json.RawMessage(in.Text))
 	}
-	if text == "" {
+	if len(head) == 0 && input == "" {
 		return argsPreview{}
 	}
-	p, tr, n := redact.Preview(redact.URLPasswords(text), redact.PreviewMaxBytes)
+	p, tr, n := redact.PreviewCall(head, input, redact.PreviewMaxBytes)
 	return argsPreview{p, tr || bound && in != nil && in.Hash != "", n}
 }

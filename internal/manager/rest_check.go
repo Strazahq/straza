@@ -82,7 +82,7 @@ func (p *restPlan) check(in map[string]any) ([][]string, *restRefusal) {
 	for _, k := range keys {
 		at, known := p.byKey[k]
 		switch {
-		case k == "body" && p.body != nil:
+		case k == "body" && p.body != nil, k == restAddressArg && p.upload != nil:
 		case k == "body":
 			return nil, restRefuse("the tool %s takes no body", restShown(p.tool.Name))
 		case !known:
@@ -136,11 +136,11 @@ func (p *restPlan) check(in map[string]any) ([][]string, *restRefusal) {
 // restMethodKey reports whether the top-level body key k reads as _method
 // in the encoding enc. PHP drops the leading spaces of a top-level form
 // name and then reads each space, . and unmatched [ as _, so a form body
-// also refuses a key that reads as _method that way. A JSON key is read as
-// it is.
+// also refuses a key that reads as _method that way. A key that is no name
+// of a form field is read as it is.
 func restMethodKey(k, enc string) bool {
 	const method = "_method"
-	if enc == "json" {
+	if enc == "json" || enc == "related" {
 		return k == method
 	}
 	// PHP measures a name up to its first NUL, then drops leading spaces.

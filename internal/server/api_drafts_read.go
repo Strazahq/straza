@@ -47,8 +47,9 @@ type draftPayload struct {
 }
 
 // itemPayload is an item as a route answers it: an App document masked,
-// the base only for a reader of the item's object, whether the object
-// existed at the draft's last check for every reader, and, for a reader
+// the base only for a reader of the item's object, a server's only for a
+// caller who may change it, whether the object existed at the draft's last
+// check for every reader, and, for a reader
 // who may not read the object, its kind, name and op alone with Withheld
 // saying why.
 type itemPayload struct {
@@ -116,12 +117,13 @@ type draftDetail struct {
 }
 
 // revisionPayload is who wrote one revision, through which door, and the
-// digest of its items.
+// digest of its items, which revisionsFor leaves out for a caller who may
+// not read it.
 type revisionPayload struct {
 	Revision   int              `json:"revision"`
 	Author     drafts.Principal `json:"author"`
 	Door       string           `json:"door"`
-	Digest     string           `json:"digest"`
+	Digest     string           `json:"digest,omitempty"`
 	Mechanical bool             `json:"mechanical,omitempty"`
 	CreatedAt  string           `json:"created_at"`
 }
@@ -365,11 +367,7 @@ func (a *App) handleDraftGet(w http.ResponseWriter, r *http.Request, c draftCall
 		return
 	}
 	out := draftDetail{Draft: draftAnswer(c, &cd.w, row, cd.rows, cd.d.Authors), Verdict: verdictFor(c, cd.w, cd.d, cd.v),
-		Revisions: make([]revisionPayload, len(revs)), Live: live, Contacted: map[string]contactedEntry{}, Checks: checks}
-	for i, rev := range revs {
-		out.Revisions[i] = revisionPayload{Revision: rev.Revision, Author: principalOf(rev.Author), Door: rev.Door, Digest: rev.Digest,
-			Mechanical: rev.Mechanical, CreatedAt: rfc3339(rev.CreatedAt)}
-	}
+		Revisions: c.revisionsFor(cd.w, row, cd.rows, revs), Live: live, Contacted: map[string]contactedEntry{}, Checks: checks}
 	for object, o := range contactedOf(cd.rows) {
 		if _, name, _ := strings.Cut(object, "/"); c.readsObject(cd.w, drafts.Item{Kind: drafts.KindApp, Name: name}) {
 			out.Contacted[object] = contactedEntry{At: o.At, Tools: o.Tools}
@@ -440,8 +438,9 @@ func (a *App) liveFor(ctx context.Context, c draftCaller, w drafts.World, d draf
 }
 
 // changesFor answers the change record rows as c may read them: each
-// server document masked, and a row about an object outside c's read
-// standing left out, a role's owner read from the document it had last.
+// server document masked and its fingerprints as readsPrint allows them,
+// and a row about an object outside c's read standing left out, a role's
+// owner read from the document it had last.
 func changesFor(c draftCaller, w drafts.World, rows []store.DraftChangeRow) []changePayload {
 	out := []changePayload{}
 	for _, ch := range rows {
@@ -452,9 +451,13 @@ func changesFor(c draftCaller, w drafts.World, rows []store.DraftChangeRow) []ch
 		if !c.readsObject(w, drafts.Item{Kind: drafts.Kind(ch.Kind), Name: ch.Name, Op: drafts.Op(ch.AfterOp), Doc: doc}) {
 			continue
 		}
-		out = append(out, changePayload{Kind: ch.Kind, Name: ch.Name, Implied: ch.Implied,
-			BeforeOp: ch.BeforeOp, BeforeDoc: answerDoc(ch.Kind, ch.BeforeDoc), BeforeFP: ch.BeforeFP,
-			AfterOp: ch.AfterOp, AfterDoc: answerDoc(ch.Kind, ch.AfterDoc), AfterFP: ch.AfterFP})
+		p := changePayload{Kind: ch.Kind, Name: ch.Name, Implied: ch.Implied,
+			BeforeOp: ch.BeforeOp, BeforeDoc: answerDoc(ch.Kind, ch.BeforeDoc),
+			AfterOp: ch.AfterOp, AfterDoc: answerDoc(ch.Kind, ch.AfterDoc)}
+		if c.readsPrint(drafts.Kind(ch.Kind), ch.Name) {
+			p.BeforeFP, p.AfterFP = ch.BeforeFP, ch.AfterFP
+		}
+		out = append(out, p)
 	}
 	return out
 }
@@ -493,8 +496,9 @@ func draftAnswer(c draftCaller, w *drafts.World, row store.DraftRow, rows []stor
 
 // itemPayloads answers rows as c reads a draft's items, as draftAnswer
 // says, every App document masked. The base is a fingerprint over the
-// whole unmasked object, which confirms a guess at a masked value, so it
-// goes to a reader of the object alone.
+// whole unmasked object, so it goes to a reader of the object alone, and a
+// server's to a caller who may change that server alone (readsPrint), also
+// on the items the caller sent.
 func itemPayloads(c draftCaller, w *drafts.World, rows []store.DraftItemRow) []itemPayload {
 	authorOnly := !c.p.root && !c.p.scope.Grants["drafts:read"]
 	out := make([]itemPayload, len(rows))
@@ -502,7 +506,10 @@ func itemPayloads(c draftCaller, w *drafts.World, rows []store.DraftItemRow) []i
 		p := itemPayload{Kind: row.Kind, Name: row.Name, Op: row.Op, Existed: row.BaseOp == string(drafts.OpPut) || row.BaseOp == string(drafts.OpOff)}
 		switch {
 		case w == nil || c.readsObject(*w, drafts.Item{Kind: drafts.Kind(row.Kind), Name: row.Name, Op: drafts.Op(row.Op), Doc: row.Doc}):
-			p.Doc, p.Base = answerDoc(row.Kind, row.Doc), row.Base
+			p.Doc = answerDoc(row.Kind, row.Doc)
+			if c.readsPrint(drafts.Kind(row.Kind), row.Name) {
+				p.Base = row.Base
+			}
 		case authorOnly:
 			p.Withheld = withheldReason(row.Kind + "/" + row.Name)
 		default:

@@ -15,7 +15,7 @@ tested:
   except: the publish dialog under Drafts, read from the console's source, while the run published as a signed-in person through the console's API
   date: 2026-12-14
 applies_to: both
-keywords: rest api openapi microsoft graph service token client secret import
+keywords: rest api openapi microsoft graph service token client secret import app store connect private key signed token jwt
 who: Admin
 where: strazactl, the console, and the agent's machine
 steps: true
@@ -30,11 +30,13 @@ Say an agent should read the users of your Microsoft 365 tenant, and you do not 
 Use a REST API server when the API speaks JSON or form fields over HTTPS and you have no MCP server for it that you trust with the key. Agents get exactly the tools a person reviewed, and a change to the vendor's API reaches them only when you change the document. strazactl writes the document from an OpenAPI file of up to 64 MiB, and the Add MCP server wizard takes a file of at most 1 MiB.
 
 
+A tool can [send a file]({{< relref "guides/serve-mcp-apps/send-a-file.md" >}}) from the agent's machine, also to an address the API hands out.
+
+
 Straza does not do the following. For such an API, run a program of your own as a remote MCP server, as [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md" >}}) shows.
 
-- Uploads and downloads of files, GraphQL, XML bodies or webhooks.
+- Downloads of files, uploads split over several addresses, GraphQL, XML bodies or webhooks.
 - Client certificates, session logins or requests signed per call, as AWS signs them.
-- A token signed again every few minutes, as App Store Connect needs it.
 - Keys in the query, or a second key beside the server's credential.
 - Plain http, except to strazad's own host, written as `localhost`, `::1` or an address in 127.0.0.0/8, while `apps.allowLoopbackUpstreams` is on. It is on by default under standalone and off under enterprise. Put an API in your network behind an https address.
 - Entra's private key sign-in. The private key form of the server's own token signs its request as Google expects, so for Entra you store a client secret.
@@ -47,8 +49,9 @@ Straza does not do the following. For such an API, run a program of your own as 
 - An app registration in Entra with the application permission `User.Read.All`, admin consent for it and one client secret. Note the tenant id and the application's client id.
 - A console login with the role `straza-global-mcp-admin` or the scope `apps:write`, to publish the server.
 - An AI agent enrolled with Straza, here `lab-straza-born-agent` on a Linux VM.
-- strazactl on an admin API token with these scopes, or `full`:
+- strazactl on an admin API token with the scopes below, or `full`.
 
+{{< details summary="The scopes strazactl needs" >}}
 | Command | Scopes |
 |---|---|
 | `strazactl apps import --openapi` | None |
@@ -57,6 +60,7 @@ Straza does not do the following. For such an API, run a program of your own as 
 | `strazactl roles create` | `identity:write` |
 | `strazactl assign` | `identity:write` and `identity:read` |
 | `strazactl audit tail` | `audit:read` |
+{{< /details >}}
 
 ## Download `openapi.yaml`
 
@@ -160,16 +164,14 @@ strazactl cannot publish, because an admin API token is not a person. Sign in to
 
 {{< clicks "Drafts" "Waiting" >}}
 
-Open the draft that adds `msgraph` and press **Publish…**. The dialog asks you to confirm each risk:
+Open the draft that adds `msgraph` and press **Publish…**. The dialog lists the two new addresses:
 
-| Risk | Confirmation |
+| New address | What goes there |
 |---|---|
-| `Straza will send msgraph's own token to graph.microsoft.com, a host msgraph has not used before.` | Type `graph.microsoft.com` |
-| `Straza will send msgraph's secret to login.microsoftonline.com, the token address, a host msgraph has not used before.` | Type `login.microsoftonline.com` |
-| `msgraph will be reached at graph.microsoft.com, a host no server uses today.` | Tick it |
-| `The token address of msgraph is at login.microsoftonline.com, a host no server uses today.` | Tick it |
+| `graph.microsoft.com` | `Calls, with the server's token` |
+| `login.microsoftonline.com` | `Gets the token, with the client secret` |
 
-The dialog also asks for the **Secret of msgraph**: paste the client secret, or tick **Add it later** and store it in the next step. After **Publish** the server is live, but nobody can call its tools until a role lists them.
+Type each address into the field beside it. Under **Sign-in**, paste the client secret into **Client secret**, or press **Add it later** and store it in the next step. After **Publish** the server is live, but nobody can call its tools until a role lists them.
 
 ## Store the client secret
 
@@ -186,7 +188,7 @@ At the prompt `Secret for the MCP server msgraph (input hidden):`, paste the cli
 secret set for the MCP server msgraph: the server's own secret, fingerprint 0cdb
 ```
 
-In a script, set `STRAZA_SECRET_VALUE` instead, and the command reads it without a prompt.
+In a script, set `STRAZA_SECRET_VALUE` instead.
 
 ## Create the role and assign it
 
@@ -210,7 +212,7 @@ A policy set can still deny a call or hold it for approval, as [Access per role]
 ## Make the agent's first call
 
 
-The agent's tool list now holds both tools, with nothing installed on its machine. Make one call by hand to see what the agent gets. The import gives a parameter whose name starts with `$` a key that starts with `_`, so `_select`, `_orderby` and `_top` are Graph's `$select`, `$orderby` and `$top`:
+The agent's tool list now holds both tools, with nothing installed on its machine. Make one call by hand. The import gives a parameter whose name starts with `$` a key that starts with `_`, so `_select`, `_orderby` and `_top` are Graph's `$select`, `$orderby` and `$top`:
 
 {{< command terminal="Agent's machine" purpose="client" >}}
 ```sh
@@ -248,25 +250,112 @@ The allow record names the role `msgraph-readers` and, in `credentialId`, the st
 ## Credential types {.nostep}
 
 
-A REST API server takes the credential types `none`, `static`, `token` and `oauth`, as [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) and [Each caller's own credential]({{< relref "guides/serve-mcp-apps/caller-credentials.md" >}}) explain. Only a REST API server takes the server's own token, `service_token`, because Straza makes the call that carries the token. The wizard calls it **Server's own token**, with a client secret or a private key.
+A REST API server takes the credential types `none`, `static`, `token` and `oauth`, as [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) and [Each caller's own credential]({{< relref "guides/serve-mcp-apps/caller-credentials.md" >}}) explain. Only a REST API server takes the server's own token, `service_token`, because Straza makes the call that carries the token. The wizard calls it **Server's own token**, with a client secret, a private key or [a token Straza signs itself](#a-token-straza-signs-itself).
 
+{{< details summary="A token for one person, or for another audience" >}}
+
+With `grant: assertion`, Straza signs a request with the stored private key and gets the token for it at `tokenUrl`. When the identity provider asks for them, add these to the `serviceToken` block:
+
+| Key | What it is |
+|---|---|
+| `subject` | The person or account the token acts for. Google calls this domain-wide delegation. |
+| `audience` | What the signed request names as its audience. Set it when the identity provider expects something other than the token address. |
+
+The console's form has no field for either, so write them in the document.
+
+Whoever publishes a new server with a `subject` ticks `The token of drive will act for kim@example.com.` When you change the subject of a live server, the line is `Straza will ask for the token of drive with another subject.` The draft's **Checks** name the subject.
+{{< /details >}}
+
+{{< details summary="What the import writes" >}}
 The import writes the credential from the file's security schemes:
 
 | In the file | In the document |
 |---|---|
 | One `http` bearer or basic scheme | `static` on the header `Authorization` |
 | One `apiKey` scheme in a header | `static` on that header |
-| One `oauth2` scheme | `none`, and a note to set `service_token` for client credentials or `oauth` for an authorization code |
+| One `oauth2` scheme with client credentials or an authorization code | `none`, and a note to set `service_token` or `oauth` |
 | Anything else | `none`, and a note that says why |
+{{< /details >}}
+
+## A token Straza signs itself {.nostep}
+
+
+App Store Connect has no token address. A caller sends a short-lived token with each request, signed with a private key. With `grant: self_signed`, Straza signs that token, and no agent sees the key. This block is for an individual key:
+
+```yaml
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: self_signed
+      keyId: ABC123DEFG
+      subject: user
+      audience: appstoreconnect-v1
+```
+
+
+After you publish the server, store the key file:
+
+{{< command terminal="Terminal" purpose="administration" >}}
+```sh
+STRAZA_SECRET_VALUE="$(cat AuthKey_ABC123DEFG.p8)" strazactl apps secret set app-store-connect
+```
+{{< /command >}}
+
+{{< details summary="Individual key or team key" >}}
+
+| Key | Access | In the document |
+|---|---|---|
+| Individual key | What the user it belongs to can reach. If that user is limited to one app, so is the key. | `subject: user` and no `issuer` |
+| Team key | Every app of the team | Your issuer id, such as `issuer: 00000000-0000-0000-0000-000000000000`, and no `subject` |
+
+An individual key cannot use the provisioning endpoints or read sales and finance reports. Apple gives you a key's `.p8` file only once.
+{{< /details >}}
+
+{{< details summary="The keys of the block" >}}
+
+In the console, pick **Server's own token** and then, in the row **Proves itself with**, **A token Straza signs**. The rows under it take the private key and every key of this table except `claims`.
+
+| Key | What it is | App Store Connect |
+|---|---|---|
+| `keyId` | The id the API shows beside the key | The key id |
+| `issuer` | Who signs | The issuer id for a team key. Leave it out for an individual key. |
+| `subject` | Whom the token acts for | `user` for an individual key. Leave it out for a team key. |
+| `audience` | Which API the token is for | `appstoreconnect-v1` |
+| `claims` | Up to 8 more fixed values | None |
+
+Straza needs `issuer` or `subject` and takes the rest as optional. App Store Connect also wants the key id and the audience. Leave out `tokenUrl`, `clientId` and `scopes` with this grant.
+
+Apple's App Store Server API expects the app's bundle id as one more value, so its block also holds `claims: {bid: com.example.notes}`. Write `claims` in the document, because the console's form has no field for them.
+{{< /details >}}
+
+{{< details summary="The key and the token" >}}
+
+Straza signs with `RS256` when the key is an RSA key of 2048 bits or more, and with `ES256` when it is a P-256 key such as Apple's `.p8` file. It refuses any other key when you store it. You can also paste the key on the server's page in the console.
+
+To replace the key, publish the new key id and store its key file right after. Between the two steps the API refuses every call.
+
+Straza dates each token one minute back, and the token expires eight minutes after Straza signs it. It signs a new one before then, and also after the API answers 401. You cannot change these times in the document. Apple accepts a token that lasts at most 20 minutes.
+
+The document names one key id, so a role cannot have its own key. Two keys need two servers.
+
+When you publish the draft, the dialog asks you to tick `Straza will sign its own tokens for app-store-connect with the stored private key and send them to api.appstoreconnect.apple.com, which it does not do today.` When you change the key id of a live server, it asks you to tick `Straza will sign the tokens of app-store-connect with another key ID.`
+{{< /details >}}
+
+{{< details summary="Older strazad replicas" >}}
+
+Upgrade every strazad replica before you publish the first document with `grant: self_signed`. On a strazad that does not know this grant, every call of the server fails.
+
+Do the same before you add `subject` or `audience` to a server with `grant: assertion`. An older strazad ignores both, so its calls act for the service account itself.
+{{< /details >}}
 
 ## What decides a call {.nostep}
 
 
-Once roles and policy sets allow a call, Straza checks its arguments against the tool and sends nothing when they do not fit. It sends one request to the base address. A tool not marked `read` is sent at most once, so a write never runs twice.
+Once roles and policy sets allow a call, Straza checks its arguments against the tool and sends nothing when they do not fit. It sends one request, to the base address or to an upload address. A tool not marked `read` is sent at most once, so a write never runs twice.
 
 | API answer | Agent's result |
 |---|---|
-| 2xx | The answer, when it is text |
+| 2xx | The answer, when it is text, also UTF-16 with a byte order mark |
 | 3xx | A failure that says Straza follows no redirect |
 | 401 to the credential, or 429 | A failure in Straza's words: who renews the credential, or how long to wait |
 | Another status | A failure with the API's text |
@@ -277,7 +366,7 @@ Only root, `straza-global-mcp-admin` or `apps:write` adds a REST API server or c
 ## What you see afterwards {.nostep}
 
 
-The **Audit** page shows how each call ended, with a pill such as `HTTP 200`. A call whose arguments did not fit has an outcome record with `tool_error` and no `httpStatus`. When it needed approval, it has a deny record instead. A REST API server has no process, so its **Log** tab holds only its state changes and each failure to get its token.
+The **Audit** page shows how each call ended, with a pill such as `HTTP 200`. A call whose arguments did not fit has an outcome record with `tool_error` and no `httpStatus`. When it needed approval, or Straza refused its file or upload address, it has a deny record instead. The log on the server's **Activity** tab holds only state changes and token failures. Repeated failures appear once.
 
 ## Next {.nostep}
 

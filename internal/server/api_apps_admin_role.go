@@ -112,9 +112,9 @@ func serverAdminAgentTokensRefusal(prev store.App, mf manager.Manifest) (string,
 // service_token and the kind or anything under credential.serviceToken
 // differs, both blocks compared in the form the store keeps, so a document
 // that writes the stored block in another way, such as scopes: [] for no
-// scopes, changes nothing on either route. Straza sends the server's
-// secret, or an assertion signed with it, to the token address, so only an
-// area grant may choose where and for which client.
+// scopes, changes nothing on either route. The block decides where Straza
+// sends the server's secret and what it signs with it, so only an area
+// grant may change it.
 func serverAdminServiceTokenRefusal(prev store.App, mf manager.Manifest) (string, error) {
 	was, err := manager.FromJSON(prev.Manifest)
 	if err != nil {
@@ -131,7 +131,7 @@ func serverAdminServiceTokenRefusal(prev store.App, mf manager.Manifest) (string
 		}
 	}
 	return "changing credential.kind to or from service_token, or a field under credential.serviceToken, needs the scope apps:write or the role " + MCPAdminRole +
-		", because Straza sends the server's secret, or an assertion signed with it, to the token address. Ask a holder of " + MCPAdminRole + " to make that change.", nil
+		", because these settings decide where Straza sends the server's secret, or what it signs with it. Ask a holder of " + MCPAdminRole + " to make that change.", nil
 }
 
 // hiddenWrites answers the paths under straza.runtime of doc, an App

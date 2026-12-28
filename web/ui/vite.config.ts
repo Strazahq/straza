@@ -12,6 +12,11 @@ export default defineConfig({
   base: "/console/",
   plugins: [react(), tailwindcss(), qrLicenseHeader(), bundleModules("pages")],
   resolve: { alias: { "@": path.resolve(__dirname, "./src") } },
+  // strazad serves the files under an address that names the version, and
+  // puts it into the entry pages alone. A script therefore names another
+  // file by its place beside it, as an import does. With base in front, the
+  // preload links of a screen would ask for each file under a second address.
+  experimental: { renderBuiltUrl: (_, { hostType }) => (hostType === "js" ? { relative: true } : undefined) },
   build: {
     outDir: path.resolve(__dirname, "../../internal/server/console/dist"),
     emptyOutDir: true,
@@ -34,6 +39,8 @@ export default defineConfig({
     setupFiles: ["./src/test/setup.ts"],
     include: ["src/**/*.test.tsx"],
     css: false,
+    // One test waits several times, so it gets longer than one such wait.
+    testTimeout: 20_000,
   },
   server: {
     host: "127.0.0.1",

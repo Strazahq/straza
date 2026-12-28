@@ -9,129 +9,62 @@ import (
 	"github.com/strazahq/straza/internal/manager"
 )
 
-// The kinds of body, best first: the manifest sends JSON and form fields,
-// and Straza leaves out an operation that uploads a file, takes XML or
-// takes another body.
+// The kinds of a body's media type. No encoding writes a raw or an XML body,
+// so those can only be sent as one file.
 const (
 	mediaJSON = iota
 	mediaForm
-	mediaUpload
+	mediaMultipart
+	mediaRelated
+	mediaRaw
 	mediaXML
 	mediaOther
-	mediaNone
 )
-
-// body converts the operation's request body: the OpenAPI 3 requestBody,
-// or a Swagger 2 body parameter or form fields. A JSON body becomes the
-// body schema with the encoding json, and form fields take the encoding
-// form when each is a scalar or a list of scalars, and form_brackets
-// otherwise. A body on GET whose schema has no properties is dropped.
-func (r *reader) body(dr *draft, op map[string]any) string {
-	var schema any
-	kind := mediaNone
-	switch {
-	case dr.bodyParam != nil:
-		kind, schema = r.consumes(op, mediaJSON), dr.bodyParam["schema"]
-	case dr.form != nil:
-		r.spend(len(dr.form))
-		for _, p := range dr.form {
-			if text(p["type"]) == "file" {
-				return reasonUpload
-			}
-			r.spend(len(p))
-		}
-		kind, schema = r.consumes(op, mediaForm), formSchema(dr.form)
-	case op["requestBody"] != nil:
-		rb, why := r.deref(op["requestBody"])
-		if why != "" {
-			return why
-		}
-		content := mapOf(rb["content"])
-		mt := ""
-		r.spend(len(content))
-		for _, k := range sortedKeys(content) {
-			r.textWork(k)
-			if m := mediaOf(k); m < kind {
-				kind, mt = m, k
-			}
-		}
-		schema = mapOf(content[mt])["schema"]
-	}
-	switch {
-	case kind == mediaUpload:
-		return reasonUpload
-	case kind == mediaXML:
-		return reasonXML
-	case kind == mediaOther:
-		return reasonBody
-	case kind == mediaNone || schema == nil:
-		return ""
-	}
-	c := r.schema(schema, 1)
-	if c.fail != "" {
-		return c.fail
-	}
-	dr.size = sat(dr.size, c.size)
-	dr.notes |= c.notes
-	s, ok := c.v.(map[string]any)
-	switch {
-	case !ok:
-		return reasonCombine
-	case dr.Rest.Request.Method == "GET" && len(mapOf(s["properties"])) == 0:
-		return ""
-	}
-	dr.Rest.Body, dr.Rest.Request.Encoding = s, "json"
-	if kind == mediaForm {
-		dr.Rest.Request.Encoding = "form"
-		r.spend(len(mapOf(s["properties"])))
-		if !flatForm(s) {
-			dr.Rest.Request.Encoding = "form_brackets"
-		}
-	}
-	return ""
-}
 
 // mediaOf answers the kind of body a media type carries.
 func mediaOf(mt string) int {
-	mt, _, _ = strings.Cut(mt, ";")
-	switch mt = strings.ToLower(strings.TrimSpace(mt)); {
+	switch mt = plainMedia(mt); {
 	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
 		return mediaJSON
 	case mt == "application/x-www-form-urlencoded":
 		return mediaForm
-	case mt == "multipart/form-data" || mt == "application/octet-stream":
-		return mediaUpload
-	case mt == "application/xml" || mt == "text/xml" || strings.HasSuffix(mt, "+xml"):
+	case mt == "multipart/form-data":
+		return mediaMultipart
+	case mt == "multipart/related":
+		return mediaRelated
+	case strings.HasPrefix(mt, "multipart/"):
+		return mediaOther
+	case mt == "application/xml" || mt == "text/xml" || strings.HasSuffix(mt, "+xml") && !strings.HasPrefix(mt, "image/"):
 		return mediaXML
 	}
-	return mediaOther
+	return mediaRaw
 }
 
-// consumes answers the best kind of body a Swagger 2 operation takes, by
-// its consumes or the file's, or def when neither names one.
-func (r *reader) consumes(op map[string]any, def int) int {
+// consumes answers the media types a Swagger 2 operation takes, by its
+// consumes or the file's, or def alone when neither names one.
+func (r *reader) consumes(op map[string]any, def string) []string {
 	list := r.texts(op["consumes"])
 	if list == nil {
 		list = r.texts(r.root["consumes"])
 	}
 	if list == nil {
-		return def
+		return []string{def}
 	}
-	kind := mediaNone
-	for _, mt := range list {
-		r.textWork(mt)
-		kind = min(kind, mediaOf(mt))
-	}
-	return kind
+	return list
 }
 
-// formSchema answers the object schema of Swagger 2 form fields.
+// formSchema answers the object schema of Swagger 2 form fields. A field of
+// the type file becomes a string of bytes, as OpenAPI 3 writes one.
 func formSchema(form []map[string]any) map[string]any {
 	props := map[string]any{}
 	var required []any
 	for _, p := range form {
 		name := text(p["name"])
-		props[name] = swaggerSchema(p)
+		field := swaggerSchema(p)
+		if field["type"] == "file" {
+			field["type"], field["format"] = "string", "binary"
+		}
+		props[name] = field
 		if p["required"] == true {
 			required = append(required, name)
 		}

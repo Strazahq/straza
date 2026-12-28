@@ -2,9 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { ServerOverview } from "./server-overview";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ApiError, type AppRow, type Credential, type SecretRow, listRoles, listSecrets, setSecret } from "@/lib/api";
+import { outageError, storedError } from "@/test/stored-fixture";
+import { ApiError, type AppRow, type Credential, type SecretRow, listRoles, listSecrets, removeSecret, setSecret } from "@/lib/api";
+import { notify } from "@/lib/notify";
+import { proofOf } from "@/lib/rest-wizard-words";
 import { setTimeZone } from "@/lib/timezone";
 
+// The person of this suite may change the server. The seats that may not are
+// in read-only-seat.test.tsx.
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayChange: () => true }));
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), listSecrets: vi.fn(), listRoles: vi.fn(), setSecret: vi.fn(), removeSecret: vi.fn(), listUsers: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 vi.mock("@/components/origin-line", () => ({ OriginLine: () => null }));
@@ -92,7 +98,7 @@ const TYPE_HELP = "The server sees one identity. Straza's audit keeps the person
 const TYPE = ["tag Server's own token", "pill one identity"];
 // TOKEN is where and how play-publisher gets its token.
 const TOKEN: Record<string, string[]> = {
-  "Token address": ["code https://oauth2.googleapis.com/token"], "Proves itself with": ["pill a private key"],
+  "Proves itself with": ["pill a private key"], "Token address": ["code https://oauth2.googleapis.com/token"],
   "Client id": ["code sa@p.iam.gserviceaccount.com"], Scopes: ["pill none"],
 };
 const SENT = ["code Authorization: Bearer <token>"];
@@ -134,17 +140,29 @@ describe("the Server authentication card of a server that gets its own token", (
   const blocks: [string, AppRow, string, Record<string, string[]>][] = [
     ["a private key and no scopes", play, "Private key", TOKEN],
     ["a client secret and two scopes", tokenOf({ grant: "secret", tokenUrl: "https://login.example.com/token", clientId: "play", scopes: ["read", "write"] }), "Client secret", {
-      "Token address": ["code https://login.example.com/token"], "Proves itself with": ["pill a client secret"],
+      "Proves itself with": ["pill a client secret"], "Token address": ["code https://login.example.com/token"],
       "Client id": ["code play"], Scopes: ["code read write"],
     }],
+    ["a private key, a subject and an audience", tokenOf({ grant: "assertion", tokenUrl: "https://oauth2.googleapis.com/token", clientId: "sa@p.iam.gserviceaccount.com", subject: "anna@example.com", audience: "https://a.example.com" }), "Private key", {
+      ...TOKEN, Subject: ["code anna@example.com"], Audience: ["code https://a.example.com"],
+    }],
+    ["a token it signs itself for an individual key", tokenOf({ grant: "self_signed", keyId: "2X9R4HXF34", subject: "user", audience: "appstoreconnect-v1" }), "Private key", {
+      "Proves itself with": ["pill a token Straza signs"], "Key id": ["code 2X9R4HXF34"], Subject: ["code user"], Audience: ["code appstoreconnect-v1"],
+    }],
+    ["a token it signs itself with an issuer and claims", tokenOf({ grant: "self_signed", issuer: "57246542", claims: { bid: "com.example.app", tenant: "a, b" } }), "Private key", {
+      "Proves itself with": ["pill a token Straza signs"], Issuer: ["code 57246542"], "Fixed claims": ["code bid=com.example.app", "code tenant=a, b"],
+    }],
+    ["a grant the console does not know", tokenOf({ grant: "mtls_bound", clientId: "play" }), "Secret", { "Proves itself with": ["pill mtls_bound"], "Client id": ["code play"] }],
   ];
   it.each(blocks)("shows where the server gets its token with %s", async (_case, app, secret, want) => {
     vi.mocked(listSecrets).mockResolvedValue([]);
     mount(app);
     await settled();
-    expect(labels()).toEqual([["Type", "i Type"], ["Token address"], ["Proves itself with"], ["Client id"], ["Scopes"], ["Sent as"], [secret]]);
+    expect(labels()).toEqual([["Type", "i Type"], ...Object.keys(want).map((label) => [label]), ["Sent as"], [secret, "i " + secret]]);
     const got = rows();
     expect(Object.fromEntries(Object.keys(want).map((k) => [k, got[k]]))).toEqual(want);
+    // The help beside the label of the stored secret says which value fits.
+    expect(await tip(within(card()).getByRole("button", { name: "Help: " + secret }))).toBe(proofOf(app.manifest?.straza?.credential?.serviceToken?.grant).takes.hint);
   });
 
   // The Add for a role door opens where a role holds an access row on the
@@ -168,10 +186,36 @@ describe("the Server authentication card of a server that gets its own token", (
     await settled();
     fireEvent.click(within(card()).getAllByRole("button", { name: "Remove" })[0]);
     const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByRole("heading").textContent).toBe("Remove the shared secret?");
-    expect(dialog.querySelector("p")?.textContent).toBe("Calls are refused until a secret is set again. Roles with their own secret keep working.");
-    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Remove secret"]);
+    expect(within(dialog).getByRole("heading").textContent).toBe("Remove the private key?");
+    expect(dialog.querySelector("p")?.textContent).toBe("Calls are refused until a private key is set again. Roles with their own secret keep working.");
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["Cancel", "Remove private key"]);
     await waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" })));
+  });
+
+  // Each case is the way of a server's own token, or a kind that is none,
+  // and the word its toasts and its Remove dialog say of the server's row.
+  it.each<[string, AppRow, string]>([
+    ["a client secret", tokenOf({ grant: "secret", tokenUrl: "https://login.example.com/token", clientId: "play" }), "client secret"],
+    ["a private key", play, "private key"],
+    ["a token Straza signs", tokenOf({ grant: "self_signed", subject: "user" }), "private key"],
+    ["a grant the console does not know", tokenOf({ grant: "mtls_bound" }), "secret"],
+    ["one shared secret", { ...play, manifest: { straza: { runtime: { kind: "rest" }, credential: { kind: "static", inject: { as: "header", name: "X-Api-Key" } } } } }, "shared secret"],
+  ])("names the server's row by its way in the toasts and the Remove dialog, for %s", async (_case, app, word) => {
+    vi.mocked(listSecrets).mockResolvedValue([shared]);
+    vi.mocked(setSecret).mockResolvedValue(shared);
+    vi.mocked(removeSecret).mockResolvedValue(undefined as never);
+    mount(app);
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Set it again" }));
+    fireEvent.change(screen.getByLabelText("secret"), { target: { value: "not-a-real-secret" } });
+    fireEvent.click(screen.getByRole("button", { name: "Store it" }));
+    await waitFor(() => expect(notify.ok).toHaveBeenCalledWith("The " + word + " for play-publisher is stored."));
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByRole("heading").textContent).toBe("Remove the " + word + "?");
+    fireEvent.click(within(dialog).getAllByRole("button")[1]);
+    await waitFor(() => expect(notify.ok).toHaveBeenCalledWith("The " + word + " for play-publisher was removed."));
   });
 
   it("asks a server with a client secret for the secret the token address expects", async () => {
@@ -182,6 +226,51 @@ describe("the Server authentication card of a server that gets its own token", (
     fireEvent.click(screen.getByRole("button", { name: "Set one" }));
     fireEvent.click(await screen.findByRole("button", { name: "Store it" }));
     expect(screen.getByRole("alert").textContent).toBe("Type the client secret the token address expects.");
+  });
+
+  it.each([
+    ["signs its own tokens", "self_signed", "Paste the private key this server signs its tokens with."],
+    ["has a grant the console does not know", "mtls_bound", "Type the secret the server expects."],
+  ])("asks a server that %s for its secret in that grant's words", async (_case, grant, want) => {
+    vi.mocked(listSecrets).mockResolvedValue([]);
+    mount(tokenOf({ grant, issuer: "57246542" }));
+    await settled();
+    fireEvent.click(screen.getByRole("button", { name: "Set one" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Store it" }));
+    expect(screen.getByRole("alert").textContent).toBe(want);
+    expect(card().textContent).not.toMatch(/client secret/i);
+  });
+
+  // A server that signs its own tokens takes one key for all of it. A key
+  // of a role stored earlier stands as not used, whatever it was saved for
+  // and whether the role still reaches the server, and may be removed.
+  const signer = tokenOf({ grant: "self_signed", keyId: "2X9R4HXF34", subject: "user" });
+  const ONE_KEY_HEAD = ["Per-role secrets", "pill one key for the whole server", "i one key for the whole server"];
+  const ownKey: SecretRow = { ...shared, kind: "service_token" };
+  it.each<[string, SecretRow[], string[][][]]>([
+    ["no key of a role", [ownKey], []],
+    ["a role's key", [ownKey, { ...forRole, kind: "service_token" }], [roleRow("play-readers", "b7e2", ["pill not used"])]],
+    ["a role's row saved to be sent", [ownKey, { ...forRole, kind: "static" }], [roleRow("play-readers", "b7e2", ["pill not used"])]],
+    ["the key of a role that no longer reaches it", [ownKey, { ...forRole, role: "old-readers", kind: "service_token" }], [roleRow("old-readers", "b7e2", ["pill not used"])]],
+  ])("offers no key for a role on a server that signs its own tokens, with %s stored", async (_case, secrets, want) => {
+    vi.mocked(listSecrets).mockResolvedValue(secrets);
+    mount(signer);
+    await settled();
+    expect(roles()).toEqual({ head: ONE_KEY_HEAD, cols: want.length ? COLS : null, rows: want });
+    expect(await tips(card().querySelector("[data-role-head]") as HTMLElement)).toEqual({ "one key for the whole server": "The server signs with one key, so a role cannot have a key of its own." });
+    expect(screen.queryByRole("button", { name: "Add for a role" })).toBeNull();
+  });
+
+  it.each([
+    ["the server's key", 0, "Calls are refused until a private key is set again."],
+    ["a role's key", 1, "Nothing reads it. Removing it changes no call. The stored value is deleted."],
+  ])("says what removing %s does on a server that signs its own tokens", async (_case, at, want) => {
+    vi.mocked(listSecrets).mockResolvedValue([ownKey, { ...forRole, kind: "service_token" }]);
+    mount(signer);
+    await settled();
+    fireEvent.click(within(card()).getAllByRole("button", { name: "Remove" })[at]);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.querySelector("p")?.textContent).toBe(want);
   });
 
   it("asks a server with a private key for the key, and hands the route's refusal on", async () => {
@@ -198,6 +287,40 @@ describe("the Server authentication card of a server that gets its own token", (
     fireEvent.click(screen.getByRole("button", { name: "Store it" }));
     await waitFor(() => expect(onRefused).toHaveBeenCalledWith(refused));
     expect(setSecret).toHaveBeenCalledWith("01a09150", "{", "");
+  });
+
+  // A secret that landed and that Straza could not load yet closes the
+  // field and reads the rows again. Another 503 keeps the field.
+  it.each([
+    ["the server's secret, stored but not loaded", "Set one", storedError(), false],
+    ["the server's secret, refused with another 503", "Set one", outageError(), true],
+  ])("hands %s on, with the field to enter it only when nothing landed", async (_case, door, err, open) => {
+    vi.mocked(listSecrets).mockResolvedValue([]);
+    vi.mocked(setSecret).mockRejectedValue(err);
+    mount();
+    await settled();
+    const reads = vi.mocked(listSecrets).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: door }));
+    fireEvent.change(screen.getByLabelText("secret"), { target: { value: "words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Store it" }));
+    await waitFor(() => expect(onRefused).toHaveBeenCalledWith(err));
+    await waitFor(() => expect(listSecrets).toHaveBeenCalledTimes(reads + (open ? 0 : 1)));
+    expect(screen.queryByLabelText("secret") !== null).toBe(open);
+  });
+
+  it.each([
+    ["stored but not loaded", storedError(), 1],
+    ["refused with another 503", outageError(), 0],
+  ])("reads the rows again after a removal that was %s", async (_case, err, more) => {
+    vi.mocked(listSecrets).mockResolvedValue([shared]);
+    vi.mocked(removeSecret).mockRejectedValue(err);
+    mount();
+    await settled();
+    const reads = vi.mocked(listSecrets).mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Remove private key" }));
+    await waitFor(() => expect(onRefused).toHaveBeenCalledWith(err));
+    await waitFor(() => expect(listSecrets).toHaveBeenCalledTimes(reads + more));
   });
 
   // The set form says the value is stored encrypted as a pill beside the
@@ -242,7 +365,7 @@ describe("the Type row", () => {
   const cases: [string, AppRow, string[], string[], Record<string, string>][] = [
     ["no credential", noCredential, ["Type", "i Type"], ["tag None", "pill no credential"], { Type: "No credential is sent." }],
     ["one shared secret", staticServer, ["Type", "i Type"], ["tag One shared secret", "pill one identity"], { Type: TYPE_HELP }],
-    ["each person's own token", agentsOwn, ["Type", "i Type"], ["tag Each person's own token", "pill each person"], { Type: "People paste theirs on the Credentials tab of their self-service page." }],
+    ["each person's own token", agentsOwn, ["Type", "i Type"], ["tag Each person's own token", "pill each person"], { Type: "People paste theirs under MCP servers on their self-service page." }],
     ["each person's own sign-in", signIn, ["Type"], ["tag Each person's own sign-in", "pill each person"], {}],
     ["the server's own token", play, ["Type", "i Type"], TYPE, { Type: TYPE_HELP }],
     ["a manifest not known here", noManifest, ["Type"], ["Not known here: the console cannot read a stored manifest for this server. The rows below are what Straza holds."], {}],
@@ -497,18 +620,19 @@ describe("the Per-role secrets table", () => {
   const removals: [string, AppRow, SecretRow[], number, string][] = [
     ["the server's row saved to be sent", play, [sent], 0, UNUSED_REMOVE],
     ["a role's row on a credential that reads no role row", agentsOwn, [readersSent], 0, UNUSED_REMOVE],
-    ["a role's row saved to be sent", play, [fetched, readersSent], 1, "Calls by play-readers fall back to the shared secret."],
+    ["a role's row saved to be sent", play, [fetched, readersSent], 1, "Calls by play-readers fall back to the private key."],
     ["the row of a role with no access here", play, [fetched, notesRow], 1, "Nothing reads it. Removing it changes no call. The stored value is deleted."],
     ["a role's row with the manifest not known", noManifest, [shared, forRole], 1, "Calls by play-readers fall back to the shared secret. With none stored they run without one."],
-    ["a role's row with the shared secret read", play, [fetched, readersFetched], 1, "Calls by play-readers fall back to the shared secret."],
+    ["a role's row with the shared secret read", play, [fetched, readersFetched], 1, "Calls by play-readers fall back to the private key."],
+    ["a role's row on a server with a client secret", clientSecret, [fetched, readersFetched], 1, "Calls by play-readers fall back to the client secret."],
+    ["a role's row on a server with one shared secret", staticServer, [sent, readersSent], 1, "Calls by play-readers fall back to the shared secret."],
     ["an agents' role's row with the shared secret read", agentsShared, [sent, readersSent], 1, "Agents in play-readers fall back to the shared secret."],
     ["a role's row with the shared secret saved for the other type", play, [sent, readersFetched], 1,
-      "Calls by play-readers are refused until the shared secret is stored again. The stored one was saved for the other credential type."],
+      "Calls by play-readers are refused until the private key is stored again. The stored one was saved for the other credential type."],
     ["an agents' role's row with the shared secret saved for the other type", agentsShared, [fetched, readersSent], 1,
       "Agents in play-readers are refused until the shared secret is stored again. The stored one was saved for the other credential type."],
-    ["a role's row with no shared secret", play, [readersFetched], 0, "Calls by play-readers are refused until a shared secret is set."],
+    ["a role's row with no shared secret", play, [readersFetched], 0, "Calls by play-readers are refused until a private key is set."],
     ["an agents' role's row with no shared secret", agentsShared, [readersSent], 0, "Agents in play-readers are refused until a shared secret is set."],
-    ["the row of a role with no access on a command server", oneProcess("command"), [sent, notesSent], 1, "Calls by notes-readers fall back to the shared secret."],
   ];
   it.each(removals)("says what removing %s does", async (_case, app, secrets, at, want) => {
     vi.mocked(listSecrets).mockResolvedValue(secrets);
@@ -519,14 +643,48 @@ describe("the Per-role secrets table", () => {
     expect(dialog.querySelector("p")?.textContent).toBe(want);
   });
 
+  // A command or a container server runs every call on one secret: its own,
+  // or the first role's by name when it has none. Removing the one it runs
+  // on stops it or starts it on the next, and removing any other changes no
+  // call. A row saved for the other type keeps the words of any server.
+  const STOPS = "The server stops until a secret is set again.";
+  const startsOn = (role: string) => "The server starts again on the secret of " + role + ", and every call runs on it.";
+  const SHARED_FIRST = "No call uses this secret while the shared one is stored.";
+  const runsOn = (role: string) => "No call uses this secret. The server runs on the secret of " + role + ".";
+  const NO_READER = "Nothing reads it. Removing it changes no call. The stored value is deleted.";
+  const one: [string, SecretRow[], number, string][] = [
+    ["the shared secret with no role's secret", [sent], 0, STOPS],
+    ["the shared secret with a role's secret", [sent, readersSent], 0, startsOn("play-readers")],
+    ["the shared secret with two roles' secrets", [sent, readersSent, notesSent], 0, startsOn("notes-readers")],
+    ["the shared secret with a role's secret saved for the other type", [sent, readersFetched], 0, STOPS],
+    ["a role's secret beside the shared one", [sent, notesSent], 1, SHARED_FIRST],
+    ["a role's secret beside a shared one saved for the other type", [fetched, readersSent], 1, SHARED_FIRST],
+    ["the only role's secret", [readersSent], 0, STOPS],
+    ["the first role's secret with another role's", [notesSent, readersSent], 0, startsOn("play-readers")],
+    ["the first role's secret, listed last", [readersSent, notesSent], 1, startsOn("play-readers")],
+    ["the first role's secret with another role's saved for the other type", [notesSent, readersFetched], 0, STOPS],
+    ["the second role's secret", [notesSent, readersSent], 1, runsOn("notes-readers")],
+    ["the second role's secret after one saved for the other type", [{ ...notesSent, kind: "service_token" }, readersSent], 1, NO_READER],
+    ["a shared secret saved for the other type", [fetched, readersSent], 0, UNUSED_REMOVE],
+    ["a role's secret saved for the other type", [sent, readersFetched], 1, "Calls by play-readers fall back to the shared secret."],
+  ];
+  it.each(["command", "oci"].flatMap((runtime) => one.map(([name, secrets, at, want]) => [runtime, name, secrets, at, want] as const)))("on a %s server says what removing %s does", async (runtime, _case, secrets, at, want) => {
+    vi.mocked(listSecrets).mockResolvedValue(secrets);
+    mount(oneProcess(runtime));
+    await settled();
+    fireEvent.click(within(card()).getAllByRole("button", { name: "Remove" })[at]);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog.querySelector("p")?.textContent).toBe(want);
+  });
+
   // Removing the shared secret says roles with their own keep working only
   // while every role's row is one a call reads.
   const shares: [string, AppRow, SecretRow[], string][] = [
-    ["a server's own token with a role's row no call reads", play, [fetched, readersSent], "Calls are refused until a secret is set again."],
+    ["a server's own token with a role's row no call reads", play, [fetched, readersSent], "Calls are refused until a private key is set again."],
     ["agents on the shared secret with a role's row no call reads", agentsShared, [sent, { ...forRole, kind: "service_token" }],
       "Agents with no token or sign-in of their own are refused until a secret is set again."],
     ["a server's own token whose role rows are all read", play, [fetched, { ...forRole, kind: "service_token" }],
-      "Calls are refused until a secret is set again. Roles with their own secret keep working."],
+      "Calls are refused until a private key is set again. Roles with their own secret keep working."],
     ["agents on the shared secret whose role rows are all read", agentsShared, [sent, readersSent],
       "Agents with no token or sign-in of their own are refused until a secret is set again. Roles with their own secret keep working."],
   ];

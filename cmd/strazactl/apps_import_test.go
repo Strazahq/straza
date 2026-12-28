@@ -72,7 +72,7 @@ GET     /invoices/{id}  getInvoice     read         billing
 GET     /invoicesx      listInvoicesX  read         other
 GET     /users          listUsers      read         users
 HEAD    /invoices/{id}  It sends HEAD, which a REST API server does not run.
-PUT     /users          It uploads a file.
+PUT     /users          It takes an XML body.
 6 operations can be tools, and 2 are left out.
 `
 
@@ -170,7 +170,7 @@ paths:
 			out: "METHOD  PATH        TOOL           ACCESS  TAGS\n" +
 				"GET     /invoicesx  listInvoicesX  read    other\n" +
 				"GET     /users      listUsers      read    users\n" +
-				"PUT     /users      It uploads a file.\n" +
+				"PUT     /users      It takes an XML body.\n" +
 				"2 operations can be tools, and 1 are left out.\n"},
 		{name: "--list of a selection by --path", args: []string{"--openapi", sel, "--list", "--path", "/invoices/{id}"},
 			out: "METHOD  PATH            TOOL           ACCESS       TAGS\n" +
@@ -217,7 +217,7 @@ paths:
 			}},
 		{name: "a selection reaches the manifest", args: []string{"--openapi", sel, "--tag", "users"},
 			check: func(t *testing.T, stdout string) {
-				if m := parsedManifest(t, []byte(stdout)); toolNames(m) != "listUsers" || !strings.Contains(stdout, "# PUT /users: It uploads a file.\n") {
+				if m := parsedManifest(t, []byte(stdout)); toolNames(m) != "listUsers" || !strings.Contains(stdout, "# PUT /users: It takes an XML body.\n") {
 					t.Errorf("manifest with tools %s:\n%s", toolNames(m), stdout)
 				}
 			}},

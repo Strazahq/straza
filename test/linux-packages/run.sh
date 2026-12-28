@@ -282,7 +282,7 @@ hook_evidence() {
 }
 
 is_started() {
-	[ "$(rc_of "$1")" = 0 ] && [[ $(hook_field "$1" .systemMessage) == *"Straza governance active"* ]]
+	[ "$(rc_of "$1")" = 0 ] && [[ $(hook_field "$1" .systemMessage) == *"Straza active: "* ]]
 }
 
 is_allowed() {
@@ -703,7 +703,7 @@ scenario_g() {
 }
 
 scenario_h() {
-	local out rc cmds bad start m
+	local out rc cmds bad start level
 	out=$(cx /usr/bin/straza install --managed --server "$server_url" claude-code 2>&1)
 	rc=$?
 	printf '%s\nexit %s\n' "$out" "$rc" >"$dw/managed-install.txt"
@@ -717,11 +717,12 @@ scenario_h() {
 	start=$(jq -r '.hooks.SessionStart[0].hooks[0].command // empty' "$dw/managed-settings.json" 2>/dev/null)
 	hook_bg managed-start alice "$(ss_payload alice-managed /home/alice)" "${start:-$hook_cmd}"
 	hook_wait
-	m=$(hook_field managed-start .systemMessage)
-	if is_started managed-start && [[ $m == *"attestation managed"* ]]; then
-		result 1 h.attestation "$m"
+	api_call GET "/v1/admin/sessions?user=${user_id[alice]}"
+	level=$(jq -r '[.[] | select(.conversation == "alice-managed")][0].attestation // empty' <<<"$api_body" 2>/dev/null)
+	if is_started managed-start && [ "$level" = managed ]; then
+		result 1 h.attestation "the server lists the session with attestation $level"
 	else
-		result 0 h.attestation "wanted attestation managed: $(hook_evidence managed-start)"
+		result 0 h.attestation "wanted attestation managed, the server lists ${level:-no such session}, HTTP $api_status: $(hook_evidence managed-start)"
 	fi
 	enroll_person dave --use-device-code
 	result "$(is enrolled_at_managed dave)" h.plain-enroll \

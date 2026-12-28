@@ -130,6 +130,18 @@ func TestManifestText(t *testing.T) {
 		}},
 		{"cred-basic.yaml", []string{"# Cred Basic, version 1.0.0\napiVersion:"}},
 		{"param-on.yaml", []string{"params:\n            on:\n"}},
+		{"file-raw.yaml", []string{
+			"- name: putMedia # Review: The OpenAPI file gives no size limit, so Straza set 100 MB.\n",
+			"- name: putCapped # Review: The size limit was read from a description.\n",
+			"            encoding: raw\n          body:\n            description: New media content.\n            type: string\n            x-straza-file:\n" +
+				"              maxBytes: 100000000\n              sendAs: application/octet-stream\n              types: ['*/*']\n",
+		}},
+		{"file-json.yaml", []string{
+			"- name: putContents # Review: The OpenAPI file gives no size limit, so Straza set 100 MB. The API file does not say that content takes a file. Straza guessed it. Remove x-straza-file if your agents write this text themselves.\n",
+			"- name: postBlob # Review: A field may take a file, but this tool sends it as text.\n",
+		}},
+		{"file-choice.yaml", []string{"- name: postLess # Review: The API also takes a file with this call, but this tool sends none.\n"}},
+		{"file-form.yaml", []string{"- name: addLoop # Review: A list or an object of the form became one value.\n"}},
 	}
 	for _, row := range rows {
 		t.Run(row.file, func(t *testing.T) {
@@ -345,14 +357,14 @@ func TestBudget(t *testing.T) {
 	head := out{"HEAD", "/invoices/{id}", "It sends HEAD, which a REST API server does not run."}
 	// put is the bytes of the last left-out operation, PUT /users with its
 	// reason and its one tag.
-	put := int64(48 + len("PUT") + len("/users") + len(reasonUpload) + len("users") + 4)
+	put := int64(48 + len("PUT") + len("/users") + len(reasonXML) + len("users") + 4)
 	rows := []struct {
 		name  string
 		less  int64 // the bytes the budget lacks
 		tools int
 		left  []out
 	}{
-		{"at the budget", 0, 6, []out{head, {"PUT", "/users", reasonUpload}}},
+		{"at the budget", 0, 6, []out{head, {"PUT", "/users", reasonXML}}},
 		{"one byte over", 1, 6, []out{head, {"PUT", "/users", reasonBudget}}},
 		{"one byte over without the last left-out operation", put + 1, 5, []out{head, {"GET", "/users", reasonBudget}}},
 	}

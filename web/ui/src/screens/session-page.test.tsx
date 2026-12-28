@@ -225,6 +225,13 @@ describe("the page of one session", () => {
     expect(navigate).toHaveBeenCalledWith("transcripts", [ID]);
   });
 
+  it("marks the count of turns in the tile and the card when the server has more", async () => {
+    vi.mocked(sessionTranscript).mockResolvedValue({ session_id: ID, turns: Array(1000).fill({ mode: "verbatim" }), more: true } as never);
+    mount();
+    await waitFor(() => expect(tiles()).toContain("turns: 1000+ turns recorded"));
+    expect(screen.getByText("1000+ turns so far.")).toBeTruthy();
+  });
+
   it("counts once each call the hook handed to the gateway", async () => {
     const handOver = (seq: number, s: number) => rec(seq, "straza.audit.tool", s, { tool: "mcp.call", app: "objects-demo", toolName: "repo_read", effect: "allow", ruleId: "",
       reason: "Straza: decision deferred to the gateway PEP, which evaluates current policy server-side on this call (single gate)" });
@@ -293,6 +300,14 @@ describe("the page of one session", () => {
     expect((await screen.findByText(line)).hasAttribute("data-needs-area")).toBe(true);
     expect(area === "audit" ? listAuditPage : sessionTranscript).not.toHaveBeenCalled();
     if (area === "audit") expect(screen.queryByRole("button", { name: "Reload the activity" })).toBeNull();
+  });
+
+  it("shows why the recording was not sent, and not that nothing was recorded", async () => {
+    const says = "strazad could not write the audit record of this read, so it did not send the recorded text. Check that the database takes writes, then try again.";
+    vi.mocked(sessionTranscript).mockReset().mockRejectedValue(new ApiError(says, 503));
+    mount();
+    expect((await screen.findByText(new RegExp(says))).textContent).toBe("The recording could not be read: " + says + " Reload to try again.");
+    expect(document.querySelector("[data-recording]")).toBeNull();
   });
 
   it("draws the Health and the Recording cards beside the activity", async () => {

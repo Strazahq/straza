@@ -11,6 +11,8 @@ import (
 const (
 	leaseOAuthRefresh = "oauth-refresh"
 	leaseEntraSync    = "entra-sync"
+	leaseAuditGaps    = "audit-gaps"
+	leaseStreamPurge  = "stream-purge"
 )
 
 // leaseSlack is how long a lease outlasts the interval of its job, so the
@@ -40,16 +42,28 @@ func leasedPass(ctx context.Context, leases store.LeaseRepo, name, holder string
 }
 
 // runLeased runs pass on this replica every interval while it holds the
-// lease name, with a first pass at once, and gives the lease up when ctx
-// ends so another replica takes over without waiting for it to lapse.
+// lease name, with a first pass at once.
 func (a *App) runLeased(ctx context.Context, name string, interval time.Duration, pass func(context.Context)) {
+	a.leasedLoop(ctx, name, interval, func() bool {
+		leasedPass(ctx, a.store.Leases(), name, a.instance, time.Now(), interval, pass)
+		return false
+	})
+}
+
+// leasedLoop calls turn, which runs one leasedPass of the lease name, until
+// ctx ends: a first time at once, again at once while turn answers that work
+// is left, and otherwise after interval. It gives the lease up when ctx ends
+// so another replica takes over without waiting for it to lapse.
+func (a *App) leasedLoop(ctx context.Context, name string, interval time.Duration, turn func() bool) {
 	defer func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
 		_ = a.store.Leases().Release(rctx, name, a.instance)
 	}()
 	for {
-		leasedPass(ctx, a.store.Leases(), name, a.instance, time.Now(), interval, pass)
+		if turn() && ctx.Err() == nil {
+			continue
+		}
 		select {
 		case <-ctx.Done():
 			return

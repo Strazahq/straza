@@ -321,7 +321,7 @@ func (r *migrationRun) settle(ctx context.Context, st schemaState, onStart bool)
 	default:
 		warn += fmt.Sprintf("so strazad set the database to migration %d and went on", at.version)
 	}
-	tx, err := r.beginWrite(ctx)
+	tx, err := r.beginWrite(ctx, sql.LevelDefault)
 	if err != nil {
 		return st, fmt.Errorf("store: clear the mark of migration %d: %w", w.n, err)
 	}

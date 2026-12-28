@@ -58,7 +58,9 @@ describe("the sidebar of a session that administers MCP servers", () => {
 
  it("keeps personal self-service separate from permitted administration areas", () => {
    rail({}, 0);
-   expect(screen.getByRole("link", { name: /Self-service/ }).getAttribute("href")).toBe("/self-service/");
+   const door = screen.getByRole("link", { name: "Self-service" });
+   expect(door.getAttribute("href")).toBe("/self-service/");
+   expect(door.textContent).toBe("Self-service");
    expect(screen.queryByRole("heading", { name: "Access & governance" })).toBeNull();
  });
 

@@ -23,7 +23,7 @@ keywords: console policies policy page rules yaml decisions new policy wizard te
 ---
 
 
-Policies holds the policy rules that decide every call: what is denied, what needs approval and what is allowed. This page walks the area as an admin uses it, from reading the rules to changing one and testing the result. [Policies]({{< relref "concepts/policy-model.md" >}}) in Concepts explains how the rules combine, and the [PolicySet grammar]({{< relref "reference/policyset-grammar.md" >}}) lists every key a policy can hold.
+Policies holds the policy rules that decide every call: what is denied, what needs approval and what is allowed. [Policies]({{< relref "concepts/policy-model.md" >}}) in Concepts explains how the rules combine, and the [PolicySet grammar]({{< relref "reference/policyset-grammar.md" >}}) lists every key a policy can hold.
 
 ## Before you start {.nostep}
 
@@ -53,11 +53,11 @@ The list opens on the **By policy** view. Policies that hold for every session s
 
 {{< clicks "Policies" "standalone-starter" >}}
 
-The head shows the status, the description and a count such as `1 policy rule: 1 denied, 0 needs approval, 0 allowed`. Three facts sit above the rules, each with its own **Change**: **Applies to**, **Recording** and **Priority**. A denial always wins across every policy that matches, so the priority only picks which rule is reported as the reason.
+The head shows the status, the description and a count such as `2 policy rules: 2 denied, 0 needs approval, 0 allowed`. Three facts sit above the rules, each with its own **Change**: **Applies to**, **Recording** and **Priority**. **Applies to** names who its match selects, or **Everyone**. A denial always wins across every policy that matches. The priority picks the rule reported as the reason and, among several matching approval rules, the one that sets who decides and for how long.
 
-{{< shot name="starter-rules" caption="The starter policy of a standalone server on its **Policy rules** tab: the shell patterns it denies, the reason the agent reads, and the rule id." >}}
+{{< shot name="starter-rules" caption="The starter policy of a standalone server on its **Policy rules** tab: two rules, each with the shell commands it denies, the reason the agent reads and the rule id." >}}
 
-The **Policy rules** tab lists each rule with its call type, the calls it matches, what happens, the reason the agent reads and the rule id. **Add a policy rule** offers the same five kinds of call as the wizard. A rule that only an automated check decides, such as a classify rule, reads `An automated check, kept as written. Change it on the YAML tab.` The **YAML** tab holds the whole policy as stored, comments included, with **Validate** and **Copy**. The **Decisions** tab lists the calls this policy decided, newest first, from the audit chain, and a row opens the same record sheet that [Audit]({{< relref "guides/console/overview-and-audit.md#read-one-record" >}}) opens.
+The **Policy rules** tab lists each rule with its call type, the calls it matches, what happens, the reason the agent reads and the rule id. **Add a policy rule** offers the same five kinds of call as the wizard. A rule that only an automated check decides, such as a classify rule, reads `An automated check, kept as written. Change it on the YAML tab.` The **YAML** tab holds the whole policy as stored, comments included, with **Validate** and **Copy**. The **Decisions** tab reads the newest 100 audit records this policy decided and lists those of the last 24 hours until you pick a longer time. A row opens the same record sheet that [Audit]({{< relref "guides/console/overview-and-audit.md#read-one-record" >}}) opens.
 
 ## Build a policy with the wizard
 
@@ -71,7 +71,7 @@ The wizard asks one question per step: **What should happen**, **Applies to**, *
 1. What should happen: **Needs approval**, **Denied** or **Allowed**. Allowed is for a tool the deployment denies by default, such as a shell command under the enterprise profile or an MCP server on a person's own machine. A registered server's tools run by role access and need no allow.
 2. Applies to: **Everyone** or **A role**. Only application roles are offered, because a business role governs one assignment path only. A full administrator also gets **A new role**, made in the same draft as the policy.
 3. Which calls: pick **MCP tool**, **Shell command**, **File path**, **Network** or **Harness tool**, then the tools, the **Command patterns** or the **Paths**. A pattern is a shell-style glob over the whole command line, such as `kubectl apply *`.
-4. Who decides, for an approval: **Who decides** is **The agent's sponsor** or **An approver role**, and the wait is **A hold, up to** a time for a call the agent waits on, or **A ticket a person grants within** a time for planned work. For a denial, the step is **Reason**: write the **Reason the agent reads**. An allowed policy has no such step and stores no reason.
+4. Who decides, for an approval: **Who decides** is **The agent's sponsor** or **An approver role**, and the wait is **A hold, up to** a time for a call the agent waits on, or **A ticket, granted within** a time for planned work. For a denial, the step is **Reason**: write the **Reason the agent reads**. An allowed policy has no such step and stores no reason.
 5. Review: the name, the facts in words and the policy text under **View as YAML**, then **Save draft** or **Save and publish**.
 
 {{< details summary="Tools on people's own machines" >}}
@@ -84,7 +84,7 @@ An MCP server that a person adds to their own harness is not registered in Straz
 
 In the **Denied by default** view, **Open in Audit** opens a row's newest record. The view shows no caller and no arguments, and a row leaves once a newer call to the tool was decided by a rule. In Audit, the record of such a denied call has **Write a policy rule for this call**, which opens the wizard the same way.
 
-A rule that allows the tools of a server Straza has not registered is a risk the publisher ticks, and so is a gate that names such a server. With `admin.secondPerson` on, another administrator publishes such a draft. A rule that names a server that is not registered also gets the warning `Rule <id> of <set> names <server>, which is not a registered server, so it matches only an MCP server that a person's own harness runs under that name.`, with the fix `If you meant a registered server, fix the name.`
+A rule that allows the tools of a server Straza has not registered is a risk the publisher ticks, and so is a gate that names such a server. With `admin.secondPerson` on, another administrator publishes such a draft. A rule that names a server that is not registered also gets the warning `Rule <id> of <set> names <server>, which is not a registered server. It matches only an MCP server that a person's own harness runs under that name.`, with the fix `If you meant a registered server, fix the name.`
 {{< /details >}}
 
 **Write YAML instead** opens the whole policy as text, for a rule the wizard does not write, such as a classify rule. What you write there is saved as a draft, which you then publish under Drafts. [Hold a call for a person]({{< relref "guides/write-policy/hold-for-a-human.md" >}}) and [Tickets]({{< relref "guides/write-policy/tickets.md" >}}) build a full approval rule with the wizard, and [Your first deny]({{< relref "guides/write-policy/first-deny.md" >}}) writes a deny.
@@ -96,13 +96,13 @@ A change on a policy's page stays on the page until you save it. As an example, 
 
 {{< clicks "Policies" "kubectl-apply-hold" "Change" "Secrets masked" "Apply" >}}
 
-The **Change** to press is the one beside **Recording**. A strip at the top then holds the change, such as `1 unpublished change: recording`, with the rule counts on the page and live side by side, **Show the change**, **Discard**, **Save draft** and **Save and publish**. Leaving the page asks first, because the edits are not stored anywhere yet.
+The **Change** to press is the one beside **Recording**. A strip at the top then holds the change, such as `1 unpublished change: recording`, with the rule counts on the page and live side by side, **Show the change**, **Discard**, **Save draft** and **Save and publish**. Leaving the page asks first.
 
 {{< shot name="policy-unpublished" caption="The strip of unpublished changes, with **Show the change**, **Discard**, **Save draft** and **Save and publish**." >}}
 
 **Save draft** stores the new text as a draft and keeps the published version running. The page then says `kubectl-apply-hold is saved as a draft. The version that runs stays live until you publish it.`, the status reads `draft waits`, and the draft waits under Drafts, where [Propose and publish a change]({{< relref "guides/changes/propose-and-publish.md" >}}) takes it on.
 
-**Save and publish** asks `Publish kubectl-apply-hold?` first. The question says what changes for which roles, what a call that matches did before and does after, and how many active sessions pick up the new version within about 30 seconds. **Test a call** opens the test from the same question.
+**Save and publish** asks `Publish kubectl-apply-hold?` first. The question says which rules change for which roles and how many active sessions pick up the new version within about 30 seconds. **Test a call** there shows what a call gets before and after. Press **Publish**. Turning recording on is a risk, so a second question, `Publish this change to kubectl-apply-hold?`, asks you to type the policy's name. Press **Publish** again.
 
 {{< see >}}After the publish, the page reads `live`, and the line under the head names the draft that carried the change.{{< /see >}}
 
@@ -115,7 +115,7 @@ Under **Who**, type a person or an agent and pick them, because their roles deci
 
 {{< shot name="test-filled" caption="Test a call with alice under Who, Shell command picked and `rm -rf /tmp/x` as the command line." >}}
 
-The **Answer** says what the call would get and which rule decides it. It answers for now and writes nothing and records nothing. On a policy's page with unpublished changes, it answers twice, under **Live now** and under **With your unpublished changes**, so you see the effect before you publish.
+The **Answer** says what the call would get and which rule decides it. It answers for now and writes nothing and records nothing. On a policy's page with unpublished changes, it answers twice, under **Live now** and under **With your unpublished changes**.
 
 {{< shot name="test-answer" caption="The answer: denied, decided by policy rule `block-recursive-delete` in policy `standalone-starter`." >}}
 
@@ -128,9 +128,9 @@ The test takes a person, never a bare role. [Simulate a call]({{< relref "guides
 
 {{< shot name="policy-turn-off" caption="The question that turns kubectl-apply-hold off, which says what stops applying." >}}
 
-The question says what stops applying, and which calls are then allowed or denied again. The policy reads `off`, and **Turn on** in the same menu brings it back. Sessions that hold the roles pick up the change within about 30 seconds, and a call that waits for approval right now keeps waiting. Turning a policy off or on acts at once, without a draft.
+The question says what stops applying, and which calls are then allowed or denied again. The policy reads `off`, and **Turn on** in the same menu brings it back. Sessions that hold the roles pick up the change within about 30 seconds, and a call that waits for approval keeps waiting. Turning a policy off or on acts at once. With `admin.secondPerson` on, a switch that widens access needs a draft that another administrator publishes.
 
-**Delete** in the **More** menu works only on a policy that is off. On a live one it says `Only a policy that is off can be deleted. Turn a live policy off first.` **Export YAML** in the same menu downloads the policy as a file.
+**Delete** in the **More** menu works only on a policy that is off. On a live one it says `Only a policy that is off can be deleted. Turn a live policy off first.` **Export YAML** there downloads the policy as a file.
 
 ## Next {.nostep}
 

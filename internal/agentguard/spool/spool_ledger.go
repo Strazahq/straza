@@ -118,9 +118,16 @@ func lossReason(st DroppedStats) string {
 	case st.Records > 1:
 		fmt.Fprintf(&b, " %d were each larger than one upload can carry or not a whole record.", st.Records)
 	}
-	if st.Files > 0 {
+	if files := st.Files - st.WaitedFiles; files > 0 {
 		fmt.Fprintf(&b, " It discarded %s holding %s because uploads failed while the unsent backlog passed the spool cap.",
-			count(st.Files, "unsent spool file"), count(st.FileRecords, "record"))
+			count(files, "unsent spool file"), count(st.FileRecords-st.WaitedRecords, "record"))
+	}
+	switch {
+	case st.WaitedRecords == 1:
+		b.WriteString(" 1 audit record was dropped because the audit spool on this machine was at its limit of 32 MiB while it could not be uploaded.")
+	case st.WaitedRecords > 1:
+		fmt.Fprintf(&b, " %d audit records were dropped because the audit spool on this machine was at its limit of 32 MiB while they could not be uploaded.",
+			st.WaitedRecords)
 	}
 	if bound := st.Refused - st.RevokedCaptures; bound > 0 {
 		fmt.Fprintf(&b, " It refused %s because this user already had as many decide and capture calls running as it takes at once, or because the call was malformed or too large to read. "+
@@ -140,14 +147,15 @@ func lossReason(st DroppedStats) string {
 		fmt.Fprintf(&b, " Its spool on this machine was full, so it kept no record of %s that it denied while the session was revoked. None of those calls ran.",
 			count(st.Full, "tool call"))
 	}
-	// With no failed upload and no failed write, the log holds no failed
-	// upload to look for: a fill has its own line, and a capture refused
-	// in a revoked window has none.
-	uploadsOrWrites := failed > 0 || st.Files > 0 || st.FileRecords > 0
+	// With no failed upload and no failed write, the log need not hold a
+	// failed upload to look for: a fill has its own line, and a capture
+	// refused in a revoked window and a record that EnforceCap dropped have
+	// none.
+	uploadsOrWrites := failed > 0 || st.Files > st.WaitedFiles || st.FileRecords > st.WaitedRecords
 	switch {
 	case !uploadsOrWrites && st.Full > 0:
 		b.WriteString(` That audit is lost. Look for the gap in this user's other records. The Straza service log on that machine has a line with "spool: full" for the time the spool filled.`)
-	case !uploadsOrWrites && st.RevokedCaptures > 0:
+	case !uploadsOrWrites && (st.RevokedCaptures > 0 || st.WaitedRecords > 0):
 		b.WriteString(" That audit is lost. Look for the gap in this user's other records.")
 	default:
 		b.WriteString(" That audit is lost. Look for the gap in this user's other records, " +
@@ -190,14 +198,17 @@ func (s *Spool) NoteUnwritten(n int, first, last time.Time) error {
 		n, n, first.UTC().Format(time.RFC3339)), true)
 }
 
-// The words after the count of the two ledger kinds an earlier client
-// counts under another kind. A record the spool refused at its cap reads
-// as unwritten to a client before that kind, and as a record of an evicted
+// The words after the count of the ledger kinds an earlier client counts
+// under another kind. A record the spool refused at its cap reads as
+// unwritten to a client before that kind, and as a record of an evicted
 // file to one before the unwritten kind. A capture refused in a revoked
-// window reads as a refused call to both.
+// window reads as a refused call to both. A record of a parked file that
+// EnforceCap dropped, which takes no failed upload, reads as a record of an
+// evicted file to every earlier client.
 const (
 	fullWords    = "record(s) unwritten at the spool cap"
 	revokedWords = "refused capture call(s) of a revoked session"
+	waitedWords  = "record(s) that waited at the spool cap"
 )
 
 // NoteFull is NoteUnwritten for n records the spool refused at its cap.
@@ -317,8 +328,9 @@ func foldOneClaim(path, claim string) {
 	if last.IsZero() {
 		first, last = time.Now().UTC(), time.Now().UTC()
 	}
-	line := fmt.Sprintf("%s dropped %d oversize record(s) and %d parked file(s) holding %d record(s) and %d refused call(s) and %d %s and %d record(s) unwritten and %d %s spanning %d drop event(s) since %s [compacted]\n",
-		last.UTC().Format(time.RFC3339), st.Records, st.Files, st.FileRecords, st.Refused-st.RevokedCaptures, st.RevokedCaptures, revokedWords,
+	line := fmt.Sprintf("%s dropped %d oversize record(s) and %d parked file(s) holding %d record(s) and %d parked file(s) holding %d %s and %d refused call(s) and %d %s and %d record(s) unwritten and %d %s spanning %d drop event(s) since %s [compacted]\n",
+		last.UTC().Format(time.RFC3339), st.Records, st.Files-st.WaitedFiles, st.FileRecords-st.WaitedRecords, st.WaitedFiles, st.WaitedRecords, waitedWords,
+		st.Refused-st.RevokedCaptures, st.RevokedCaptures, revokedWords,
 		st.Unwritten-st.Full, st.Full, fullWords, st.Events, first.UTC().Format(time.RFC3339))
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) // #nosec G304 -- our own marker
 	if err != nil {
@@ -338,7 +350,7 @@ type DroppedStats struct {
 	Events      int       // drop events recorded (compacted lines carry their span)
 	Records     int       // oversize records dropped by uploadFile
 	Files       int       // parked files dropped by enforceSpoolCap
-	FileRecords int       // records in those files, a file whose line does not count them as one
+	FileRecords int       // records in those files that never landed, a file whose line does not count them as one
 	Refused     int       // calls the service refused before it could record them (NoteRefused, NoteRevokedCapture)
 	Unwritten   int       // records the service could not write to the spool (NoteUnwritten, NoteFull)
 	First       time.Time // oldest drop time seen on any line, zero when none carried one
@@ -350,6 +362,11 @@ type DroppedStats struct {
 	// Unwritten, and the reason words them apart.
 	RevokedCaptures int
 	Full            int
+	// WaitedFiles and WaitedRecords count the files of Files, and the
+	// records of FileRecords, that EnforceCap dropped. That takes no failed
+	// upload, because a machine with no live session tries none.
+	WaitedFiles   int
+	WaitedRecords int
 }
 
 // Lost is how many records the ledger says never reached the server:
@@ -359,7 +376,8 @@ func (st DroppedStats) Lost() int { return st.Records + st.FileRecords + st.Refu
 // ParseDroppedMarker sums the marker's lines. Grammar per line:
 // `<RFC3339> dropped N oversize record(s)` / `... N parked file(s) holding
 // R record(s) over the C-byte spool cap`, where older lines lack the
-// holding part / `... N refused <call> call(s)`, or N revokedWords /
+// holding part, or R waitedWords /
+// `... N refused <call> call(s)`, or N revokedWords /
 // `... N record(s) unwritten to the spool spanning N drop event(s) since
 // <RFC3339>`, or N fullWords with the same tail / the
 // compacted summary carrying `spanning N drop event(s)` and `since
@@ -390,7 +408,7 @@ func ParseDroppedMarker(raw []byte) DroppedStats {
 		if ts, err := time.Parse(time.RFC3339, fields[0]); err == nil {
 			seen(ts)
 		}
-		lineEvents, files, fileRecords, counted := 1, 0, 0, false
+		lineEvents, files, lastFiles, fileRecords, counted := 1, 0, 0, 0, false
 		for i, f := range fields[:len(fields)-1] {
 			next := fields[i+1]
 			if f == "since" {
@@ -407,7 +425,7 @@ func ParseDroppedMarker(raw []byte) DroppedStats {
 			case strings.HasPrefix(next, "oversize"):
 				st.Records += n
 			case strings.HasPrefix(next, "parked"):
-				files += n
+				files, lastFiles = files+n, n
 			case strings.HasPrefix(next, "record") && i+2 < len(fields) && fields[i+2] == "unwritten":
 				st.Unwritten += n
 				if startsWith(fields[i+1:], fullWords) {
@@ -415,6 +433,10 @@ func ParseDroppedMarker(raw []byte) DroppedStats {
 				}
 			case strings.HasPrefix(next, "record"):
 				fileRecords, counted = fileRecords+n, true
+				if startsWith(fields[i+1:], waitedWords) {
+					st.WaitedFiles += lastFiles
+					st.WaitedRecords += n
+				}
 			case strings.HasPrefix(next, "refused"):
 				st.Refused += n
 				if startsWith(fields[i+1:], revokedWords) {

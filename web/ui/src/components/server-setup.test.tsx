@@ -10,6 +10,9 @@ import { publishDraft } from "@/lib/drafts-api";
 import { navigate } from "@/lib/router";
 import { notify } from "@/lib/notify";
 
+// The person of this suite may change the server. The seats that may not are
+// in read-only-seat.test.tsx.
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayChange: () => true }));
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), draftAppObjects: vi.fn() }));
 vi.mock("@/lib/drafts-api", async (orig) => ({ ...(await orig<typeof import("@/lib/drafts-api")>()), publishDraft: vi.fn() }));
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));

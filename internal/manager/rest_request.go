@@ -8,6 +8,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/strazahq/straza/internal/filesend"
 )
 
 // restRequest is one HTTP request as it goes on the wire, without the
@@ -16,7 +18,9 @@ type restRequest struct {
 	Method string
 	URL    string // absolute
 	Header http.Header
-	Body   []byte // nil when the request has none
+	Body   []byte // nil when the request has none, or carries files
+	// Pieces are the body of a request that carries files, in their order.
+	Pieces []restPiece
 }
 
 // The content types of a body, by its encoding.
@@ -42,6 +46,17 @@ const restTooLarge = "the request would be larger than 8 MiB once the arguments 
 // server's base URL, and fixed its headers, which every request carries.
 // Every header is written with Set, so each name has its canonical form.
 func (p *restPlan) request(base string, fixed []RestHeader, args json.RawMessage) (*restRequest, error) {
+	return p.build(base, fixed, args, nil, "")
+}
+
+// build is request for a call that sends files, whose objects the arguments
+// hold in the order of files, by the user whose ID is user. The files are named
+// by their size alone, and no byte of one is read.
+func (p *restPlan) build(base string, fixed []RestHeader, args json.RawMessage, files []filesend.File, user string) (*restRequest, error) {
+	args, sent, err := p.place(args, files)
+	if err != nil {
+		return nil, err
+	}
 	in, r := restArgs(args)
 	if r != nil {
 		return nil, r
@@ -51,19 +66,16 @@ func (p *restPlan) request(base string, fixed []RestHeader, args json.RawMessage
 		return nil, r
 	}
 	room := restMaxRequestBytes
-	u := &restOut{room: &room}
-	if !u.raw(base) {
-		return nil, restRefuse(restTooLarge)
-	}
-	if r := p.fill(u, texts); r != nil {
-		return nil, r
-	}
-	if !p.query(u, texts) {
-		return nil, restRefuse(restTooLarge)
-	}
-	req := &restRequest{Method: p.tool.Request.Method, URL: string(u.b), Header: http.Header{}}
-	if !restSameHost(base, req.URL) {
-		return nil, fmt.Errorf("manager: the request Straza built for the tool %s does not go to the API's base address, so Straza did not send it", restShown(p.tool.Name))
+	req := &restRequest{Method: p.tool.Request.Method, Header: http.Header{}}
+	if p.upload != nil {
+		// The fixed headers are the API's, and can hold what is meant for it.
+		v, given := in[restAddressArg]
+		if req.URL, r = p.upload.address(p.tool.Name, user, v, given); r != nil {
+			return nil, r
+		}
+		fixed = nil
+	} else if req.URL, err = p.url(base, texts, &room); err != nil {
+		return nil, err
 	}
 	h := req.Header
 	h.Set("Accept", restJSONType)
@@ -78,14 +90,40 @@ func (p *restPlan) request(base string, fixed []RestHeader, args json.RawMessage
 	}
 	if v, given := in["body"]; given {
 		body := &restOut{b: []byte{}, room: &room}
-		ctype, err := p.encode(body, v)
+		if sent != nil {
+			v = sent.body
+		}
+		ctype, err := p.encode(body, v, sent)
 		if err != nil {
 			return nil, err
 		}
-		req.Body = body.b
 		h.Set("Content-Type", ctype)
+		if sent == nil {
+			req.Body = body.b
+		} else if req.Pieces, err = sent.cut(body.b, p.enc == "json"); err != nil {
+			return nil, err
+		}
 	}
 	return req, nil
+}
+
+// url writes the address of a request to the API at base, counted against
+// room.
+func (p *restPlan) url(base string, texts [][]string, room *int) (string, error) {
+	u := &restOut{room: room}
+	if !u.raw(base) {
+		return "", restRefuse(restTooLarge)
+	}
+	if r := p.fill(u, texts); r != nil {
+		return "", r
+	}
+	if !p.query(u, texts) {
+		return "", restRefuse(restTooLarge)
+	}
+	if !restSameHost(base, string(u.b)) {
+		return "", fmt.Errorf("manager: the request Straza built for the tool %s does not go to the API's base address, so Straza did not send it", restShown(p.tool.Name))
+	}
+	return string(u.b), nil
 }
 
 // restOut is the URL or the body of a request as it is written, counted
@@ -253,9 +291,17 @@ func restSameHost(base, u string) bool {
 // the order of the names, and both leave out a null. JSON is the value
 // marshalled once by encoding/json, without HTML escapes and with each
 // number's digits. A JSON body is about as long as its arguments, so it is
-// marshalled whole and then counted.
-func (p *restPlan) encode(o *restOut, v any) (string, error) {
+// marshalled whole and then counted. The encodings that send a file itself
+// are in rest_files.go, and sent, nil for a call without files, says which
+// text of v stands for a file.
+func (p *restPlan) encode(o *restOut, v any, sent *restFiles) (string, error) {
 	switch p.enc {
+	case "multipart":
+		return restMultipart(o, v, sent)
+	case "related":
+		return p.related(o, v, sent)
+	case "raw":
+		return p.raw(o, v, sent)
 	case "form":
 		if r := restForm(o, v); r != nil {
 			return "", r
@@ -272,16 +318,21 @@ func (p *restPlan) encode(o *restOut, v any) (string, error) {
 		}
 		return restFormType, nil
 	}
+	return restJSONType, p.json(o, v)
+}
+
+// json writes v as JSON.
+func (p *restPlan) json(o *restOut, v any) error {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	if err := enc.Encode(v); err != nil {
-		return "", fmt.Errorf("manager: Straza cannot write the body of the tool %s as JSON: %w", restShown(p.tool.Name), err)
+		return fmt.Errorf("manager: Straza cannot write the body of the tool %s as JSON: %w", restShown(p.tool.Name), err)
 	}
 	if !o.raw(strings.TrimSuffix(buf.String(), "\n")) {
-		return "", restRefuse(restTooLarge)
+		return restRefuse(restTooLarge)
 	}
-	return restJSONType, nil
+	return nil
 }
 
 // restForm writes the body v in the encoding form. A value form cannot

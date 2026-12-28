@@ -19,7 +19,7 @@ vi.mock("@/lib/api", async (orig) => ({
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 // The session may publish policy, so the sheet's editor asks every question
 // it has for whoever opens it.
-vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), snapshot: () => ({ user: "dana", roles: [], grants: "policy:write", expiresIn: 300, sessionID: "s1" }) }));
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayWrite: (area: string) => area === "policy", mayChange: () => true }));
 
 const app: AppRow = { id: "app-9", name: "demo-tools", runtime: "http", status: "running", reached_by: [], tools: ["echo", "add", "get-sum"] };
 

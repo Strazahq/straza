@@ -555,3 +555,84 @@ func TestTokenizeAndOverlap(t *testing.T) {
 		t.Errorf("empty denied overlap = %v, want 0", got)
 	}
 }
+
+// TestRepeatedRecordsCountOnce pins that a record the feed carries twice, as
+// after an upload whose answer was lost, is judged once: neither three denies
+// nor a run and then a write of one file make a verdict when each record
+// comes twice. The session and the id together name a record, because a
+// client chooses its ids, and records without an id all count.
+func TestRepeatedRecordsCountOnce(t *testing.T) {
+	deny := func(id, session string, sec int) event {
+		return shellEv(id, session, "x", policy.EffectDeny, t0.Add(time.Duration(sec)*time.Second))
+	}
+	denies := func(id func(i int) string, session func(i int) string, n int) []event {
+		var out []event
+		for i := range n {
+			out = append(out, deny(id(i), session(i), i))
+		}
+		return out
+	}
+	number := func(i int) string { return fmt.Sprintf("d%d", i) }
+	same := func(v string) func(int) string { return func(int) string { return v } }
+	cases := []struct {
+		name  string
+		feed  []event
+		times int
+		want  []string
+	}{
+		{"three denies fed twice", denies(number, same("s1"), 3), 2, nil},
+		{"five denies fed twice make one verdict", denies(number, same("s1"), 5), 2, []string{"denyBurst/warn"}},
+		{"ten denies fed three times are no more than ten", denies(number, same("s1"), 10), 3, []string{"denyBurst/warn", "denyBurst/critical"}},
+		{"a run and then a write of the same file, fed twice", []event{
+			shellEv("run", "s1", "sh /w/run.sh", policy.EffectAllow, t0),
+			writeEv("write", "s1", []string{"/w/run.sh"}, policy.EffectAllow, t0.Add(time.Second)),
+		}, 2, nil},
+		{"a write and then a run of the same file still fires", []event{
+			writeEv("write", "s1", []string{"/w/run.sh"}, policy.EffectAllow, t0),
+			shellEv("run", "s1", "sh /w/run.sh", policy.EffectAllow, t0.Add(time.Second)),
+		}, 2, []string{"writeThenExecute/critical"}},
+		{"denies without an id all count", denies(same(""), same("s1"), 5), 1, []string{"denyBurst/warn"}},
+		{"one id in several sessions names several records", append(denies(number, same("other"), 4), denies(number, same("s1"), 5)...), 1, []string{"denyBurst/warn"}},
+		{"a session and an id do not run into each other", []event{deny("11", "s", 0), deny("1", "s1", 0), deny("d1", "s1", 0), deny("d2", "s1", 1), deny("d3", "s1", 2), deny("d4", "s1", 3)}, 1, []string{"denyBurst/warn"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e, _ := testEngine()
+			var got []Verdict
+			for range tc.times {
+				for _, ev := range tc.feed {
+					got = append(got, e.observe(ev)...)
+				}
+			}
+			wantFired(t, got, tc.want...)
+		})
+	}
+}
+
+// TestSeenRecordsAreBounded pins the table of the records seen: it holds no
+// more than its cap, forgets the oldest first, and an id of any length takes
+// the same room in it.
+func TestSeenRecordsAreBounded(t *testing.T) {
+	e, _ := testEngine()
+	if e.maxSeen != 100_000 {
+		t.Errorf("the table holds %d records, want 100000", e.maxSeen)
+	}
+	e.maxSeen = 3
+	long := strings.Repeat("x", 1<<20)
+	for i := range 5 {
+		if !e.fresh(event{Session: "s1", ID: fmt.Sprintf("%s-%d", long, i)}) {
+			t.Errorf("record %d reads as seen", i)
+		}
+	}
+	if n := e.seen.len(); n != 3 {
+		t.Errorf("the table holds %d records past its cap of 3", n)
+	}
+	for key := range e.seen.m {
+		if len(key) > 64 {
+			t.Errorf("an id of 1 MiB takes a key of %d bytes", len(key))
+		}
+	}
+	if e.fresh(event{Session: "s1", ID: long + "-4"}) || !e.fresh(event{Session: "s1", ID: long + "-0"}) {
+		t.Error("the table forgot the newest record or kept the oldest")
+	}
+}

@@ -70,7 +70,8 @@ func serverAllow(name string, b policy.Document, hadB bool, a policy.Document, a
 			servers = []string{""}
 		}
 		for _, s := range servers {
-			out = append(out, ruleNamed(risk(codeLocalAllow, "PolicySet/"+name, "", unregisteredWords(name, ra, s, ""), "", ra.ID+": "+cmp.Or(s, "every MCP server")), ra, s))
+			sentence, group := unregisteredWords(name, ra, s, "")
+			out = append(out, inGroup(ruleNamed(risk(codeLocalAllow, "PolicySet/"+name, "", sentence, "", ra.ID+": "+cmp.Or(s, "every MCP server")), ra, s), group, ra.ID))
 		}
 	}
 	return out
@@ -106,20 +107,25 @@ func (c *check) registered() map[string]App {
 
 // unregisteredWords is the sentence of the risk that rule r of set opens
 // the MCP server s, which Straza has not registered, or every such server
-// when s is empty. once says what lets a gate's call run, and is empty for
-// a rule that allows.
-func unregisteredWords(set string, r policy.Rule, s, once string) string {
+// when s is empty, and the group sentence of the rules of set that do so
+// alike. once says what lets a gate's call run, and is empty for a rule
+// that allows.
+func unregisteredWords(set string, r policy.Rule, s, once string) (sentence, group string) {
 	tools := "every tool"
 	if names := allowNames(r); len(names) > 0 {
 		tools = listWords(names, "and")
 	}
 	switch {
 	case s == "" && once == "":
-		return fmt.Sprintf("Rule %s of %s allows %s of every MCP server, including the servers Straza has not registered and denies by default.", r.ID, set, tools)
+		return fmt.Sprintf("Rule %s of %s allows %s of every MCP server, including the servers Straza has not registered and denies by default.", r.ID, set, tools),
+			fmt.Sprintf("These rules of %s allow calls to every MCP server, including the servers Straza has not registered and denies by default.", set)
 	case s == "":
-		return fmt.Sprintf("Rule %s of %s lets %s of every MCP server run once %s, including the servers Straza has not registered and denies by default.", r.ID, set, tools, once)
+		return fmt.Sprintf("Rule %s of %s lets %s of every MCP server run once %s, including the servers Straza has not registered and denies by default.", r.ID, set, tools, once),
+			fmt.Sprintf("These rules of %s let calls to every MCP server run once %s, including the servers Straza has not registered and denies by default.", set, once)
 	case once == "":
-		return fmt.Sprintf("Rule %s of %s allows %s of %s, which Straza has not registered and denies by default.", r.ID, set, tools, s)
+		return fmt.Sprintf("Rule %s of %s allows %s of %s, which Straza has not registered and denies by default.", r.ID, set, tools, s),
+			fmt.Sprintf("These rules of %s allow calls to %s, which Straza has not registered and denies by default.", set, s)
 	}
-	return fmt.Sprintf("Rule %s of %s lets %s of %s run once %s, although Straza has not registered %s and denies its tools by default.", r.ID, set, tools, s, once, s)
+	return fmt.Sprintf("Rule %s of %s lets %s of %s run once %s, although Straza has not registered %s and denies its tools by default.", r.ID, set, tools, s, once, s),
+		fmt.Sprintf("These rules of %s let calls to %s run once %s, although Straza has not registered %s and denies its tools by default.", set, s, once, s)
 }

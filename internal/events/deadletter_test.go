@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
@@ -76,5 +77,19 @@ func TestDeadLetterLane(t *testing.T) {
 	}
 	if n, _ := b.DeadLetterCount(ctx, "other"); n != 1 {
 		t.Fatalf("other untouched = %d, want 1", n)
+	}
+
+	// A record that is gone already is done, and one that NATS keeps is an
+	// error.
+	if err := b.DeleteDeadLetter(ctx, seq); err != nil {
+		t.Errorf("a second delete of record %d = %v, want no error", seq, err)
+	}
+	def := deadLetterStreamDef
+	def.DenyDelete = true
+	if _, err := b.js.UpdateStream(ctx, def); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.DeleteDeadLetter(ctx, seq+1); !errors.Is(err, jetstream.ErrMsgDeleteUnsuccessful) {
+		t.Errorf("the delete of a record that NATS keeps = %v, want %v", err, jetstream.ErrMsgDeleteUnsuccessful)
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/manager"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -310,7 +311,7 @@ func TestP52ConnectTwoUsersDistinctIdentities(t *testing.T) {
 		"name": "github__get_issue", "arguments": map[string]int{"number": 1},
 	})
 	clientBytes.Write(carolRaw)
-	const signIn = "MCP server github needs your own github sign-in and you have not connected. Run straza connect github, or sign in on your credentials page at " + testConnectPage
+	const signIn = "MCP server github needs your own github sign-in and you have not connected. Run straza connect github, or sign in on your MCP servers page at " + testConnectPage
 	if !strings.Contains(string(carolRaw), signIn) {
 		t.Errorf("carol's deny is not actionable: %s", carolRaw)
 	}
@@ -350,7 +351,7 @@ func TestP52RefreshSurvivesRestart(t *testing.T) {
 	t.Parallel()
 	gh := startGithubMock(t)
 	provider := startOAuthProviderMock(t, 120) // expiring tokens with refresh handles
-	sharedDir := t.TempDir()
+	sharedDir := eventstest.Dir(t)
 	shared := func(cfg *config.Config) {
 		cfg.DataDir = sharedDir
 		cfg.Store.DSN = filepath.Join(sharedDir, "straza.db")

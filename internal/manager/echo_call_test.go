@@ -64,9 +64,9 @@ func headerManifest(t *testing.T, url string) Manifest {
 // TestCallWithholdsCredentialEcho pins that a reply holding the credential
 // Straza injected is withheld on every runtime that injects one: the header
 // of a remote server's call, and the environment a command or oci process
-// was started with, which is checked even when the call resolved another
-// credential row, since the process holds the value it started with. A
-// reply that holds no credential passes.
+// was started with, which is checked although the call names that row by its
+// id alone, as Credential answers it. A reply that holds no credential
+// passes.
 func TestCallWithholdsCredentialEcho(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -79,7 +79,7 @@ func TestCallWithholdsCredentialEcho(t *testing.T) {
 	t.Cleanup(func() { DefaultDockerBin = old })
 	up := newHeaderUpstream(t)
 	spawned := &Secret{ID: "cred-app", Value: "tok-spawned-8827"}
-	other := &Secret{ID: "cred-role", Value: "tok-role-row-4411"}
+	named := &Secret{ID: spawned.ID}
 	args := func(v map[string]string) json.RawMessage { return mustJSON(t, v) }
 	rows := []struct {
 		name         string
@@ -92,9 +92,9 @@ func TestCallWithholdsCredentialEcho(t *testing.T) {
 	}{
 		{"remote header", headerManifest(t, up.URL), spawned,
 			"headers", "echo", nil, args(map[string]string{"text": "hi"}), "echo: hi"},
-		{"command environment", parkedManifest(t, RuntimeCommand), other,
+		{"command environment", parkedManifest(t, RuntimeCommand), named,
 			"env", "env", args(map[string]string{"name": "TOKEN"}), args(map[string]string{"name": "STRAZA_MCP_HELPER"}), "1"},
-		{"oci environment", parkedManifest(t, RuntimeOCI), other,
+		{"oci environment", parkedManifest(t, RuntimeOCI), named,
 			"env", "env", args(map[string]string{"name": "TOKEN"}), args(map[string]string{"name": "STRAZA_MCP_HELPER"}), "1"},
 	}
 	for _, row := range rows {

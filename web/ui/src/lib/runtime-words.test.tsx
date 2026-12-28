@@ -59,11 +59,11 @@ describe("a REST API server's credential words", () => {
     ["static", "remote", CREDENTIAL_MORE.static],
     ["static", "command", CREDENTIAL_MORE.static],
     ["static", "oci", CREDENTIAL_MORE.static],
-    ["token", "rest", "Each person pastes a token the API issued to them, once, on the Credentials tab of their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it."],
+    ["token", "rest", "Each person pastes a token the API issued to them, once, under MCP servers on their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it."],
     ["token", "remote", CREDENTIAL_MORE.token],
     ["none", "rest", CREDENTIAL_MORE.none],
     ["oauth", "rest", ""],
-    ["service_token", "rest", "Straza asks the token address for a token, with the client id and the stored client secret or with a request signed by the stored private key. It adds the token to every call as Authorization: Bearer and gets a new one when it expires. The API sees one identity. Straza's audit keeps the person or agent."],
+    ["service_token", "rest", "Straza gets a short-lived token at the token address, with the client id and the stored client secret or with a request signed by the stored private key. Or it signs the token itself with the stored private key, for an API without a token address. It adds the token to every call as Authorization: Bearer and renews it before it ends. The API sees one identity. Straza's audit keeps the person or agent."],
   ];
   it.each(MORE)("says the long form of %s on a %s server", (kind, runtime, words) => {
     expect(credentialMore(kind, runtime)).toBe(words);

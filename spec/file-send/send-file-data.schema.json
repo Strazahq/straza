@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://straza.dev/spec/file-send/v1beta1/send-file-data.schema.json",
+  "title": "StrazaSendFileData",
+  "description": "The member data of the JSON-RPC error -31413, with which strazad asks for the file of a call that may run (spec/file-send/SPEC.md, section 5). A client ignores a member that it does not know.",
+  "type": "object",
+  "required": ["session"],
+  "properties": {
+    "session": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[\\x21-\\x7E]+$",
+      "description": "The id of the session that strazad decided the call under. The client sends it back in the header Straza-File-Session."
+    },
+    "approval": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id of the approval that lets the call run. Absent when the call needs none."
+    }
+  }
+}

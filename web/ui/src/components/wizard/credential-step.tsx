@@ -6,7 +6,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { ManifestFold } from "@/components/yaml-fold";
 import type { ProviderRow } from "@/lib/api";
 import { type Form, HTTP_SENT, TOKEN_SENT, injectFor, sentFor } from "@/lib/manifest";
-import { PROOF_SECRET } from "@/lib/rest-wizard-words";
+import { proofOf } from "@/lib/rest-wizard-words";
 import { sentWords } from "@/lib/server-words";
 import {
   AGENTS_SECRET_HINT, AGENT_ROWS, CHANGE_ON_PAGE, CREDENTIAL_CHOICES, ENV_WARNING, ENV_WARNING_SHORT, HOW_THIS_WORKS, SECRET_HINT, STORED_ENCRYPTED, STORED_NOW,
@@ -76,11 +76,12 @@ export function CredentialStep({ f, errors, control, field, set, providers, inst
   const agentsSecret = () => secretBox("Secret for agents", AGENTS_SECRET_HINT);
   const sends = <Sends sent={sent} cred={f.cred} headerName={f.headerName} envName={f.envName} />;
   // ownSecret is the field of the secret a server's own token proves
-  // itself with, named by the proof. A private key goes in the one-line
+  // itself with, named by the grant. A private key goes in the one-line
   // password field too, so it never shows in clear: strazad reads a PEM
   // whose line breaks the field removed, and a key file stays JSON.
   const own = f.cred === "service_token";
-  const ownSecret = () => (f.grant === "assertion" ? secretBox(PROOF_SECRET.assertion.label, PROOF_SECRET.assertion.hint) : secretBox(PROOF_SECRET.secret.label, SECRET_HINT));
+  const { takes } = proofOf(f.grant);
+  const ownSecret = () => secretBox(takes.label, takes.hint);
 
   // The installed choice stands as facts. A change of choice goes through
   // the server's page, since storing the secret again publishes nothing.
@@ -163,8 +164,7 @@ export function CredentialStep({ f, errors, control, field, set, providers, inst
   } else if (own) {
     fields = (
       <div>
-        <ServiceTokenFields id="mw" inputs={{ tokenUrl: field("tokenUrl"), clientId: field("clientId"), tokenScopes: field("tokenScopes") }} grant={f.grant} onGrant={(grant) => set({ grant })}
-          errors={{ tokenUrl: errors.tokenUrl?.message, clientId: errors.clientId?.message, tokenScopes: errors.tokenScopes?.message }} secret={ownSecret()} />
+        <ServiceTokenFields id="mw" input={field} grant={f.grant} onGrant={(grant) => set({ grant })} error={(key) => errors[key]?.message} secret={ownSecret()} />
       </div>
     );
   }

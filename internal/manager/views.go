@@ -14,6 +14,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/strazahq/straza/internal/mcphold"
 )
 
 // ViewMIMEType is the media type of an MCP Apps view: an HTML document a
@@ -191,6 +193,8 @@ func readView(ctx context.Context, rt Runtime, secret *Secret, uri string, liste
 	switch {
 	case err != nil:
 		return View{}, "reading it from the server failed: " + shown(err.Error()), ServerAnswered(err)
+	case !mcphold.FinishedRead(res):
+		return View{}, "the server asked for more input instead of answering it, and Straza does not pass such a request on", true
 	case len(res.Contents) != 1 || res.Contents[0] == nil:
 		return View{}, fmt.Sprintf("the server answered %d content items, and a view must be exactly one HTML document", len(res.Contents)), true
 	}

@@ -104,6 +104,14 @@ describe("the app header", () => {
 });
 
 describe("the door to the self-service page", () => {
+  it("stands in the user menu, over Sign out", async () => {
+    mount();
+    await userEvent.click(screen.getByRole("button", { name: "alice" }));
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Self-service", "Sign out"]);
+    expect(items[0].getAttribute("href")).toBe("/self-service/");
+  });
+
   it("keeps self-service available in mobile navigation", async () => {
     render(
       <TooltipProvider>

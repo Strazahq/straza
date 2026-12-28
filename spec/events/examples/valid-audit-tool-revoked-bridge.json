@@ -1,0 +1,23 @@
+{
+  "specversion": "1.0",
+  "id": "019b59c1-4a10-7c31-8b05-000000000305",
+  "type": "straza.audit.tool",
+  "source": "straza",
+  "time": "2026-12-26T09:14:07.902Z",
+  "data": {
+    "session": "0197fa3d-1111-7abc-9def-000000000001",
+    "user": "0197fa3c-0000-7abc-9def-000000000009",
+    "harness": "claude-code/2.1.305",
+    "event": "tool.pre",
+    "tool": "mcp.call",
+    "app": "github",
+    "toolName": "repo_get",
+    "arguments": "{\"repo\":\"Strazahq/pay-api\"}",
+    "command": "",
+    "effect": "deny",
+    "ruleId": "revoked",
+    "setName": "",
+    "reason": "Straza: this session's access has been revoked",
+    "snapshot": "sha256:44f0be1c"
+  }
+}

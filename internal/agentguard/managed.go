@@ -40,12 +40,14 @@ func ManagedConfigPath() string { return filepath.Join(ManagedRoot(), "config.ya
 // ManagedInstalled reports whether a managed layout is present and
 // tamper-protected: on unix root-owned and not group/world-writable, on
 // Windows changeable only by administrators. This is only the local
-// *claim*: the server independently verifies the measured
-// hashes against the expected-hash registry, and `straza doctor`
-// audits ownership in depth. With the $STRAZA_SYSTEM seam set the
-// layout is treated as protected: the seam only relocates what straza
-// measures, never what the harness actually loads, so it cannot launder a
-// tampered enforcement file past the server.
+// *claim*: for a harness with hooks the server checks the measured hashes
+// against the expected-hash registry, and `straza doctor` audits ownership
+// in depth. With the $STRAZA_SYSTEM seam set the layout is treated as
+// protected: the seam only relocates what straza measures, never what the
+// harness actually loads, so it cannot launder a tampered hook file past
+// the server. For an agent without hooks the server checks no hash until
+// somebody registers one, so such an agent rates managed even when a person
+// started the service with the seam set to a folder of their own.
 func ManagedInstalled() bool {
 	fi, err := os.Stat(ManagedConfigPath())
 	if err != nil {

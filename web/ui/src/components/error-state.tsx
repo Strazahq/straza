@@ -2,11 +2,11 @@ import type * as React from "react";
 import { REFUSED_BY, UNANSWERED } from "@/lib/say";
 import { absTime } from "@/lib/words";
 
-// The two error shapes. A read that did not
+// The two error shapes and the note. A read that did not
 // reach the server leaves the state unknown, so its block is violet and the
 // caller keeps the last good data on screen below it. A refused write has
 // a definite answer from the server, so its block is red and quotes the
-// server's own sentence.
+// server's own sentence. StoredNote is for a write that landed.
 
 type FetchProps = {
   subject: string;
@@ -75,3 +75,10 @@ export function RefusedError({ subject, message, heading, children }: RefusedPro
     </div>
   );
 }
+
+// StoredNote is the answer storedNotLoaded reads: Straza's own sentence
+// with no heading, in the warning color, because the change is stored and
+// the person has nothing to do.
+export const StoredNote = ({ said }: { said: string }) => (
+  <p role="status" className="m-0 border-l-[3px] border-warn bg-card px-4 py-3 text-dense leading-relaxed text-text-2" data-stored-note>{said}</p>
+);

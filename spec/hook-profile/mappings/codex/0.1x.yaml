@@ -16,6 +16,10 @@ events:
   # payload adds agent_transcript_path + last_assistant_message, nullable;
   # transcript_path is the CHILD's rollout at SubagentStart but the PARENT's
   # at SubagentStop, a polarity flip claude-code does not share).
+  # SubagentStop also carries turn_id, the CHILD's own turn. A child that
+  # forks its parent's history has that history at the front of its rollout,
+  # and its own part begins at the event_msg record task_started with this
+  # id (live 2026-12-22, codex 0.147.0 and 0.179.0).
   SessionEnd: session.end
   SubagentStart: subagent.start
   SubagentStop: subagent.stop
@@ -25,6 +29,10 @@ events:
 # registry.rs). `Bash` is the shell hook name; `apply_patch`/`spawn_agent` are
 # the canonical edit/subagent names; the capitalized Edit/Write/Agent are
 # Codex's matcher aliases (kept for policy-config compatibility).
+# Revision 2026-12-22: +collaborationspawn_agent, +webrun, +write_stdin, the
+# names Codex 0.178 alpha sends from the ChatGPT app (live), and
+# +list_mcp_resources, +read_mcp_resource, which the gemini tables map under the
+# same names (doc: no Codex payload with either was captured).
 tools:
   Bash: shell.exec
   Shell: shell.exec
@@ -37,6 +45,16 @@ tools:
   WebFetch: net.fetch
   Task: task.spawn
   spawn_agent: task.spawn
+  collaborationspawn_agent: task.spawn
+  webrun: net.fetch
+  write_stdin: shell.exec
+  list_mcp_resources: file.read
+  read_mcp_resource: file.read
+# Input keys of the tools whose keys differ from their kind's: the text
+# write_stdin types is its command, and webrun carries no address.
+toolInputs:
+  write_stdin: { command: [chars] }
+  webrun: {}
 notes: |
   Decision encoding (live-corrected 2026-07-31, codex 0.146.0): SUCCESS is
   empty stdout on exit 0 for EVERY event; codex strict-parses hook stdout

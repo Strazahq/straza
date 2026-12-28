@@ -45,6 +45,11 @@ func (a *App) handlePolicyValidate(w http.ResponseWriter, r *http.Request) {
 	if !a.obligationsGate(w, doc) {
 		return
 	}
+	// A key that is there and names nothing reads as no key at all, which the
+	// parsed document no longer shows, so this gate reads the text.
+	if !a.keysGate(w, string(raw)) {
+		return
+	}
 	// Revision 26: a rule that names harness tools is refused in the draft
 	// check's words, against the set the active snapshot carries.
 	if !a.byNameGate(w, r, doc) {

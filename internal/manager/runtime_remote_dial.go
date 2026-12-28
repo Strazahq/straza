@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/strazahq/straza/internal/hostclass"
+	"github.com/strazahq/straza/internal/mcphold"
 )
 
 // ErrDialRefused is what every dial refusal matches with errors.Is, so a
@@ -28,6 +29,7 @@ type dialRefusal struct {
 	addr   netip.Addr // unset for a loopback name
 	class  string     // "" for a host Straza does not read
 	url    string     // set for an address with no host
+	handed bool       // the API handed the address out, so no document names it
 }
 
 func (e *dialRefusal) Error() string {
@@ -49,6 +51,9 @@ func (e *dialRefusal) Error() string {
 	next := "An administrator publishes an address other machines can reach."
 	if e.class == hostclass.Loopback {
 		next = "An administrator publishes an address other machines can reach, or sets apps.allowLoopbackUpstreams when strazad runs beside the server on purpose."
+	}
+	if e.handed {
+		next = "The API handed this address out."
 	}
 	return fmt.Sprintf("Straza does not dial %s for the server %s because %s %s. %s", host, e.server, is, words, next)
 }
@@ -160,10 +165,14 @@ func dnsName(host string) bool {
 	return true
 }
 
-// refusalOf answers the dial refusal inside a connect error, or nil.
+// refusalOf answers the refusal inside a connect error whose own sentence
+// says what an administrator does, the dial refusal or that of a server that
+// speaks a newer MCP revision, or nil.
 func refusalOf(err error) error {
-	var refusal *dialRefusal
-	if errors.As(err, &refusal) {
+	if refusal := (*dialRefusal)(nil); errors.As(err, &refusal) {
+		return refusal
+	}
+	if refusal := (*mcphold.RevisionError)(nil); errors.As(err, &refusal) {
 		return refusal
 	}
 	return nil

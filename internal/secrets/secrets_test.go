@@ -3,6 +3,7 @@ package secrets
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -84,6 +85,9 @@ func TestKEKPersistsAcrossLoads(t *testing.T) {
 	}
 }
 
+// testStore opens a migrated SQLite store that holds the active accounts
+// user-ann, user-bob and user-cy, whose ids are their names, because a
+// person's own row is stored only for an active account.
 func testStore(t *testing.T) store.Store {
 	t.Helper()
 	cfg := config.Config{
@@ -99,6 +103,17 @@ func testStore(t *testing.T) store.Store {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	db, err := sql.Open("sqlite", filepath.Join(cfg.DataDir, "straza.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	for _, id := range []string{"user-ann", "user-bob", "user-cy"} {
+		at := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := db.Exec(`INSERT INTO users (id, username, created_at, updated_at) VALUES (?, ?, ?, ?)`, id, id, at, at); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return st
 }
 

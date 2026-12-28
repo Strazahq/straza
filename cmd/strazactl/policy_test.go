@@ -244,3 +244,53 @@ func TestPolicyValidateRoleSelectors(t *testing.T) {
 		})
 	}
 }
+
+// TestPolicyValidateKeysThatNameNothing pins that validate refuses offline
+// what the server's validate and activate refuse in the text of a set: an
+// apps or tools key that names nothing, and a priority with a fraction. A
+// file of two sets names the set at fault.
+func TestPolicyValidateKeysThatNameNothing(t *testing.T) {
+	set := func(name, spec, keys string) string {
+		return "apiVersion: straza.dev/v1beta1\nkind: PolicySet\nmetadata: { name: " + name + " }\nspec:\n" + spec +
+			"  rules:\n    - id: r1\n      effect: allow\n" + keys
+	}
+	const (
+		apps  = `rule "r1" of PolicySet "guard": the apps key names no MCP server, and such a rule is read as one without an apps key, which is not limited to any server. Name the servers in it, for example apps: [github], or remove the key if the rule is meant for every server and for local tools.`
+		tools = `rule "r1" of PolicySet "guard": the tools key names no tool, and such a rule is read as one without a tools key, which covers every tool. Name the tools in it, for example tools: [shell.exec], or remove the key if the rule is meant for every tool.`
+	)
+	tests := []struct {
+		name, doc string
+		wantErr   string // after "<file>: "; empty for a pass
+	}{
+		{"filled keys", set("guard", "  priority: 1\n", "      tools: [mcp.call]\n      apps: [github]\n"), ""},
+		{"an empty apps list", set("guard", "", "      apps: []\n"), apps},
+		{"an apps key with no value", set("guard", "", "      apps:\n"), apps},
+		{"an empty tools list", set("guard", "", "      tools: []\n"), tools},
+		{"a tools key with no value", set("guard", "", "      tools:\n"), tools},
+		{"a priority with a fraction", set("guard", "  priority: 1.5\n", ""),
+			`PolicySet "guard": spec.priority is 1.5, and a priority is a whole number, so Straza would cut it to 1. Write a whole number from 0 to 1000000, for example priority: 1.`},
+		{"the second set of a file", set("fine", "", "      tools: [shell.exec]\n") + "---\n" + set("guard", "", "      apps: []\n"), apps},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "guard.yaml")
+			if err := os.WriteFile(path, []byte(tc.doc), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("STRAZA_SERVER", "")
+			stdout, _, err := runCLI(t, noCreds(t), "policy", "validate", "-f", path)
+			if tc.wantErr == "" {
+				if err != nil || !strings.Contains(stdout, "OK") {
+					t.Fatalf("validate = %q, %v, want a pass", stdout, err)
+				}
+				return
+			}
+			if want := path + ": " + tc.wantErr; err == nil || err.Error() != want {
+				t.Fatalf("validate error\n got %v\nwant %s", err, want)
+			}
+			if strings.Contains(stdout, "OK") {
+				t.Errorf("a refused file printed OK:\n%s", stdout)
+			}
+		})
+	}
+}

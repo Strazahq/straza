@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"unicode/utf8"
 )
 
 type signingKeyRepo struct{ s *sqlStore }
@@ -148,7 +149,17 @@ func (r settingsRepo) Delete(ctx context.Context, key string) error {
 }
 
 func (r settingsRepo) List(ctx context.Context) (map[string]string, error) {
-	rows, err := r.s.query(ctx, `SELECT key, value FROM settings ORDER BY key`)
+	return settingsPairs(r.s.query(ctx, `SELECT key, value FROM settings ORDER BY key`))
+}
+
+func (r settingsRepo) ListPrefix(ctx context.Context, prefix string) (map[string]string, error) {
+	return settingsPairs(r.s.query(ctx, `SELECT key, value FROM settings WHERE substr(key, 1, $1) = $2`,
+		utf8.RuneCountInString(prefix), prefix))
+}
+
+// settingsPairs reads the rows of a query for keys and values and closes
+// them.
+func settingsPairs(rows *sql.Rows, err error) (map[string]string, error) {
 	if err != nil {
 		return nil, err
 	}

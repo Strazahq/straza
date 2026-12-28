@@ -22,7 +22,6 @@ import {
   PUBLISH_OPEN,
   SAYS_AGENT_HELP,
   SECRET_CHECKS_LINE,
-  SECRET_LINE,
   STALE_BAR,
   STALE_TITLE,
   UNDO,
@@ -45,7 +44,7 @@ import { navigate } from "@/lib/router";
 import { readFailed } from "@/lib/say";
 import { snapshot } from "@/lib/session";
 import { absTime, agoWord, dayWord } from "@/lib/words";
-import { ALICE, COVERS_DETAIL, CUT_RISK, DETAIL, DRAFT_86, DRAFT_87, DRAFT_91, GATE_LOST, LOOSEN_RISK, OWN_REACH_RISK, PUBLISHED_DETAIL, STALE, VERDICT, detailWith, readersSet } from "@/test/drafts-fixture";
+import { ALICE, CODEX_CALLS, COVERS_DETAIL, CUT_RISK, DETAIL, DRAFT_22, DRAFT_86, DRAFT_87, DRAFT_91, GATE_LOST, GUARD_22, LOOSEN_RISK, OWN_REACH_RISK, PUBLISHED_DETAIL, STALE, VERDICT, detailWith, oldServer, readersSet } from "@/test/drafts-fixture";
 
 // The review page of one draft, read top to bottom: the head with its row
 // of pills and Details, the banners, the band that publishes and discards,
@@ -258,6 +257,27 @@ describe("the review page", () => {
       expect(line.querySelector("[data-ack-words]")?.textContent).toBe("Type github when you publish to accept it.");
     });
 
+    it("follows a line that names its rules with one tag per rule, titled with its calls", async () => {
+      vi.mocked(getDraft).mockResolvedValue(DRAFT_22);
+      mount("22");
+      await title(DRAFT_22.draft.title);
+      const warn = document.querySelector("[data-agent-loosens]") as HTMLElement;
+      expect(warn.querySelector("b")?.textContent).toBe("juno wrote this draft to loosen its own rules.");
+      expect([...warn.children].map((c) => c.textContent)).toEqual([
+        "juno wrote this draft to loosen its own rules.", GUARD_22.sentence, CODEX_CALLS.map(([name]) => name).join(""),
+      ]);
+      expect([...warn.querySelectorAll("[data-rule-tag]")].map((t) => [t.textContent, t.getAttribute("title")])).toEqual(CODEX_CALLS);
+    });
+
+    it("says a line with no rules in one run with the lines of its set, and draws no tag", async () => {
+      vi.mocked(getDraft).mockResolvedValue(oldServer(DRAFT_22));
+      mount("22");
+      await title(DRAFT_22.draft.title);
+      const warn = document.querySelector("[data-agent-loosens]") as HTMLElement;
+      expect([...warn.children].map((c) => c.textContent)).toEqual(["juno wrote this draft to loosen its own rules.", GUARD_22.sentence]);
+      expect(warn.querySelector("[data-rule-tag]")).toBeNull();
+    });
+
     it("names both when the agent's draft loosens its rules and widens its reach", async () => {
       vi.mocked(getDraft).mockResolvedValue(detailWith({ verdict: { risks: [OWN_REACH_RISK, LOOSEN_RISK] } }));
       mount();
@@ -310,7 +330,7 @@ describe("the review page", () => {
       expect(pill()).toBe(BAND_PILL.risks);
       expect(within(band() as HTMLElement).getByRole("button", { name: DISCARD })).toBeTruthy();
       await userEvent.click(within(band() as HTMLElement).getByRole("button", { name: PUBLISH_OPEN }));
-      expect(await screen.findByRole("heading", { name: "Publish draft 41?" })).toBeTruthy();
+      expect(await screen.findByRole("heading", { name: "Publish draft 41" })).toBeTruthy();
     });
 
     it("lets the head scroll away, so the band alone stays at the top", async () => {
@@ -484,7 +504,7 @@ describe("the review page", () => {
       expect([...(document.querySelector("[data-short]") as HTMLElement).querySelectorAll("dt")].map((dt) => dt.textContent).filter(Boolean)[0]).toBe("Turns on");
       expect(document.querySelector('[data-item="PolicySet/demo-tools-readers-access"] [data-change]')?.textContent).toBe("turned on");
       await userEvent.click(within(band() as HTMLElement).getByRole("button", { name: PUBLISH_OPEN }));
-      expect((await screen.findByRole("dialog")).textContent).toContain("Publishing turns on 1 policy.");
+      expect((await screen.findByRole("dialog")).textContent).toContain("turned on1 policy");
     });
 
     it("lists every item in the table instead when an item is withheld, and a row moves focus to its card", async () => {
@@ -547,7 +567,7 @@ describe("the review page", () => {
       await waitFor(() => expect(document.activeElement).toBe(within(document.querySelector('[data-item="Role/github-readers"]') as HTMLElement).getByRole("button", { name: "View as YAML" })));
     });
 
-    it("says on the server's card and under Checks that whoever publishes enters the missing secret in the dialog", async () => {
+    it("says on the server's card that the dialog asks for the missing secret, and under Checks that whoever publishes enters it", async () => {
       const warn: DraftFinding = { code: "ready.secret-missing", class: "warning", object: "App/github", key: "k-sec", sentence: "github needs a static secret.", fix: "After publishing, run strazactl apps secret set github." };
       vi.mocked(getDraft).mockResolvedValue(detailWith({ verdict: { warnings: [warn] } }));
       mount();
@@ -555,8 +575,8 @@ describe("the review page", () => {
       const card = document.querySelector('[data-item="App/github"]') as HTMLElement;
       const facts = [...card.querySelectorAll("[data-fact]")].map((f) => f.getAttribute("data-fact"));
       expect(facts.slice(facts.indexOf("Sent as"), facts.indexOf("Sent as") + 2)).toEqual(["Sent as", "Secret"]);
-      expect(card.querySelector("[data-secret-row]")?.textContent).toBe(SECRET_LINE);
-      expect(document.querySelector('[data-item="App/demo-tools"] [data-secret-row]')).toBeNull();
+      expect(card.querySelector("[data-asked-later]")?.textContent).toBe("asked when you publish");
+      expect(document.querySelector('[data-item="App/demo-tools"] [data-asked-later]')).toBeNull();
       expect((document.querySelector('[data-finding="ready.secret-missing"]') as HTMLElement).textContent).toBe(warn.sentence + SECRET_CHECKS_LINE);
     });
 
@@ -604,20 +624,20 @@ describe("the review page", () => {
       const rate = () => document.querySelector('[data-item="App/github"] [data-fact="Rate limit"]')?.textContent;
       const { unmount } = mount();
       await title();
-      await waitFor(() => expect(rate()).toBe("Rate limit25 calls per second, per session, the default."));
+      await waitFor(() => expect(rate()).toBe("Rate limit25 calls per second, per session, the default"));
       unmount();
       vi.mocked(getConfig).mockRejectedValue(new ApiError("requires the config area", 403));
       mount();
       await title();
       await waitFor(() => expect(getConfig).toHaveBeenCalledTimes(2));
-      expect(rate()).toBe("Rate limitThe default for a remote server.");
+      expect(rate()).toBe("Rate limitThe default for a remote server");
     });
 
     it("lays the facts out in one label column from the sm width up", async () => {
       mount();
       await title();
-      const grid = (document.querySelector('[data-item="App/github"] dl') as HTMLElement).className;
-      expect(grid).toContain("sm:grid-cols-[128px_minmax(0,1fr)]");
+      const rows = [...document.querySelectorAll('[data-item="App/github"] dl > div')];
+      expect(rows.every((r) => r.className.includes("sm:grid-cols-[190px_minmax(0,1fr)]"))).toBe(true);
     });
   });
 

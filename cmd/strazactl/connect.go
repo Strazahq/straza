@@ -15,7 +15,7 @@ import (
 // a person connects their own account in a browser.
 func needsUser(server string) error {
 	return fmt.Errorf("strazactl changes other users' connections, on an admin API token, so name the user with --user. "+
-		"Connect your own account with straza connect or on the Credentials tab of the self-service page: %s/self-service/credentials", server)
+		"Connect your own account with straza connect or under MCP servers on the self-service page: %s/self-service/servers", server)
 }
 
 func connectCmd(client func() *ctl.Client) *cobra.Command {
@@ -43,8 +43,8 @@ fingerprint. A server that uses sign-in needs the user's own browser, so nobody
 connects on their behalf. With no server named, the command lists the user's
 connections.
 
-A person connects their own account with straza connect, or on the Credentials tab
-of the self-service page at /self-service/credentials. strazactl disconnect takes
+A person connects their own account with straza connect, or under MCP servers
+on the self-service page at /self-service/servers. strazactl disconnect takes
 a connection away.
 
 --expires records the date the token stops working, as the provider shows it.
@@ -88,8 +88,8 @@ is refused until they connect again. strazactl connect --user lists the connecti
 
 strazactl runs on an admin API token, which is no user, so --user names the user
 whose connection goes, and the command refuses to run without it. The token needs
-apps:write. A person removes their own connection with straza disconnect, or on
-the Credentials tab of the self-service page at /self-service/credentials.`,
+apps:write. A person removes their own connection with straza disconnect, or
+under MCP servers on the self-service page at /self-service/servers.`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			c := client()

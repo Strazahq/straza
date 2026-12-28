@@ -18,6 +18,7 @@ func TestSecretRefusal(t *testing.T) {
 		"stranded":  {ID: "b3", Server: ""},
 	}}
 	static := App{Name: "github", Credential: "static"}
+	signs := App{Name: "graph", Credential: "service_token", TokenGrant: "self_signed"}
 	cases := []struct {
 		name string
 		app  App
@@ -32,6 +33,12 @@ func TestSecretRefusal(t *testing.T) {
 		{"a static server", static, "", 0, ""},
 		{"a server that gets its own token with the secret", App{Name: "graph", Credential: "service_token"}, "", 0, ""},
 		{"a role's secret on a server that gets its own token", App{Name: "graph", Credential: "service_token"}, "graph-dev", 0, ""},
+		{"a server that signs its own token", signs, "", 0, ""},
+		{"a role's key on a server that signs its own token", signs, "graph-dev", RefusalInvalid,
+			"graph signs its own token under one key ID, so it takes one key for the whole server and none for a role. Store the key for the server itself."},
+		{"a role that does not exist on a server that signs its own token", signs, "ghost", RefusalInvalid,
+			"graph signs its own token under one key ID, so it takes one key for the whole server and none for a role. Store the key for the server itself."},
+		{"a role's key on a server that signs a request for its token", App{Name: "graph", Credential: "service_token", TokenGrant: "assertion"}, "graph-dev", 0, ""},
 		{"each caller's own sign-in", App{Name: "github", Credential: CredentialOAuth, Agents: "own"}, "", RefusalInvalid,
 			"the MCP server github uses each caller's own sign-in (credential.kind oauth) and lets no agent use a shared account (credential.agents own), so a static secret would never be used. Set credential.agents: shared in the manifest first."},
 		{"each caller's own token", App{Name: "github", Credential: CredentialToken, Agents: "sponsor"}, "", RefusalInvalid,

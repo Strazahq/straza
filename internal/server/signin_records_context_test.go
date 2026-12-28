@@ -37,8 +37,8 @@ type signInFaultUsers struct {
 	s *signInFaultStore
 }
 
-func (u signInFaultUsers) GetByUsername(ctx context.Context, name string) (store.User, error) {
-	got, err := u.UserRepo.GetByUsername(ctx, name)
+func (u signInFaultUsers) GetByUsernameAnyCase(ctx context.Context, name string) (store.User, error) {
+	got, err := u.UserRepo.GetByUsernameAnyCase(ctx, name)
 	u.s.mu.Lock()
 	cancel := u.s.cancel
 	u.s.mu.Unlock()

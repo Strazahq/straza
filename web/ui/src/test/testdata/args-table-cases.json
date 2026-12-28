@@ -1,0 +1,2284 @@
+{
+  "about": [
+    "The table that an approver sees for the arguments of a call, one list of cases for the console and the phone.",
+    "The console reads it in web/ui/src/lib/args-table.test.tsx of the straza repository, as web/ui/src/test/testdata/args-table-cases.json.",
+    "The phone reads its copy in shared/src/androidHostTest/kotlin/dev/straza/approver/shared/flow/ArgsTableCasesTest.kt of the straza-mobile repository, as shared/src/androidHostTest/resources/args-table-cases.json.",
+    "The two files are the same, byte for byte. Change both together.",
+    "preview is the stored text, one line of it in each entry. truncated says that the server cut it.",
+    "table is null where the stored text is shown instead. Otherwise it is the groups in order. path is the heading, with nothing in it for the values of the call itself, and each row is its name and then its values.",
+    "A name with a place in a list is [name, place, count], and [null, place, count] is an entry of a list in a list. A value is a text, or a literal as sent, or empty, or an object with a text and the bytes the server cut out of it.",
+    "In such an object, ⟦ and ⟧ stand around each escape that the table writes for a character that draws nothing. They are not drawn.",
+    "quoted names each name that is drawn in quotes. phone is false where the phone shows the stored text although the console draws the table."
+  ],
+  "cases": [
+    {
+      "what": "a flat call is one group with no heading, in the order of the text",
+      "preview": [
+        "{",
+        "  \"user_id\": \"alice@corp.example\",",
+        "  \"reason\": \"offboarding\",",
+        "  \"cascade\": true,",
+        "  \"session_token\": \"[REDACTED]\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["user_id", "alice@corp.example"],
+          ["reason", "offboarding"],
+          ["cascade", {"literal": "true"}],
+          ["session_token", "[REDACTED]"]
+        ] }
+      ]
+    },
+    {
+      "what": "a body with a list of one object: the values of the call first, no count in the heading",
+      "preview": [
+        "{",
+        "  \"body\": {",
+        "    \"operations\": [",
+        "      {",
+        "        \"create\": {",
+        "          \"campaign\": \"customers/1234567890/campaigns/11122233344\",",
+        "          \"cpcBidMicros\": \"1200000\",",
+        "          \"name\": \"Example ads 2026-12\"",
+        "        }",
+        "      }",
+        "    ],",
+        "    \"partialFailure\": false",
+        "  },",
+        "  \"customerId\": \"1234567890\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["customerId", "1234567890"]
+        ] },
+        { "path": ["body"], "rows": [
+          ["partialFailure", {"literal": "false"}]
+        ] },
+        { "path": ["body", "operations", "create"], "rows": [
+          ["campaign", "customers/1234567890/campaigns/11122233344"],
+          ["cpcBidMicros", "1200000"],
+          ["name", "Example ads 2026-12"]
+        ] }
+      ]
+    },
+    {
+      "what": "a list of three objects gives one group for each, counted in its heading",
+      "preview": [
+        "{",
+        "  \"body\": {",
+        "    \"operations\": [",
+        "      {",
+        "        \"create\": {",
+        "          \"campaign\": \"customers/1234567890/campaigns/11122233344\",",
+        "          \"cpcBidMicros\": \"1200000\",",
+        "          \"name\": \"Example ads 2026-12\"",
+        "        }",
+        "      },",
+        "      {",
+        "        \"create\": {",
+        "          \"campaign\": \"customers/1234567890/campaigns/11122233344\",",
+        "          \"cpcBidMicros\": \"900000\",",
+        "          \"name\": \"Example ads 2026-12 brand\"",
+        "        }",
+        "      },",
+        "      {",
+        "        \"create\": {",
+        "          \"campaign\": \"customers/1234567890/campaigns/11122233344\",",
+        "          \"cpcBidMicros\": \"1500000\",",
+        "          \"name\": \"Example ads 2026-12 search\"",
+        "        }",
+        "      }",
+        "    ],",
+        "    \"partialFailure\": false",
+        "  },",
+        "  \"customerId\": \"1234567890\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["customerId", "1234567890"]
+        ] },
+        { "path": ["body"], "rows": [
+          ["partialFailure", {"literal": "false"}]
+        ] },
+        { "path": ["body", ["operations", 1, 3], "create"], "rows": [
+          ["campaign", "customers/1234567890/campaigns/11122233344"],
+          ["cpcBidMicros", "1200000"],
+          ["name", "Example ads 2026-12"]
+        ] },
+        { "path": ["body", ["operations", 2, 3], "create"], "rows": [
+          ["campaign", "customers/1234567890/campaigns/11122233344"],
+          ["cpcBidMicros", "900000"],
+          ["name", "Example ads 2026-12 brand"]
+        ] },
+        { "path": ["body", ["operations", 3, 3], "create"], "rows": [
+          ["campaign", "customers/1234567890/campaigns/11122233344"],
+          ["cpcBidMicros", "1500000"],
+          ["name", "Example ads 2026-12 search"]
+        ] }
+      ]
+    },
+    {
+      "what": "a list of texts is one row with one value under the other, and a long text stands under the short rows of its group",
+      "preview": [
+        "{",
+        "  \"body\": {",
+        "    \"operations\": [",
+        "      {",
+        "        \"create\": {",
+        "          \"description\": \"Ad group for the December example campaign. It stays paused until the landing page is live, and the bids are reviewed once a week after the first clicks come in.\",",
+        "          \"finalUrls\": [",
+        "            \"https://example.com/\",",
+        "            \"https://example.com/pricing\",",
+        "            \"https://example.com/contact\"",
+        "          ],",
+        "          \"status\": \"PAUSED\"",
+        "        }",
+        "      }",
+        "    ]",
+        "  },",
+        "  \"customerId\": \"1234567890\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["customerId", "1234567890"]
+        ] },
+        { "path": ["body", "operations", "create"], "rows": [
+          ["finalUrls", "https://example.com/", "https://example.com/pricing", "https://example.com/contact"],
+          ["status", "PAUSED"],
+          ["description", "Ad group for the December example campaign. It stays paused until the landing page is live, and the bids are reviewed once a week after the first clicks come in."]
+        ] }
+      ]
+    },
+    {
+      "what": "the values of an object stand before its nested groups, in the order of the text",
+      "preview": [
+        "{",
+        "  \"zeta\": {",
+        "    \"z\": 1",
+        "  },",
+        "  \"beta\": \"b\",",
+        "  \"alpha\": {",
+        "    \"inner\": {",
+        "      \"i\": 2",
+        "    },",
+        "    \"a\": 3",
+        "  },",
+        "  \"gamma\": \"g\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["beta", "b"],
+          ["gamma", "g"]
+        ] },
+        { "path": ["zeta"], "rows": [
+          ["z", {"literal": "1"}]
+        ] },
+        { "path": ["alpha"], "rows": [
+          ["a", {"literal": "3"}]
+        ] },
+        { "path": ["alpha", "inner"], "rows": [
+          ["i", {"literal": "2"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a level that holds no value of its own gets no heading of its own",
+      "preview": [
+        "{",
+        "  \"a\": {",
+        "    \"b\": {",
+        "      \"c\": {",
+        "        \"d\": \"deep\"",
+        "      }",
+        "    }",
+        "  },",
+        "  \"x\": {",
+        "    \"left\": {",
+        "      \"v\": 1",
+        "    },",
+        "    \"right\": {",
+        "      \"v\": 2",
+        "    }",
+        "  }",
+        "}"
+      ],
+      "table": [
+        { "path": ["a", "b", "c"], "rows": [
+          ["d", "deep"]
+        ] },
+        { "path": ["x", "left"], "rows": [
+          ["v", {"literal": "1"}]
+        ] },
+        { "path": ["x", "right"], "rows": [
+          ["v", {"literal": "2"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a long text of the call stands above the first heading and not at the end of the table",
+      "preview": [
+        "{",
+        "  \"note\": \"first\\nsecond\",",
+        "  \"to\": {",
+        "    \"id\": 7",
+        "  },",
+        "  \"zone\": \"eu\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["zone", "eu"],
+          ["note", "first\nsecond"]
+        ] },
+        { "path": ["to"], "rows": [
+          ["id", {"literal": "7"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a text of 90 characters is short and one of 91 is long, in a list too",
+      "preview": [
+        "{",
+        "  \"a\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",",
+        "  \"b\": \"yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy\",",
+        "  \"c\": [",
+        "    \"x\",",
+        "    \"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz\"",
+        "  ],",
+        "  \"d\": \"end\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["b", "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy"],
+          ["d", "end"],
+          ["a", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"],
+          ["c", "x", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"]
+        ] }
+      ]
+    },
+    {
+      "what": "names that read as numbers or that a script object knows keep their order and their values",
+      "preview": [
+        "{",
+        "  \"b\": 1,",
+        "  \"2\": \"two\",",
+        "  \"10\": \"ten\",",
+        "  \"1\": \"one\",",
+        "  \"__proto__\": {",
+        "    \"admin\": true",
+        "  },",
+        "  \"constructor\": \"c\",",
+        "  \"toString\": \"t\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["b", {"literal": "1"}],
+          ["2", "two"],
+          ["10", "ten"],
+          ["1", "one"],
+          ["constructor", "c"],
+          ["toString", "t"]
+        ] },
+        { "path": ["__proto__"], "rows": [
+          ["admin", {"literal": "true"}]
+        ] }
+      ]
+    },
+    {
+      "what": "eight levels give one heading with the whole path",
+      "preview": [
+        "{",
+        "  \"l1\": {",
+        "    \"l2\": {",
+        "      \"l3\": {",
+        "        \"l4\": {",
+        "          \"l5\": {",
+        "            \"l6\": {",
+        "              \"l7\": {",
+        "                \"l8\": {",
+        "                  \"end\": \"here\"",
+        "                }",
+        "              }",
+        "            }",
+        "          }",
+        "        }",
+        "      }",
+        "    }",
+        "  }",
+        "}"
+      ],
+      "table": [
+        { "path": ["l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8"], "rows": [
+          ["end", "here"]
+        ] }
+      ]
+    },
+    {
+      "what": "a list of plain values of every kind is one row, each value in its own look",
+      "preview": [
+        "{",
+        "  \"values\": [",
+        "    \"a\",",
+        "    1,",
+        "    null,",
+        "    true,",
+        "    \"1\"",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["values", "a", {"literal": "1"}, {"literal": "null"}, {"literal": "true"}, "1"]
+        ] }
+      ]
+    },
+    {
+      "what": "a list that mixes plain values and objects counts every entry",
+      "preview": [
+        "{",
+        "  \"to\": [",
+        "    \"alice\",",
+        "    {",
+        "      \"id\": 7",
+        "    },",
+        "    \"bob\"",
+        "  ],",
+        "  \"zone\": \"eu\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          [["to", 1, 3], "alice"],
+          [["to", 3, 3], "bob"],
+          ["zone", "eu"]
+        ] },
+        { "path": [["to", 2, 3]], "rows": [
+          ["id", {"literal": "7"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a list of lists gives one row for each inner list",
+      "preview": [
+        "{",
+        "  \"cells\": [",
+        "    [",
+        "      1,",
+        "      2",
+        "    ],",
+        "    [",
+        "      \"x\"",
+        "    ]",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          [["cells", 1, 2], {"literal": "1"}, {"literal": "2"}],
+          [["cells", 2, 2], "x"]
+        ] }
+      ]
+    },
+    {
+      "what": "a list of lists of lists counts at each level",
+      "preview": [
+        "{",
+        "  \"m\": [",
+        "    [",
+        "      [",
+        "        1,",
+        "        2",
+        "      ],",
+        "      [",
+        "        3",
+        "      ]",
+        "    ],",
+        "    [",
+        "      {",
+        "        \"v\": 4",
+        "      },",
+        "      {",
+        "        \"v\": 5",
+        "      }",
+        "    ],",
+        "    6",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          [["m", 3, 3], {"literal": "6"}]
+        ] },
+        { "path": [["m", 1, 3]], "rows": [
+          [[null, 1, 2], {"literal": "1"}, {"literal": "2"}],
+          [[null, 2, 2], {"literal": "3"}]
+        ] },
+        { "path": [["m", 2, 3], [null, 1, 2]], "rows": [
+          ["v", {"literal": "4"}]
+        ] },
+        { "path": [["m", 2, 3], [null, 2, 2]], "rows": [
+          ["v", {"literal": "5"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a list of one entry adds no count at any level",
+      "preview": [
+        "{",
+        "  \"ids\": [",
+        "    7",
+        "  ],",
+        "  \"deep\": [",
+        "    [",
+        "      {",
+        "        \"v\": 1",
+        "      }",
+        "    ]",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["ids", {"literal": "7"}]
+        ] },
+        { "path": ["deep"], "rows": [
+          ["v", {"literal": "1"}]
+        ] }
+      ]
+    },
+    {
+      "what": "an object in a list with values and a list of its own",
+      "preview": [
+        "{",
+        "  \"to\": [",
+        "    {",
+        "      \"tags\": [",
+        "        {",
+        "          \"k\": \"a\"",
+        "        },",
+        "        {",
+        "          \"k\": \"b\"",
+        "        }",
+        "      ],",
+        "      \"id\": 1",
+        "    },",
+        "    {",
+        "      \"id\": 2",
+        "    }",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [["to", 1, 2]], "rows": [
+          ["id", {"literal": "1"}]
+        ] },
+        { "path": [["to", 1, 2], ["tags", 1, 2]], "rows": [
+          ["k", "a"]
+        ] },
+        { "path": [["to", 1, 2], ["tags", 2, 2]], "rows": [
+          ["k", "b"]
+        ] },
+        { "path": [["to", 2, 2]], "rows": [
+          ["id", {"literal": "2"}]
+        ] }
+      ]
+    },
+    {
+      "what": "an empty object and an empty list are rows, and the text empty is a text",
+      "preview": [
+        "{",
+        "  \"filter\": {},",
+        "  \"ids\": [],",
+        "  \"word\": \"empty\",",
+        "  \"none\": \"\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["filter", {"empty": true}],
+          ["ids", {"empty": true}],
+          ["word", "empty"],
+          ["none", ""]
+        ] }
+      ]
+    },
+    {
+      "what": "an empty object or list in a list keeps its place in the count",
+      "preview": [
+        "{",
+        "  \"ops\": [",
+        "    {},",
+        "    {",
+        "      \"id\": 1",
+        "    },",
+        "    []",
+        "  ],",
+        "  \"one\": [",
+        "    {}",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          [["ops", 1, 3], {"empty": true}],
+          [["ops", 3, 3], {"empty": true}],
+          ["one", {"empty": true}]
+        ] },
+        { "path": [["ops", 2, 3]], "rows": [
+          ["id", {"literal": "1"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a list of nothing but empty objects and lists counts each of them",
+      "preview": [
+        "{",
+        "  \"ops\": [",
+        "    {},",
+        "    []",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          [["ops", 1, 2], {"empty": true}],
+          [["ops", 2, 2], {"empty": true}]
+        ] }
+      ]
+    },
+    {
+      "what": "true, false, null and numbers are literals, and a text that reads like one is a text",
+      "preview": [
+        "{",
+        "  \"a\": false,",
+        "  \"b\": \"false\",",
+        "  \"c\": null,",
+        "  \"d\": \"null\",",
+        "  \"e\": true,",
+        "  \"f\": \"true\",",
+        "  \"g\": 12,",
+        "  \"h\": \"12\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"literal": "false"}],
+          ["b", "false"],
+          ["c", {"literal": "null"}],
+          ["d", "null"],
+          ["e", {"literal": "true"}],
+          ["f", "true"],
+          ["g", {"literal": "12"}],
+          ["h", "12"]
+        ] }
+      ]
+    },
+    {
+      "what": "a number keeps every character it was sent with",
+      "preview": [
+        "{",
+        "  \"a\": 1234567890123456789,",
+        "  \"b\": 1.50,",
+        "  \"c\": -3e2,",
+        "  \"d\": 1E+5,",
+        "  \"e\": 0,",
+        "  \"f\": 0.12345678901234567",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"literal": "1234567890123456789"}],
+          ["b", {"literal": "1.50"}],
+          ["c", {"literal": "-3e2"}],
+          ["d", {"literal": "1E+5"}],
+          ["e", {"literal": "0"}],
+          ["f", {"literal": "0.12345678901234567"}]
+        ] }
+      ]
+    },
+    {
+      "what": "line breaks, tabs, quotes and slashes of a text are the text's own",
+      "preview": [
+        "{",
+        "  \"a\": \"one\\r\\ntwo\\tthree\",",
+        "  \"b\": \"say \\\"hi\\\", C:\\\\tmp <b>&amp;</b> {\\\"x\\\": 1},\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["b", "say \"hi\", C:\\tmp <b>&amp;</b> {\"x\": 1},"],
+          ["a", "one\ntwo\tthree"]
+        ] }
+      ]
+    },
+    {
+      "what": "a name that holds the mark between two names, or reads like a count, is drawn in quotes",
+      "preview": [
+        "{",
+        "  \"body\": {",
+        "    \"operations › create\": {",
+        "      \"v\": 1",
+        "    },",
+        "    \"operations 2 of 3\": {",
+        "      \"v\": 2",
+        "    },",
+        "    \"a›b\": 3",
+        "  },",
+        "  \"body › partialFailure\": true,",
+        "  \"2 of 3\": \"x\"",
+        "}"
+      ],
+      "quoted": ["operations › create", "operations 2 of 3", "a›b", "body › partialFailure", "2 of 3"],
+      "table": [
+        { "path": [], "rows": [
+          ["body › partialFailure", {"literal": "true"}],
+          ["2 of 3", "x"]
+        ] },
+        { "path": ["body"], "rows": [
+          ["a›b", {"literal": "3"}]
+        ] },
+        { "path": ["body", "operations › create"], "rows": [
+          ["v", {"literal": "1"}]
+        ] },
+        { "path": ["body", "operations 2 of 3"], "rows": [
+          ["v", {"literal": "2"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a name with white space, a quote mark or nothing in it is drawn in quotes, with its own quote marks escaped",
+      "preview": [
+        "{",
+        "  \"\": 1,",
+        "  \" \": 2,",
+        "  \"body > x\": 3,",
+        "  \"due date\": 4,",
+        "  \"\\\"id\\\"\": 5,",
+        "  \"id\": 6,",
+        "  \"user.name\": 7,",
+        "  \"x-id/2\": 8,",
+        "  \"a\\u00a0b\": 9",
+        "}"
+      ],
+      "quoted": ["", " ", "body > x", "due date", "\"id\"", "a\u00a0b"],
+      "table": [
+        { "path": [], "rows": [
+          ["", {"literal": "1"}],
+          [" ", {"literal": "2"}],
+          ["body > x", {"literal": "3"}],
+          ["due date", {"literal": "4"}],
+          ["\"id\"", {"literal": "5"}],
+          ["id", {"literal": "6"}],
+          ["user.name", {"literal": "7"}],
+          ["x-id/2", {"literal": "8"}],
+          ["a\u00a0b", {"literal": "9"}]
+        ] }
+      ]
+    },
+    {
+      "what": "the same name in two objects is no repeat",
+      "preview": [
+        "{",
+        "  \"a\": {",
+        "    \"id\": 1",
+        "  },",
+        "  \"b\": {",
+        "    \"id\": 2",
+        "  },",
+        "  \"id\": 3",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["id", {"literal": "3"}]
+        ] },
+        { "path": ["a"], "rows": [
+          ["id", {"literal": "1"}]
+        ] },
+        { "path": ["b"], "rows": [
+          ["id", {"literal": "2"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a name given twice",
+      "preview": [
+        "{",
+        "  \"a\": 1,",
+        "  \"a\": 2",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a name given twice in a nested object",
+      "preview": [
+        "{",
+        "  \"o\": [",
+        "    {",
+        "      \"a\": 1,",
+        "      \"b\": 2,",
+        "      \"a\": 1",
+        "    }",
+        "  ]",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a name given twice, once with an escape",
+      "preview": [
+        "{",
+        "  \"amount\": 1,",
+        "  \"am\\u006funt\": 2",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a joined emoji is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"👩\\u200D💻 at work\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "👩⟦\\u200D⟧💻 at work"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a right-to-left override in the middle of a value is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"report\\u202Etxt.exe\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "report⟦\\u202E⟧txt.exe"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a value of nothing but hidden characters is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"\\u200B\\u2060\\u200B\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "⟦\\u200B⟧⟦\\u2060⟧⟦\\u200B⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a right-to-left mark is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u200Fy\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u200F⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a soft hyphen is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u00ADy\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u00AD⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a combining grapheme joiner is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u034Fy\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u034F⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a Hangul filler is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u3164y\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u3164⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a Braille blank is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u2800y\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u2800⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a Khmer inherent vowel, which draws nothing is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u17B4y\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u17B4⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a Mongolian variation selector is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u180By\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u180B⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a variation selector after a letter is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"path\\uFE0F\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "path⟦\\uFE0F⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a variation selector at the start of a text is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"\\uFE0Ex\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "⟦\\uFE0E⟧x"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a variation selector after a line break is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\n\\uFE0F\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x\n⟦\\uFE0F⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a variation selector after a hidden character is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"é\\u200B\\uFE0F\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "é⟦\\u200B⟧⟦\\uFE0F⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "the second of two variation selectors after an emoji is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"\\u2764\\uFE0F\\uFE0F\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "❤\ufe0f⟦\\uFE0F⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a tag character, as the two halves of its pair is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\uDB40\\uDC01\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\uDB40⟧⟦\\uDC01⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a variation selector of the supplement is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\uDB40\\uDD00\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\uDB40⟧⟦\\uDD00⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a line separator is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u2028y\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u2028⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a private use character is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\uE000\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\uE000⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "an object replacement character is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\uFFFCy\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\uFFFC⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "the characters of an interlinear note are written as their escapes",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\uFFF9y\\uFFFAz\\uFFFB\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\uFFF9⟧y⟦\\uFFFA⟧z⟦\\uFFFB⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a delete character is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u007Fy\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u007F⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a private use character past the basic plane is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\uDB80\\uDC00\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\uDB80⟧⟦\\uDC00⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "an unassigned character is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\u0378y\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u0378⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "an Arabic sign that people read stays, though it counts as a format character",
+      "preview": [
+        "{",
+        "  \"a\": \"۝٧ ؀١٢\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", "۝٧ ؀١٢"]
+        ] }
+      ]
+    },
+    {
+      "what": "an escape character is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"\\u001B[31m\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "⟦\\u001B⟧[31m"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a carriage return with no line break after it is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\ry\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u000D⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "half of a surrogate pair is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\\uD83D\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\uD83D⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a zero-width space in one value of a list is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": [",
+        "    \"b\",",
+        "    \"b\\u200B\"",
+        "  ]",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", "b", {"text": "b⟦\\u200B⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a hidden character that the server stored as it is is written as its escape",
+      "preview": [
+        "{",
+        "  \"a\": \"x\u2063y\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", {"text": "x⟦\\u2063⟧y"}]
+        ] }
+      ]
+    },
+    {
+      "what": "an escape that the agent typed is plain text beside one that the table wrote",
+      "preview": [
+        "{",
+        "  \"typed\": \"a\\\\u200Db\",",
+        "  \"hidden\": \"a\\u200Db\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["typed", "a\\u200Db"],
+          ["hidden", {"text": "a⟦\\u200D⟧b"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a text is long by what is drawn of it, escapes and all",
+      "preview": [
+        "{",
+        "  \"a\": \"\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\",",
+        "  \"b\": \"\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\\u200B\",",
+        "  \"c\": 1",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["b", {"text": "⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧"}],
+          ["c", {"literal": "1"}],
+          ["a", {"text": "⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧⟦\\u200B⟧"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a direction isolate in a name falls back",
+      "preview": [
+        "{",
+        "  \"a\\u2067b\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a zero-width space in a name falls back",
+      "preview": [
+        "{",
+        "  \"us\\u200Ber\": \"alice\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a zero-width space in the name of a nested object falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1,",
+        "  \"b\": {",
+        "    \"c\\u200B\": {",
+        "      \"d\": 1",
+        "    }",
+        "  }",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a joined emoji in a name falls back",
+      "preview": [
+        "{",
+        "  \"👩\\u200D💻\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a halfwidth Hangul filler as a name falls back",
+      "preview": [
+        "{",
+        "  \"\\uFFA0\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a variation selector after a letter of a name falls back",
+      "preview": [
+        "{",
+        "  \"path\\uFE0F\": \"x\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a tag character in a name falls back",
+      "preview": [
+        "{",
+        "  \"a\\uDB40\\uDC01\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "an object replacement character in one of two names that then look alike falls back",
+      "preview": [
+        "{",
+        "  \"amount\": 1,",
+        "  \"amount\\uFFFC\": 1000000",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a character of an interlinear note in a name falls back",
+      "preview": [
+        "{",
+        "  \"a\\uFFF9\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a delete character in a name falls back",
+      "preview": [
+        "{",
+        "  \"a\\u007Fb\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a private use character in a name falls back",
+      "preview": [
+        "{",
+        "  \"a\\uE000\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a line break in a name falls back",
+      "preview": [
+        "{",
+        "  \"a\\nb\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a tab in a name falls back",
+      "preview": [
+        "{",
+        "  \"a\\tb\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "text that only spells an escape, emoji, Hebrew, Arabic and other scripts are drawn",
+      "preview": [
+        "{",
+        "  \"a\": \"\\\\u202E\",",
+        "  \"b\": \"ship it 🚀 ❤\ufe0f\",",
+        "  \"שם\": \"שלום 12\",",
+        "  \"c\": \"مرحبا\",",
+        "  \"д\": \"жук é ½\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", "\\u202E"],
+          ["b", "ship it 🚀 ❤\ufe0f"],
+          ["שם", "שלום 12"],
+          ["c", "مرحبا"],
+          ["д", "жук é ½"]
+        ] }
+      ]
+    },
+    {
+      "what": "a name with a letter past the basic plane is drawn in the console only, since a phone may have no glyph for it",
+      "phone": false,
+      "preview": [
+        "{",
+        "  \"𠮷野\": 1",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["𠮷野", {"literal": "1"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a list falls back",
+      "preview": [
+        "[",
+        "  1",
+        "]"
+      ],
+      "table": null
+    },
+    {
+      "what": "a command falls back",
+      "preview": [
+        "printf x"
+      ],
+      "table": null
+    },
+    {
+      "what": "JSON on one line falls back",
+      "preview": [
+        "{\"a\":1,\"b\":{\"c\":2}}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a nested object on one line falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1,",
+        "  \"b\": {\"c\": 2}",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "an indent of four falls back",
+      "preview": [
+        "{",
+        "    \"a\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a value one level too deep falls back",
+      "preview": [
+        "{",
+        "  \"a\": {",
+        "  \"b\": 1",
+        "  }",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a number that starts inside the indent falls back",
+      "preview": [
+        "{",
+        "  \"a\": [",
+        "  231",
+        "  ]",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "an empty object on two lines falls back",
+      "preview": [
+        "{",
+        "  \"a\": {",
+        "  }",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "no space after the colon falls back",
+      "preview": [
+        "{",
+        "  \"a\":1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a text after the end falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1",
+        "} x"
+      ],
+      "table": null
+    },
+    {
+      "what": "a line after the end falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1",
+        "}",
+        "{}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a comma after the end falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1",
+        "},"
+      ],
+      "table": null
+    },
+    {
+      "what": "a missing end falls back",
+      "preview": [
+        "{",
+        "  \"a\": {",
+        "    \"b\": 1",
+        "  }"
+      ],
+      "table": null
+    },
+    {
+      "what": "a missing comma falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1",
+        "  \"b\": 2",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a comma with nothing after it falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1,",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a list closed as an object falls back",
+      "preview": [
+        "{",
+        "  \"a\": [",
+        "    1",
+        "  }",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a name in a list falls back",
+      "preview": [
+        "{",
+        "  \"a\": [",
+        "    \"b\": 1",
+        "  ]",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a value with no name falls back",
+      "preview": [
+        "{",
+        "  1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a name with no value falls back",
+      "preview": [
+        "{",
+        "  \"a\": ",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a word with no quotes falls back",
+      "preview": [
+        "{",
+        "  \"a\": yes",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a number no JSON has falls back",
+      "preview": [
+        "{",
+        "  \"a\": 012",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "two values on one line falls back",
+      "preview": [
+        "{",
+        "  \"a\": 1, \"b\": 2",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a text with a quote mark in it that is not escaped falls back",
+      "preview": [
+        "{",
+        "  \"a\": \"x\"y\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a space after a text falls back",
+      "preview": [
+        "{",
+        "  \"a\": \"x\" ",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a comma after an opening bracket falls back",
+      "preview": [
+        "{",
+        "  \"a\": {,",
+        "    \"b\": 1",
+        "  }",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a text with a tab in it that is not escaped falls back",
+      "preview": [
+        "{",
+        "  \"a\": \"x\ty\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a text with no end falls back",
+      "preview": [
+        "{",
+        "  \"a\": \"x",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "an escape no JSON has falls back",
+      "preview": [
+        "{",
+        "  \"a\": \"\\x41\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a Windows line break between the lines falls back",
+      "preview": [
+        "{\r",
+        "  \"a\": 1\r",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a cut value deep in the call keeps its mark and stands under the short rows of its group",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"zone\": \"eu\",",
+        "  \"body\": {",
+        "    \"text\": \"head ...[3162 bytes elided]... tail\",",
+        "    \"title\": \"t\"",
+        "  }",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["zone", "eu"]
+        ] },
+        { "path": ["body"], "rows": [
+          ["title", "t"],
+          ["text", {"text": "head ...[3162 bytes elided]... tail", "cut": 3162}]
+        ] }
+      ]
+    },
+    {
+      "what": "a cut value in a list",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": [",
+        "    \"x\",",
+        "    \"h ...[40 bytes elided]... t\"",
+        "  ],",
+        "  \"b\": 1",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["b", {"literal": "1"}],
+          ["a", "x", {"text": "h ...[40 bytes elided]... t", "cut": 40}]
+        ] }
+      ]
+    },
+    {
+      "what": "a hidden character beside the server's mark is written as its escape and the mark still counts",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": \"head\\u200B ...[3162 bytes elided]... \\u202Etail\",",
+        "  \"b\": 1",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["b", {"literal": "1"}],
+          ["a", {"text": "head⟦\\u200B⟧ ...[3162 bytes elided]... ⟦\\u202E⟧tail", "cut": 3162}]
+        ] }
+      ]
+    },
+    {
+      "what": "a mark in a preview that is not cut is the agent's text",
+      "preview": [
+        "{",
+        "  \"a\": \"h ...[40 bytes elided]... t\",",
+        "  \"b\": 1",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["a", "h ...[40 bytes elided]... t"],
+          ["b", {"literal": "1"}]
+        ] }
+      ]
+    },
+    {
+      "what": "a cut with no mark falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": 1,",
+        "  \"b\": {",
+        "    \"c\": \"x\"",
+        "  }",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a cut value with two marks falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": \"h ...[1 bytes elided]... m ...[2 bytes elided]... t\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "two marks that share a space falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": \"h ...[1 bytes elided]... ...[2 bytes elided]... t\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a mark with a no-break space in it falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": \"h ...[12\\u00a0bytes elided]... t\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a mark with a count of eleven digits falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": \"h ...[12345678901 bytes elided]... t\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a mark with a hidden character in it falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": \"h ...[12\\u200B bytes elided]... t\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a mark in a name only falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a ...[12 bytes elided]... b\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a cut in the middle of a text falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": \"head",
+        "...[3162 bytes elided]...",
+        "tail\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a cut in the middle across two entries falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"repo\": \"x/y\",",
+        "  \"ti",
+        "...[300 bytes elided]...",
+        "le\": \"z\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a text on one line cut in the middle, with a mark of the agent's in it falls back",
+      "truncated": true,
+      "preview": [
+        "{\"a\":\"see ...[1 bytes elided]... more",
+        "...[30000 bytes elided]...",
+        "tail\"}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a file stands in the call as a text",
+      "preview": [
+        "{",
+        "  \"body\": {",
+        "    \"bundle\": \"app.aab, 26.1 MB, application/zip, SHA-256 3f5a9c0b12de\",",
+        "    \"track\": \"internal\"",
+        "  },",
+        "  \"packageName\": \"com.example.app\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["packageName", "com.example.app"]
+        ] },
+        { "path": ["body"], "rows": [
+          ["bundle", "app.aab, 26.1 MB, application/zip, SHA-256 3f5a9c0b12de"],
+          ["track", "internal"]
+        ] }
+      ]
+    },
+    {
+      "what": "the last member … says how many values are not shown, which makes a cut preview with no mark whole again",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"body\": {",
+        "    \"bundle\": \"app.aab, 26.1 MB, application/zip, SHA-256 3f5a9c0b12de\"",
+        "  },",
+        "  \"track\": \"internal\",",
+        "  \"…\": \"12 more values are not shown\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["track", "internal"],
+          ["…", "12 more values are not shown"]
+        ] },
+        { "path": ["body"], "rows": [
+          ["bundle", "app.aab, 26.1 MB, application/zip, SHA-256 3f5a9c0b12de"]
+        ] }
+      ]
+    },
+    {
+      "what": "in a cut preview with no mark, a member … that is not the last one falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"…\": \"12 more values are not shown\",",
+        "  \"a\": 1",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "in a cut preview with no mark, a member … that is no text falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": 1,",
+        "  \"…\": 12",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "in a cut preview with no mark, a member … of a nested object falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"a\": {",
+        "    \"…\": \"12 more values are not shown\"",
+        "  }",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "in a cut preview with no mark, a member … beside one of the agent's falls back",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"…\": \"x\",",
+        "  \"…\": \"12 more values are not shown\"",
+        "}"
+      ],
+      "table": null
+    },
+    {
+      "what": "a call to 18 videos, as the server sends it, shows every one whole",
+      "preview": [
+        "{",
+        "  \"body\": {",
+        "    \"operations\": [",
+        "      {",
+        "        \"update\": {",
+        "          \"appAd\": {",
+        "            \"youtubeVideos\": [",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000025\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000042\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000059\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000076\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000093\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000110\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000127\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000144\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000161\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000178\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000195\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000212\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000229\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000246\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000263\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000280\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000297\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"customers/1234567890/assets/334000000314\"",
+        "              }",
+        "            ]",
+        "          },",
+        "          \"resourceName\": \"customers/1234567890/ads/812345788\"",
+        "        },",
+        "        \"updateMask\": \"appAd.youtubeVideos\"",
+        "      }",
+        "    ]",
+        "  },",
+        "  \"customerId\": \"1234567890\"",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["customerId", "1234567890"]
+        ] },
+        { "path": ["body", "operations"], "rows": [
+          ["updateMask", "appAd.youtubeVideos"]
+        ] },
+        { "path": ["body", "operations", "update"], "rows": [
+          ["resourceName", "customers/1234567890/ads/812345788"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 1, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000025"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 2, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000042"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 3, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000059"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 4, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000076"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 5, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000093"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 6, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000110"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 7, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000127"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 8, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000144"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 9, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000161"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 10, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000178"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 11, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000195"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 12, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000212"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 13, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000229"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 14, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000246"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 15, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000263"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 16, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000280"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 17, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000297"]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 18, 18]], "rows": [
+          ["asset", "customers/1234567890/assets/334000000314"]
+        ] }
+      ]
+    },
+    {
+      "what": "a call to 40 videos, as the server sends it, is cut in its values and stays a table",
+      "truncated": true,
+      "preview": [
+        "{",
+        "  \"customerId\": \"1234567890\",",
+        "  \"body\": {",
+        "    \"operations\": [",
+        "      {",
+        "        \"update\": {",
+        "          \"appAd\": {",
+        "            \"youtubeVideos\": [",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 5\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 2\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 9\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 6\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 3\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 0\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 7\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 4\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 1\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 8\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 5\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 2\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 9\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 6\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 3\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 0\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 7\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 4\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 1\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 8\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 5\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 2\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 9\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 6\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 3\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 0\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 7\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 4\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 1\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 8\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 5\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 2\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 9\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 6\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 3\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 0\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 7\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 4\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 1\"",
+        "              },",
+        "              {",
+        "                \"asset\": \"cus ...[36 bytes elided]... 8\"",
+        "              }",
+        "            ]",
+        "          },",
+        "          \"resourceName\": \"cus ...[30 bytes elided]... 8\"",
+        "        },",
+        "        \"updateMask\": \"appAd.youtubeVideos\"",
+        "      }",
+        "    ]",
+        "  }",
+        "}"
+      ],
+      "table": [
+        { "path": [], "rows": [
+          ["customerId", "1234567890"]
+        ] },
+        { "path": ["body", "operations"], "rows": [
+          ["updateMask", "appAd.youtubeVideos"]
+        ] },
+        { "path": ["body", "operations", "update"], "rows": [
+          ["resourceName", {"text": "cus ...[30 bytes elided]... 8", "cut": 30}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 1, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 5", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 2, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 2", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 3, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 9", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 4, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 6", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 5, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 3", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 6, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 0", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 7, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 7", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 8, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 4", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 9, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 1", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 10, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 8", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 11, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 5", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 12, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 2", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 13, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 9", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 14, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 6", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 15, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 3", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 16, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 0", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 17, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 7", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 18, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 4", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 19, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 1", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 20, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 8", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 21, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 5", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 22, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 2", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 23, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 9", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 24, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 6", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 25, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 3", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 26, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 0", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 27, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 7", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 28, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 4", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 29, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 1", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 30, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 8", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 31, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 5", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 32, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 2", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 33, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 9", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 34, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 6", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 35, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 3", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 36, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 0", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 37, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 7", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 38, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 4", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 39, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 1", "cut": 36}]
+        ] },
+        { "path": ["body", "operations", "update", "appAd", ["youtubeVideos", 40, 40]], "rows": [
+          ["asset", {"text": "cus ...[36 bytes elided]... 8", "cut": 36}]
+        ] }
+      ]
+    }
+  ]
+}

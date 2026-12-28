@@ -312,7 +312,7 @@ func TestToolRecordKeepsToolInput(t *testing.T) {
 // event, and a classified tool's beside it.
 func TestToolRecordMatchesTheSpecExamples(t *testing.T) {
 	for _, name := range []string{"valid-audit-tool-other-arguments.json", "valid-audit-tool-native-named.json",
-		"valid-audit-tool-classified-arguments.json", "valid-audit-tool-mcp-arguments.json"} {
+		"valid-audit-tool-classified-arguments.json", "valid-audit-tool-mcp-arguments.json", "valid-audit-tool-revoked-bridge.json"} {
 		raw, err := os.ReadFile(filepath.Join("..", "..", "..", "spec", "events", "examples", name))
 		if err != nil {
 			t.Fatal(err)

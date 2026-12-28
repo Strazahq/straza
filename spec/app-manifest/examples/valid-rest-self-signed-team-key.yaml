@@ -1,0 +1,40 @@
+# App Store Connect with a team key (revision 17): the token names the team's
+# issuer id as iss and holds no sub. Everything else is as in
+# valid-rest-self-signed-individual-key.yaml.
+# The form of the token is Apple's page "Generating Tokens for API Requests",
+# and the paths are those of "List Apps" and "Read App Information", all below
+# https://developer.apple.com/documentation/appstoreconnectapi and read on
+# 2026-12-24. The descriptions are written for this example. Derived from the
+# published pages, not fired. The key id and the issuer id are made up.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: appstore
+server:
+  name: example/appstore
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.appstoreconnect.apple.com
+      tools:
+        - name: apps_list
+          access: read
+          description: Lists the apps of the team.
+          request: {method: GET, path: /v1/apps}
+          params:
+            limit: {in: query, type: integer, description: How many apps to answer at most.}
+        - name: apps_get
+          access: read
+          description: Gets one app.
+          request: {method: GET, path: '/v1/apps/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: The id of the app as apps_list answers it.}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: self_signed
+      keyId: ABC123DEFG
+      issuer: 00000000-0000-0000-0000-000000000000
+      audience: appstoreconnect-v1

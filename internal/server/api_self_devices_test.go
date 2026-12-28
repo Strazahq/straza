@@ -16,7 +16,8 @@ import (
 // selfDeviceKeys are the only keys a row of GET /v1/self/devices carries.
 var selfDeviceKeys = map[string]bool{
 	"id": true, "name": true, "platform": true, "key_security_level": true,
-	"attestation": true, "created_at": true, "last_seen": true, "notifies": true,
+	"attestation": true, "created_at": true, "last_seen": true, "notifies": true, "state": true,
+	"can_confirm": true,
 }
 
 // TestSelfDevicesList pins GET /v1/self/devices: two people with two devices
@@ -133,7 +134,7 @@ func TestSelfDevicesList(t *testing.T) {
 }
 
 // TestSelfDeviceDelete pins DELETE /v1/self/devices/{id}: a person removes
-// their own device with 204 and no body, after which the device's token is
+// their own browser with 204 and no body, after which the device's token is
 // refused on the approver routes and its push route is no target. Another
 // person's id, a missing id and a second removal answer the same status
 // and the same bytes, and leave the other person's device in place. The
@@ -148,7 +149,7 @@ func TestSelfDeviceDelete(t *testing.T) {
 	ctx := context.Background()
 	lin := mkHuman(t, app, "lin")
 	mo := mkHuman(t, app, "max")
-	_, linDevice, linToken := enrollApprover(t, app, lin.ID)
+	_, linDevice, linToken := enrollApproverOn(t, app, lin.ID, "browser")
 	_, maxDevice, _ := enrollApprover(t, app, mo.ID)
 	if err := app.store.Approvers().UpsertPush(ctx, store.ApproverPush{
 		DeviceID: linDevice, Kind: "fcm", TokenOrEndpoint: "fcm-lin",
@@ -257,7 +258,7 @@ func TestSelfDeviceDeleteLostRace(t *testing.T) {
 	hook := &goneOnRead{}
 	app, base := testAppPreRun(t, []func(*App){func(a *App) { hook.Store = a.store; a.store = hook }})
 	lin := mkHuman(t, app, "lin")
-	_, linDevice, _ := enrollApprover(t, app, lin.ID)
+	_, linDevice, _ := enrollApproverOn(t, app, lin.ID, "browser")
 	_, linSession := storedSession(t, app, lin.ID, "", "self-service")
 	del := func(id string) (int, []byte) {
 		code, raw, _ := adminBytes(t, http.MethodDelete, base+"/v1/self/devices/"+id, linSession, "", nil)

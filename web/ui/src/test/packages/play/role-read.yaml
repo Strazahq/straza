@@ -1,0 +1,28 @@
+apiVersion: straza.dev/v1beta1
+kind: Role
+metadata:
+    name: play-alpha-read
+spec:
+    bindings:
+        - app: play-alpha
+          tools:
+            - bundles_list
+            - country_availability_get
+            - details_get
+            - edit_get
+            - edit_validate
+            - images_list
+            - inapp_products_list
+            - listing_get
+            - listings_list
+            - onetime_product_get
+            - onetime_products_list
+            - releases_list
+            - review_get
+            - reviews_list
+            - testers_get
+            - track_get
+            - tracks_list
+    description: Reads app.alpha in Google Play Console; changes nothing
+    kind: application
+    server: play-alpha

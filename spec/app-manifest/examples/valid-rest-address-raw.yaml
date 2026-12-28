@@ -1,0 +1,49 @@
+# A file that is the whole body of a request to an address the API hands out
+# (revision 18). The first tool reserves the upload, its answer holds the
+# address under data.url, and the second tool sends the file there without
+# the server's key. The API and its texts are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: gallery
+server:
+  name: example/gallery
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.gallery.example
+      tools:
+        - name: picture_reserve
+          access: write
+          description: Reserves the upload of a picture and answers the address that takes it.
+          request: {method: POST, path: /v1/pictures}
+          body:
+            type: object
+            properties:
+              fileName: {type: string, description: The name of the file.}
+              fileSize: {type: integer, description: The size of the file in bytes.}
+            required: [fileName, fileSize]
+        - name: picture_send
+          access: write
+          description: Sends the picture to the address that picture_reserve answered.
+          request:
+            method: PUT
+            encoding: raw
+            address:
+              hosts: ['*.uploads.example.net']
+              from:
+                picture_reserve: data.url
+          params:
+            kind: {in: header, name: X-Blob-Kind, type: string, fixed: block}
+          body:
+            type: string
+            description: The picture.
+            x-straza-file: {types: [image/png, image/jpeg], maxBytes: 20000000}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

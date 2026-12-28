@@ -1,0 +1,1357 @@
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: asc-alpha
+  description: App Store Connect for app.alpha only, through Apple's REST API
+server:
+  name: local/asc-alpha
+  version: "0.1.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.appstoreconnect.apple.com
+      tools:
+        - name: app_get
+          access: read
+          description: Reads the app record of app.alpha (name, bundle id, primary locale, content rights). Apple apps_getInstance.
+          request: {method: GET, path: '/v1/apps/{id}'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: versions_list
+          access: read
+          description: Lists the iOS App Store versions of app.alpha with their state (appVersionState) and release type. Apple apps_appStoreVersions_getToManyRelated.
+          request: {method: GET, path: '/v1/apps/{id}/appStoreVersions'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+            filter_platform: {in: query, name: 'filter[platform]', type: string, fixed: IOS}
+            filter_versionString: {in: query, name: 'filter[versionString]', type: string, description: 'Only the version with this version string, such as 1.2.0.'}
+            filter_appVersionState: {in: query, name: 'filter[appVersionState]', type: string, enum: [ACCEPTED, DEVELOPER_REJECTED, IN_REVIEW, INVALID_BINARY, METADATA_REJECTED, PENDING_APPLE_RELEASE, PENDING_DEVELOPER_RELEASE, PREPARE_FOR_SUBMISSION, PROCESSING_FOR_DISTRIBUTION, READY_FOR_DISTRIBUTION, READY_FOR_REVIEW, REJECTED, REPLACED_WITH_NEW_VERSION, WAITING_FOR_EXPORT_COMPLIANCE, WAITING_FOR_REVIEW], description: 'Only versions in this state, such as PREPARE_FOR_SUBMISSION.'}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+            cursor: {in: query, type: string, description: 'The cursor value from the previous answer''s links.next.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: version_get
+          access: read
+          description: Reads one App Store version by its id (state, version string, release type, copyright). Apple appStoreVersions_getInstance.
+          request: {method: GET, path: '/v1/appStoreVersions/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version''s id from versions_list.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: version_localizations_list
+          access: read
+          description: Lists a version's store texts per language (description, keywords, promotional text, what's new, marketing and support URLs). Apple appStoreVersions_appStoreVersionLocalizations_getToManyRelated.
+          request: {method: GET, path: '/v1/appStoreVersions/{id}/appStoreVersionLocalizations'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version''s id.'}
+            filter_locale: {in: query, name: 'filter[locale]', type: string, description: 'Only this locale, such as en-US or sk.'}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: app_infos_list
+          access: read
+          description: Lists the app infos of app.alpha (the record that holds name, subtitle, categories and the age rating; one is editable while a version is being prepared). Apple apps_appInfos_getToManyRelated.
+          request: {method: GET, path: '/v1/apps/{id}/appInfos'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: app_info_localizations_list
+          access: read
+          description: Lists an app info's texts per language (name, subtitle, privacy policy and choices URLs). Apple appInfos_appInfoLocalizations_getToManyRelated.
+          request: {method: GET, path: '/v1/appInfos/{id}/appInfoLocalizations'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The app info''s id from app_infos_list.'}
+            filter_locale: {in: query, name: 'filter[locale]', type: string, description: 'Only this locale.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: age_rating_get
+          access: read
+          description: Reads the age rating declaration of an app info (every answer of the age rating questions). Apple appInfos_ageRatingDeclaration_getToOneRelated.
+          request: {method: GET, path: '/v1/appInfos/{id}/ageRatingDeclaration'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The app info''s id.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: categories_list
+          access: read
+          description: Lists the App Store categories for iOS and their ids, for categories_update. Apple appCategories_getCollection.
+          request: {method: GET, path: /v1/appCategories}
+          params:
+            filter_platforms: {in: query, name: 'filter[platforms]', type: string, fixed: IOS}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+            cursor: {in: query, type: string, description: 'The cursor value from links.next.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: review_detail_get
+          access: read
+          description: Reads a version's App Review information (contact, notes, whether a demo account is needed). Apple appStoreVersions_appStoreReviewDetail_getToOneRelated.
+          request: {method: GET, path: '/v1/appStoreVersions/{id}/appStoreReviewDetail'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version''s id.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: version_build_get
+          access: read
+          description: Reads the build attached to a version. Apple appStoreVersions_build_getToOneRelated.
+          request: {method: GET, path: '/v1/appStoreVersions/{id}/build'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version''s id.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: builds_list
+          access: read
+          description: Lists the uploaded builds of app.alpha with processing state, encryption answer and audience. Apple builds_getCollection.
+          request: {method: GET, path: /v1/builds}
+          params:
+            filter_app: {in: query, name: 'filter[app]', type: string, fixed: "1000000001"}
+            filter_version: {in: query, name: 'filter[version]', type: string, description: 'The build number.'}
+            filter_preReleaseVersion_version: {in: query, name: 'filter[preReleaseVersion.version]', type: string, description: 'The version string the build belongs to, such as 1.2.0.'}
+            filter_processingState: {in: query, name: 'filter[processingState]', type: string, enum: [PROCESSING, FAILED, INVALID, VALID], description: 'Only builds in this processing state, such as VALID.'}
+            sort: {in: query, type: string, enum: [uploadedDate, -uploadedDate], description: 'The order by upload date; -uploadedDate puts the newest build first.'}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+            cursor: {in: query, type: string, description: 'The cursor value from links.next.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: asset_library_get
+          access: read
+          description: Reads the App Asset Library of app.alpha; its id goes into asset_image_reserve. Apple apps_assetLibrary_getToOneRelated.
+          request: {method: GET, path: '/v1/apps/{id}/assetLibrary'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: asset_ref_data_list
+          access: read
+          description: Lists the App Asset Library's reference data, among them the placement groups (screen sizes) a screenshot can be placed in. Apple appAssetLibraryRefData_getCollection.
+          request: {method: GET, path: /v1/appAssetLibraryRefData}
+          params:
+            filter_placementTypes: {in: query, name: 'filter[placementTypes]', type: string, description: 'Such as APP_SCREENSHOT.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: asset_image_get
+          access: read
+          description: Reads one image of the App Asset Library, with its state (wait for PREPARE_FOR_SUBMISSION after the commit; FAILED needs a new upload). Apple appAssetLibraryImages_getInstance.
+          request: {method: GET, path: '/v1/appAssetLibraryImages/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The image''s id.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: placements_list
+          access: read
+          description: Lists the screenshots and previews placed on a version localization, by placement group. Apple appStoreVersionLocalizations_placements_getToManyRelated.
+          request: {method: GET, path: '/v1/appStoreVersionLocalizations/{id}/placements'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version localization''s id.'}
+            filter_placementType: {in: query, name: 'filter[placementType]', type: string, enum: [APP_SCREENSHOT, APP_PREVIEW], description: 'Only placements of this type, screenshots or app previews.'}
+            filter_placementGroup: {in: query, name: 'filter[placementGroup]', type: string, description: 'Only placements of this placement group, the device family, such as IPHONE_DYNAMIC_ISLAND_LARGE_PROFILE; asset_ref_data_list lists the groups.'}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: screenshot_sets_list
+          access: read
+          description: Lists a version localization's screenshot sets in the older screenshot API, which Apple deprecated in API 4.5.1 for the App Asset Library; for reading what is there. Apple appStoreVersionLocalizations_appScreenshotSets_getToManyRelated.
+          request: {method: GET, path: '/v1/appStoreVersionLocalizations/{id}/appScreenshotSets'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version localization''s id.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: screenshots_list
+          access: read
+          description: Lists the screenshots of one screenshot set in the older screenshot API. Apple appScreenshotSets_appScreenshots_getToManyRelated.
+          request: {method: GET, path: '/v1/appScreenshotSets/{id}/appScreenshots'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The screenshot set''s id.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: review_submissions_list
+          access: read
+          description: Lists the App Review submissions of app.alpha on iOS with their state. Apple reviewSubmissions_getCollection.
+          request: {method: GET, path: /v1/reviewSubmissions}
+          params:
+            filter_app: {in: query, name: 'filter[app]', type: string, fixed: "1000000001"}
+            filter_platform: {in: query, name: 'filter[platform]', type: string, fixed: IOS}
+            filter_state: {in: query, name: 'filter[state]', type: string, enum: [READY_FOR_REVIEW, WAITING_FOR_REVIEW, IN_REVIEW, UNRESOLVED_ISSUES, CANCELING, COMPLETING, COMPLETE], description: 'Only submissions in this state, such as WAITING_FOR_REVIEW.'}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: review_submission_items_list
+          access: read
+          description: Lists the items of one review submission (the version, an in-app purchase version) and their state. Apple reviewSubmissions_items_getToManyRelated.
+          request: {method: GET, path: '/v1/reviewSubmissions/{id}/items'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The submission''s id.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: phased_release_get
+          access: read
+          description: Reads a version's phased release (state, start date, current day, pause time). Apple appStoreVersions_appStoreVersionPhasedRelease_getToOneRelated.
+          request: {method: GET, path: '/v1/appStoreVersions/{id}/appStoreVersionPhasedRelease'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version''s id.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: beta_groups_list
+          access: read
+          description: Lists the TestFlight groups of app.alpha, internal and external. Apple apps_betaGroups_getToManyRelated.
+          request: {method: GET, path: '/v1/apps/{id}/betaGroups'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: beta_testers_list
+          access: read
+          description: Lists the TestFlight testers of app.alpha (names and email addresses). Apple betaTesters_getCollection.
+          request: {method: GET, path: /v1/betaTesters}
+          params:
+            filter_apps: {in: query, name: 'filter[apps]', type: string, fixed: "1000000001"}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+            cursor: {in: query, type: string, description: 'The cursor value from links.next.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: beta_build_localizations_list
+          access: read
+          description: Lists a build's What to Test texts per language. Apple betaBuildLocalizations_getCollection.
+          request: {method: GET, path: /v1/betaBuildLocalizations}
+          params:
+            filter_build: {in: query, name: 'filter[build]', type: string, description: 'The build''s id.'}
+            filter_locale: {in: query, name: 'filter[locale]', type: string, description: 'Only the text in this locale, such as en-US.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: beta_app_localizations_list
+          access: read
+          description: Lists the TestFlight description, feedback email and URLs per language of app.alpha. Apple apps_betaAppLocalizations_getToManyRelated.
+          request: {method: GET, path: '/v1/apps/{id}/betaAppLocalizations'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: availability_get
+          access: read
+          description: Reads where app.alpha is available (availableInNewTerritories and the availability record's id). Apple answers 404 until the countries are chosen once on the website. Apple apps_appAvailabilityV2_getToOneRelated.
+          request: {method: GET, path: '/v1/apps/{id}/appAvailabilityV2'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: territory_availabilities_list
+          access: read
+          description: Lists each territory's availability, release date and content statuses (such as a missing trader status) of an availability record. Apple appAvailabilitiesV2_territoryAvailabilities_getToManyRelated.
+          request: {method: GET, path: '/v2/appAvailabilities/{id}/territoryAvailabilities'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The availability record''s id from availability_get.'}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+            cursor: {in: query, type: string, description: 'The cursor value from links.next.'}
+          responseHeaders: [X-Rate-Limit]
+          maxResponseBytes: 4194304
+        - name: price_schedule_get
+          access: read
+          description: Reads the price schedule of app.alpha. Apple apps_appPriceSchedule_getToOneRelated.
+          request: {method: GET, path: '/v1/apps/{id}/appPriceSchedule'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: iaps_list
+          access: read
+          description: Lists the in-app purchases of app.alpha with their state. Apple apps_inAppPurchasesV2_getToManyRelated.
+          request: {method: GET, path: '/v1/apps/{id}/inAppPurchasesV2'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+            limit: {in: query, type: integer, description: 'Page size, at most 200.'}
+          responseHeaders: [X-Rate-Limit]
+        - name: encryption_declarations_list
+          access: read
+          description: Lists the export compliance (encryption) declarations of app.alpha. Apple appEncryptionDeclarations_getCollection.
+          request: {method: GET, path: /v1/appEncryptionDeclarations}
+          params:
+            filter_app: {in: query, name: 'filter[app]', type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: accessibility_declarations_list
+          access: read
+          description: Lists the accessibility declarations (nutrition labels) of app.alpha. Apple apps_accessibilityDeclarations_getToManyRelated.
+          request: {method: GET, path: '/v1/apps/{id}/accessibilityDeclarations'}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          responseHeaders: [X-Rate-Limit]
+        - name: version_create
+          access: write
+          description: Creates a new iOS App Store version of app.alpha in Prepare for Submission. Its release type is always MANUAL, so an approved version waits for release_now. Apple appStoreVersions_createInstance.
+          request: {method: POST, path: /v1/appStoreVersions, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersions}
+                  attributes:
+                    type: object
+                    required: [platform, versionString, releaseType]
+                    additionalProperties: false
+                    properties:
+                      platform: {type: string, const: IOS}
+                      versionString: {type: string, minLength: 1, description: 'The version people see, such as 1.2.0.'}
+                      copyright: {type: string}
+                      releaseType: {type: string, const: MANUAL}
+                  relationships:
+                    type: object
+                    required: [app]
+                    additionalProperties: false
+                    properties:
+                      app:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: object
+                            required: [type, id]
+                            additionalProperties: false
+                            properties:
+                              type: {type: string, const: apps}
+                              id: {type: string, const: "1000000001"}
+        - name: version_update
+          access: write
+          description: Changes a version's version string or copyright, or sets its release type to MANUAL. It cannot choose automatic or scheduled release. Apple appStoreVersions_updateInstance.
+          request: {method: PATCH, path: '/v1/appStoreVersions/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersions}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      versionString: {type: string, minLength: 1}
+                      copyright: {type: string}
+                      releaseType: {type: string, const: MANUAL}
+        - name: version_localization_create
+          access: write
+          description: Adds a language to a version with its store texts. Promotional text is set with promotional_text_update. Apple appStoreVersionLocalizations_createInstance.
+          request: {method: POST, path: /v1/appStoreVersionLocalizations, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersionLocalizations}
+                  attributes:
+                    type: object
+                    required: [locale]
+                    additionalProperties: false
+                    properties:
+                      locale: {type: string, description: 'Such as en-US, sk or cs.'}
+                      description: {type: string}
+                      keywords: {type: string}
+                      whatsNew: {type: string}
+                      marketingUrl: {type: string, format: uri}
+                      supportUrl: {type: string, format: uri}
+                  relationships:
+                    type: object
+                    required: [appStoreVersion]
+                    additionalProperties: false
+                    properties:
+                      appStoreVersion:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: object
+                            required: [type, id]
+                            additionalProperties: false
+                            properties:
+                              type: {type: string, const: appStoreVersions}
+                              id: {type: string}
+        - name: version_localization_update
+          access: write
+          description: Changes a version's store texts in one language (description, keywords, what's new, marketing and support URLs). Apple accepts these only while the version is editable. Promotional text has its own tool. Apple appStoreVersionLocalizations_updateInstance.
+          request: {method: PATCH, path: '/v1/appStoreVersionLocalizations/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version localization''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersionLocalizations}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      description: {type: string}
+                      keywords: {type: string}
+                      whatsNew: {type: string}
+                      marketingUrl: {type: string, format: uri}
+                      supportUrl: {type: string, format: uri}
+        - name: app_info_localization_create
+          access: write
+          description: Adds a language to the app info with the app's name and subtitle in it. Privacy URLs are set with privacy_urls_update. Apple appInfoLocalizations_createInstance.
+          request: {method: POST, path: /v1/appInfoLocalizations, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appInfoLocalizations}
+                  attributes:
+                    type: object
+                    required: [locale, name]
+                    additionalProperties: false
+                    properties:
+                      locale: {type: string}
+                      name: {type: string, minLength: 1}
+                      subtitle: {type: string}
+                  relationships:
+                    type: object
+                    required: [appInfo]
+                    additionalProperties: false
+                    properties:
+                      appInfo:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: object
+                            required: [type, id]
+                            additionalProperties: false
+                            properties:
+                              type: {type: string, const: appInfos}
+                              id: {type: string}
+        - name: app_info_localization_update
+          access: write
+          description: Changes the app's name or subtitle in one language on the editable app info. Apple appInfoLocalizations_updateInstance.
+          request: {method: PATCH, path: '/v1/appInfoLocalizations/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The app info localization''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appInfoLocalizations}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      name: {type: string, minLength: 1}
+                      subtitle: {type: string}
+        - name: categories_update
+          access: write
+          description: Sets the primary and secondary category and subcategories on the editable app info, by ids from categories_list; data null clears one. Apple appInfos_updateInstance.
+          request: {method: PATCH, path: '/v1/appInfos/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The app info''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appInfos}
+                  id: {type: string}
+                  relationships:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      primaryCategory: {type: object, required: [data], additionalProperties: false, properties: {data: {type: [object, "null"], required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appCategories}, id: {type: string}}}}}
+                      primarySubcategoryOne: {type: object, required: [data], additionalProperties: false, properties: {data: {type: [object, "null"], required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appCategories}, id: {type: string}}}}}
+                      primarySubcategoryTwo: {type: object, required: [data], additionalProperties: false, properties: {data: {type: [object, "null"], required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appCategories}, id: {type: string}}}}}
+                      secondaryCategory: {type: object, required: [data], additionalProperties: false, properties: {data: {type: [object, "null"], required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appCategories}, id: {type: string}}}}}
+                      secondarySubcategoryOne: {type: object, required: [data], additionalProperties: false, properties: {data: {type: [object, "null"], required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appCategories}, id: {type: string}}}}}
+                      secondarySubcategoryTwo: {type: object, required: [data], additionalProperties: false, properties: {data: {type: [object, "null"], required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appCategories}, id: {type: string}}}}}
+        - name: age_rating_update
+          access: write
+          description: Answers the age rating questions on the editable app info's declaration (id from age_rating_get). The deprecated frequency values and ageRatingOverride are left out. Apple ageRatingDeclarations_updateInstance.
+          request: {method: PATCH, path: '/v1/ageRatingDeclarations/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The declaration''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: ageRatingDeclarations}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      advertising: {type: boolean}
+                      ageAssurance: {type: boolean}
+                      alcoholTobaccoOrDrugUseOrReferences: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      contests: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      datingAndRelationships: {type: boolean}
+                      gambling: {type: boolean}
+                      gamblingSimulated: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      gunsOrOtherWeapons: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      healthOrWellnessTopics: {type: boolean}
+                      horrorOrFearThemes: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      kidsAgeBand: {type: [string, "null"], enum: [FIVE_AND_UNDER, SIX_TO_EIGHT, NINE_TO_ELEVEN, null]}
+                      lootBox: {type: boolean}
+                      matureOrSuggestiveThemes: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      medicalOrTreatmentInformation: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      messagingAndChat: {type: boolean}
+                      parentalControls: {type: boolean}
+                      profanityOrCrudeHumor: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      sexualContentGraphicAndNudity: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      sexualContentOrNudity: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      sharedLocation: {type: boolean}
+                      socialMedia: {type: boolean}
+                      socialMediaAgeRestricted: {type: boolean}
+                      unrestrictedWebAccess: {type: boolean}
+                      userGeneratedContent: {type: boolean}
+                      violenceCartoonOrFantasy: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      violenceRealistic: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      violenceRealisticProlongedGraphicOrSadistic: {type: string, enum: [NONE, INFREQUENT, FREQUENT]}
+                      ageRatingOverrideV2: {type: string, enum: [NONE, NINE_PLUS, THIRTEEN_PLUS, SIXTEEN_PLUS, EIGHTEEN_PLUS, UNRATED]}
+                      koreaAgeRatingOverride: {type: string, enum: [NONE, ALL, TWELVE_PLUS, FIFTEEN_PLUS, NINETEEN_PLUS]}
+                      gracRatingClassificationNumber: {type: [string, "null"]}
+                      developerAgeRatingInfoUrl: {type: [string, "null"], format: uri}
+        - name: content_rights_update
+          access: write
+          description: Answers the content rights question of app.alpha (does it contain, show or access third-party content). Apple apps_updateInstance, narrowed to this one attribute.
+          request: {method: PATCH, path: '/v1/apps/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, fixed: "1000000001"}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: apps}
+                  id: {type: string, const: "1000000001"}
+                  attributes:
+                    type: object
+                    required: [contentRightsDeclaration]
+                    additionalProperties: false
+                    properties:
+                      contentRightsDeclaration: {type: string, enum: [DOES_NOT_USE_THIRD_PARTY_CONTENT, USES_THIRD_PARTY_CONTENT]}
+        - name: review_detail_create
+          access: write
+          description: Creates a version's App Review information (contact and notes). Send demoAccountRequired as false, because Apple takes true when it is left out. A demo account cannot be set here; set one by hand on the website. Apple appStoreReviewDetails_createInstance.
+          request: {method: POST, path: /v1/appStoreReviewDetails, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreReviewDetails}
+                  attributes:
+                    type: object
+                    required: [demoAccountRequired]
+                    additionalProperties: false
+                    properties:
+                      contactFirstName: {type: string}
+                      contactLastName: {type: string}
+                      contactPhone: {type: string}
+                      contactEmail: {type: string}
+                      demoAccountRequired: {type: boolean, const: false}
+                      notes: {type: string}
+                  relationships:
+                    type: object
+                    required: [appStoreVersion]
+                    additionalProperties: false
+                    properties:
+                      appStoreVersion:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: object
+                            required: [type, id]
+                            additionalProperties: false
+                            properties:
+                              type: {type: string, const: appStoreVersions}
+                              id: {type: string}
+        - name: review_detail_update
+          access: write
+          description: Changes a version's App Review contact and notes. A demo account cannot be set here. Apple appStoreReviewDetails_updateInstance.
+          request: {method: PATCH, path: '/v1/appStoreReviewDetails/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The review detail''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreReviewDetails}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      contactFirstName: {type: string}
+                      contactLastName: {type: string}
+                      contactPhone: {type: string}
+                      contactEmail: {type: string}
+                      demoAccountRequired: {type: boolean, const: false}
+                      notes: {type: string}
+        - name: review_attachment_reserve
+          access: write
+          description: Reserves the App Review attachment (a picture, a PDF or a zip for the reviewer). Apple takes one per version, so put several files into one zip, and delete the old attachment first. fileSize is the file's size in bytes. Then call upload_send with the url from the answer's uploadOperations, then review_attachment_commit. Apple appStoreReviewAttachments_createInstance.
+          request: {method: POST, path: /v1/appStoreReviewAttachments, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreReviewAttachments}
+                  attributes:
+                    type: object
+                    required: [fileName, fileSize]
+                    additionalProperties: false
+                    properties:
+                      fileName: {type: string, minLength: 1}
+                      fileSize: {type: integer, minimum: 1}
+                  relationships:
+                    type: object
+                    required: [appStoreReviewDetail]
+                    additionalProperties: false
+                    properties:
+                      appStoreReviewDetail:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: object
+                            required: [type, id]
+                            additionalProperties: false
+                            properties:
+                              type: {type: string, const: appStoreReviewDetails}
+                              id: {type: string}
+        - name: review_attachment_commit
+          access: write
+          description: Marks an uploaded App Review attachment as uploaded, with the MD5 that upload_send answered. Apple appStoreReviewAttachments_updateInstance.
+          request: {method: PATCH, path: '/v1/appStoreReviewAttachments/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The attachment''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreReviewAttachments}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [uploaded, sourceFileChecksum]
+                    additionalProperties: false
+                    properties:
+                      uploaded: {type: boolean, const: true}
+                      sourceFileChecksum: {type: string, minLength: 32, maxLength: 32}
+        - name: version_build_set
+          access: write
+          description: Attaches a processed build to a version (build id from builds_list). Apple appStoreVersions_build_updateToOneRelationship.
+          request: {method: PATCH, path: '/v1/appStoreVersions/{id}/relationships/build', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version''s id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: builds}
+                  id: {type: string}
+        - name: asset_image_reserve
+          access: write
+          description: Reserves a screenshot in the App Asset Library (asset library id from asset_library_get). fileSize is the file's size in bytes. Then call upload_send with the url from the answer's uploadOperations, then asset_image_commit. Apple appAssetLibraryImages_createInstance.
+          request: {method: POST, path: /v1/appAssetLibraryImages, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appAssetLibraryImages}
+                  attributes:
+                    type: object
+                    required: [category, fileName, fileSize]
+                    additionalProperties: false
+                    properties:
+                      category: {type: string, const: APP_SCREENSHOTS_AND_PREVIEWS}
+                      fileName: {type: string, minLength: 1}
+                      fileSize: {type: integer, minimum: 1}
+                      referenceName: {type: string}
+                  relationships:
+                    type: object
+                    required: [assetLibrary]
+                    additionalProperties: false
+                    properties:
+                      assetLibrary:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: object
+                            required: [type, id]
+                            additionalProperties: false
+                            properties:
+                              type: {type: string, const: appAssetLibraries}
+                              id: {type: string}
+        - name: asset_image_commit
+          access: write
+          description: Marks an uploaded App Asset Library image as uploaded, after upload_send. Then wait with asset_image_get. Apple appAssetLibraryImages_updateInstance.
+          request: {method: PATCH, path: '/v1/appAssetLibraryImages/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The image''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appAssetLibraryImages}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [uploaded]
+                    additionalProperties: false
+                    properties:
+                      uploaded: {type: boolean, const: true}
+                      referenceName: {type: string}
+        - name: iap_picture_reserve
+          access: write
+          description: Reserves the picture of an in-app purchase that App Review looks at (purchase id from iaps_list). fileSize is the file's size in bytes. Then call upload_send with the url from the answer's uploadOperations, then iap_picture_commit. Apple inAppPurchaseAppStoreReviewScreenshots_createInstance.
+          request: {method: POST, path: /v1/inAppPurchaseAppStoreReviewScreenshots, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: inAppPurchaseAppStoreReviewScreenshots}
+                  attributes:
+                    type: object
+                    required: [fileName, fileSize]
+                    additionalProperties: false
+                    properties:
+                      fileName: {type: string, minLength: 1}
+                      fileSize: {type: integer, minimum: 1}
+                  relationships:
+                    type: object
+                    required: [inAppPurchaseV2]
+                    additionalProperties: false
+                    properties:
+                      inAppPurchaseV2: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: inAppPurchases}, id: {type: string}}}}}
+        - name: iap_picture_commit
+          access: write
+          description: Marks the uploaded picture of an in-app purchase as uploaded, with the MD5 that upload_send answered. Apple inAppPurchaseAppStoreReviewScreenshots_updateInstance.
+          request: {method: PATCH, path: '/v1/inAppPurchaseAppStoreReviewScreenshots/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The picture''s id from iap_picture_reserve; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: inAppPurchaseAppStoreReviewScreenshots}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [uploaded, sourceFileChecksum]
+                    additionalProperties: false
+                    properties:
+                      uploaded: {type: boolean, const: true}
+                      sourceFileChecksum: {type: string, minLength: 32, maxLength: 32}
+        - name: upload_send
+          access: write
+          description: Sends one file to the address that a reserve tool answered, and answers its MD5. The whole file goes to one address, so when uploadOperations lists more than one, stop and tell the user.
+          request:
+            method: PUT
+            encoding: raw
+            address:
+              hosts: ['*.object-storage.apple.com', '*.blobstore.apple.com']
+              from:
+                asset_image_reserve: data.attributes.uploadOperations[].url
+                review_attachment_reserve: data.attributes.uploadOperations[].url
+                iap_picture_reserve: data.attributes.uploadOperations[].url
+          body:
+            type: string
+            description: The file.
+            x-straza-file: {types: [image/png, image/jpeg, application/pdf, application/zip], maxBytes: 20000000}
+        - name: placement_create
+          access: write
+          description: Places an uploaded image as a screenshot on a version localization, in one placement group (a screen size from asset_ref_data_list). Apple appAssetLibraryPlacements_createInstance.
+          request: {method: POST, path: /v1/appAssetLibraryPlacements, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appAssetLibraryPlacements}
+                  attributes:
+                    type: object
+                    required: [placementType, placementGroup]
+                    additionalProperties: false
+                    properties:
+                      placementType: {type: string, const: APP_SCREENSHOT}
+                      placementGroup: {type: string, minLength: 1}
+                  relationships:
+                    type: object
+                    required: [image, appStoreVersionLocalization]
+                    additionalProperties: false
+                    properties:
+                      image: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appAssetLibraryImages}, id: {type: string}}}}}
+                      appStoreVersionLocalization: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appStoreVersionLocalizations}, id: {type: string}}}}}
+        - name: placements_order
+          access: write
+          description: Puts the screenshots of one placement group on a version localization in order, first shown first. Apple appAssetLibraryPlacementOrderingRequests_createInstance.
+          request: {method: POST, path: /v1/appAssetLibraryPlacementOrderingRequests, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appAssetLibraryPlacementOrderingRequests}
+                  attributes:
+                    type: object
+                    required: [placementGroup]
+                    additionalProperties: false
+                    properties:
+                      placementGroup: {type: string, minLength: 1}
+                  relationships:
+                    type: object
+                    required: [orderedPlacements, appStoreVersionLocalization]
+                    additionalProperties: false
+                    properties:
+                      orderedPlacements:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: array
+                            minItems: 1
+                            maxItems: 10
+                            items: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appAssetLibraryPlacements}, id: {type: string}}}
+                      appStoreVersionLocalization: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appStoreVersionLocalizations}, id: {type: string}}}}}
+        - name: beta_build_localization_create
+          access: write
+          description: Adds a build's What to Test text in one language for TestFlight testers. Apple betaBuildLocalizations_createInstance.
+          request: {method: POST, path: /v1/betaBuildLocalizations, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: betaBuildLocalizations}
+                  attributes:
+                    type: object
+                    required: [locale]
+                    additionalProperties: false
+                    properties:
+                      locale: {type: string}
+                      whatsNew: {type: string}
+                  relationships:
+                    type: object
+                    required: [build]
+                    additionalProperties: false
+                    properties:
+                      build: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: builds}, id: {type: string}}}}}
+        - name: beta_build_localization_update
+          access: write
+          description: Changes a build's What to Test text in one language. Apple betaBuildLocalizations_updateInstance.
+          request: {method: PATCH, path: '/v1/betaBuildLocalizations/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The beta build localization''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: betaBuildLocalizations}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [whatsNew]
+                    additionalProperties: false
+                    properties:
+                      whatsNew: {type: string}
+        - name: phased_release_create
+          access: write
+          description: Chooses a 7-day phased release for a version that is not released yet, in state INACTIVE; it starts only when the version is released. Not for an app's first version. Apple appStoreVersionPhasedReleases_createInstance.
+          request: {method: POST, path: /v1/appStoreVersionPhasedReleases, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersionPhasedReleases}
+                  attributes:
+                    type: object
+                    required: [phasedReleaseState]
+                    additionalProperties: false
+                    properties:
+                      phasedReleaseState: {type: string, const: INACTIVE}
+                  relationships:
+                    type: object
+                    required: [appStoreVersion]
+                    additionalProperties: false
+                    properties:
+                      appStoreVersion: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appStoreVersions}, id: {type: string}}}}}
+        - name: review_submission_create
+          access: write
+          description: Opens an iOS App Review submission for app.alpha. It sends nothing to Apple's reviewers until review_submit. Apple reviewSubmissions_createInstance.
+          request: {method: POST, path: /v1/reviewSubmissions, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: reviewSubmissions}
+                  attributes:
+                    type: object
+                    required: [platform]
+                    additionalProperties: false
+                    properties:
+                      platform: {type: string, const: IOS}
+                  relationships:
+                    type: object
+                    required: [app]
+                    additionalProperties: false
+                    properties:
+                      app: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: apps}, id: {type: string, const: "1000000001"}}}}}
+        - name: review_submission_item_add
+          access: write
+          description: Adds a version, or an in-app purchase version, to an open review submission. Apple reviewSubmissionItems_createInstance, narrowed to these two kinds.
+          request: {method: POST, path: /v1/reviewSubmissionItems, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: reviewSubmissionItems}
+                  relationships:
+                    type: object
+                    required: [reviewSubmission]
+                    minProperties: 2
+                    maxProperties: 2
+                    additionalProperties: false
+                    properties:
+                      reviewSubmission: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: reviewSubmissions}, id: {type: string}}}}}
+                      appStoreVersion: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appStoreVersions}, id: {type: string}}}}}
+                      inAppPurchaseVersion: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: inAppPurchaseVersions}, id: {type: string}}}}}
+        - name: promotional_text_update
+          access: write
+          description: Changes the promotional text in one language. On a version that is live this changes the public store page at once, so each call waits for approval. Apple appStoreVersionLocalizations_updateInstance, narrowed to promotionalText. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/v1/appStoreVersionLocalizations/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version localization''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersionLocalizations}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [promotionalText]
+                    additionalProperties: false
+                    properties:
+                      promotionalText: {type: string}
+        - name: privacy_urls_update
+          access: write
+          description: Changes the privacy policy URL or the privacy choices URL in one language. Each call waits for approval. Apple appInfoLocalizations_updateInstance, narrowed to the two URLs. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/v1/appInfoLocalizations/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The app info localization''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appInfoLocalizations}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      privacyPolicyUrl: {type: string, format: uri}
+                      privacyChoicesUrl: {type: string, format: uri}
+        - name: export_compliance_set
+          access: write
+          description: Answers a build's export compliance question (does it use non-exempt encryption). A legal declaration to Apple, so each call waits for approval. Apple builds_updateInstance, narrowed to usesNonExemptEncryption. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/v1/builds/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The build''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: builds}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [usesNonExemptEncryption]
+                    additionalProperties: false
+                    properties:
+                      usesNonExemptEncryption: {type: boolean}
+        - name: review_submit
+          access: write
+          description: Sends an open review submission to Apple's App Review. Waits for approval. Apple reviewSubmissions_updateInstance with submitted true. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/v1/reviewSubmissions/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The submission''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: reviewSubmissions}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [submitted]
+                    additionalProperties: false
+                    properties:
+                      submitted: {type: boolean, const: true}
+        - name: review_cancel
+          access: write
+          description: Withdraws a submission from App Review. Waits for approval. Apple reviewSubmissions_updateInstance with canceled true. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/v1/reviewSubmissions/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The submission''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: reviewSubmissions}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [canceled]
+                    additionalProperties: false
+                    properties:
+                      canceled: {type: boolean, const: true}
+        - name: release_now
+          access: destructive
+          description: Releases an approved version that waits in Pending Developer Release to the App Store. It cannot be undone. Waits for approval. Apple appStoreVersionReleaseRequests_createInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: POST, path: /v1/appStoreVersionReleaseRequests, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersionReleaseRequests}
+                  relationships:
+                    type: object
+                    required: [appStoreVersion]
+                    additionalProperties: false
+                    properties:
+                      appStoreVersion: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: appStoreVersions}, id: {type: string}}}}}
+        - name: phased_release_set
+          access: write
+          description: Pauses (PAUSED), resumes (ACTIVE) or ends a phased release so everyone gets the version (COMPLETE, not verified). Waits for approval. Apple appStoreVersionPhasedReleases_updateInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/v1/appStoreVersionPhasedReleases/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The phased release''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreVersionPhasedReleases}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [phasedReleaseState]
+                    additionalProperties: false
+                    properties:
+                      phasedReleaseState: {type: string, enum: [ACTIVE, PAUSED, COMPLETE]}
+        - name: phased_release_delete
+          access: destructive
+          description: Removes a version's phased release. Waits for approval. Apple appStoreVersionPhasedReleases_deleteInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: DELETE, path: '/v1/appStoreVersionPhasedReleases/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The phased release''s id.'}
+        - name: beta_group_add_build
+          access: write
+          description: Gives a TestFlight group a build, so its testers can install it (an external group's testers after beta review). Waits for approval. Apple betaGroups_builds_createToManyRelationship. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: POST, path: '/v1/betaGroups/{id}/relationships/builds', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The beta group''s id from beta_groups_list.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: array
+                minItems: 1
+                maxItems: 1
+                items: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: builds}, id: {type: string}}}
+        - name: beta_tester_invite
+          access: write
+          description: Adds a person to a TestFlight group by email, which sends them an invitation. Waits for approval. Apple betaTesters_createInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: POST, path: /v1/betaTesters, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: betaTesters}
+                  attributes:
+                    type: object
+                    required: [email]
+                    additionalProperties: false
+                    properties:
+                      email: {type: string, format: email}
+                      firstName: {type: string}
+                      lastName: {type: string}
+                  relationships:
+                    type: object
+                    required: [betaGroups]
+                    additionalProperties: false
+                    properties:
+                      betaGroups:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: array
+                            minItems: 1
+                            maxItems: 1
+                            items: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: betaGroups}, id: {type: string}}}
+        - name: beta_review_submit
+          access: write
+          description: Sends a build to TestFlight beta review, the step before external testers get it. Waits for approval. Apple betaAppReviewSubmissions_createInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: POST, path: /v1/betaAppReviewSubmissions, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: betaAppReviewSubmissions}
+                  relationships:
+                    type: object
+                    required: [build]
+                    additionalProperties: false
+                    properties:
+                      build: {type: object, required: [data], additionalProperties: false, properties: {data: {type: object, required: [type, id], additionalProperties: false, properties: {type: {type: string, const: builds}, id: {type: string}}}}}
+        - name: asset_image_delete
+          access: destructive
+          description: Deletes an image from the App Asset Library (remove its placements first). Waits for approval. Apple appAssetLibraryImages_deleteInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: DELETE, path: '/v1/appAssetLibraryImages/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The image''s id.'}
+        - name: placement_delete
+          access: destructive
+          description: Removes a screenshot from a version localization (the image stays in the library). Waits for approval. Apple appAssetLibraryPlacements_deleteInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: DELETE, path: '/v1/appAssetLibraryPlacements/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The placement''s id.'}
+        - name: version_localization_delete
+          access: destructive
+          description: Removes a language and its texts from a version. Waits for approval. Apple appStoreVersionLocalizations_deleteInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: DELETE, path: '/v1/appStoreVersionLocalizations/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: 'The version localization''s id.'}
+        - name: territory_availability_set
+          access: write
+          description: Makes app.alpha available or unavailable in one territory, or changes its release date there (id from territory_availabilities_list). Changes who can download the app, so it waits for approval. Apple territoryAvailabilities_updateInstance. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/v1/territoryAvailabilities/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The territory availability''s id; the same as body data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: territoryAvailabilities}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    minProperties: 1
+                    additionalProperties: false
+                    properties:
+                      available: {type: boolean}
+                      releaseDate: {type: [string, "null"], format: date}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: self_signed
+      keyId: "REPLACE-WITH-THE-KEY-ID"
+      subject: user
+      audience: appstoreconnect-v1
+  limits:
+    rps: 2
+    timeoutSeconds: 30

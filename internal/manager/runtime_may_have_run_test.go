@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -80,6 +81,27 @@ func newMayRunUpstream(t *testing.T) *mayRunUpstream {
 	return u
 }
 
+// refusingAddr answers a loopback address that refuses every connection
+// until the test ends. It is the local end of a connection the test holds
+// open, so nothing listens on its port and no other socket gets the port.
+// The address of a server the test closed is no such address: a process the
+// test binary starts meanwhile holds a copy of the listening socket until
+// its exec, and the kernel takes connections on that copy and resets them.
+func refusingAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	c, err := net.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	return c.LocalAddr().String()
+}
+
 // TestRemoteRuntimeCallThatMayHaveRun pins the error of a call whose POST
 // left Straza and got no answer from the server: a proxy's 504 after the
 // server ran it, or an answer that breaks after a 200. It wraps
@@ -115,8 +137,7 @@ func TestRemoteRuntimeCallThatMayHaveRun(t *testing.T) {
 			if row.down {
 				// The upstream closes each connection after its answer, so
 				// the warm ping leaves none in the pool and the call has to
-				// dial. A pooled connection the server closed could carry the
-				// POST, and a POST written whole may have run.
+				// dial. A pooled one would carry the POST to the server.
 				up.Config.SetKeepAlivesEnabled(false)
 			}
 			r := besideRuntime("mayrun", RemoteSpec{URL: up.URL, Auth: AuthInject}, nil)
@@ -129,9 +150,13 @@ func TestRemoteRuntimeCallThatMayHaveRun(t *testing.T) {
 			r.mu.Unlock()
 			up.mode.Store(row.mode)
 			if row.down {
-				// The server stops before the call.
-				up.Close()
-				r.transport.CloseIdleConnections()
+				// The call's dial goes to an address that refuses it. The
+				// server itself stays up, so a call that reached it after all
+				// would show in its count.
+				addr, dial := refusingAddr(t), r.transport.DialContext
+				r.transport.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+					return dial(ctx, network, addr)
+				}
 			}
 			_, err := r.Call(ctx, CallInput{Tool: row.tool})
 			if err == nil {

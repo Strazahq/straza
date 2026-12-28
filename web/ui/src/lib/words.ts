@@ -79,6 +79,13 @@ export function absTime(iso: string | undefined): string {
     pad(parts[3]) + ":" + pad(parts[4]) + ":" + pad(parts[5]) + mark;
 }
 
+// clockOf is the time of day of a stamp with its zone, "14:22 UTC", for a
+// time that is minutes away.
+export function clockOf(iso: string): string {
+  const [, clock, zone] = absTime(iso).split(" ");
+  return clock.slice(0, 5) + " " + zone;
+}
+
 // dayOf is the calendar day of a stamp in the active zone, the first ten
 // characters of absTime, so a day band and the stamps beside it agree.
 export function dayOf(iso: string | undefined): string {
@@ -174,7 +181,7 @@ export const SERVER_NAME_HINT = "Agents see its tools as name__tool. It cannot c
 
 export const CALLER_OFF = "Not available on a command or container server: it is one process and one identity, so each caller's own credential cannot be injected. Use one shared secret, or run the server on the person's own machine.";
 export const CALLER_OFF_SHORT = "Not on a command or container server: one process is one identity.";
-export const TOKEN_DESC = "Each person pastes a token their vendor issued to them, once, on the Credentials tab of their self-service page. Straza tests it against the server, encrypts it and adds it to that person's calls, so two people are two identities at the server. Fits GitHub, GitLab, Linear, Supabase and Stripe on their hosted endpoints.";
+export const TOKEN_DESC = "Each person pastes a token their vendor issued to them, once, under MCP servers on their self-service page. Straza tests it against the server, encrypts it and adds it to that person's calls, so two people are two identities at the server. Fits GitHub, GitLab, Linear, Supabase and Stripe on their hosted endpoints.";
 export const ENV_WARNING = "The server process reads it from its environment. Do not grant tools that dump the environment, such as get-env: the secret would come back in the tool's answer.";
 export const ENV_WARNING_SHORT = "Do not grant tools that dump the environment, such as get-env: the secret would come back in the tool's answer.";
 
@@ -193,7 +200,7 @@ export function credentialSay(kind: string, provider: string): string {
   if (kind === "static") return "Straza stores it encrypted and adds it to every call.";
   if (kind === "token") return "Pasted once on the self-service page.";
   if (kind === "oauth") return "Each person signs in once through " + (provider || "the provider") + ".";
-  if (kind === "service_token") return "Straza gets a token at the token address and adds it to every call.";
+  if (kind === "service_token") return "Straza adds a short-lived token to every call. It gets the token at a token address or signs it itself.";
   return "Straza's audit still names who called.";
 }
 
@@ -243,13 +250,13 @@ export function oauthMore(provider: string, redirectURI: string, runtime: string
 // value it writes, the row's name, the one-line hint and the long hint.
 export const AGENT_ROWS: Record<string, { value: string; name: string; line: string; more: string }[]> = {
   token: [
-    { value: "own", name: "Refused", line: "Refused until a sponsor pastes a token for the agent.", more: "The default. An agent's call is refused until its sponsor pastes a token for it on the Credentials tab of the self-service page, or an administrator does with strazactl connect. Writes agents: own." },
-    { value: "sponsor", name: "Run on their sponsor's token", line: "Once the sponsor allows it on the Credentials tab of their self-service page.", more: "Once the sponsor switched on My agents may use this on the Credentials tab of their self-service page. Each call's record names the agent as the caller and the sponsor as the credential's owner. Writes agents: sponsor." },
+    { value: "own", name: "Refused", line: "Refused until a sponsor pastes a token for the agent.", more: "The default. An agent's call is refused until its sponsor pastes a token for it under MCP servers on the self-service page, or an administrator does with strazactl connect. Writes agents: own." },
+    { value: "sponsor", name: "Run on their sponsor's token", line: "Once the sponsor allows it under MCP servers on their self-service page.", more: "Once the sponsor switched on My agents may use it under MCP servers on their self-service page. Each call's record names the agent as the caller and the sponsor as the credential's owner. Writes agents: sponsor." },
     { value: "shared", name: "Use this server's shared secret", line: "You store one secret below. Only agents fall back to it.", more: "The same secret field as One shared secret appears below, and the wizard stores it after you publish. People never fall back, only agents. Writes agents: shared." },
   ],
   oauth: [
     { value: "own", name: "Refused", line: "An agent cannot sign in through a browser, so its calls are refused.", more: "A sign-in is stored only for the person who is signed in to Straza in the browser that finishes it, and an agent has no such browser. Its calls are refused until this value changes. Writes agents: own." },
-    { value: "sponsor", name: "Run on their sponsor's sign-in", line: "Once the sponsor allows it on the Credentials tab of their self-service page.", more: "The default. Once the sponsor switched on My agents may use this on the Credentials tab of their self-service page. Each call's record names the agent as the caller and the sponsor as the credential's owner. Writes agents: sponsor." },
+    { value: "sponsor", name: "Run on their sponsor's sign-in", line: "Once the sponsor allows it under MCP servers on their self-service page.", more: "The default. Once the sponsor switched on My agents may use it under MCP servers on their self-service page. Each call's record names the agent as the caller and the sponsor as the credential's owner. Writes agents: sponsor." },
     { value: "shared", name: "Use a shared account", line: "You store one secret on the server's page after you publish. Only agents fall back to it.", more: "An administrator stores one shared secret for the server, as for a static server, and agents with no sign-in of their own use it. People never fall back. Writes agents: shared." },
   ],
 };
@@ -499,9 +506,9 @@ export function driftRow(c: { type: string; id: string; cursor: string; at: stri
 export function kindLine(cred: Credential | null | undefined): string {
   const kind = (cred && cred.kind) || "none";
   if (kind === "static") return "One shared secret for this server. The server sees one identity. Straza's audit keeps the person or agent.";
-  if (kind === "token") return "Each person's own token. People paste theirs on the Credentials tab of their self-service page.";
+  if (kind === "token") return "Each person's own token. People paste theirs under MCP servers on their self-service page.";
   if (kind === "oauth") return "Each person's own sign-in through " + ((cred && cred.oauth && cred.oauth.provider) || "the provider") + ".";
-  if (kind === "service_token") return "The server's own token, fetched with the stored secret. The server sees one identity. Straza's audit keeps the person or agent.";
+  if (kind === "service_token") return "The server's own token, from the stored secret. The server sees one identity. Straza's audit keeps the person or agent.";
   return "None. No credential is sent.";
 }
 

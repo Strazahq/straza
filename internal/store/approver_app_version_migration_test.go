@@ -82,8 +82,8 @@ func TestApproverAppVersionMigration(t *testing.T) {
 			if row.setAbove == (app{}) {
 				continue
 			}
-			if err := s.Approvers().SetDeviceApp(ctx, ids[i], row.setAbove.version, row.setAbove.build); err != nil {
-				t.Fatalf("%s: SetDeviceApp: %v", row.name, err)
+			if won, err := s.Approvers().SetDeviceApp(ctx, ids[i], 0, row.setAbove.version, row.setAbove.build); err != nil || !won {
+				t.Fatalf("%s: SetDeviceApp = %v, %v; want it recorded", row.name, won, err)
 			}
 			if got := appOf(ids[i]); got != row.setAbove {
 				t.Errorf("%s has the app %q %d after the set, want %q %d",
@@ -92,8 +92,9 @@ func TestApproverAppVersionMigration(t *testing.T) {
 		}
 
 		down()
-		if n, err := s.Approvers().CountDevices(ctx); err != nil || n != len(rows) {
-			t.Errorf("CountDevices after the move down = %d, %v; want %d", n, err, len(rows))
+		var n int
+		if err := sq.queryRow(ctx, `SELECT COUNT(*) FROM approver_devices`).Scan(&n); err != nil || n != len(rows) {
+			t.Errorf("the devices after the move down = %d, %v; want %d", n, err, len(rows))
 		}
 		for i, row := range rows {
 			var name string

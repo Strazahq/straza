@@ -6,6 +6,9 @@ import { type AppRow, type SecretRow, listSecrets, listUsers } from "@/lib/api";
 import { notify } from "@/lib/notify";
 import { ENV_WARNING_SHORT } from "@/lib/words";
 
+// The person of this suite may change the server. The seats that may not are
+// in read-only-seat.test.tsx.
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayChange: () => true }));
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), listSecrets: vi.fn(), listRoles: vi.fn(), setSecret: vi.fn(), removeSecret: vi.fn(), listUsers: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 // The origin line reads the drafts list and has its own suite; here it
@@ -446,8 +449,9 @@ describe("the Overview of a server", () => {
   });
 
   // A call of a server with one shared secret and no secret for it is
-  // refused (manager.go missingCredential), on every runtime. A token or
-  // sign-in server reads the shared secret for its agents only, and an
+  // refused (manager.go missingCredential) on a remote and a REST API server,
+  // and stops a command server, which is one process. A token or sign-in
+  // server reads the shared secret for its agents only, and an
   // agent with nothing of its own is refused. A server whose kind is not
   // known here may need no secret, so its sentence says that calls run with
   // no credential and that a server that needs one is degraded.
@@ -459,7 +463,7 @@ describe("the Overview of a server", () => {
   const AGENTS_REFUSED = "Agents with no token or sign-in of their own are refused until a secret is set again. Roles with their own secret keep working.";
   const removals: [string, AppRow, string][] = [
     ["one shared secret on a remote server", scout, REFUSED],
-    ["one shared secret on a command server", echo, REFUSED],
+    ["one shared secret on a command server", echo, "The server stops until a secret is set again."],
     ["one shared secret on a REST API server", restApp, REFUSED],
     ["agents on the shared secret of a token server", withCredential(scout, { kind: "token", agents: "shared", inject: BEARER }), AGENTS_REFUSED],
     ["agents on the shared secret of a sign-in server", withCredential(scout, { kind: "oauth", agents: "shared", oauth: { provider: "keycloak" }, inject: BEARER }), AGENTS_REFUSED],

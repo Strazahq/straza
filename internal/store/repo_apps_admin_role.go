@@ -54,7 +54,8 @@ func foldRoleName(s string) string {
 	return strings.TrimSuffix(b.String(), "-")
 }
 
-// dbExec is what a mint needs from either the pool or an open transaction.
+// dbExec is what a mint needs from either the pool or an open transaction,
+// and an outbox insert from the transaction it is part of.
 type dbExec interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row

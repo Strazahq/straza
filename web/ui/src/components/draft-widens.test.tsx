@@ -38,7 +38,7 @@ describe("Widens access", () => {
     // The retry window is not the default, so the time's hover says it.
     expect([...sum.querySelectorAll("[title]")].map((e) => e.getAttribute("title"))).toContain("retried within 2 minutes");
     expect(lines()).toEqual([]);
-    expect(acks()).toEqual(["Type demo-tools-readers-access when you publish.", "Type 2 when you publish, the number of roles that gain access."]);
+    expect(acks()).toEqual(["Type 2 when you publish, the number of roles that gain access."]);
     expect(q("[data-confirm] [data-undo]")?.textContent).toBe("Publishing the old version again does not undo it.");
     expect(versions()).toEqual([["demo-tools-get-env-approve", "39dd4a83dffb", "off"], ["demo-tools-get-sum-approve", "47230bc994d2", "off"]]);
     expect(q("[data-check-lines]")?.textContent).toBe("Check lines: policy.guardrail-changed on demo-tools-readers-access, and access.ungated on demo-tools-readers and on operator.");
@@ -64,11 +64,24 @@ describe("Widens access", () => {
     expect(cells(row).slice(1)).toEqual(["Forux-walk-audio", "Nowno access", "", "After publishingallowed", "It matches any MCP server a person's own harness runs under the name elevenlabs. If you meant a registered server, fix the name."]);
     expect(row.children[0].textContent).toBe("Tool13 toolsonelevenlabsnot registeredcheck_subscriptionlist_modelssearch_voicessearch_voice_libraryget_voice+8 more");
     expect(q('[data-group="warning"]')).toBeNull();
-    expect(acks()).toEqual(["Tick to confirm."]);
-    // The draft only adds objects, so there is no old version to publish again.
-    expect(q("[data-confirm] [data-undo]")).toBeNull();
+    // The draft only adds objects, so there is no old version to publish
+    // again, and the rows leave nothing to say under them.
+    expect(q("[data-confirm]")).toBeNull();
     expect(versions()).toEqual([["elevenlabs-audio-allow", "none", "new"]]);
     expect(q("[data-check-lines]")?.textContent).toBe("Check lines: policy.local-allow on ux-walk-audio-access, with the warning ready.rule-names-nothing folded into it.");
+  });
+
+  it("says everyone in the row of a set whose users list is empty, and nobody for one that names a user", () => {
+    const scoped = (users: string): DraftDetail => {
+      const d = structuredClone(DRAFT_86);
+      d.draft.items[1].doc = (d.draft.items[1].doc as string).replace("roles: [ux-walk-audio]", "users: " + users);
+      return d;
+    };
+    const empty = mount(scoped("[]"));
+    expect(cells(rows("tools")[0])[1]).toBe("Foreveryone");
+    empty.unmount();
+    mount(scoped("[juno]"));
+    expect(cells(rows("tools")[0])[1]).toBe("For");
   });
 
   // The fold reads the rule and server fields alone: a warning with the
@@ -86,8 +99,16 @@ describe("Widens access", () => {
     const [deploy, rm] = rows("rules");
     expect(cells(deploy)).toEqual(["Policy ruledeploy-ticket+ kubectl apply*", "Callsshell command", "Nowneeds approvalthe agent's sponsorsec-approversticketa day", "", "After publishingneeds approvalsame as now"]);
     expect(cells(rm)).toEqual(["Policy ruleno-rm-rf", "Callsshell command", "Nowdenied", "", "After publishingneeds approvalthe agent's sponsor2 minutes"]);
-    expect(acks()).toEqual(["Type agent-guardrails when you publish."]);
+    expect(q("[data-confirm]")?.textContent).toBe("Publishing the old version again does not undo it.");
     expect(versions()).toEqual([["deploy-ticket", "ccbf1adb51a1", "7463f095f50a"], ["no-rm-rf", "21081ff3e4a2", "8d4f605ef67d"]]);
+  });
+
+  // A policy that is turned off is named in the line of the draft's objects
+  // and has no row, so how it is confirmed stays.
+  it("keeps how a line is confirmed where no row says the line", () => {
+    mount({ ...DRAFT_91, verdict: { ...DRAFT_91.verdict, risks: DRAFT_91.verdict.risks.slice(0, 1), gains: [] } });
+    expect([rows("tools").length, lines()]).toEqual([0, []]);
+    expect(acks()).toEqual(["Type demo-tools-readers-access when you publish."]);
   });
 
   it("names the proposer a changed policy applies to for any other reader", () => {

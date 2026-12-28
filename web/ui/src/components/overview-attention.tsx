@@ -53,7 +53,8 @@ const KEYS_DOOR = { to: "settings" as RouteKey, rest: ["keys"], label: KEYS_TAB 
 // expired, or expires within 30 days, and a key staged over a day ago that
 // nobody promoted. An expired certificate is the danger tone, because
 // every Entra token fails until a rotation. Only Entra uses the
-// certificate, so its lines need entra.
+// certificate, for the agents of a blueprint and for the sync of the role
+// groups through Microsoft Graph, so its lines need entra.
 function keyItems(keys: SigningKeyRow[] | null | undefined, entra: boolean): { danger: Item[]; warn: Item[] } {
   const out = { danger: [] as Item[], warn: [] as Item[] };
   const now = Date.now();
@@ -101,8 +102,9 @@ type Props = {
   // keys is the client assertion key list, null when this seat does not
   // read it or the read failed, and its lines are dropped then.
   keys?: SigningKeyRow[] | null;
-  // entra is false when the providers say none uses Entra, which drops the
-  // certificate lines. It is true when that is not known.
+  // entra is false when the providers say none names an Entra blueprint,
+  // which drops the certificate lines unless entraRead says that the role
+  // groups in Entra are on. It is true when that is not known.
   entra?: boolean;
   // entraRead is the state of the read of Entra, and held the roles whose
   // group holds removals. Each is null when not read.
@@ -125,7 +127,7 @@ export function attentionItems({ chain, apps, approvals, drafts, keys, entra = t
   if (chain.word === "broken") items.push({ key: "chain", tone: "danger", text: chainBrokenLine(chain.seq), to: "audit" });
   const failed = (apps || []).filter((a) => a.status === "failed").map((a) => a.name);
   if (failed.length) items.push({ key: "failed", tone: "danger", text: failedLine(failed.length, failed), to: "servers" });
-  const keyLines = keyItems(keys, entra);
+  const keyLines = keyItems(keys, entra || !!entraRead?.enabled);
   items.push(...keyLines.danger);
   const degraded = (apps || []).filter((a) => a.status === "degraded").map((a) => a.name);
   if (degraded.length) items.push({ key: "degraded", tone: "warn", text: degradedLine(degraded.length, degraded), to: "servers" });

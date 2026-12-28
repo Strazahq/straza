@@ -105,6 +105,15 @@ func (s *tableSecrets) ForUser(appID, userID string) UserCredential  { return s.
 type tableTokens struct {
 	requests []ClientTokenRequest
 	err      error
+	// readyErr is what Ready answers, and asked the requests it was asked
+	// about.
+	readyErr error
+	asked    []ClientTokenRequest
+}
+
+func (t *tableTokens) Ready(r ClientTokenRequest) error {
+	t.asked = append(t.asked, r)
+	return t.readyErr
 }
 
 func (t *tableTokens) Token(_ context.Context, r ClientTokenRequest) (string, error) {
@@ -121,15 +130,14 @@ func (t *tableTokens) Token(_ context.Context, r ClientTokenRequest) (string, er
 // with no row, and lets an agent with no row follow credential.agents
 // (own denies, sponsor needs the sponsor's usable row and opt-in, shared
 // takes the static rows). A caller kind on a process runtime never
-// resolves an own or sponsor row, whatever the manifest says, and a rest
-// server resolves one as a remote server does. Every deny is pinned whole:
-// it names the credentials page for the person who must act and strazactl
-// only where an administrator must act. An unopenable own row is a fault
-// of this server. On agents client_credentials an agent with no row runs
-// on its own client's token, asked for under the session's username and
-// nothing else, with the Entra agent identity its check-in read beside it,
-// and every other row proves by its fetch count that no person and no other
-// path asks, a person who somehow holds an Entra agent identity included.
+// resolves an own or sponsor row, and a rest server resolves one as a remote
+// server does. Every deny is pinned whole: it names the MCP servers page for
+// the person who must act and strazactl only for an administrator. On agents
+// client_credentials an agent with no row runs on its own client's token,
+// asked for under the session's username, with the Entra agent identity its
+// check-in read beside it, and every other row proves by its fetch count that
+// nobody else asks. CredentialReady answers each deny in the same words before
+// that, asks for no token and hands out no secret.
 func TestCredentialResolution(t *testing.T) {
 	const page = "https://straza.example/self-service/credentials"
 	const admin = "strazactl connect github --user joe-java-developer-agent"
@@ -166,6 +174,7 @@ func TestCredentialResolution(t *testing.T) {
 		users      map[string]row
 		noPage     bool
 		tokensErr  error
+		readyErr   error
 		noLane     bool
 		wantSource string
 		wantOwner  string
@@ -181,17 +190,17 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "own row wins", kind: CredentialToken, runtime: RuntimeRemote, caller: human, users: map[string]row{"alice": {Secret: ok, Present: true}}, wantSource: SourceOwn},
 		{name: "expired own row denies, never falls through", kind: CredentialToken, agents: AgentsShared, runtime: RuntimeRemote, caller: agent, shared: shared,
 			users:   map[string]row{"joe": {Present: true, ExpiresAt: &past}},
-			wantErr: "your token for app github expired on " + day + " (as it was recorded). Paste a new one on your credentials page at " + page},
+			wantErr: "your token for app github expired on " + day + " (as it was recorded). Paste a new one on your MCP servers page at " + page},
 		{name: "unopenable own row denies", kind: CredentialToken, runtime: RuntimeRemote, caller: human, users: map[string]row{"alice": {Present: true}},
-			wantErr: "your token for app github cannot be opened by this server. Paste it again on your credentials page at " + page},
+			wantErr: "your token for app github cannot be opened by this server. Paste it again on your MCP servers page at " + page},
 		{name: "human with no token row denies", kind: CredentialToken, agents: AgentsShared, runtime: RuntimeRemote, caller: human, shared: shared,
-			wantErr: "MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your credentials page at " + page},
+			wantErr: "MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your MCP servers page at " + page},
 		{name: "human with no oauth row denies", kind: CredentialOAuth, runtime: RuntimeRemote, caller: human,
-			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your credentials page at " + page},
+			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your MCP servers page at " + page},
 		{name: "a bare manager names the page without a URL", kind: CredentialToken, runtime: RuntimeRemote, caller: human, noPage: true,
-			wantErr: "MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your credentials page"},
+			wantErr: "MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your MCP servers page"},
 		{name: "agent on agents own denies", kind: CredentialToken, agents: AgentsOwn, runtime: RuntimeRemote, caller: agent,
-			wantErr: "agent joe-java-developer-agent has no token for app github. Its sponsor alice sets one on their credentials page at " + page + ", or an administrator sets it with " + admin},
+			wantErr: "agent joe-java-developer-agent has no token for app github. Its sponsor alice sets one on their MCP servers page at " + page + ", or an administrator sets it with " + admin},
 		{name: "agent on agents own without a sponsor", kind: CredentialToken, agents: AgentsOwn, runtime: RuntimeRemote, caller: orphan,
 			wantErr: "agent joe-java-developer-agent has no token for app github. An administrator sets one with " + admin},
 		{name: "agent without a sponsor", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRemote, caller: orphan,
@@ -200,15 +209,15 @@ func TestCredentialResolution(t *testing.T) {
 			users: map[string]row{"alice": {Secret: sponsorOK, Present: true, AllowAgents: true}}, wantSource: SourceSponsor, wantOwner: "alice"},
 		{name: "sponsor row without opt-in", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
 			users:   map[string]row{"alice": {Secret: sponsorOK, Present: true}},
-			wantErr: "agent joe-java-developer-agent has no token for app github, and its sponsor alice has not allowed agents on their github connection. alice allows it on their credentials page at " + page + ", or an administrator sets the agent's own with " + admin},
+			wantErr: "agent joe-java-developer-agent has no token for app github, and its sponsor alice has not allowed agents on their github connection. alice allows it on their MCP servers page at " + page + ", or an administrator sets the agent's own with " + admin},
 		{name: "sponsor without a row", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
-			wantErr: "agent joe-java-developer-agent has no token for app github, and its sponsor alice has no github connection either. alice connects on their credentials page at " + page + " and allows agents there, or an administrator sets the agent's own with " + admin},
+			wantErr: "agent joe-java-developer-agent has no token for app github, and its sponsor alice has no github connection either. alice connects on their MCP servers page at " + page + " and allows agents there, or an administrator sets the agent's own with " + admin},
 		{name: "sponsor row expired", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
 			users:   map[string]row{"alice": {Present: true, ExpiresAt: &past, AllowAgents: true}},
-			wantErr: "alice's token for app github expired on " + day + " (as it was recorded). alice pastes a new one on their credentials page at " + page},
+			wantErr: "alice's token for app github expired on " + day + " (as it was recorded). alice pastes a new one on their MCP servers page at " + page},
 		{name: "sponsor row unopenable", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
 			users:   map[string]row{"alice": {Present: true, AllowAgents: true}},
-			wantErr: "alice's token for app github cannot be opened by this server. alice pastes it again on their credentials page at " + page},
+			wantErr: "alice's token for app github cannot be opened by this server. alice pastes it again on their MCP servers page at " + page},
 		{name: "oauth agent on agents own denies", kind: CredentialOAuth, agents: AgentsOwn, runtime: RuntimeRemote, caller: agent,
 			wantErr: "agent joe-java-developer-agent has no github sign-in of its own. An agent cannot sign in through a browser. An administrator sets credential.agents on github to sponsor so it runs on alice's sign-in once alice allows it, or to shared or client_credentials"},
 		{name: "oauth agent on agents own without a sponsor", kind: CredentialOAuth, agents: AgentsOwn, runtime: RuntimeRemote, caller: orphan,
@@ -217,25 +226,25 @@ func TestCredentialResolution(t *testing.T) {
 			wantErr: "agent joe-java-developer-agent has no github sign-in of its own and no sponsor whose connection it could use. An agent cannot sign in through a browser. An administrator sets credential.agents on github to shared or client_credentials"},
 		{name: "oauth sponsor row without opt-in", kind: CredentialOAuth, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
 			users:   map[string]row{"alice": {Secret: sponsorOK, Present: true}},
-			wantErr: "agent joe-java-developer-agent has no github sign-in of its own, and its sponsor alice has not allowed agents on their github connection. alice allows it on their credentials page at " + page},
+			wantErr: "agent joe-java-developer-agent has no github sign-in of its own, and its sponsor alice has not allowed agents on their github connection. alice allows it on their MCP servers page at " + page},
 		{name: "oauth sponsor without a row", kind: CredentialOAuth, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
-			wantErr: "agent joe-java-developer-agent has no github sign-in of its own, and its sponsor alice has no github connection either. alice connects on their credentials page at " + page + " and allows agents there"},
+			wantErr: "agent joe-java-developer-agent has no github sign-in of its own, and its sponsor alice has no github connection either. alice connects on their MCP servers page at " + page + " and allows agents there"},
 		{name: "oauth agent on agents shared without a shared row", kind: CredentialOAuth, agents: AgentsShared, runtime: RuntimeRemote, caller: agent,
 			wantErr: "agent joe-java-developer-agent has no github sign-in of its own and no shared secret is set for the server. An administrator sets a shared one with strazactl apps secret set github, which asks for the value at a hidden prompt"},
 		{name: "oauth sponsor row expired", kind: CredentialOAuth, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
 			users:   map[string]row{"alice": {Present: true, ExpiresAt: &past, AllowAgents: true}},
-			wantErr: "alice's sign-in for app github expired on " + day + " (as it was recorded). alice signs in again on their credentials page at " + page},
+			wantErr: "alice's sign-in for app github expired on " + day + " (as it was recorded). alice signs in again on their MCP servers page at " + page},
 		{name: "oauth own row expired", kind: CredentialOAuth, runtime: RuntimeRemote, caller: human,
 			users:   map[string]row{"alice": {Present: true, ExpiresAt: &past}},
-			wantErr: "your sign-in for app github expired on " + day + " (as it was recorded). Sign in again on your credentials page at " + page},
+			wantErr: "your sign-in for app github expired on " + day + " (as it was recorded). Sign in again on your MCP servers page at " + page},
 		{name: "oauth own row unopenable", kind: CredentialOAuth, runtime: RuntimeRemote, caller: human,
 			users:   map[string]row{"alice": {Present: true}},
-			wantErr: "your sign-in for app github cannot be opened by this server. Sign in again on your credentials page at " + page},
+			wantErr: "your sign-in for app github cannot be opened by this server. Sign in again on your MCP servers page at " + page},
 		{name: "agent own row beats the sponsor's", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRemote, caller: agent,
 			users: map[string]row{"joe": {Secret: ok, Present: true}, "alice": {Secret: sponsorOK, Present: true, AllowAgents: true}}, wantSource: SourceOwn},
 		{name: "agent on agents shared", kind: CredentialToken, agents: AgentsShared, runtime: RuntimeRemote, caller: agent, shared: shared, wantSource: SourceShared},
 		{name: "agent on agents shared without a shared row", kind: CredentialToken, agents: AgentsShared, runtime: RuntimeRemote, caller: agent,
-			wantErr: "agent joe-java-developer-agent has no token for app github and no shared secret is set for the server. Its sponsor alice sets one on their credentials page at " + page + ", or an administrator sets it with " + admin + ", or a shared one with strazactl apps secret set github, which asks for the value at a hidden prompt"},
+			wantErr: "agent joe-java-developer-agent has no token for app github and no shared secret is set for the server. Its sponsor alice sets one on their MCP servers page at " + page + ", or an administrator sets it with " + admin + ", or a shared one with strazactl apps secret set github, which asks for the value at a hidden prompt"},
 		{name: "token on a command runtime never resolves", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeCommand, caller: agent,
 			users:   map[string]row{"joe": {Secret: ok, Present: true}, "alice": {Secret: sponsorOK, Present: true, AllowAgents: true}},
 			wantErr: "app github runs as one command process and cannot carry a credential per caller. Its manifest must use kind static"},
@@ -249,21 +258,23 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "client credentials: an agent's Entra agent identity rides along", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentEntra,
 			wantSource: SourceClientCredentials, wantID: "client_credentials:app-1:joe", wantFetch: &joeEntraRequest},
 		{name: "client credentials: a person with an Entra agent identity is never asked for", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: humanEntra,
-			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your credentials page at " + page},
+			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your MCP servers page at " + page},
 		{name: "client credentials: a person is untouched", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: humanCC,
-			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your credentials page at " + page},
+			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your MCP servers page at " + page},
 		{name: "client credentials: a person keeps their own sign-in", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: humanCC,
 			users: map[string]row{"alice": {Secret: ok, Present: true}}, wantSource: SourceOwn},
 		{name: "client credentials: an agent's stored sign-in wins", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentCC,
 			users: map[string]row{"joe": {Secret: ok, Present: true}}, wantSource: SourceOwn},
 		{name: "client credentials: an agent's expired sign-in denies and nothing is fetched", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentCC,
 			users:   map[string]row{"joe": {Present: true, ExpiresAt: &past}},
-			wantErr: "your sign-in for app github expired on " + day + " (as it was recorded). Sign in again on your credentials page at " + page},
+			wantErr: "your sign-in for app github expired on " + day + " (as it was recorded). Sign in again on your MCP servers page at " + page},
 		{name: "client credentials: the sponsor's sign-in is never used", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentCC,
 			users:      map[string]row{"alice": {Secret: sponsorOK, Present: true, AllowAgents: true}},
 			wantSource: SourceClientCredentials, wantID: "client_credentials:app-1:joe", wantFetch: &joeRequest},
 		{name: "client credentials: a refusal passes through whole", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentCC,
 			tokensErr: errors.New(refused), wantFetch: &joeRequest, wantErr: refused},
+		{name: "client credentials: a refusal known before the provider is asked", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentEntra,
+			tokensErr: errors.New(refused), readyErr: errors.New(refused), wantFetch: &joeEntraRequest, wantErr: refused},
 		{name: "client credentials on a command runtime never resolves", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeCommand, caller: agentCC,
 			wantErr: "app github runs as one command process and cannot carry a credential per caller. Its manifest must use kind static"},
 		{name: "client credentials without the lane denies", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRemote, caller: agentCC, noLane: true,
@@ -274,29 +285,29 @@ func TestCredentialResolution(t *testing.T) {
 		{name: "rest: own row wins, token", kind: CredentialToken, runtime: RuntimeRest, caller: human, users: map[string]row{"alice": {Secret: ok, Present: true}}, wantSource: SourceOwn},
 		{name: "rest: own row wins, oauth", kind: CredentialOAuth, runtime: RuntimeRest, caller: human, users: map[string]row{"alice": {Secret: ok, Present: true}}, wantSource: SourceOwn},
 		{name: "rest: no token row denies", kind: CredentialToken, runtime: RuntimeRest, caller: human,
-			wantErr: "MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your credentials page at " + page},
+			wantErr: "MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your MCP servers page at " + page},
 		{name: "rest: no oauth row denies", kind: CredentialOAuth, runtime: RuntimeRest, caller: human,
-			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your credentials page at " + page},
+			wantErr: "MCP server github needs your own keycloak sign-in and you have not connected. Run straza connect github, or sign in on your MCP servers page at " + page},
 		{name: "rest: expired own row denies", kind: CredentialToken, runtime: RuntimeRest, caller: human,
 			users:   map[string]row{"alice": {Present: true, ExpiresAt: &past}},
-			wantErr: "your token for app github expired on " + day + " (as it was recorded). Paste a new one on your credentials page at " + page},
+			wantErr: "your token for app github expired on " + day + " (as it was recorded). Paste a new one on your MCP servers page at " + page},
 		{name: "rest: unopenable own row denies", kind: CredentialToken, runtime: RuntimeRest, caller: human, users: map[string]row{"alice": {Present: true}},
-			wantErr: "your token for app github cannot be opened by this server. Paste it again on your credentials page at " + page, wantFault: true},
+			wantErr: "your token for app github cannot be opened by this server. Paste it again on your MCP servers page at " + page, wantFault: true},
 		{name: "rest: sponsor with opt-in", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRest, caller: agent,
 			users: map[string]row{"alice": {Secret: sponsorOK, Present: true, AllowAgents: true}}, wantSource: SourceSponsor, wantOwner: "alice"},
 		{name: "rest: sponsor without opt-in", kind: CredentialToken, agents: AgentsSponsor, runtime: RuntimeRest, caller: agent,
 			users:   map[string]row{"alice": {Secret: sponsorOK, Present: true}},
-			wantErr: "agent joe-java-developer-agent has no token for app github, and its sponsor alice has not allowed agents on their github connection. alice allows it on their credentials page at " + page + ", or an administrator sets the agent's own with " + admin},
+			wantErr: "agent joe-java-developer-agent has no token for app github, and its sponsor alice has not allowed agents on their github connection. alice allows it on their MCP servers page at " + page + ", or an administrator sets the agent's own with " + admin},
 		{name: "rest: oauth sponsor without opt-in", kind: CredentialOAuth, agents: AgentsSponsor, runtime: RuntimeRest, caller: agent,
 			users:   map[string]row{"alice": {Secret: sponsorOK, Present: true}},
-			wantErr: "agent joe-java-developer-agent has no github sign-in of its own, and its sponsor alice has not allowed agents on their github connection. alice allows it on their credentials page at " + page},
+			wantErr: "agent joe-java-developer-agent has no github sign-in of its own, and its sponsor alice has not allowed agents on their github connection. alice allows it on their MCP servers page at " + page},
 		{name: "rest: agents shared", kind: CredentialToken, agents: AgentsShared, runtime: RuntimeRest, caller: agent, shared: shared, wantSource: SourceShared},
 		{name: "rest: agents shared, no shared row, oauth", kind: CredentialOAuth, agents: AgentsShared, runtime: RuntimeRest, caller: agent,
 			wantErr: "agent joe-java-developer-agent has no github sign-in of its own and no shared secret is set for the server. An administrator sets a shared one with strazactl apps secret set github, which asks for the value at a hidden prompt"},
 		{name: "rest: client credentials", kind: CredentialOAuth, agents: AgentsClientCredentials, runtime: RuntimeRest, caller: agentCC,
 			wantSource: SourceClientCredentials, wantID: "client_credentials:app-1:joe", wantFetch: &joeRequest},
 		{name: "rest: agents own denies", kind: CredentialToken, agents: AgentsOwn, runtime: RuntimeRest, caller: agent,
-			wantErr: "agent joe-java-developer-agent has no token for app github. Its sponsor alice sets one on their credentials page at " + page + ", or an administrator sets it with " + admin},
+			wantErr: "agent joe-java-developer-agent has no token for app github. Its sponsor alice sets one on their MCP servers page at " + page + ", or an administrator sets it with " + admin},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,7 +316,7 @@ func TestCredentialResolution(t *testing.T) {
 				secrets.shared["app-1"] = tc.shared
 			}
 			secrets.users["app-1"] = tc.users
-			tokens := &tableTokens{err: tc.tokensErr}
+			tokens := &tableTokens{err: tc.tokensErr, readyErr: tc.readyErr}
 			opts := Options{Store: testStore(t), Secrets: secrets, HealthInterval: time.Hour, ConnectPageURL: page, ClientTokens: tokens}
 			if tc.noPage {
 				opts.ConnectPageURL = ""
@@ -320,6 +331,23 @@ func TestCredentialResolution(t *testing.T) {
 				rt = NewRestRuntime("github", *mf.Straza.Runtime.Rest, mf.Straza.Credential.Inject, nil)
 			}
 			mgr.byName["github"] = &instance{app: store.App{ID: "app-1", Name: "github"}, manifest: mf, runtime: rt}
+			wantReady := tc.wantErr
+			if tc.wantFetch != nil {
+				wantReady = errText(tc.readyErr) // the provider can refuse too, and it is not asked
+			}
+			ready, err := mgr.CredentialReady("github", tc.caller)
+			if errText(err) != wantReady || ready.Secret != nil || len(tokens.requests) != 0 {
+				t.Errorf("CredentialReady = %+v, %v after %d token requests\nwant %q and no request", ready, err, len(tokens.requests), wantReady)
+			}
+			if tc.wantFetch != nil && (len(tokens.asked) != 1 || tokens.asked[0] != *tc.wantFetch) {
+				t.Errorf("Ready was asked about %+v, want exactly %+v", tokens.asked, *tc.wantFetch)
+			}
+			if err == nil && tc.wantFetch == nil && (ready.Source != tc.wantSource || ready.Owner != tc.wantOwner) {
+				t.Errorf("CredentialReady names the source %q of %q, want %q of %q", ready.Source, ready.Owner, tc.wantSource, tc.wantOwner)
+			}
+			if tc.wantFault && !ServerFault(err) {
+				t.Errorf("ServerFault(%v) = false, want a fault of this server", err)
+			}
 			got, err := mgr.Credential(context.Background(), "github", tc.caller)
 			switch {
 			case tc.wantFetch == nil && len(tokens.requests) != 0:
@@ -433,6 +461,9 @@ func TestSharedCredentialByRuntime(t *testing.T) {
 					inst.spawnRow = &Secret{ID: row.ID} // as the spawn records the row it injects
 				}
 				mgr.byName["github"] = inst
+				if ready, err := mgr.CredentialReady("github", Caller{UserID: "u-kim", User: "kim", GrantingRole: "r-b"}); errText(err) != wantErr || ready.Secret != nil {
+					t.Errorf("CredentialReady = %+v, %v\nwant %q", ready, err, wantErr)
+				}
 				got, err := mgr.Credential(context.Background(), "github", Caller{UserID: "u-kim", User: "kim", GrantingRole: "r-b"})
 				if wantErr != "" {
 					if err == nil || err.Error() != wantErr || got.Secret != nil {
@@ -449,13 +480,13 @@ func TestSharedCredentialByRuntime(t *testing.T) {
 }
 
 // TestProcessCallNamesItsStartRow pins the stored row that a call of a
-// command or oci server names: the row its process was started with. A
-// running process keeps that row, because SecretUpdated starts only a
-// parked process, so a server row set later, a server row removed while a
-// role row remains and a secret set again in place each leave the calls on
-// the start row, whose value the process still carries. A process stopped
-// and started again names the row of the new start. The call's credential
-// passes Manager.Call.
+// command or oci server names: the row its process was started with, whose
+// value the process carries. SecretUpdated starts the process again when a
+// start would now use another row or another value, so after a new server
+// row, a server row set over a role's, a server row removed while a role
+// row remains and a secret set again in place, a call names the row that
+// counts now. A process stopped and started again names the row of the new
+// start. The call's credential passes Manager.Call.
 func TestProcessCallNamesItsStartRow(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
@@ -467,6 +498,8 @@ func TestProcessCallNamesItsStartRow(t *testing.T) {
 	rowOld := &Secret{ID: "row-old", Value: "value-of-row-old"}
 	ra := &Secret{ID: "row-r-a", Value: "secret of r-a"}
 	server := &Secret{ID: "row-server", Value: "secret of the server"}
+	rowNew := &Secret{ID: "row-new", Value: "value-of-row-new"}
+	again := &Secret{ID: server.ID, Value: "secret of the server, set again"}
 	setServer := func(s *roleSecrets, v *Secret) {
 		s.mu.Lock()
 		s.server = v
@@ -484,24 +517,24 @@ func TestProcessCallNamesItsStartRow(t *testing.T) {
 		after         func(t *testing.T, mgr *Manager, s *roleSecrets, appID string)
 		want          *Secret
 	}{
-		{name: "a new server row after the start", runtime: RuntimeCommand, server: rowOld, want: rowOld,
+		{name: "a new server row after the start", runtime: RuntimeCommand, server: rowOld, want: rowNew,
 			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
-				setServer(s, &Secret{ID: "row-new", Value: "value-of-row-new"})
+				setServer(s, rowNew)
 				updated(t, mgr, appID)
 			}},
-		{name: "a server row set after a start on a role's row", runtime: RuntimeCommand, roles: map[string]*Secret{"r-a": ra}, want: ra,
+		{name: "a server row set after a start on a role's row", runtime: RuntimeCommand, roles: map[string]*Secret{"r-a": ra}, want: server,
 			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
 				setServer(s, server)
 				updated(t, mgr, appID)
 			}},
-		{name: "the server row removed while a role row remains", runtime: RuntimeCommand, server: server, roles: map[string]*Secret{"r-a": ra}, want: server,
+		{name: "the server row removed while a role row remains", runtime: RuntimeCommand, server: server, roles: map[string]*Secret{"r-a": ra}, want: ra,
 			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
 				setServer(s, nil)
 				updated(t, mgr, appID)
 			}},
-		{name: "the secret set again in place", runtime: RuntimeCommand, server: server, want: server,
+		{name: "the secret set again in place", runtime: RuntimeCommand, server: server, want: again,
 			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
-				setServer(s, &Secret{ID: server.ID, Value: "secret of the server, set again"})
+				setServer(s, again)
 				updated(t, mgr, appID)
 			}},
 		{name: "a stopped process started again", runtime: RuntimeCommand, roles: map[string]*Secret{"r-a": ra}, want: server,
@@ -515,7 +548,7 @@ func TestProcessCallNamesItsStartRow(t *testing.T) {
 				}
 				waitStatus(t, mgr, "proc", StatusRunning)
 			}},
-		{name: "an oci server row set after a start on a role's row", runtime: RuntimeOCI, roles: map[string]*Secret{"r-a": ra}, want: ra,
+		{name: "an oci server row set after a start on a role's row", runtime: RuntimeOCI, roles: map[string]*Secret{"r-a": ra}, want: server,
 			after: func(t *testing.T, mgr *Manager, s *roleSecrets, appID string) {
 				setServer(s, server)
 				updated(t, mgr, appID)

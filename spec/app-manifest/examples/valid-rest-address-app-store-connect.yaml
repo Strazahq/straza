@@ -1,0 +1,107 @@
+# A review attachment for App Store Connect (revisions 17 and 18), a file in
+# three steps: the first tool reserves the upload and its answer holds the
+# address, the second sends the file there without Straza's token, and the
+# third says that the upload is done, with the MD5 that the second answered.
+# The paths, the types and the place of the address are those of Apple's
+# OpenAPI document 4.6.1, operations appStoreReviewAttachments_createInstance
+# and appStoreReviewAttachments_updateInstance. The host is the one in Apple's
+# published examples. The descriptions are written for this example. Derived
+# from the published documents, not fired. The key id is made up.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: appstore
+server:
+  name: example/appstore
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.appstoreconnect.apple.com
+      tools:
+        - name: review_attachment_reserve
+          access: write
+          description: Reserves the upload of a file for the reviewer. The answer holds the address for upload_send.
+          request: {method: POST, path: /v1/appStoreReviewAttachments, encoding: json}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, attributes, relationships]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreReviewAttachments}
+                  attributes:
+                    type: object
+                    required: [fileName, fileSize]
+                    additionalProperties: false
+                    properties:
+                      fileName: {type: string, minLength: 1}
+                      fileSize: {type: integer, minimum: 1}
+                  relationships:
+                    type: object
+                    required: [appStoreReviewDetail]
+                    additionalProperties: false
+                    properties:
+                      appStoreReviewDetail:
+                        type: object
+                        required: [data]
+                        additionalProperties: false
+                        properties:
+                          data:
+                            type: object
+                            required: [type, id]
+                            additionalProperties: false
+                            properties:
+                              type: {type: string, const: appStoreReviewDetails}
+                              id: {type: string}
+        - name: upload_send
+          access: write
+          description: Sends the file to the address that review_attachment_reserve answered, and answers its MD5. When uploadOperations lists more than one address, stop and tell the user.
+          request:
+            method: PUT
+            encoding: raw
+            address:
+              hosts: ['*.blobstore.apple.com']
+              from:
+                review_attachment_reserve: data.attributes.uploadOperations[].url
+          body:
+            type: string
+            description: The file.
+            x-straza-file: {types: [image/png, application/pdf, application/zip], maxBytes: 20000000}
+        - name: review_attachment_finish
+          access: write
+          description: Says that the upload is done, with the MD5 that upload_send answered.
+          request: {method: PATCH, path: '/v1/appStoreReviewAttachments/{id}', encoding: json}
+          params:
+            id: {in: path, type: string, required: true, description: 'The id of the attachment, the same as data.id.'}
+          body:
+            type: object
+            required: [data]
+            additionalProperties: false
+            properties:
+              data:
+                type: object
+                required: [type, id, attributes]
+                additionalProperties: false
+                properties:
+                  type: {type: string, const: appStoreReviewAttachments}
+                  id: {type: string}
+                  attributes:
+                    type: object
+                    required: [uploaded, sourceFileChecksum]
+                    additionalProperties: false
+                    properties:
+                      uploaded: {type: boolean, const: true}
+                      sourceFileChecksum: {type: string, minLength: 32, maxLength: 32}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: self_signed
+      keyId: ABC123DEFG
+      subject: user
+      audience: appstoreconnect-v1

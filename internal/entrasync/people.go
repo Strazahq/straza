@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/entragraph"
@@ -22,6 +23,12 @@ type People struct {
 	Updated func(ctx context.Context, u store.User, changed []string, reason string)
 	// Disable disables the user and ends their sessions.
 	Disable func(ctx context.Context, userID, reason string) (store.User, error)
+	// Leftovers removes what Disable removes from the user u who is already
+	// not active, for example because an admin disabled u first, and answers
+	// the user as stored. The sync asks for it once in every pass that reads
+	// an account Entra does not let act, so with nothing left to remove it
+	// costs one read of u's rows.
+	Leftovers func(ctx context.Context, u store.User, reason string) store.User
 	// Enable enables the user and lifts the revocation a Disable wrote. A
 	// lock an admin set stays.
 	Enable func(ctx context.Context, userID string) (store.User, error)
@@ -76,10 +83,12 @@ func (s *Syncer) readsPeople() bool {
 // person makes the Straza user of the Entra account a match what Entra
 // says and answers that user. It finds the user by the Entra object id. A
 // user of another origin is taken over. With create, an account that has no
-// user gets one, or is linked to the user of its sign-in name when linkable
-// allows that, and otherwise the answer is ReasonNameTaken. Without create
-// such an account answers the zero user. The break-glass account, an agent
-// and a service are answered as they are and never written.
+// user gets one, or is linked to the user of its sign-in name, in any upper
+// and lower case, when linkable allows that, and otherwise the answer is
+// ReasonNameTaken. Several users whose names differ from it only in case are
+// ReasonNameTaken too. Without create such an account answers the zero user.
+// The break-glass account, an agent and a service are answered as they are
+// and never written.
 func (s *Syncer) person(ctx context.Context, a account, create bool) (store.User, string, error) {
 	protected := ""
 	if s.d.Protected != nil {
@@ -91,24 +100,28 @@ func (s *Syncer) person(ctx context.Context, a account, create bool) (store.User
 		if !create {
 			return store.User{}, "", nil
 		}
-		status := store.UserActive
-		if !a.enabled {
-			status = store.UserDisabled
+		named, err := s.d.Users.GetByUsernameAnyCase(ctx, a.upn)
+		if errors.Is(err, store.ErrNotFound) {
+			status := store.UserActive
+			if !a.enabled {
+				status = store.UserDisabled
+			}
+			u, err = s.d.Users.Create(ctx, store.User{
+				Username: a.upn, ExternalID: a.id, Email: a.mail, Display: a.display,
+				UserType: store.UserTypeHuman, Origin: store.OriginEntra, Status: status,
+			})
+			if err == nil {
+				s.d.People.Created(ctx, u, reasonCreated)
+				return u, "", nil
+			}
+			if !errors.Is(err, store.ErrConflict) {
+				return store.User{}, "", err
+			}
+			// A deleted user holds the name, or another writer just took it.
+			named, err = s.d.Users.GetByUsernameAnyCase(ctx, a.upn)
 		}
-		u, err = s.d.Users.Create(ctx, store.User{
-			Username: a.upn, ExternalID: a.id, Email: a.mail, Display: a.display,
-			UserType: store.UserTypeHuman, Origin: store.OriginEntra, Status: status,
-		})
-		if err == nil {
-			s.d.People.Created(ctx, u, reasonCreated)
-			return u, "", nil
-		}
-		if !errors.Is(err, store.ErrConflict) {
-			return store.User{}, "", err
-		}
-		named, err := s.d.Users.GetByUsername(ctx, a.upn)
 		switch {
-		case errors.Is(err, store.ErrNotFound):
+		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrConflict):
 			return store.User{}, ReasonNameTaken, nil
 		case err != nil:
 			return store.User{}, "", err
@@ -213,7 +226,9 @@ func isObjectID(s string) bool {
 func (s *Syncer) mirror(ctx context.Context, u store.User, a account) (store.User, error) {
 	if a.upn != "" {
 		var changed, agents []string
-		if u.Username != a.upn {
+		// A name that differs in nothing but the case is the same name, and
+		// a policy names a user as stored.
+		if !strings.EqualFold(u.Username, a.upn) {
 			// The rename is its own write, so the agents the person sponsors
 			// follow the new name. When another Straza user has that name,
 			// the old one stays and the other names are still written.
@@ -252,16 +267,31 @@ func (s *Syncer) mirror(ctx context.Context, u store.User, a account) (store.Use
 		}
 	}
 	switch {
-	case (a.removed || !a.enabled) && u.Status == store.UserActive:
+	case a.removed || !a.enabled:
 		reason := reasonDisabled
 		if a.removed {
 			reason = reasonDeleted
 		}
-		return s.d.People.Disable(ctx, u.ID, reason)
-	case !a.removed && a.enabled && u.Status != store.UserActive:
+		return s.disable(ctx, u, reason)
+	case u.Status != store.UserActive:
 		return s.d.People.Enable(ctx, u.ID)
 	}
 	return u, nil
+}
+
+// disable disables the user u for reason, and takes from a user who is
+// already not active what a disable takes. A pass meets an account once for
+// each group it is a member of, and takes from it at the first.
+func (s *Syncer) disable(ctx context.Context, u store.User, reason string) (store.User, error) {
+	met := s.barred[u.ID]
+	s.barred[u.ID] = true
+	switch {
+	case u.Status == store.UserActive:
+		return s.d.People.Disable(ctx, u.ID, reason)
+	case met:
+		return u, nil
+	}
+	return s.d.People.Leftovers(ctx, u, reason), nil
 }
 
 // feed asks Entra which users changed since the last pass and applies each

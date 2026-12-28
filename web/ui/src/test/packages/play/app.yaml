@@ -1,0 +1,401 @@
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: play-alpha
+  description: Google Play Console for app.alpha only, through the Play Developer API
+server:
+  name: local/play-alpha
+  version: "0.1.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://androidpublisher.googleapis.com
+      tools:
+        - name: edit_get
+          access: read
+          description: Reads an edit (its id and expiry). Google edits.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+        - name: edit_validate
+          access: read
+          description: Checks an edit's changes without committing them. Google edits.validate.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}:validate'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+        - name: details_get
+          access: read
+          description: Reads the app's contact email, phone, website and default language in an edit. Google edits.details.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/details'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+        - name: listings_list
+          access: read
+          description: Lists the store listing texts of every language in an edit (title, short and full description, video). Google edits.listings.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/listings'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+          maxResponseBytes: 4194304
+        - name: listing_get
+          access: read
+          description: Reads the store listing texts of one language in an edit. Google edits.listings.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/listings/{language}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            language: {in: path, type: string, required: true, description: 'BCP 47 tag, such as en-US, sk or cs-CZ.'}
+        - name: images_list
+          access: read
+          description: Lists the images of one type in one language in an edit, with their SHA-256. Google edits.images.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/listings/{language}/{imageType}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            language: {in: path, type: string, required: true, description: 'The language as a BCP 47 tag, such as en-US; the edit must hold a store listing in it.'}
+            imageType: {in: path, type: string, required: true, enum: [phoneScreenshots, sevenInchScreenshots, tenInchScreenshots, tvScreenshots, wearScreenshots, icon, featureGraphic, tvBanner], description: 'The type of image to list, such as phoneScreenshots or featureGraphic.'}
+        - name: tracks_list
+          access: read
+          description: Lists every track with its releases (version codes, status, rollout share, notes) in an edit. Google edits.tracks.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/tracks'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+          maxResponseBytes: 4194304
+        - name: track_get
+          access: read
+          description: Reads one track with its releases in an edit. Google edits.tracks.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/tracks/{track}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            track: {in: path, type: string, required: true, description: 'production, beta, alpha, internal or a closed track''s name.'}
+        - name: bundles_list
+          access: read
+          description: Lists the app bundles uploaded to an edit (version codes and hashes). Google edits.bundles.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/bundles'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+          maxResponseBytes: 4194304
+        - name: testers_get
+          access: read
+          description: Reads the Google Groups that may test on a testing track. Google edits.testers.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/testers/{track}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            track: {in: path, type: string, required: true, description: 'The track to read from, such as alpha, beta or a closed testing track''s name.'}
+        - name: country_availability_get
+          access: read
+          description: Reads a track's country availability. Google edits.countryavailability.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/countryAvailability/{track}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            track: {in: path, type: string, required: true, description: 'The track to read from, such as production.'}
+        - name: releases_list
+          access: read
+          description: Lists a track's releases outside an edit, as they are live. Google applications.tracks.releases.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{applicationsId}/tracks/{tracksId}/releases'}
+          params:
+            applicationsId: {in: path, type: string, fixed: "app.alpha"}
+            tracksId: {in: path, type: string, required: true, description: 'The track, such as production or internal.'}
+        - name: reviews_list
+          access: read
+          description: Lists recent user reviews with comments (Google gives the last week, production versions only). Needs the Reply to reviews permission. Google reviews.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/reviews'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            maxResults: {in: query, type: integer, description: 'How many reviews to return on a page, 10 by default and at most 100.'}
+            startIndex: {in: query, type: integer, description: 'The index of the first review to return.'}
+            token: {in: query, type: string, description: 'The page token from the previous answer.'}
+            translationLanguage: {in: query, type: string, description: 'The language to translate the review texts into, with or without a country, such as en; the original then comes back in originalText.'}
+          maxResponseBytes: 4194304
+        - name: review_get
+          access: read
+          description: Reads one user review. Google reviews.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/reviews/{reviewId}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            reviewId: {in: path, type: string, required: true, description: 'The review''s id from reviews_list.'}
+            translationLanguage: {in: query, type: string, description: 'The language to translate the review text into, with or without a country, such as en; the original then comes back in originalText.'}
+        - name: onetime_products_list
+          access: read
+          description: Lists the one-time products (in-app purchases) with their purchase options and regional prices. Google monetization.onetimeproducts.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/oneTimeProducts'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            pageSize: {in: query, type: integer, description: 'How many products to return at most, 50 by default and never more than 1000.'}
+            pageToken: {in: query, type: string, description: 'The page token from the previous answer, sent with the same other arguments.'}
+          maxResponseBytes: 4194304
+        - name: onetime_product_get
+          access: read
+          description: Reads one one-time product with its regionsVersion, which onetime_product_patch needs. Google monetization.onetimeproducts.get.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/oneTimeProducts/{productId}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            productId: {in: path, type: string, required: true, description: 'The product''s id from onetime_products_list.'}
+        - name: inapp_products_list
+          access: read
+          description: Lists in-app products in the older API, for products made before the new one. Google inappproducts.list.
+          request: {method: GET, path: '/androidpublisher/v3/applications/{packageName}/inappproducts'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            token: {in: query, type: string, description: 'The page token from the previous answer; without it the list starts at the first product.'}
+          maxResponseBytes: 4194304
+        - name: edit_insert
+          access: write
+          description: Opens a new edit, a private copy of the app's store state; call with body {}. Opening one closes this account's earlier open edit. Google edits.insert.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/edits', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+          body:
+            type: object
+            additionalProperties: false
+            properties: {}
+        - name: details_patch
+          access: write
+          description: Changes the contact email, phone, website or default language in an edit. Google edits.details.patch.
+          request: {method: PATCH, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/details', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+          body:
+            type: object
+            minProperties: 1
+            additionalProperties: false
+            properties:
+              contactEmail: {type: string, format: email}
+              contactPhone: {type: string}
+              contactWebsite: {type: string, format: uri}
+              defaultLanguage: {type: string}
+        - name: listing_patch
+          access: write
+          description: Changes the store listing texts of one language in an edit (title, short and full description, video). Google edits.listings.patch.
+          request: {method: PATCH, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/listings/{language}', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            language: {in: path, type: string, required: true, description: 'BCP 47 tag, such as en-US.'}
+          body:
+            type: object
+            minProperties: 1
+            additionalProperties: false
+            properties:
+              language: {type: string}
+              title: {type: string}
+              shortDescription: {type: string}
+              fullDescription: {type: string}
+              video: {type: string}
+        - name: bundle_upload
+          access: write
+          description: Sends the app file (.aab) into an edit and answers its version code. Nobody gets it before a track names that version code and edit_commit runs. Google edits.bundles.upload.
+          request: {method: POST, path: '/upload/androidpublisher/v3/applications/{packageName}/edits/{editId}/bundles', encoding: raw}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            uploadType: {in: query, type: string, fixed: media}
+          body:
+            type: string
+            description: The app file, signed with the upload key.
+            x-straza-file: {types: [application/zip], maxBytes: 200000000, sendAs: application/octet-stream}
+        - name: image_upload
+          access: write
+          description: Adds one picture to a language's store listing in an edit. Google adds it to the pictures of that type that are there, so call images_delete_all first to replace them. Google edits.images.upload.
+          request: {method: POST, path: '/upload/androidpublisher/v3/applications/{packageName}/edits/{editId}/listings/{language}/{imageType}', encoding: raw}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            language: {in: path, type: string, required: true, description: 'The language as a BCP 47 tag, such as en-US; the edit must hold a store listing in it.'}
+            imageType: {in: path, type: string, required: true, enum: [phoneScreenshots, sevenInchScreenshots, tenInchScreenshots, tvScreenshots, wearScreenshots, icon, featureGraphic, tvBanner], description: 'The type of picture, such as phoneScreenshots or icon.'}
+            uploadType: {in: query, type: string, fixed: media}
+          body:
+            type: string
+            description: The picture.
+            x-straza-file: {types: [image/png, image/jpeg], maxBytes: 15728640}
+        - name: images_delete_all
+          access: write
+          description: Removes all pictures of one type in one language from an edit, before new ones go in. The store page keeps the old ones until edit_commit. Google edits.images.deleteall.
+          request: {method: DELETE, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/listings/{language}/{imageType}'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            language: {in: path, type: string, required: true, description: 'The language as a BCP 47 tag, such as en-US.'}
+            imageType: {in: path, type: string, required: true, enum: [phoneScreenshots, sevenInchScreenshots, tenInchScreenshots, tvScreenshots, wearScreenshots, icon, featureGraphic, tvBanner], description: 'The type of picture to remove, such as phoneScreenshots.'}
+        - name: track_update_testing
+          access: write
+          description: Sets the releases of a testing track (internal, alpha or beta) in an edit, by the version codes that bundle_upload answered. Google edits.tracks.update.
+          request: {method: PUT, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/tracks/{track}', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            track: {in: path, type: string, required: true, enum: [internal, alpha, beta], description: 'The testing track to change; the same as body track.'}
+          body:
+            type: object
+            required: [track, releases]
+            additionalProperties: false
+            properties:
+              track: {type: string, enum: [internal, alpha, beta]}
+              releases:
+                type: array
+                maxItems: 4
+                items:
+                  type: object
+                  required: [status]
+                  additionalProperties: false
+                  properties:
+                    name: {type: string}
+                    versionCodes: {type: array, items: {type: string}}
+                    status: {type: string, enum: [draft, inProgress, halted, completed]}
+                    userFraction: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+                    releaseNotes:
+                      type: array
+                      items: {type: object, required: [language, text], additionalProperties: false, properties: {language: {type: string}, text: {type: string}}}
+                    inAppUpdatePriority: {type: integer, minimum: 0, maximum: 5}
+        - name: edit_commit
+          access: write
+          description: Commits an edit, which sends all its changes to Google's review and then live (with managed publishing on, they wait for Publish in Play Console). Never cancels a change in review. Waits for approval. Google edits.commit. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}:commit'}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            changesNotSentForReview: {in: query, type: boolean, description: 'After a rejection, keep these changes until someone sends them for review in Play Console. Google refuses it on some tracks with managed publishing off.'}
+            changesInReviewBehavior: {in: query, type: string, fixed: ERROR_IF_IN_REVIEW}
+        - name: track_update_production
+          access: write
+          description: Sets the releases of the production track in an edit, with status, rollout share (userFraction) and countries. Live after edit_commit and review. Waits for approval. Google edits.tracks.update. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PUT, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/tracks/{track}', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            track: {in: path, type: string, fixed: production}
+          body:
+            type: object
+            required: [track, releases]
+            additionalProperties: false
+            properties:
+              track: {type: string, const: production}
+              releases:
+                type: array
+                maxItems: 4
+                items:
+                  type: object
+                  required: [status]
+                  additionalProperties: false
+                  properties:
+                    name: {type: string}
+                    versionCodes: {type: array, items: {type: string}}
+                    status: {type: string, enum: [draft, inProgress, halted, completed]}
+                    userFraction: {type: number, exclusiveMinimum: 0, exclusiveMaximum: 1}
+                    releaseNotes:
+                      type: array
+                      items: {type: object, required: [language, text], additionalProperties: false, properties: {language: {type: string}, text: {type: string}}}
+                    countryTargeting:
+                      type: object
+                      additionalProperties: false
+                      properties:
+                        countries: {type: array, items: {type: string}}
+                        includeRestOfWorld: {type: boolean}
+                    inAppUpdatePriority: {type: integer, minimum: 0, maximum: 5}
+        - name: testers_patch
+          access: write
+          description: Changes which Google Groups may test on a testing track. Waits for approval. Google edits.testers.patch. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/androidpublisher/v3/applications/{packageName}/edits/{editId}/testers/{track}', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            editId: {in: path, type: string, required: true, description: 'The edit''s id from edit_insert.'}
+            track: {in: path, type: string, required: true, enum: [internal, alpha, beta], description: 'The testing track whose testers change.'}
+          body:
+            type: object
+            required: [googleGroups]
+            additionalProperties: false
+            properties:
+              googleGroups: {type: array, items: {type: string, format: email}}
+        - name: review_reply
+          access: write
+          description: Replies publicly to a user review, or replaces the reply (at most 350 characters). Waits for approval. Google reviews.reply. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/reviews/{reviewId}:reply', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            reviewId: {in: path, type: string, required: true, description: 'The id of the review to answer, from reviews_list.'}
+          body:
+            type: object
+            required: [replyText]
+            additionalProperties: false
+            properties:
+              replyText: {type: string, minLength: 1, maxLength: 350}
+        - name: onetime_product_patch
+          access: write
+          description: Changes a one-time product's listings or regional prices and availability; regionsVersion from onetime_product_get. Never creates a product. Waits for approval. Google monetization.onetimeproducts.patch (body shape not verified). When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: PATCH, path: '/androidpublisher/v3/applications/{packageName}/onetimeproducts/{productId}', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+            productId: {in: path, type: string, required: true, description: 'The product''s id from onetime_products_list; the same as body productId.'}
+            updateMask: {in: query, type: string, required: true, description: 'The fields changed, comma-separated, such as listings or purchaseOptions.'}
+            regionsVersion_version: {in: query, name: regionsVersion.version, type: string, required: true, description: 'The version of the available regions that the product''s prices use, from regionsVersion in onetime_product_get.'}
+            allowMissing: {in: query, type: boolean, fixed: false}
+            latencyTolerance: {in: query, type: string, enum: [PRODUCT_UPDATE_LATENCY_TOLERANCE_LATENCY_SENSITIVE, PRODUCT_UPDATE_LATENCY_TOLERANCE_LATENCY_TOLERANT], description: 'How soon the change must reach devices: LATENCY_SENSITIVE, the default, takes minutes and rarely a few hours, LATENCY_TOLERANT up to 24 hours.'}
+          body:
+            type: object
+            required: [packageName, productId]
+            additionalProperties: false
+            properties:
+              packageName: {type: string, const: "app.alpha"}
+              productId: {type: string}
+              listings:
+                type: array
+                items: {type: object, required: [languageCode, title], additionalProperties: false, properties: {languageCode: {type: string}, title: {type: string}, description: {type: string}}}
+              purchaseOptions:
+                type: array
+                items:
+                  type: object
+                  required: [purchaseOptionId]
+                  additionalProperties: false
+                  properties:
+                    purchaseOptionId: {type: string}
+                    buyOption: {type: object}
+                    newRegionsConfig: {type: object}
+                    regionalPricingAndAvailabilityConfigs:
+                      type: array
+                      items:
+                        type: object
+                        required: [regionCode]
+                        additionalProperties: false
+                        properties:
+                          regionCode: {type: string}
+                          availability: {type: string, enum: [AVAILABLE, NO_LONGER_AVAILABLE, AVAILABLE_IF_RELEASED, AVAILABLE_FOR_OFFERS_ONLY]}
+                          price:
+                            type: object
+                            required: [currencyCode]
+                            additionalProperties: false
+                            properties:
+                              currencyCode: {type: string}
+                              units: {type: string}
+                              nanos: {type: integer}
+        - name: data_safety_set
+          access: write
+          description: Replaces the Data safety form's answers with the CSV Play Console exports. A public declaration, so it waits for approval. Google applications.dataSafety. When the answer says the ticket is pending, tell the user once and go on with other work. Start a background timer or agent that reads straza__approval_status with the ref after 2, 5, 15 and 30 minutes, then every hour until it expires. Once approved, make exactly the same call again. Stop if it is denied or expired.
+          request: {method: POST, path: '/androidpublisher/v3/applications/{packageName}/dataSafety', encoding: json}
+          params:
+            packageName: {in: path, type: string, fixed: "app.alpha"}
+          body:
+            type: object
+            required: [safetyLabels]
+            additionalProperties: false
+            properties:
+              safetyLabels: {type: string, minLength: 1}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: assertion
+      tokenUrl: https://oauth2.googleapis.com/token
+      clientId: REPLACE-WITH-THE-SERVICE-ACCOUNT@PROJECT.iam.gserviceaccount.com
+      scopes: [https://www.googleapis.com/auth/androidpublisher]
+  limits:
+    rps: 2
+    timeoutSeconds: 120

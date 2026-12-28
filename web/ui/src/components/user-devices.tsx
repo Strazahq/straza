@@ -41,7 +41,7 @@ export function UserDevices({ user, nonce, onRevokeDevice, onRevokeKey, onChange
   if (agent) {
     rows.push({
       label: KEY_FACT,
-      value: posture ? <UserKey id={user.id} name={user.username} posture={posture} onRevoke={onRevokeKey} onChanged={onChanged} /> : <Waiting read={key} word={READING_KEY} subject={SUBJECT_KEY} />,
+      value: posture ? <UserKey id={user.id} name={user.username} posture={posture} starts={user.can_start_session} onRevoke={onRevokeKey} onChanged={onChanged} /> : <Waiting read={key} word={READING_KEY} subject={SUBJECT_KEY} />,
     });
   }
   rows.push({

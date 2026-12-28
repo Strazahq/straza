@@ -11,9 +11,9 @@ import (
 	"unicode/utf8"
 )
 
-// HourlyNamesPerHour is how many rows of the kinds call, catalog and result
-// one hour of audit_hourly holds. Apply counts a new name past it in the
-// kind's ".rest" row of the hour.
+// HourlyNamesPerHour is how many rows of the kinds call, catalog, result and
+// approved one hour of audit_hourly holds. Apply counts a new name past it
+// in the kind's ".rest" row of the hour.
 const HourlyNamesPerHour = 500
 
 // ErrHourlyCursorMoved is Apply's answer when the cursor row is missing or
@@ -34,7 +34,7 @@ const (
 )
 
 // hourlyCapped are the kinds whose names an hour holds HourlyNamesPerHour of.
-var hourlyCapped = map[string]bool{"call": true, "catalog": true, "result": true}
+var hourlyCapped = map[string]bool{"call": true, "catalog": true, "result": true, "approved": true}
 
 type auditHourlyRepo struct{ s *sqlStore }
 
@@ -75,8 +75,8 @@ func (r auditHourlyRepo) Position(ctx context.Context) (HourlyCursor, error) {
 }
 
 func (r auditHourlyRepo) Start(ctx context.Context, seq int64) error {
-	_, err := r.s.exec(ctx, `INSERT INTO audit_hourly_cursor (id, seq, holds, updated_at) VALUES (1, $1, '', $2)
-		ON CONFLICT (id) DO NOTHING`, seq, r.s.tArg(now()))
+	_, err := r.s.exec(ctx, `INSERT INTO audit_hourly_cursor (id, seq, holds, updated_at, approved_seq) VALUES (1, $1, '', $2, $3)
+		ON CONFLICT (id) DO NOTHING`, seq, r.s.tArg(now()), seq)
 	return err
 }
 
@@ -89,9 +89,11 @@ func (r auditHourlyRepo) Apply(ctx context.Context, from, to int64, deltas []Hou
 	return r.s.tx(ctx, func(tx *sql.Tx) error {
 		// The cursor moves first. Its row lock on Postgres holds a second
 		// writer from the same seq until this one ends, and that writer
-		// then matches no row.
-		res, err := tx.ExecContext(ctx, r.s.q(`UPDATE audit_hourly_cursor SET seq = $1, holds = $2, updated_at = $3
-			WHERE id = 1 AND seq = $4`), to, strings.ReplaceAll(holds, "\x00", ""), r.s.tArg(now()), from)
+		// then matches no row. approved_seq moves with seq, which the
+		// database demands, so a strazad of a release that counts no
+		// approved requests by tool cannot move the cursor.
+		res, err := tx.ExecContext(ctx, r.s.q(`UPDATE audit_hourly_cursor SET seq = $1, holds = $2, updated_at = $3, approved_seq = $4
+			WHERE id = 1 AND seq = $5`), to, strings.ReplaceAll(holds, "\x00", ""), r.s.tArg(now()), to, from)
 		if err != nil {
 			return r.s.mapErr(err)
 		}
@@ -113,7 +115,7 @@ func (r auditHourlyRepo) Apply(ctx context.Context, from, to int64, deltas []Hou
 			return nil
 		}
 		_, err = tx.ExecContext(ctx, r.s.q(`DELETE FROM audit_hourly
-			WHERE kind IN ('call', 'catalog', 'result') AND n = 0 AND hour IN (`+hourList(len(hours))+`)`), hours...)
+			WHERE kind IN ('call', 'catalog', 'result', 'approved') AND n = 0 AND hour IN (`+hourList(len(hours))+`)`), hours...)
 		return r.s.mapErr(err)
 	})
 }
@@ -149,7 +151,7 @@ func (r auditHourlyRepo) names(ctx context.Context, tx *sql.Tx, hours []any) (ma
 		return names, nil
 	}
 	rows, err := tx.QueryContext(ctx, r.s.q(`SELECT kind, hour, app, tool, outcome FROM audit_hourly
-		WHERE kind IN ('call', 'catalog', 'result') AND hour IN (`+hourList(len(hours))+`)`), hours...)
+		WHERE kind IN ('call', 'catalog', 'result', 'approved') AND hour IN (`+hourList(len(hours))+`)`), hours...)
 	if err != nil {
 		return nil, r.s.mapErr(err)
 	}
@@ -354,6 +356,16 @@ func (r auditHourlyRepo) Sums(ctx context.Context, kind string, since, until tim
 }
 
 func (r auditHourlyRepo) Stopped(ctx context.Context, since, until time.Time, limit int) ([]HourlyGroup, error) {
+	return r.groups(ctx, `kind = 'call' AND outcome IN ('denied', 'approval')`, since, until, limit)
+}
+
+func (r auditHourlyRepo) Approved(ctx context.Context, since, until time.Time, limit int) ([]HourlyGroup, error) {
+	return r.groups(ctx, `kind = 'approved' AND (app <> '' OR tool <> '')`, since, until, limit)
+}
+
+// groups answers the rows that match by app, tool and outcome, as Stopped
+// orders and bounds them.
+func (r auditHourlyRepo) groups(ctx context.Context, match string, since, until time.Time, limit int) ([]HourlyGroup, error) {
 	cond, args := r.hoursIn(nil, since, until)
 	args = append(args, limit)
 	// A group names the newest record of its rows above zero, as the walk
@@ -361,7 +373,7 @@ func (r auditHourlyRepo) Stopped(ctx context.Context, since, until time.Time, li
 	// the group.
 	rows, err := r.s.query(ctx, `SELECT app, tool, outcome, CAST(SUM(n) AS BIGINT) AS sum_n,
 			MAX(CASE WHEN n > 0 THEN last_seq ELSE 0 END) FROM audit_hourly
-		WHERE kind = 'call' AND outcome IN ('denied', 'approval')`+cond+`
+		WHERE `+match+cond+`
 		GROUP BY app, tool, outcome HAVING SUM(n) > 0
 		ORDER BY sum_n DESC, app, tool, outcome LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
@@ -407,7 +419,7 @@ func (r auditHourlyRepo) Servers(ctx context.Context, since, until time.Time, li
 func (r auditHourlyRepo) NamesCut(ctx context.Context, since, until time.Time) (bool, error) {
 	var one int
 	cond, args := r.hoursIn(nil, since, until)
-	err := r.s.queryRow(ctx, `SELECT 1 FROM audit_hourly WHERE kind IN ('call.rest', 'catalog.rest', 'result.rest')`+cond+` LIMIT 1`, args...).Scan(&one)
+	err := r.s.queryRow(ctx, `SELECT 1 FROM audit_hourly WHERE kind IN ('call.rest', 'catalog.rest', 'result.rest', 'approved.rest')`+cond+` LIMIT 1`, args...).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}

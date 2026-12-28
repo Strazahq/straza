@@ -35,12 +35,13 @@
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
   --radius-pill: var(--round);
-  /* The six text sizes of tokens.css as classes. Only dense carries a line
+  /* The seven text sizes of tokens.css as classes. Only dense carries a line
    * height, because the console uses it in place of text-sm. */
   --text-caption: var(--fs-caption);
   --text-dense: var(--fs-dense);
   --text-dense--line-height: calc(20 / 14);
   --text-body: var(--fs-body);
+  --text-read: var(--fs-read);
   --text-section: var(--fs-section);
   --text-title: var(--fs-title);
   --text-stat: var(--fs-stat);

@@ -3,14 +3,15 @@ import { PlayIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { KindTile } from "@/components/kind-icon";
 import { EntraTag, OpenInEntra } from "@/components/entra-account";
+import { HelpTip } from "@/components/help-tip";
 import { PageHead } from "@/components/page-head";
 import { KindChip, MUTED, SponsorName, StateChips } from "@/components/user-parts";
 import { type Stop, StopMenu } from "@/components/user-stop-menu";
 import type { UserDetail } from "@/lib/api";
 import { TEST_A_CALL } from "@/lib/policy-words";
 import { routeByKey } from "@/lib/routes";
-import { entraAccount, refusal, tileStatus, userKind, userState } from "@/lib/user-look";
-import { NOT_SEEN_YET, NO_SPONSOR, SPONSORED_BY, agencyLine, lastSeenLine, sponsorsLine, whatAgent, whereFrom } from "@/lib/user-words";
+import { entraAccount, notGoverned, refusal, tileStatus, userKind, userState } from "@/lib/user-look";
+import { NOT_GOVERNED, NOT_GOVERNED_WHY, NOT_SEEN_YET, NO_SPONSOR, SPONSORED_BY, agencyLine, lastSeenLine, sponsorsLine, whatAgent, whereFrom } from "@/lib/user-words";
 import { agoLong } from "@/lib/words";
 
 const route = routeByKey("users");
@@ -52,8 +53,8 @@ type Props = {
 };
 
 // UserHead is the head of a user's page: the crumbs, the kind tile, the
-// name with the kind and the state beside it, the sentence, Test a call
-// and Stop access.
+// name with the kind and the state beside it, why an agent is not governed
+// behind a help icon, the sentence, Test a call and Stop access.
 export function UserHead({ user, sponsorID, canTest, sessions, entraOwned, onTest, onStop }: Props) {
   const title = user.display || user.username;
   const state = userState(user);
@@ -68,6 +69,7 @@ export function UserHead({ user, sponsorID, canTest, sessions, entraOwned, onTes
           {title !== user.username && <span className={MUTED + " min-w-0 font-mono [overflow-wrap:anywhere]"} data-sign-in>{user.username}</span>}
           <KindChip user={user} />
           <StateChips user={user} />
+          {notGoverned(user) && <HelpTip label={NOT_GOVERNED} text={NOT_GOVERNED_WHY} />}
         </>
       }
       description={<Sentence user={user} sponsorID={sponsorID} />}

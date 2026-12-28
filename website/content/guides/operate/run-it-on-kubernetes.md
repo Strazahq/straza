@@ -4,7 +4,7 @@ description: Run strazad on a throwaway kind cluster through the Helm chart, sig
 summary: >-
   You install the Helm chart on a throwaway kind cluster in the standalone profile: one pod with
   its own store, event broker and sign-in page. Through a port-forward you sign in as the admin
-  and ask what the server decides for `rm -rf`. The starter policy denies it with its reason,
+  and ask what the server decides for a sample command. The starter policy denies it with its reason,
   and you delete the cluster.
 aliases:
   - /get-started/run-it-on-kubernetes/
@@ -18,7 +18,7 @@ modes: [console, cli]
 mode_default: cli
 tested:
   version: v1.1.0-117-g106081a8
-  platform: A Linux host with Helm 3.16.4 and no Kubernetes cluster, so the cluster, the image build and load, the install, the pod checks, the port-forward and the teardown were not run, and their pasted outputs come from the kind walk of 2026-09-19 at v1.0.0-1235-ge8f5cdea. The install's values and the chart's notes were rendered with helm template from chart 1.1.0, and the version and readiness checks, the login with the form post the sign-in page sends and the simulated deny ran against a standalone strazad in an Alpine 3.20 container. The console steps were not clicked. The browser sign-ins of the console and of strazactl login were written from the code on 2026-10-22 and not walked, and strazactl no longer signs in
+  platform: A Linux host with Helm 3.16.4 and no Kubernetes cluster, so the cluster, the image build and load, the install, the pod checks, the port-forward and the teardown were not run, and their pasted outputs come from the kind walk of 2026-09-19 at v1.0.0-1235-ge8f5cdea. The install's values and the chart's notes were rendered with helm template from chart 1.1.0, and the version and readiness checks, the login with the form post the sign-in page sends and the simulated deny ran against a standalone strazad in an Alpine 3.20 container. The simulated deny ran again on 2026-12-23 against a fresh standalone strazad in the same kind of container. The console steps were not clicked. The browser sign-ins of the console and of strazactl login were written from the code on 2026-10-22 and not walked, and strazactl no longer signs in
   except: every cluster step from kind to teardown, whose outputs come from an earlier walk, the console steps and the browser sign-ins
   date: 2026-10-06
 applies_to: standalone
@@ -26,7 +26,7 @@ keywords: kubernetes kind helm chart tutorial port-forward
 ---
 
 
-You run strazad on a throwaway Kubernetes cluster on your own machine through the Helm chart, and work as its admin from two terminals and a browser. You sign in through a port-forward and ask the server what it decides for `rm -rf`. At the end you have read one deny with its reason, and you delete the cluster.
+You run strazad on a throwaway Kubernetes cluster on your own machine through the Helm chart, and work as its admin from two terminals and a browser. You sign in through a port-forward and ask the server what it decides for a sample command. At the end you have read one deny with its reason, and you delete the cluster.
 
 The chart runs in its standalone profile here: one pod with an embedded database, an embedded event broker and the built-in sign-in page. No external service stands between you and the first decision.
 
@@ -125,7 +125,7 @@ The load copies the image into the node's own image store. That is what lets the
 ## Install the chart
 
 
-The chart's defaults describe the enterprise shape: two replicas, a bundled Postgres, a bundled NATS and an external identity provider. Three values turn it into the one-pod standalone shape of this tutorial. The image is `ghcr.io/strazahq/straza` at the chart's appVersion, which is 2.0.0 for this release.
+The chart's defaults describe the enterprise shape: two replicas, a bundled Postgres, a bundled NATS and an external identity provider. Three values turn it into the one-pod standalone shape of this tutorial. The image is `ghcr.io/strazahq/straza` at the chart's appVersion, which is 2.6.0 for this release.
 
 {{< command terminal="Terminal 1" purpose="the repository root" >}}
 ```sh
@@ -136,7 +136,7 @@ helm install straza deploy/helm/straza \
 ```
 {{< /command >}}
 
-{{< see >}}The release status `deployed`, followed by the chart's notes. They name the release `straza-straza`, the image `ghcr.io/strazahq/straza:2.5.0` or your own tag, the profile `standalone`, one replica, the public address `http://127.0.0.1:18420`, embedded per-pod events and a per-pod SQLite store.{{< /see >}}
+{{< see >}}The release status `deployed`, followed by the chart's notes. They name the release `straza-straza`, the image `ghcr.io/strazahq/straza:2.6.0` or your own tag, the profile `standalone`, one replica, the public address `http://127.0.0.1:18420`, embedded per-pod events and a per-pod SQLite store.{{< /see >}}
 
 Each value has a reason:
 
@@ -144,7 +144,7 @@ Each value has a reason:
 |---|---|
 | `profile=standalone` | Selects the embedded store and broker, and drops the bundled backends, which the chart renders only under the enterprise profile. |
 | `replicaCount=1` | Has to go with the standalone profile. The chart refuses to render a standalone release with more than one replica, because each pod would own its own SQLite file. |
-| `publicUrl` | The address your clients dial. It becomes the issuer inside every session token and the base of every link the server hands out, including the sign-in page the console sends you to in a moment, so it has to be the port-forward address you open next. Left empty, the chart derives the in-cluster Service name `http://straza-straza.default.svc:8420`, which is right for clients inside the cluster and unreachable from your browser. |
+| `publicUrl` | The address your clients dial. It becomes the issuer inside every session token and the base of the links the server hands out. The sign-in page returns you only to the console at this address, so it has to be the port-forward address you open next. Left empty, the chart derives the in-cluster Service name `http://straza-straza.default.svc:8420`, which is right for clients inside the cluster and unreachable from your browser. |
 
 `--wait` returns once the pod passes its readiness probe. Check the pod:
 
@@ -228,18 +228,18 @@ Both forms of this step start in the console, where a person signs in. Open `htt
 
 1. The tab goes to the page titled Sign in to Straza.
 2. Enter `admin` and the password from the pod log, and press **Sign in**.
-3. The tab comes back to the console, which says `Signing you in`.
+3. The tab comes back to the console.
 
 {{< see >}}The console opens on **Overview**. The foot of the sidebar says `standalone` and the server's build.{{< /see >}}
 
-The address of the sign-in page is the `publicUrl` from the install, and that is the reason the value had to be the port-forward address.
+The sign-in page returns you only to the console at the `publicUrl` from the install.
 
 {{< cli >}}
 `strazactl` has no sign-in of its own. It runs on an admin API token that you mint in the console.
 
 {{< clicks "Settings" "Mint a token" >}}
 
-Name it `admin-terminal`, pick `expires in 30 days` and the job **Full root**, press **Mint token**, and copy the token from the sheet that follows, because it is shown only once. Then give it and the server address to `strazactl`. Paste the token at the `read` line and press Enter. `read -rs` reads the pasted token without showing it and keeps it out of the shell history.
+Name it `admin-terminal`, pick `30 days` under **Lifetime** and the job **Full root**, press **Mint token**, and copy the token from the sheet that follows, because it is shown only once. Then give it and the server address to `strazactl`. Paste the token at the `read` line and press Enter. `read -rs` reads the pasted token without showing it and keeps it out of the shell history.
 
 {{< command terminal="Terminal 1" purpose="administration" >}}
 ```sh
@@ -252,49 +252,49 @@ Whoever holds the token acts as an administrator until it expires or is revoked,
 {{< /cli >}}
 
 {{< fails >}}
-An address at `straza-straza.default.svc`
-: The release was installed without `publicUrl`, and a browser on your machine cannot resolve that name. Run `helm uninstall straza` and run the install block again with the value. Then read the new admin password from the new pod's log, because the data directory went away with the old pod.
+`This sign-in link is not valid`, with an address at `straza-straza.default.svc`
+: The release was installed without `publicUrl`, so the server accepts a sign-in only from its in-cluster address. Run `helm uninstall straza`, then run the install block with the value. Restart the port-forward in Terminal 2, because it was tied to the old pod. Then read the new admin password from the new pod's log.
 {{< /fails >}}
 
 ## Read the deny
 
 
-Now ask the server what it would decide for a command, before any agent is enrolled. Neither form runs the command or records anything.
+Now ask the server what it would decide for a command, before any agent is enrolled. Neither form runs the command or records anything. Even in a shell, the sample command only prints its own words.
 
 {{< console >}}
 {{< clicks "Policies" "standalone-starter" "Test a call" >}}
 
 1. Under **Who**, pick `admin`. The starter policy applies to everyone, so the admin can stand in for the person who calls.
-2. Pick **Shell command**, type `rm -rf /tmp/x` in **The command line**, and press **Test**.
+2. Pick **Shell command**, type `echo straza-should-block-this` in **The command line**, and press **Test**.
 
-{{< see >}}The answer **denied**, decided by policy rule `block-recursive-delete` in policy `standalone-starter`, with the rule's reason.{{< /see >}}
+{{< see >}}The answer **denied**, decided by policy rule `block-test-command` in policy `standalone-starter`, with the rule's reason.{{< /see >}}
 {{< /console >}}
 
 {{< cli >}}
 {{< command terminal="Terminal 1" purpose="administration" >}}
 ```sh
-strazactl policy simulate --roles dev --tool shell.exec --command 'rm -rf /tmp/x'
+strazactl policy simulate --roles dev --tool shell.exec --command 'echo straza-should-block-this'
 ```
 {{< /command >}}
 
 ```text
 This call would be denied.
-Decided by rule block-recursive-delete in policy standalone-starter: Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.
+Decided by rule block-test-command in policy standalone-starter: Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.
 Simulated against the policies live right now, your file included if you passed one. This is today's answer, not a replay of any past decision.
 
 subject   roles dev · attestation none
-snapshot  705a13b9b35902f8295ee4126287d2c84de8afb01674fd6592ac14544adfe539 (live)
-wire      effect=deny · ruleId=block-recursive-delete · setName=standalone-starter · snapshot=705a13b9
+snapshot  9cb886807bea52a234d50e70600829477594d029e035c71a03188cd412ca4a5a (live)
+wire      effect=deny · ruleId=block-test-command · setName=standalone-starter · snapshot=9cb88680
 note      this verdict applies once this snapshot reaches the client;
           straza doctor proves a client is governed
 ```
 
-{{< see >}}`This call would be denied.` and the rule `block-recursive-delete` in policy `standalone-starter`.{{< /see >}}
+{{< see >}}`This call would be denied.` and the rule `block-test-command` in policy `standalone-starter`.{{< /see >}}
 
 The rule applies to everyone, so the role `dev` needs no definition for the answer to come back. The same command with `git status` answers "This call would be allowed." and names the profile default as the reason, since no rule mentions it. The snapshot id names the exact policy state that decided. A governed client downloads that same compiled snapshot and decides against it locally, which is what the note at the end of the answer means.
 {{< /cli >}}
 
-The rule belongs to the starter PolicySet that a fresh standalone store seeds at its first boot, the one [Your first governed session]({{< relref "evaluate/try-it-on-one-laptop.md" >}}) showed in full.
+The rule belongs to the starter PolicySet that a fresh standalone store seeds at its first boot. In [Try it on one laptop]({{< relref "evaluate/try-it-on-one-laptop.md" >}}) it stops Claude Code.
 
 ## Delete the cluster
 
@@ -331,4 +331,4 @@ Three things stay in Docker afterwards:
 ## Next {.nostep}
 
 - [Kubernetes with Helm]({{< relref "guides/operate/kubernetes-with-helm.md" >}}) is the production shape on a cluster you keep, with Postgres and NATS behind the pods and your identity provider in front.
-- [What just happened]({{< relref "evaluate/how-it-works.md" >}}) names each piece that acted here.
+- [How it works]({{< relref "evaluate/how-it-works.md" >}}) follows one tool call from the role to the audit record.

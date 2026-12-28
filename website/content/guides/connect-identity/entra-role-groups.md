@@ -60,7 +60,7 @@ Open **API permissions**, press **Add a permission**, pick **Microsoft Graph**, 
 {{< details summary="What each permission allows, and what the lab showed" >}}
 `User.Read.All` serves people and agent users, and `AgentIdentity.Read.All` serves agent users and agent identities. You may leave out a permission that no kind in `identity.entra.read` needs.
 
-`Group.Create` lets the app create a security group that it owns, and rename and delete its own groups. With `GroupMember.Read.All` it reads the members of any group, and with `User.Read.All` it reads every user's names, mail and whether the account is enabled. With `AgentIdentity.Read.All` it reads each agent identity's name, whether it is enabled and its sponsors. In the lab the app created, renamed and deleted its own groups and read the members of other groups, and Entra refused it a change to a group it did not own. The lab also read members' display names and enabled state, and Graph gave the enabled state with `User.Read.All` and not with `User.ReadBasic.All`. An agent identity's sponsors came back with `AgentIdentity.Read.All` alone. That app held more permissions as well, so this set has not yet run on its own.
+`Group.Create` lets the app create a security group that it owns, and rename and delete its own groups. With `GroupMember.Read.All` it reads the members of any group, and with `User.Read.All` it reads every user's names, mail and whether the account is enabled. With `AgentIdentity.Read.All` it reads each agent identity's name, whether it is enabled and its sponsors. In the lab the app created, renamed and deleted its own groups and read the members of other groups, and Entra refused it a change to a group it did not own. Graph gave the enabled state with `User.Read.All` and not with `User.ReadBasic.All`. An agent identity's sponsors came back with `AgentIdentity.Read.All` alone, and the sync later ran with these four permissions only.
 {{< /details >}}
 
 {{< fails >}}
@@ -99,7 +99,7 @@ identity:
     read: [people, agentUsers, agentIdentities]
 ```
 
-`read` names the kinds of account Straza takes from Entra, as [People from Entra](#people-from-entra) and [Agents from Entra](#agents-from-entra) explain. SCIM can no longer write a kind listed here. Without `read`, Straza creates the groups and assigns no role. The section cannot be set through environment variables. Restart strazad on every replica. One replica at a time runs the sync, in a pass every minute by default. [Configuration]({{< relref "reference/configuration.md#config-identity" >}}) lists the name prefix, the two intervals and the removal guard.
+`read` names the kinds of account Straza takes from Entra, as [People from Entra](#people-from-entra) and [Agents from Entra](#agents-from-entra) explain. SCIM can then no longer write a person, or an agent that is in Entra. Without `read`, Straza creates the groups and assigns no role. The section cannot be set through environment variables. Restart strazad on every replica. One replica at a time runs the sync, in a pass every minute by default. [Configuration]({{< relref "reference/configuration.md#config-identity" >}}) lists the name prefix, the two intervals and the removal guard.
 
 {{< fails >}}
 `identity.entra.tenant is empty while the identity.entra section is set, and Straza signs in to Microsoft Graph in the tenant whose ID this key holds. Write the directory (tenant) ID from the overview page of the Entra admin centre, or delete the identity.entra section to leave Entra off`
@@ -163,7 +163,7 @@ A running session gets a new role within seconds, or at its next check-in withou
 ## Who gets a role {.nostep}
 
 
-Straza reads each group's members with nested groups resolved. A person or an agent gets the role, and so does a guest. Straza's break-glass account never does. Every other member is listed in `not_applied` with one reason.
+Straza reads each group's members with nested groups resolved. A person, a guest or an agent gets the role. Straza's break-glass account never does. Every other member Straza reads is listed in `not_applied` with one reason.
 
 {{< details summary="Agents, agent identities in nested groups, and the reasons" >}}
 | Reason | Why the member holds no role |
@@ -173,7 +173,7 @@ Straza reads each group's members with nested groups resolved. A person or an ag
 | `not-agent` | An application's service principal, which is no agent identity. |
 | `unread` | Graph returned a member of another type, with its ID only. |
 
-Entra lists an agent identity only in the group it is a direct member of, so Straza reads each nested group for agent identities on its own. An agent user is read through nested groups as a person is. A member listed as `name-taken` may also be an agent whose name another Straza user has. A member listed as `unread` may also be an agent user without its agent identity, or an agent identity Graph does not find. Straza assigns roles to people and agents only, so an application is listed as `not-agent`.
+Entra lists an agent identity only in the group it is a direct member of, so Straza reads each nested group for agent identities on its own. An agent user is read through nested groups as a person is. A member listed as `name-taken` may also be an agent, when other Straza users hold both names it could take. A member listed as `unread` may also be an agent user without its agent identity, or an agent identity Graph does not find. Straza assigns roles to people and agents only, so an application is listed as `not-agent`. Without `agentIdentities` in `identity.entra.read`, neither agent identities nor applications are read or listed. The list holds at most 200 members for each group.
 {{< /details >}}
 
 {{< details summary="Disabled accounts" >}}
@@ -192,22 +192,25 @@ Straza finds a person who is in Straza already by the Entra object ID in the `ex
 {{< /details >}}
 
 {{< details summary="What Straza records for a person" >}}
-Every record the sync writes for a person names no actor, because Graph does not say who changed the account, and Entra's own audit log names that person. Each carries the origin `entra`: `user.create` for a person Straza created, and `user.update` with the changed fields and a reason. Its `changed` names `status` for a disable or an enable, `username`, `display` or `email` for a name that changed in Entra, and `origin`, alone or with `external_id`, for a person Entra took over. A disable or an enable also writes `user.killed`, `user.reactivated` or `user.lift.blocked`, and the revocation events. [Events and the audit record]({{< relref "reference/events.md" >}}) lists their fields.
+Every record the sync writes for a person names no actor, because Graph does not say who changed the account, and Entra's own audit log names that person. Each carries the origin `entra`: `user.create` for a person Straza created, and `user.update` with the changed fields and a reason. Its `changed` names `status` for a disable or an enable, `username`, `display` or `email` for a name that changed in Entra, `origin`, alone or with `external_id`, for a person Entra took over, and `password` when the sync removed the local password of a person who was already disabled in Straza. A disable or an enable also writes `user.killed`, `user.reactivated` or `user.lift.blocked`, and the revocation events. [Events and the audit record]({{< relref "reference/events.md" >}}) lists their fields.
 {{< /details >}}
 
 ## Agents from Entra {.nostep}
 
 
-An agent identity is an AI agent's account in Entra, and Entra issues its tokens. Its optional agent user is a user account for things that need a user, such as a mailbox. Straza treats the two as one agent.
+An agent identity is an AI agent's account in Entra, and Entra issues its tokens.
 
 With `agentUsers` or `agentIdentities` in `identity.entra.read`, an agent in a role group gets a Straza agent and the role.
+
+
+An agent that runs somewhere else, such as one made in Copilot Studio, starts no session here. Straza sees none of its calls, and the console marks it `not governed`.
 
 {{< details summary="What the new agent carries, and how a match works" >}}
 The agent has the origin `entra` and holds the role from the same pass. Straza finds the agent by the agent identity's object ID, which the agent keeps as its Entra agent ID, and never by a name.
 
-The new agent takes the agent identity's display name as its username and display name, and the user type `agent`. When the agent identity is renamed in Entra, Straza renames the agent. When another Straza user has that name, the agent gets the name with the first eight characters of the agent identity's ID, such as `ledger-agent (3a3a3a3a)`, and takes the plain name once it is free. An agent of another origin that holds the agent identity's object ID as its Entra agent ID, such as one an IGA provisioned, is taken over once, its origin becomes `entra`, and it takes the agent identity's name.
+The new agent takes the agent identity's display name as its username and display name, and the user type `agent`. When the agent identity is renamed in Entra, Straza renames the agent. When another Straza user has that name, the agent gets the name with the first eight characters of the agent identity's ID, such as `ledger-agent (3a3a3a3a)`, and takes the plain name once it is free. An agent of another origin that holds the agent identity's object ID as its Entra agent ID, such as one an IGA provisioned, is taken over once, its origin becomes `entra`, and it takes the agent identity's name. It keeps the external ID that the IGA gave it. When strazad uses an external identity provider, the console marks no agent with an external ID as `not governed`, because the ID can belong to an account that signs in there.
 
-With `agentUsers`, an agent user in the group stands for the agent identity behind it, and Straza reads whether the agent user is enabled. With `agentIdentities`, an agent identity in the group stands for itself. When both are in the group, the one agent gets the role once.
+An agent identity may have an agent user, a user account for things that need a user, such as a mailbox. Straza treats the two as one agent. With `agentUsers`, an agent user in the group stands for the agent identity behind it, and Straza reads whether the agent user is enabled. With `agentIdentities`, an agent identity in the group stands for itself. When both are in the group, the one agent gets the role once.
 {{< /details >}}
 
 {{< details summary="The sponsor, and what Straza shows when there is no single one" >}}
@@ -230,22 +233,22 @@ The audit trail gets one `entra.sponsor.unresolved` record when the agent enters
 {{< details summary="Disable and enable, which reads carry them, and what Straza records" >}}
 An agent is disabled in Straza when its agent identity is disabled or deleted in Entra, or its agent user is disabled. It is enabled again when neither is disabled. A deleted agent user no longer counts, because the agent identity is what acts.
 
-The disable runs the same kill switch as for a person, and the agent keeps its roles. A lock an admin set stays through an enable. Straza reads every agent identity it owns in every pass, twenty to a Graph request, so a disable, a delete, a rename or a new sponsor in Entra reaches Straza within about one `identity.entra.deltaInterval`, a minute by default. An agent identity that Graph no longer finds disables its agent only when Straza has read it before. An agent user's change comes through the feed of changed users, which the sync reads while `agentUsers` is listed.
+The disable runs the same kill switch as for a person, and the agent keeps each role whose group still lists it. A lock an admin set stays through an enable. Straza reads every agent identity it owns in every pass, twenty to a Graph request, so a disable, a delete, a rename or a new sponsor in Entra reaches Straza within about one `identity.entra.deltaInterval`, a minute by default. An agent identity that Graph no longer finds disables its agent only when Straza has read it before. An agent user's change comes through the feed of changed users, which the sync reads while `agentUsers` is listed.
 
 In the lab, the read of an agent identity showed a disable after 6 seconds, an enable after 11 and a rename after 5 to 11. The feed showed an agent user's disable after 8 seconds and its enable after 17.
 
-Every record the sync writes for an agent names no actor and carries the origin `entra`: `user.create` for an agent Straza created, and `user.update` with the changed fields and a reason. Its `changed` names `status` for a disable or an enable, with a reason that names the agent identity or the agent user, `username` for a rename, `sponsor` for a new sponsor, and `origin` for an agent Entra took over.
+Every record the sync writes for an agent names no actor and carries the origin `entra`: `user.create` for an agent Straza created, and `user.update` with the changed fields and a reason. Its `changed` names `status` for a disable or an enable, with a reason that names the agent identity or the agent user, `username` or `display` for a rename, `sponsor` for a new sponsor, and `origin` for an agent Entra took over.
 {{< /details >}}
 
 {{< fails >}}
 `ledger-agent was not changed here, because the agent comes from Microsoft Entra ID and Straza would write Entra's state back at its next read. Change the agent, or its sponsor, in Entra. To stop ledger-agent at once, lock the account.`
-: For an agent of the origin `entra`, the admin API and strazactl answer 409 to a disable, an enable, a delete, and a change of the display name, the mail, the sponsor or the Entra agent ID. Make the change in Entra. To stop the agent before that change arrives, run `strazactl users lock ledger-agent` or end its sessions. Its key can still be set and removed.
+: For an agent of the origin `entra`, the admin API and strazactl answer 409 to a disable, an enable, a delete, and a change of the display name, the mail, the sponsor or the Entra agent ID. Make the change in Entra. To stop the agent before that change arrives, run `strazactl users lock ledger-agent --reason "stopped ahead of Entra"` or end its sessions. Its key can still be set and removed.
 {{< /fails >}}
 
 ## Disabled and deleted accounts {.nostep}
 
 
-A person you disable or delete in Entra is disabled in Straza and keeps their roles. An account that is only missing from a read is never disabled.
+A person you disable or delete in Entra is disabled in Straza. A disabled person keeps their roles, and a deleted one loses their groups' roles. An account that is only missing from a read is never disabled.
 
 {{< details summary="What a disable does, what an enable lifts, and which reads carry them" >}}
 The disable ends every session, refuses the person on every replica, tells their enrolled machines and removes their stored grants. A deleted person's record stays. An enable or a restore in Entra enables the user again, and a lock an admin set stays. Sessions the disable ended stay ended.
@@ -257,7 +260,7 @@ In the lab, a disable showed in that feed after 10 seconds, an enable and a dele
 
 {{< fails >}}
 `ada was not changed here, because the account comes from Microsoft Entra ID and Straza would write Entra's state back at its next read. Change the account in Entra. To stop ada at once, lock the account.`
-: For a person of the origin `entra`, the admin API and strazactl answer 409 to a disable, an enable, a delete, and a change of the display name or the mail. Make the change in Entra. To stop the person before that change arrives, run `strazactl users lock ada` or end the person's sessions, which both still work.
+: For a person of the origin `entra`, the admin API and strazactl answer 409 to a disable, an enable, a delete, and a change of the display name or the mail. Make the change in Entra. To stop the person before that change arrives, run `strazactl users lock ada --reason "stopped ahead of Entra"` or end the person's sessions, which both still work.
 {{< /fails >}}
 
 {{< details summary="When the sync was down for more than seven days" >}}
@@ -267,7 +270,7 @@ Graph keeps the feed's link for seven days, as Microsoft documents. When the syn
 ## When Entra cannot be read {.nostep}
 
 
-Straza ends nobody's role on a failed read. Every role keeps its last good holders while the read fails, and `GET /v1/admin/entra` gives the reason in `error`.
+Every role keeps its last good holders while the read fails, and `GET /v1/admin/entra` gives the reason in `error`.
 
 {{< details summary="What Straza shows and records while the read fails" >}}
 When a request fails for a reason beyond one group, the pass stops and `GET /v1/admin/entra` shows `stale_since` with the message of the failure. The audit trail gets one `entra.read.stale` record, not one for each pass, and one `entra.read.recovered` when a pass succeeds again. When Graph slows Straza down, the next pass waits the time Graph named.
@@ -336,7 +339,7 @@ Whoever may manage groups in your tenant can create a Straza account by adding a
 {{< details summary="What else the key reaches, and how to rotate it" >}}
 In the lab the service app could change the members of its own groups and of no other group. Guard who may change the role groups in Entra as you guard an admin role. With these permissions the key also creates security groups, reads the members of every group and reads every agent identity's sponsors. It stays sealed on the server, each assignment leaves a `roles.assign` with the origin `entra`, and Entra's audit log names the service app. When the key may have been copied, run `strazactl signing-keys retire <kid>` and remove its certificate from the service app.
 
-An agent that Straza creates from a role group cannot start a session until an admin registers its key or it enrolls a client. Whoever may change an agent identity's sponsors in Entra decides who answers for that agent in Straza: the sponsor approves the agent's held calls, and the agent may use the sponsor's own connection to a server where that server allows it. Guard that right as you guard the role groups.
+An agent that Straza creates from a role group cannot start a session until an admin registers its key, or until it signs in under its username at an external identity provider other than Entra. Whoever may change an agent identity's sponsors in Entra decides who answers for that agent in Straza: the sponsor approves the agent's held calls, and the agent may use the sponsor's own connection to a server where the server and the sponsor both allow it. Guard that right as you guard the role groups.
 
 The certificate lasts 730 days, and the console's Overview warns 30 days before its end. Rotate in three steps: `strazactl signing-keys rotate client_assertion`, then upload the new certificate to the service app and to every agent blueprint that holds the old one, then `strazactl signing-keys promote client_assertion <kid>`. A key promoted before its upload makes every read fail with the refusal above, and the roles keep their holders until the upload.
 {{< /details >}}

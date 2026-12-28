@@ -80,6 +80,19 @@ type Service struct {
 	// straza_outbox_records_lost_total. Wired once at construction.
 	OnRecordLost func()
 
+	// OnWaitExpired, when set, makes the records of a new approver device
+	// that the sweep removes because nobody allowed it within its 15
+	// minutes. They are written in the transaction that removes the device.
+	// An error leaves the device to the next sweep. Wired once at
+	// construction.
+	OnWaitExpired func(ctx context.Context, d store.ApproverDevice) ([]store.OutboxEvent, error)
+
+	// enrollMu lets one enrollment at a time judge the person's devices,
+	// spend its code and store the device, so that codes spent at the same
+	// instant leave one new device waiting. It holds on this replica alone:
+	// a second one can let one more wait at that instant, which is accepted.
+	enrollMu sync.Mutex
+
 	mu      sync.Mutex
 	waiters map[string][]chan struct{} // approval id → Await signal channels
 
@@ -159,6 +172,7 @@ func (s *Service) Run(ctx context.Context) error {
 		case <-sweep.C:
 			s.sweepExpired(ctx)
 			s.sweepTicketReminders(ctx)
+			s.sweepWaitingDevices(ctx)
 		case <-janitor.C:
 			s.prune(ctx)
 		}
@@ -218,9 +232,7 @@ func (s *Service) HandleSlackCallback(w http.ResponseWriter, r *http.Request) {
 	s.slack.HandleCallback(w, r)
 }
 
-// auditPhase emits a straza.audit.approval CloudEvent via the outbox (the same
-// shape emitEventCtx uses). Optional fields are omitted when empty; the
-// justification rides only the request phase on the gateway lane (privacy).
+// auditPhase writes the record of a phase of rec to the outbox.
 func (s *Service) auditPhase(ctx context.Context, phase string, rec Record) {
 	if err := s.writePhase(ctx, phase, rec, nil); err != nil {
 		s.log.Error("approval: the record could not be written after one retry, so the approval stands without it on the audit chain",
@@ -229,8 +241,20 @@ func (s *Service) auditPhase(ctx context.Context, phase string, rec Record) {
 }
 
 // writePhase writes auditPhase's record of rec with the fields of extra
-// beside it, each omitted when empty, and answers insertRecord's error.
+// beside it, and answers insertRecord's error.
 func (s *Service) writePhase(ctx context.Context, phase string, rec Record, extra map[string]string) error {
+	ev, err := s.phaseEvent(phase, rec, extra)
+	if err != nil {
+		return err
+	}
+	return s.insertRecord(ctx, ev)
+}
+
+// phaseEvent is the straza.audit.approval CloudEvent of a phase of rec (the
+// same shape emitEventCtx uses) with the fields of extra beside it. Optional
+// fields are omitted when empty; the justification rides only the request
+// phase on the gateway lane (privacy).
+func (s *Service) phaseEvent(phase string, rec Record, extra map[string]string) (store.OutboxEvent, error) {
 	data := map[string]any{
 		"phase":      phase,
 		"approvalId": rec.ID,
@@ -262,6 +286,11 @@ func (s *Service) writePhase(ctx context.Context, phase string, rec Record, extr
 	if phase == "request" && rec.Lane == "gateway" {
 		put("justification", rec.Justification)
 	}
+	// A request that ran out carries no reason, and one that was closed
+	// before its time says why, since no person and no clock ended it.
+	if phase == "resolution" && rec.ClosedEarly() {
+		put("reason", "the rule or its deciders changed")
+	}
 	// A ticket grant being cashed: name the consuming session + when (spec/events
 	// revision 11 `consumed`). State stays "approved"; consumption is a new fact,
 	// not a state change.
@@ -282,10 +311,7 @@ func (s *Service) writePhase(ctx context.Context, phase string, rec Record, extr
 		"time":        s.now().UTC().Format(time.RFC3339Nano),
 		"data":        data,
 	})
-	if err != nil {
-		return err
-	}
-	return s.insertRecord(ctx, store.OutboxEvent{Subject: auditSubject, CE: string(ce)})
+	return store.OutboxEvent{Subject: auditSubject, CE: string(ce)}, err
 }
 
 // recordInsertTimeout bounds each try of a record's outbox insert.

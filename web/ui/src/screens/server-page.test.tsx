@@ -6,6 +6,7 @@ import type { ChangeSheetProps } from "@/components/server-change-sheet";
 import type { DraftSaveOptions } from "@/components/use-draft-save";
 import type { SaveItem } from "@/lib/draft-save";
 import type { DraftPublished } from "@/lib/api";
+import { OUTAGE_SAID, STORED_SAID, outageError, storedError } from "@/test/stored-fixture";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { appLogs, appObjects, catalogPreview, disableApp, draftAppObjects, enableApp, getConfig, listApps, listAudit, listBindings, listChanges, listRoles, listSecrets, listTools, listUsers, recheckApp, removeApp, removeSecret, setListingCredential, setSecret } from "@/lib/api";
 import { publishDraft } from "@/lib/drafts-api";
@@ -23,7 +24,12 @@ vi.mock("@/lib/api", async (orig) => ({
 vi.mock("@/lib/drafts-api", async (orig) => ({ ...(await orig<typeof import("@/lib/drafts-api")>()), publishDraft: vi.fn() }));
 // The session's standing tells a server outside the list from one that
 // does not exist: null is a full grant.
-vi.mock("@/lib/session", () => ({ adminAreas: vi.fn() }));
+vi.mock("@/lib/session", () => {
+  const adminAreas = vi.fn<() => Record<string, true> | null>();
+  // An area these suites name is one the session may write too.
+  const mayWrite = (area: string) => { const areas = adminAreas(); return areas === null || !!areas[area]; };
+  return { adminAreas, mayWrite, mayChange: (row?: { may_change?: boolean }) => mayWrite("apps") || !!row?.may_change };
+});
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 // The Change sheet is its own lazy module; the page suite stands it in with
@@ -547,6 +553,21 @@ describe("the MCP server page", () => {
     expect(screen.queryByLabelText("secret")).toBeNull();
   });
 
+  it.each([
+    ["Straza's sentence alone when the secret is stored but not loaded", storedError(), "[data-stored-note]", STORED_SAID, "warn", STORED_SAID],
+    ["a refusal when another 503 stored nothing", outageError(), "[data-refused-error]", "Secret refused. " + OUTAGE_SAID + ".", "failed", "Secret refused: " + OUTAGE_SAID + "."],
+  ])("shows %s", async (_case, err, block, said, tone, toast) => {
+    vi.mocked(setSecret).mockRejectedValue(err);
+    await opened("app-9");
+    await userEvent.click(await screen.findByRole("button", { name: "Set it again" }));
+    await userEvent.type(screen.getByLabelText("secret"), "new-value");
+    await userEvent.click(screen.getByRole("button", { name: "Store it" }));
+    await waitFor(() => expect(document.querySelector(block)?.textContent).toBe(said));
+    expect(document.querySelectorAll("[data-stored-note], [data-refused-error]").length).toBe(1);
+    expect(notify[tone as "warn" | "failed"]).toHaveBeenCalledWith(toast);
+    expect(notify.ok).not.toHaveBeenCalled();
+  });
+
   // The picker offers the roles that hold an access row on this server, in
   // the order the server row lists them, and reads no roles itself.
   it("stores a per-role secret for a role that reaches this server only", async () => {
@@ -829,6 +850,7 @@ describe("the MCP server page", () => {
   });
   it("offers Pause but never Remove server to a server admin, since removal deletes the office", async () => {
     vi.mocked(adminAreas).mockReturnValue({});
+    vi.mocked(listApps).mockResolvedValue(apps.map((a) => ({ ...a, may_change: true })) as never);
     await opened("app-9");
     expect(headButtons()).not.toContain("Remove server");
     expect(headButtons()).toContain("Pause");

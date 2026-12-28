@@ -24,18 +24,22 @@ func (s *Service) sweepExpired(ctx context.Context) {
 		if err != nil || !won {
 			continue
 		}
-		// rec mirrors the row the claim wrote (state and decided time) so the
-		// terminal notification below carries what a re-read would show.
-		rec := recordFromStore(a)
-		rec.State = StateExpired
-		rec.DecidedAt = &at
-		s.auditPhase(ctx, "resolution", rec)
-		s.signalWaiters(a.ID)
-		// Terminal notification on the sweep's ClaimExpired win (the pod that
-		// claimed the row owns the single notification, the same exactly-once rule
-		// as Decide).
-		s.notifyResolved(rec)
+		s.expired(ctx, recordFromStore(a), at)
 	}
+}
+
+// expired tells what the caller's one atomic flip of rec to expired at at
+// means here: the resolution record, the calls that wait on it on this
+// replica, and the terminal notification, which the replica that won the
+// flip owns, the same exactly-once rule as Decide. It returns rec as the
+// flip left the row, so the notification carries what a re-read would show.
+func (s *Service) expired(ctx context.Context, rec Record, at time.Time) Record {
+	rec.State = StateExpired
+	rec.DecidedAt = &at
+	s.auditPhase(ctx, "resolution", rec)
+	s.signalWaiters(rec.ID)
+	s.notifyResolved(rec)
+	return rec
 }
 
 // prune deletes terminal records older than the retention horizon.

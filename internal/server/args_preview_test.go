@@ -3,6 +3,8 @@ package server
 import (
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -10,6 +12,7 @@ import (
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/redact"
 )
 
 func previewApp(enabled bool) *App {
@@ -281,10 +284,11 @@ func TestApproveSummaryShellClamped(t *testing.T) {
 	}
 }
 
-// TestApproveSummaryMasksAddressPasswords pins the mask of the password of
-// an address in the one-line summary of a held call, by the same rule as the
-// preview, so the list and the preview agree: the user name, the host, the
-// path and the query stay, and a summary with no password stays as it is.
+// TestApproveSummaryMasksAddressPasswords pins the masks in the one-line
+// summary of a held call, by the same rules as the preview, so the list and
+// the preview agree: the password of an address and a token of a known shape
+// go, the user name, the host, the path and the rest of the query stay, and a
+// summary with neither stays as it is.
 func TestApproveSummaryMasksAddressPasswords(t *testing.T) {
 	t.Parallel()
 	rows := []struct {
@@ -307,6 +311,24 @@ func TestApproveSummaryMasksAddressPasswords(t *testing.T) {
 		{name: "a file path stays as it is",
 			ev:   policy.Event{Tool: policy.ToolFileWrite, Paths: []string{"/w/b.txt"}, Workspace: "/w"},
 			want: "file.write: /w/b.txt"},
+		{name: "a web fetch with a token in its query",
+			ev:   policy.Event{Tool: policy.ToolNetFetch, Paths: []string{"https://a.example/x?token=" + previewSampleToken}},
+			want: "net.fetch: https://a.example/x?token=[REDACTED]"},
+		{name: "a web fetch with a token as its user name",
+			ev:   policy.Event{Tool: policy.ToolNetFetch, Paths: []string{"https://" + previewSampleToken + "@a.example/x"}},
+			want: "net.fetch: https://[REDACTED]@a.example/x"},
+		{name: "a file path that holds a token",
+			ev:   policy.Event{Tool: policy.ToolFileWrite, Paths: []string{"/w/" + previewSampleToken + "/b.txt", "/w/c.txt"}, Workspace: "/w"},
+			want: "file.write: /w/[REDACTED]/b.txt, /w/c.txt"},
+		{name: "a web fetch whose query only names a token stays as it is",
+			ev:   policy.Event{Tool: policy.ToolNetFetch, Paths: []string{"https://a.example/tokens?page_token=2&sort=name#top"}},
+			want: "net.fetch: https://a.example/tokens?page_token=2&sort=name#top"},
+		{name: "a signed address stays as it is",
+			ev:   policy.Event{Tool: policy.ToolNetFetch, Paths: []string{"https://b.example/o?a=1&sig=0123456789abcdef0123"}},
+			want: "net.fetch: https://b.example/o?a=1&sig=0123456789abcdef0123"},
+		{name: "a path between two halves of a PEM block stays",
+			ev:   policy.Event{Tool: policy.ToolFileWrite, Paths: []string{"/w/-----BEGIN A-----", "/w/deploy.sh", "/w/-----END A-----"}, Workspace: "/w"},
+			want: "file.write: /w/-----BEGIN A-----, /w/deploy.sh, /w/-----END A-----"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -500,9 +522,64 @@ func TestApproverRowPreviewPairing(t *testing.T) {
 	}
 }
 
+// TestLongNestedPreviewReadsAsATable holds what both lanes send for a long
+// nested call to the shared cases of the console's and the phone's table. The
+// stored text has no indent, and a reader that gets it so draws no table.
+func TestLongNestedPreviewReadsAsATable(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../web/ui/src/test/testdata/args-table-cases.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var file struct {
+		Cases []struct {
+			What      string   `json:"what"`
+			Truncated bool     `json:"truncated"`
+			Preview   []string `json:"preview"`
+		} `json:"cases"`
+	}
+	if err := json.Unmarshal(raw, &file); err != nil {
+		t.Fatal(err)
+	}
+	app := previewApp(true)
+	for videos, what := range map[int]string{
+		18: "a call to 18 videos, as the server sends it, shows every one whole",
+		40: "a call to 40 videos, as the server sends it, is cut in its values and stays a table",
+	} {
+		var items []any
+		for i := range videos {
+			items = append(items, map[string]any{"asset": fmt.Sprintf("customers/1234567890/assets/%012d", 334000000025+i*17)})
+		}
+		call, err := json.Marshal(map[string]any{"customerId": "1234567890", "body": map[string]any{"operations": []any{map[string]any{
+			"updateMask": "appAd.youtubeVideos", "update": map[string]any{"resourceName": "customers/1234567890/ads/812345788", "appAd": map[string]any{"youtubeVideos": items}}}}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev := app.mcpArgsPreview(call)
+		admin := toApprovalPayload(approval.Record{ID: "a1", State: approval.StatePending, Summary: "mcp.call googleads:campaign_update", ArgsPreview: prev.preview, ArgsTruncated: prev.truncated})
+		phone := toApproverRow(approval.PendingRow{ID: "a1", Summary: approval.SummaryView{Tool: "mcp.call"}, ArgsPreview: prev.preview, ArgsTruncated: prev.truncated}, true)
+		if len(prev.preview) > redact.PreviewMaxBytes || admin.ArgsPreview != phone.ArgsPreview {
+			t.Errorf("%d videos: %d bytes stored, and the two lanes send the same text: %v", videos, len(prev.preview), admin.ArgsPreview == phone.ArgsPreview)
+		}
+		found := false
+		for _, c := range file.Cases {
+			if c.What != what {
+				continue
+			}
+			found = true
+			if want := strings.Join(c.Preview, "\n"); admin.ArgsPreview != want || prev.truncated != c.Truncated {
+				t.Errorf("%d videos: truncated %v, the shared case says %v, got:\n%s\nwant:\n%s", videos, prev.truncated, c.Truncated, admin.ArgsPreview, want)
+			}
+		}
+		if !found {
+			t.Errorf("no shared case %q, the server sends:\n%s", what, admin.ArgsPreview)
+		}
+	}
+}
+
 // TestLocalToolPreviewShowsBoundCall pins the preview of a held call whose
 // key binds its paths and input: first what the call acts on, a path per
-// line, the address, the subagent type, the folder of a call that names no
+// line as approval.ShownPaths writes it, the address, the subagent type, the folder of a call that names no
 // path or else the harness tool name, then an empty line and the input as
 // indented JSON when the key binds it. It is redacted and cut by the same
 // rule as every preview, so a long content keeps its start and its end and
@@ -518,6 +595,14 @@ func TestLocalToolPreviewShowsBoundCall(t *testing.T) {
 	}
 	task := ev(policy.ToolTaskSpawn, "Task")
 	task.Command = "general-purpose"
+	windows := ev(policy.ToolFileWrite, "Write", `C:\w\new\b.txt`)
+	windows.Workspace = `C:\w`
+	share := ev(policy.ToolFileWrite, "Write", `\\srv\share\b.txt`)
+	share.Workspace = `\\srv\share`
+	autostart := ev(policy.ToolFileWrite, "Write", `/home/a/.config/autostart/x\..\..\..\proj\n.desktop`)
+	autostart.Workspace = "/home/a/proj"
+	twoSlashes := ev(policy.ToolFileWrite, "Write", "/"+autostart.Paths[0])
+	twoSlashes.Workspace = "/home/a/proj"
 	big := strings.Repeat("a", 20<<10)
 	rows := []struct {
 		name    string
@@ -586,6 +671,54 @@ func TestLocalToolPreviewShowsBoundCall(t *testing.T) {
 		{name: "a relative path shows resolved", app: previewApp(true),
 			ev: ev(policy.ToolFileWrite, "Write", "b.txt"), in: in(map[string]any{"file_path": "b.txt", "content": "bravo"}), bound: true,
 			first: "/w/b.txt", summary: "file.write: /w/b.txt"},
+		{name: "a token at the start of a line of the content is masked", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/.env"), in: in(map[string]any{"file_path": "/w/.env", "content": "# keys\n" + previewSampleFineGrained + "\n"}), bound: true,
+			want: "/w/.env\n\n{\n  \"content\": \"# keys\\n[REDACTED]\\n\",\n  \"file_path\": \"/w/.env\"\n}"},
+		{name: "a token after a tab of the new string is masked", app: previewApp(true),
+			ev: ev(policy.ToolFileEdit, "Edit", "/w/a.yaml"), in: in(map[string]any{"file_path": "/w/a.yaml", "old_string": "x", "new_string": "\t" + previewSampleFineGrained}), bound: true,
+			first: "/w/a.yaml", has: []string{`"new_string": "\t[REDACTED]"`}, hasNot: []string{previewSampleFineGrained}},
+		{name: "a token in a path is masked and the next path stays", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/"+previewSampleFineGrained, "/w/c.txt"), in: in(map[string]any{"content": "bravo"}), bound: true,
+			want: "/w/[REDACTED]\n/w/c.txt\n\n{\n  \"content\": \"bravo\"\n}"},
+		{name: "a path between two halves of a PEM block stays", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/-----BEGIN A-----", "/w/deploy.sh", "/w/-----END A-----"), in: in(map[string]any{"content": "bravo"}), bound: true,
+			want: "/w/-----BEGIN A-----\n/w/deploy.sh\n/w/-----END A-----\n\n{\n  \"content\": \"bravo\"\n}"},
+		{name: "a path and a content that hold the halves of a PEM block hide nothing between them", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/-----BEGIN A-----", "/w/deploy.sh"), in: in(map[string]any{"command": "rm -rf /w", "note": "-----END A-----"}), bound: true,
+			first: "/w/-----BEGIN A-----", has: []string{"\n/w/deploy.sh\n", `"command": "rm -rf /w"`}, hasNot: []string{"[REDACTED]"}},
+		{name: "a whole PEM block in the content is masked", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/k.pem"), in: in(map[string]any{"file_path": "/w/k.pem", "content": "a\n-----BEGIN A-----\nQUJD\n-----END A-----\nb"}), bound: true,
+			first: "/w/k.pem", has: []string{`"content": "a\n[REDACTED]\nb"`}, hasNot: []string{"QUJD"}},
+		{name: "a text with quotes, tabs, markup and other scripts stays as it is", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/i.html"), in: in(map[string]any{"file_path": "/w/i.html", "content": "<a href=\"x\">\tk & ľ</a>\r\n"}), bound: true,
+			want: "/w/i.html\n\n{\n  \"content\": \"<a href=\\\"x\\\">\\tk & ľ</a>\\r\\n\",\n  \"file_path\": \"/w/i.html\"\n}"},
+		{name: "a JSON text as the content stays as it is", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/p.json"), in: in(map[string]any{"file_path": "/w/p.json", "content": `{"name":"api","tokens":[1,2]}`}), bound: true,
+			want: "/w/p.json\n\n{\n  \"content\": \"{\\\"name\\\":\\\"api\\\",\\\"tokens\\\":[1,2]}\",\n  \"file_path\": \"/w/p.json\"\n}"},
+		{name: "a Windows path in the input keeps its backslashes", app: previewApp(true),
+			ev: windows, in: in(map[string]any{"file_path": `C:\w\new\b.txt`, "content": "bravo"}), bound: true,
+			want: "c:/w/new/b.txt\n\n{\n  \"content\": \"bravo\",\n  \"file_path\": \"C:\\\\w\\\\new\\\\b.txt\"\n}"},
+		{name: "a path on a share in the input keeps its backslashes", app: previewApp(true),
+			ev: share, in: in(map[string]any{"file_path": `\\srv\share\b.txt`, "content": "bravo"}), bound: true,
+			first: "//srv/share/b.txt", has: []string{`"file_path": "\\\\srv\\share\\b.txt"`}},
+		{name: "an input that is not JSON is masked as text", app: previewApp(true),
+			ev: ev(policy.ToolFileWrite, "Write", "/w/b.txt"), in: &ToolInput{Text: "raw " + previewSampleFineGrained + " end"}, bound: true,
+			want: "/w/b.txt\n\nraw [REDACTED] end"},
+		{name: "a path with backslashes on a Linux client shows as sent", app: previewApp(true),
+			ev: autostart, in: in(map[string]any{"content": "bravo"}), bound: true,
+			first: autostart.Paths[0], summary: "file.write: " + autostart.Paths[0]},
+		{name: "the same path behind two slashes shows as sent", app: previewApp(true),
+			ev: twoSlashes, in: in(map[string]any{"content": "bravo"}), bound: true,
+			first: twoSlashes.Paths[0], summary: "file.write: " + twoSlashes.Paths[0]},
+		{name: "a path with .. after a folder shows as sent", app: previewApp(true),
+			ev: ev(policy.ToolFileEdit, "Edit", "/w/link/../b.txt"), in: in(map[string]any{"new_string": "two"}), bound: true,
+			first: "/w/link/../b.txt", summary: "file.edit: /w/link/../b.txt"},
+		{name: "a Windows path shows cleaned in the summary too", app: previewApp(true),
+			ev: windows, in: in(map[string]any{"content": "bravo"}), bound: true,
+			first: "c:/w/new/b.txt", summary: "file.write: c:/w/new/b.txt"},
+		{name: "a path on a share shows cleaned in the summary too", app: previewApp(true),
+			ev: share, in: in(map[string]any{"content": "bravo"}), bound: true,
+			first: "//srv/share/b.txt", summary: "file.write: //srv/share/b.txt"},
 		{name: "preview off gives nothing", app: previewApp(false),
 			ev: ev(policy.ToolFileWrite, "Write", "/w/b.txt"), in: in(map[string]any{"file_path": "/w/b.txt", "content": "bravo"}), bound: true},
 	}
@@ -628,6 +761,10 @@ func TestLocalToolPreviewShowsBoundCall(t *testing.T) {
 // previewSampleToken has the shape of an admin API token and is built here,
 // so that no scanner of the shipped tree reads it as a credential.
 var previewSampleToken = "wat_" + strings.Repeat("0123456789abcdefg", 2)
+
+// previewSampleFineGrained has the shape of a fine-grained GitHub token,
+// whose matcher reads it only where a word starts.
+var previewSampleFineGrained = "github_pat_" + strings.Repeat("0123456789abcdefg", 2)
 
 // TestRenderMCPArgsBoundsIndent holds the rendered size of deeply nested
 // arguments near their own size. Indented, 5,000 levels of brackets would

@@ -298,6 +298,22 @@ func TestAuditListWhoIsTheAdminActor(t *testing.T) {
 	app.auditAssignment(ctx, actionRolesAssign, store.RoleAssignment{ID: "as-entra", SubjectID: users["dave"].ID, RoleID: "role-dev", Origin: store.OriginEntra}, "")
 	app.emitEventCtx(byKim, "straza.audit.admin", map[string]any{"action": "apps.binding.create", "target": "bind-kim", "app": "demo", "role": "dev", "tools": []string{"echo"}})
 	app.emitEventCtx(byKim, "straza.audit.admin", map[string]any{"action": "user.delete", "target": "u-gone", "user": "u-gone", "username": "zed"})
+	// A lock and an unlock name their user as the target by id, and a bulk end
+	// of sessions as the caller spelled it.
+	erin, err := app.store.Users().Create(ctx, store.User{Username: "erin", Email: "erin@x.io"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]map[string]string{
+		"/v1/admin/users/" + erin.ID + "/lock": {"reason": "left the company"}, "/v1/admin/users/" + erin.ID + "/unlock": {},
+		"/v1/admin/sessions/revoke": {"user": "erin", "reason": "laptop lost"},
+	} {
+		if code := adminReq(t, http.MethodPost, base+path, adminTok, body, nil); code != http.StatusOK {
+			t.Fatalf("POST %s = %d", path, code)
+		}
+	}
+	app.emitEventCtx(byKim, "straza.audit.admin", map[string]any{"action": "sessions.bulk-revoke", "target": "zed", "count": 0})
+	app.emitEventCtx(byKim, "straza.audit.admin", map[string]any{"action": "policy.activate", "target": erin.ID, "name": "guard"})
 	uploads := map[string]any{"events": []map[string]any{
 		{"type": "straza.audit.admin", "data": map[string]any{"action": "roles.assign", "actor": "alice", "actorId": users["alice"].ID, "user": users["alice"].ID, "command": "forged-actor"}},
 		{"data": map[string]any{"tool": "shell.exec", "userId": users["alice"].ID, "command": "forged-userid"}},
@@ -339,7 +355,8 @@ func TestAuditListWhoIsTheAdminActor(t *testing.T) {
 	}
 	carolCreate := `"target":"` + users["carol"].ID + `"`
 	forgedUploads := []string{"forged-actor", "forged-userid", "forged-case-userid", "forged-upper-userid", "forged-duplicate-keys", "forged-case-user", "stored-case-userid", "stored-fold-user"}
-	waitForCE(t, app, append([]string{`"target":"as-midpoint"`, carolCreate, `"target":"as-entra"`, `"target":"bind-kim"`, `"target":"u-gone"`, "plain-upload"}, forgedUploads...)...)
+	const lock, unlock, standDown, goneDown, activate = `"action":"user.lock"`, `"action":"user.unlock"`, `"target":"erin"`, `"target":"zed"`, `"action":"policy.activate"`
+	waitForCE(t, app, append([]string{lock, unlock, standDown, goneDown, activate, `"target":"as-midpoint"`, carolCreate, `"target":"as-entra"`, `"target":"bind-kim"`, `"target":"u-gone"`, "plain-upload"}, forgedUploads...)...)
 
 	type row struct {
 		audit.Record
@@ -385,6 +402,15 @@ func TestAuditListWhoIsTheAdminActor(t *testing.T) {
 		{"a plain upload shows the uploader", "", "plain-upload", "kim", "", nil},
 		{"filtering by midpoint finds the role midpoint assigned", "&user=midpoint", `"target":"as-midpoint"`, "midpoint", "alice", nil},
 		{"filtering by kim finds the user kim created", "&user=kim", carolCreate, "kim", "carol", nil},
+		{"a user kim locked shows kim, about erin", "", lock, "kim", "erin", nil},
+		{"a user kim unlocked shows kim, about erin", "", unlock, "kim", "erin", nil},
+		{"a bulk end of sessions by username shows kim, about erin", "", standDown, "kim", "erin", nil},
+		{"a bulk end of sessions of a name nobody has has no about", "", goneDown, "kim", "", nil},
+		{"the target of any other admin record has no about", "", activate, "kim", "", nil},
+		{"filtering by erin finds who locked her and no other target", "&user=erin", lock, "kim", "erin", []string{activate, goneDown}},
+		{"filtering by erin finds who unlocked her", "&user=erin", unlock, "kim", "erin", nil},
+		{"filtering by erin finds who ended her sessions", "&user=erin", standDown, "kim", "erin", nil},
+		{"filtering by the id of erin finds who ended her sessions by name", "&user=" + erin.ID, standDown, "kim", "erin", nil},
 		{"filtering by alice finds the role assigned to her and no forged upload", "&user=alice", `"target":"as-midpoint"`, "midpoint", "alice", forgedUploads},
 	}
 	for _, tt := range tests {

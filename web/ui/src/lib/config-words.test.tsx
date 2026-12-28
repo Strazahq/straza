@@ -134,7 +134,7 @@ describe("configRows", () => {
 describe("Overview for a reader whose role lacks an area", () => {
   it.each([
     [DECIDED_PANEL, "config", "Tool decisions are not shown, because your role does not include Overview and Settings."],
-    [STOPPED_TITLE, "config", "Calls denied or needing approval are not shown, because your role does not include Overview and Settings."],
+    [STOPPED_TITLE, "config", "Calls denied or sent for approval are not shown, because your role does not include Overview and Settings."],
     [POSTURE_TITLE, "config", "Security configuration is not shown, because your role does not include Overview and Settings."],
     [CHANGED_TITLE, "audit", "Recent changes are not shown, because your role does not include Audit."],
     [LIVE_TITLE, "audit", "Recent audit events are not shown, because your role does not include Audit."],

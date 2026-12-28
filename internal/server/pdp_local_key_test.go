@@ -380,13 +380,7 @@ func TestHookTicketBindsCallAndRule(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		set.YAMLSource = fpRenameYAML("fp-ticket-b")
-		if _, err := app.store.Policies().Update(ctx, set); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := app.snapshots.Recompile(ctx); err != nil {
-			t.Fatal(err)
-		}
+		catRepublish(t, app, set, fpRenameYAML("fp-ticket-b"))
 		opensOwn(t, p, x, ref, "fp-ticket-b")
 	})
 	t.Run("a Grep with no path approved in /w, then in /v", func(t *testing.T) {
