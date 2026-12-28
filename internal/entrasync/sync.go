@@ -72,6 +72,7 @@ type Syncer struct {
 	tracked   string                      // the group ids the links cover
 	nested    map[string][]string         // nested group id to the roles it reaches
 	seen      map[string]entragraph.Agent // the agent identities this pass read, by id
+	barred    map[string]bool             // the users this pass found that Entra does not let act, by id
 	lastFull  time.Time
 	notBefore time.Time // no pass before this time, which Graph named
 }
@@ -148,7 +149,7 @@ func (s *Syncer) pass(ctx context.Context, now time.Time) error {
 	if err := s.lifecycle(ctx, roles, byID); err != nil {
 		return err
 	}
-	s.seen = map[string]entragraph.Agent{}
+	s.seen, s.barred = map[string]entragraph.Agent{}, map[string]bool{}
 	if err := s.feed(ctx); err != nil {
 		return err
 	}

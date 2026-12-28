@@ -62,6 +62,11 @@ func TestPreviewJSONSecretKeys(t *testing.T) {
 			args: map[string]any{"otp": 654321}, want: "{\n  \"otp\": \"[REDACTED]\"\n}"},
 		{name: "a numeric pin", max: max, json: true,
 			args: map[string]any{"pin": 1234}, want: "{\n  \"pin\": \"[REDACTED]\"\n}"},
+		{name: "numbers under the short forms of a password", max: max, json: true,
+			args: map[string]any{"dbpwd": 1234, "pswd": 1234, "rootpw": 1234, "userpass": 1234},
+			want: "{\n  \"dbpwd\": \"[REDACTED]\",\n  \"pswd\": \"[REDACTED]\",\n  \"rootpw\": \"[REDACTED]\",\n  \"userpass\": \"[REDACTED]\"\n}"},
+		{name: "numbers under jwt and bearer stay, as under token", max: max, json: true,
+			args: map[string]any{"bearer": 3, "jwt": 2}, want: "{\n  \"bearer\": 3,\n  \"jwt\": 2\n}"},
 		{name: "a pin written as text", max: max, json: true,
 			args: map[string]any{"pin": "1234"}, want: "{\n  \"pin\": \"[REDACTED]\"\n}"},
 		{name: "a negative number with a fraction and an exponent below a secret", max: max, json: true,
@@ -201,10 +206,12 @@ func TestPreviewSecretKeyForms(t *testing.T) {
 		"token_value", "api_key_value", "client_secret_value", "private_key_pem", "privateKeyPem", "secretBase64", "password_value1",
 		"pw", "dbpass", "DBPass", "cookie", "Cookie", "otp", "pin", "x_api_key", "x-api-key", "APIKey", "PGPASSWORD", "GITHUB_TOKEN",
 		"private_key", "secret_key", "access_key", "aws_secret_access_key", "Authorization",
+		"userpass", "rootpw", "pswd", "dbpwd", "jwt", "bearer", "UserPass", "ROOTPW", "app_pswd", "dbpwd2", "id_jwt", "jwts", "bearer_value",
 	}
 	readable := []string{
 		"key", "keys", "auth", "signature", "sig", "object_key", "public_key", "idempotency_key", "pass_through",
 		"token_count", "password_hint", "passes", "value", "string", "pem", "base64", "2", "monkey", "keyboard", "spin", "AWS_ACCESS_KEY_ID",
+		"session_id", "sessionId", "user", "root", "db", "bearer_format", "jwt_issuer", "userpass_enabled", "bypass", "compass",
 	}
 	for _, rows := range []struct {
 		keys   []string

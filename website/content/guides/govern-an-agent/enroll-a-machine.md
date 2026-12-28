@@ -11,7 +11,7 @@ weight: 5
 draft: false
 tested:
   version: v1.0.0-1570-gaf326165-dirty
-  platform: An Alpine 3.20 container against a standalone server, both built from a development working tree before its commit, with straza service started with STRAZA_HOME and the sign-in page answered by a form post. The person alice ran as root with the home directory /root. The attestation refusal came from a second container whose server was restarted with STRAZA_MIN_ATTESTATION=managed. The enterprise sign-in output was not run in this walk. The browser sign-in, its refusals and the --use-device-code flag were written from the code on 2026-10-22 and not walked. The Windows machine section ran on 2026-10-22 on a Windows 10 machine at v1.0.0-1585-gb30a22d7, where alice enrolled through the browser and status and doctor answered through the pipe, and a second, standard account saw itself as not enrolled. The administrator's step there now installs from the MSI. A Windows 10 machine installed, upgraded and removed that MSI on 2026-10-26 in a run that did not follow these steps. Its other Windows sentences were written from the code and not run. The macOS section was written on 2026-10-26 from the package sources and the code, and its release pkg the same day from the release workflow, before any release carried a pkg. An unsigned package built from the source tree ran in a macOS 26.6.2 virtual machine on 2026-10-26 at v1.0.0-1610-g366fac50, where a person enrolled through the browser sign-in by a test script and not by these steps, and no signed pkg has run on a Mac yet. The section on moving a machine to another server was written from the code on 2026-11-01 and not walked
+  platform: An Alpine 3.20 container against a standalone server, both built from a development working tree before its commit, with straza service started with STRAZA_HOME and the sign-in page answered by a form post. The person alice ran as root with the home directory /root. The attestation refusal came from a second container whose server was restarted with STRAZA_MIN_ATTESTATION=managed. The enterprise sign-in output was not run in this walk. The browser sign-in, its refusals and the --use-device-code flag were written from the code on 2026-10-22 and not walked. The Windows machine section ran on 2026-10-22 on a Windows 10 machine at v1.0.0-1585-gb30a22d7, where alice enrolled through the browser and status and doctor answered through the pipe, and a second, standard account saw itself as not enrolled. The administrator's step there now installs from the MSI. A Windows 10 machine installed, upgraded and removed that MSI on 2026-10-26 in a run that did not follow these steps. Its other Windows sentences were written from the code and not run. The macOS section was written on 2026-10-26 from the package sources and the code, and its release pkg the same day from the release workflow, before any release carried a pkg. An unsigned package built from the source tree ran in a macOS 26.6.2 virtual machine on 2026-10-26 at v1.0.0-1610-g366fac50, where a person enrolled through the browser sign-in by a test script and not by these steps, and a test script installed a signed pkg on 2026-10-27. The section on moving a machine to another server was written from the code on 2026-11-01 and not walked
   date: 2026-10-21
   except: the browser sign-in and its refusals, the macOS section and moving a machine to another server, written from the code and not walked
 applies_to: both
@@ -64,7 +64,7 @@ On Linux the command runs only where the package installed `/usr/bin/straza`, be
 : The server is older than the client and renders the path its own release installed to. The install wrote no wiring for that harness. Upgrade the server, then run the managed install again.
 {{< /fails >}}
 
-When the machine reaches the Straza server only through a proxy, give the service that proxy in a systemd drop-in, because systemd starts the service without anyone's shell environment. Run `sudo systemctl edit straza-service`, add the lines below with your own proxy's address, and then run `sudo systemctl restart straza-service`.
+When the machine reaches the Straza server only through a proxy, put `HTTPS_PROXY=http://proxy.example.com:3128` after `sudo` in the install command, because sudo by default drops your shell's environment. The service needs the proxy too, because systemd starts it without anyone's shell environment. Run `sudo systemctl edit straza-service`, add the lines below with your own proxy's address, and run `sudo systemctl restart straza-service`.
 
 ```ini
 [Service]
@@ -108,7 +108,7 @@ The service names each caller by the account that macOS reports for the socket, 
 ## Start the background service
 
 
-`straza service` holds each enrolled person's key and every Straza session on the machine. Run for the whole machine, it runs under its own OS account. The hooks, `straza mcp` and the other commands pass messages to it over a local socket, where the kernel names the calling user, or on Windows over a named pipe, where Windows names the calling account. `~/.straza` then holds no Straza credential an agent could copy. `straza enroll` asks the service to enroll you, so the service has to run first.
+`straza service` holds each enrolled person's key and every Straza session on the machine. Run for the whole machine, it runs under its own OS account. The hooks, `straza mcp` and the other commands pass messages to it over a local socket, where the kernel names the calling user, or on Windows over a named pipe, where Windows names the calling account. The service for the whole machine leaves no Straza credential in `~/.straza`. `straza enroll` asks the service to enroll you, so the service has to run first.
 
 On a machine with the `straza` package, the service is already in place, so skip this step. The package enables `straza-service.socket`, and systemd starts the service under the straza-service OS account at the first connection. On Windows the service is the Windows service an administrator installed, so skip this step there too, and on a Mac with the Straza package for macOS, launchd already runs it. On Linux or macOS without a package, start the service yourself for your own Straza home, in a terminal of its own, and keep it running.
 
@@ -121,7 +121,7 @@ straza service
 
 {{< see >}}A log line with `msg="straza service listening"` and the socket path. The service then stays in the foreground.{{< /see >}}
 
-With `STRAZA_HOME` set, the service runs as you, with its socket at `$STRAZA_HOME/service.sock` and its state in `$STRAZA_HOME/service`. This user mode exists on Linux and macOS. It works only on a machine with no system service and no managed install, because on a machine with either one, every `straza` command ignores `STRAZA_HOME` and reaches the system service. Export the same `STRAZA_HOME` in every terminal that runs `straza` and in the shell you start your agent from, because a command with another value, or with none, looks for a different service.
+With `STRAZA_HOME` set, the service runs as you, with its socket at `$STRAZA_HOME/service.sock` and its state in `$STRAZA_HOME/service`. This user mode exists on Linux and macOS. It works only on a machine with no system service and no managed install, because on a machine with either one, every `straza` command uses the system service, whatever `STRAZA_HOME` says. Export the same `STRAZA_HOME` in every terminal that runs `straza` and in the shell you start your agent from, because a command with another value, or with none, looks for a different service.
 
 
 A service that runs as you keeps your key in your own account, where every process of yours can read it, an agent included. It reports the custody `user` when it enrolls your key, and a standalone server accepts that by default. An enterprise server, through `governance.minCustody`, accepts by default only the custody `account`, which a service reports when it runs under its own OS account and you call it from yours. On an enterprise machine, use the service of the `straza` package on Linux, of the Straza package for macOS on a Mac, or the Windows service on Windows, which all run under their own OS account.
@@ -152,7 +152,7 @@ Enroll opens your browser at the sign-in page and waits. A standalone server sig
 Enroll also prints the link, after `If no browser opened, open this link on this computer:`. Open it only in a browser on this machine. The answer of the sign-in comes back to `straza service` on a port of 127.0.0.1, which a browser on another machine never reaches, and the service waits 5 minutes for it.
 
 
-Enroll takes the browser sign-in when `BROWSER` names a browser program, or on Linux when `DISPLAY` or `WAYLAND_DISPLAY` says the session has a display, as [Client environment]({{< relref "reference/client-environment.md#the-browser-sign-in" >}}) lists. On a machine with no display, such as one you reach over SSH, it stops and names the other way to sign in, with a code that you confirm in a browser on another device:
+Enroll takes the browser sign-in on macOS and Windows, and on Linux when `BROWSER`, `DISPLAY` or `WAYLAND_DISPLAY` is set, as [Client environment]({{< relref "reference/client-environment.md#the-browser-sign-in" >}}) lists. On a Linux machine with none of them, such as one you reach over SSH, it stops and names the other way to sign in, with a code that you confirm in a browser on another device:
 
 {{< command terminal="Terminal 2" purpose="on a machine with no display" >}}
 ```sh
@@ -224,7 +224,7 @@ The sentences below name the example server `https://straza.example.com`, and yo
 : The server is older than the client. Sign in with the code, or upgrade the server.
 
 ``the sign-in code expired before it was approved. Run `straza enroll --server https://straza.example.com` again and approve the new code it shows``
-: Run `straza enroll --use-device-code` again and approve the code it prints this time.
+: Run that command with `--use-device-code` and approve the code it prints this time.
 
 ``Straza's background service for STRAZA_HOME /home/alice/.straza isn't running, so this command can't reach your Straza session. Start it with `straza service` in a shell that has the same STRAZA_HOME.``
 : The service is not running for this `STRAZA_HOME`, here alice's `/home/alice/.straza`, or this terminal exports another value. Start the service as the step before shows.
@@ -324,7 +324,7 @@ The doctor's session line turns green, and it adds a `killswitch` line for the p
 ## The kill switch {.nostep}
 
 
-The kill switch is how soon a revocation reaches this machine. `straza service` holds a push stream for each live session, so a revocation normally reaches a running session in under two seconds while the service runs and the Straza server can push to it. The service then marks that session revoked, and the next tool call in its window is denied with a reason that starts `Straza: session revoked (kill-switch push from the server).` When the stream is down, the session learns of it at the first call that renews it, once 120 seconds or less of its 300-second token remain, so at most about 180 seconds after the token was minted for a session that keeps working. Nothing has to run besides the service. The doctor's `killswitch` line says whether every live session's stream is connected, and its hint names what to fix when one is not.
+The kill switch is how soon a revocation reaches this machine. `straza service` holds a push stream for each live session, so a revocation normally reaches a running session in under two seconds while the service runs and the Straza server can push to it. The service then marks that session revoked, and the next tool call in its window is denied with a reason that starts `Straza: session revoked (kill-switch push from the server).` When the stream is down, a disable or lock of your user or a revoke of the machine arrives with the next audit upload, which follows every recorded call within seconds while the Straza server can be reached. A revoke of one session reaches it at the first call that renews it, once 120 seconds or less of its 300-second token remain, so at most about 180 seconds after the token was minted for a session that keeps working. The same holds for every revocation when no upload gets through. The service opens a stream again when nothing arrived on it for 60 seconds. Nothing has to run besides the service. The doctor's `killswitch` line says whether every live session's stream is connected, and its hint names what to fix when one is not.
 
 ## Attestation levels {.nostep}
 
@@ -333,18 +333,18 @@ Every session carries an attestation level, which says how far the server can tr
 
 | Level | When a session gets it | What it tells you |
 |---|---|---|
-| `managed` | The hooks came from `sudo straza install --managed --server <server-url> <harness>`, or the same command in an elevated PowerShell on Windows, and every hash the service reports matches one the server registered for that harness and platform. | The wiring is unchanged, and on Linux it is root-owned. |
-| `advisory` | No managed install exists, after `straza install` without `--managed` or with no install at all, as in the steps above. A managed install lands here too while the server holds no hash for its harness and platform. | Nothing verified the wiring. An agent that can run commands can turn user-mode hooks off. |
-| `none` | The check-in carried no hashes, or a managed install reported a file whose hash the server does not hold. | A mismatch is a sign that the managed files changed. |
+| `managed` | The machine has a managed install, from `sudo straza install --managed --server <server-url> <harness>` or the same command in an elevated PowerShell on Windows, and no file differs from the hashes registered for that harness and platform. An agent without hooks, such as one under `exec-wrapper` or `python-sdk`, needs no registered hash. Run the install for `claude-code` on its machine, because the managed configuration it writes also serves agents without hooks. | Only an administrator can change the managed files, and each registered one is unchanged. |
+| `advisory` | No managed install exists, after `straza install` without `--managed` or with no install at all, as in the steps above. A managed install of Claude Code, Codex CLI or Gemini CLI lands here too while the server holds no hash of its hook wiring for that platform, for example after an admin retired the last one. | Nothing verified the wiring. An agent that can run commands can turn user-mode hooks off. |
+| `none` | The check-in carried no hashes, or on a managed install a registered file is missing or has another hash. | A mismatch is a sign that the managed files changed. |
 
 
-The server registers those hashes itself. At each start strazad renders the managed hook wiring of Claude Code, Codex CLI and Gemini CLI for Linux, macOS and Windows, which a managed install fetches from it, and stores each hash. [Settings]({{< relref "guides/console/settings.md#keep-the-attestation-registry" >}}) lists them under **Attestation registry**.
+The server registers those hashes itself. At each start strazad renders the managed hook wiring of Claude Code, Codex CLI and Gemini CLI for Linux, macOS and Windows, which a managed install fetches from it, and stores each hash, except one that an administrator retired while it was current. [Settings]({{< relref "guides/console/settings.md#keep-the-attestation-registry" >}}) lists them under **Attestation registry**.
 
 
 A server refuses a session below its `governance.minAttestation`. A standalone server defaults to `none`, so any enrolled machine checks in. An enterprise server defaults to `managed`, so a user-mode machine gets no session, and the agent reads the server's refusal at session start:
 
 ```text
-Straza: attestation level "advisory" is below the required level "managed". An administrator installs the Straza package for this system, then runs `straza install --managed --server <server-url> <harness>` with sudo, or as an administrator on Windows.
+Straza: attestation level "advisory" is below the required level "managed". An administrator installs the Straza package for this system, then runs `straza install --managed --server <server-url> claude-code` with sudo, or as an administrator on Windows.
 ```
 
 A single rule can also ask for a level with `require.attestation`, as the [PolicySet grammar]({{< relref "reference/policyset-grammar.md" >}}) lists.

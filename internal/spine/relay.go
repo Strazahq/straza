@@ -236,6 +236,14 @@ func (r *Relay) drainPass(ctx context.Context, controlOnly bool) {
 		}
 		if n+len(aside) < r.batch {
 			r.record(controlOnly, nil)
+			// The store ends a pass early when its publishes are slow, so
+			// rows may be left. The control lane claims again until a claim
+			// is empty, because its rows must not wait behind a bulk pass.
+			// The bulk lane goes on at the next tick, after the control
+			// lane.
+			if controlOnly && n+len(aside) > 0 {
+				continue
+			}
 			return // pass drained (or a claim raced another pod; next tick)
 		}
 	}

@@ -35,20 +35,20 @@ The client talks to the gateway in place of the upstream MCP servers. The gatewa
 - A session at or above the server's `governance.minAttestation`, because the gateway refuses one below it. The enterprise profile sets that minimum to `managed`, as [Attestation levels]({{< relref "guides/govern-an-agent/enroll-a-machine.md#attestation-levels" >}}) explains.
 
 
-On a standalone server you sign in as a local user. Its catalog starts empty, because a fresh standalone server has one starter PolicySet and no MCP servers.
+On a standalone server you sign in as a local user. Its catalog starts with `straza__whoami` alone, because a fresh standalone server has no MCP servers.
 
 ## Register the proxy in your client
 
 
-Register `straza mcp` as a stdio MCP server in your client. The client's config then carries no credential at all, and neither does the proxy. It passes the client's messages to `straza service`, which keeps the rotating session token and its proof on the wire and joins the harness's newest governed session on the machine.
+Register `straza mcp` as a stdio MCP server in your client. The client's config then carries no credential at all, and neither does the proxy. It passes the client's messages to `straza service`, which keeps the rotating session token and its proof on the wire and joins the session of the harness window that started the proxy, or a live one.
 
 Its `--harness` flag names the harness the session checks in under. Without the flag it takes the `STRAZA_HARNESS` environment variable, and without that it uses `claude-code`. With a server name, such as `straza mcp views-demo`, the proxy serves that one server with its own tool names and views, as [Show MCP Apps views]({{< relref "guides/serve-mcp-apps/show-views.md" >}}) shows.
 
 {{< details summary="When Straza is not ready as your client starts" >}}
 
-If the Straza service is not running, busy or slow when your client starts the proxy, the proxy stays up. It waits about 10 seconds, then answers the client with no tools, and adds the tools once it connects. Your client shows them if it acts on the `tools/list_changed` notice. The proxy writes the reason to the client error log, which `straza logs` prints. A client that started this way did not get the instructions Straza passes on when a client connects, so restart the client once the tools are there if your servers send any.
+If the Straza service is not running, busy or slow when your client starts the proxy, the proxy stays up. In a harness window it also stays up while the Straza server does not answer. A server error from something in front of it, such as Cloudflare's 521 or 524, counts as no answer. It waits about 10 seconds, then answers the client with no tools, and adds the tools once it connects. Your client shows them if it acts on the `tools/list_changed` notice. The proxy writes the reason to the client error log, which `straza logs` prints. A client that started this way did not get the instructions Straza passes on when a client connects, so restart the client once the tools are there if your servers send any.
 
-The proxy still ends when the session needs a check-in and the machine cannot reach your server, when the machine is not enrolled, and when the gateway refuses the session. Fix the cause, then reconnect the straza server in your client.
+The proxy still ends when the machine is not enrolled, when the gateway refuses the session, and when the session needs a check-in while the machine cannot reach your server. In a window with Straza's hooks it waits in that last case and tries again. Fix the cause, then reconnect the straza server in your client.
 
 {{< /details >}}
 
@@ -85,14 +85,14 @@ Your client keeps the instructions it got when it connected, so restart it after
 {{< /details >}}
 
 
-With no MCP servers installed on a standalone server, the second line is `{"jsonrpc":"2.0","id":2,"result":{"tools":[]}}`. The two calls below then need an MCP server you install and give a role access to first, because neither `demo-tools` nor its approval rule exists outside the demo stack.
+With no MCP servers installed on a standalone server, the second line lists `straza__whoami` alone. The two calls below then need an MCP server you install and give a role access to first, because neither `demo-tools` nor its approval rule exists outside the demo stack.
 
 ## Call a tool
 
 
 Behind the proxy, the gateway speaks streamable HTTP at `POST /mcp` on your server, and each request carries the session token. A token that `straza service` holds is bound to the service's key, so every request with it also needs a fresh proof from that key, and a copy of it works nowhere else. Each token lives 300 seconds, and the service renews it for `straza mcp`. The service never hands a session token to a client, so connect clients through the proxy.
 
-The requests below show the gateway's answers on the wire, recorded with a bearer session token that `$STRAZA_SESSION_TOKEN` stands for. To send one yourself, send it through the service's socket instead. The service picks your newest live session of the harness that the `Straza-Harness` header names, and adds the token and its proof. It starts a session only when that harness holds no session at all. When every session of the harness is revoked, it answers 403 with the `session revoked` sentence in `error` until a new session starts.
+The requests below show the gateway's answers on the wire, recorded with a bearer session token that `$STRAZA_SESSION_TOKEN` stands for. To send one yourself, send it through the service's socket instead. The service takes the harness from the `Straza-Harness` header, uses a live window's session or else one that belongs to no window, and adds the token and its proof. After a revoke, with no live window left, it answers 403 with the `session revoked` sentence in `error` until a new session starts.
 
 ```sh
 curl -s --max-time 15 --unix-socket "$STRAZA_HOME/service.sock" -X POST http://straza-service/local/v1/mcp \
@@ -100,7 +100,7 @@ curl -s --max-time 15 --unix-socket "$STRAZA_HOME/service.sock" -X POST http://s
   -d '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"demo-tools__echo","arguments":{"message":"hello from any MCP client"}}}'
 ```
 
-With the service run for the whole machine, the socket is `/run/straza-service/service.sock`. On Windows the service listens on the named pipe `\\.\pipe\straza-service` instead, which `curl` cannot send to.
+With the service run for the whole machine, the socket is `/run/straza-service/service.sock` on Linux and `/opt/straza/run/service.sock` on macOS. On Windows it is the named pipe `\\.\pipe\straza-service`, which `curl` cannot send to.
 
 
 An allowed call runs upstream and returns its result.
@@ -152,9 +152,9 @@ curl -s --max-time 130 -X POST http://127.0.0.1:8420/mcp \
 ```
 
 
-While the command waits, open `/self-service/` on the same server in a browser you set up to approve, and approve the request. The row's **Approve** opens the request, and **Approve** in it decides.
+While the command waits, open `/self-service/approvals` on the same server in a browser you set up to approve, and approve the request. **Review** opens the request, and **Approve** in it decides.
 
-{{< clicks "Requests" "Waiting" "Approve" "Approve" >}}
+{{< clicks "Review" "Approve" >}}
 
 [Approve in the browser]({{< relref "guides/approve/browser.md" >}}) shows how to set up the browser, and an enrolled phone shows the same request.
 
@@ -164,7 +164,7 @@ While the command waits, open `/self-service/` on the same server in a browser y
 {"id":4,"jsonrpc":"2.0","result":{"content":[{"type":"text","text":"The sum of 2 and 3 is 5."}]}}
 ```
 
-In the example, a script enrolled a key the way **Set up this browser** does and signed the approval. The request's record then named the person as the decider and `browser` as the channel, with the reason given.
+In the example, a script enrolled a key as the self-service page does and signed the approval. The request's record then named the person as the decider and `browser` as the channel, with the reason given.
 
 The console refuses a decision on your own request, because an agent on your machine could make the same call. Only a device that signs confirms it, unless the operator sets `approval.unsignedOwnDecisions`. [Approve in the console]({{< relref "guides/approve/console.md" >}}) covers each place a person decides.
 

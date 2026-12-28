@@ -60,6 +60,18 @@ func (a *App) ensureBreakGlass(ctx context.Context) error {
 	return nil
 }
 
+// warnNameVariants logs the usernames that several users have in different
+// upper and lower case, which only an older strazad could store. It is
+// best-effort, so a store error leaves the line out.
+func (a *App) warnNameVariants(ctx context.Context) {
+	names, err := a.store.Users().ListNameVariants(ctx)
+	if err != nil || len(names) == 0 {
+		return
+	}
+	a.log.Warn("several users have the same username, written with different capital letters. Each of them keeps working, but a sign-in whose spelling matches none of them exactly is refused. " +
+		"Delete the ones nobody uses. At most 20 are listed: " + strings.Join(names, ", "))
+}
+
 // createBreakGlass creates the break-glass admin with its straza-admin
 // assignment. Outside enterprise it gives the admin a password and prints
 // it once. On enterprise the admin starts with no password, which the
@@ -89,6 +101,7 @@ func (a *App) createBreakGlass(ctx context.Context) (store.User, error) {
 	if password != "" {
 		a.log.Warn("break-glass admin created. Store this password in your vault now, it will not be shown again; rotate on-box via `strazactl users set-password break-glass`",
 			"username", BreakGlassUsername, "password", password)
+		a.firstStart.breakGlass = password
 	}
 	return u, nil
 }
@@ -141,6 +154,34 @@ func SetBreakGlassPassword(ctx context.Context, users store.UserRepo) (string, e
 			"Check that the database is reachable with the settings strazad serve runs with, then run the command again", err)
 	}
 	return password, nil
+}
+
+// reasonHostStepDown is the reason on the database.step-down record.
+const reasonHostStepDown = "run on the server host with strazad migrate --to"
+
+// stepDownListMax is the most entries one list of a database.step-down
+// record holds. Its removed counts every row and its approvalsEnded every
+// request, whatever the lists leave out.
+const stepDownListMax = 100
+
+// DatabaseStepDownEvent is the straza.audit.admin database.step-down record
+// of the step d, for the command an operator runs on the server host, which
+// hands it to store.SetStepDownRecord. It has no actor, because the command
+// signs nobody in, and reasonHostStepDown for its reason. A list that is
+// empty is left out, and approvalsEnded, the number of all the requests
+// approvals lists the first of, goes with that list. It reads and writes
+// nothing.
+func DatabaseStepDownEvent(d store.StepDown) (store.OutboxEvent, error) {
+	data := map[string]any{"action": "database.step-down", "from": d.From, "to": d.To, "reason": reasonHostStepDown, "removed": d.Removed}
+	for key, list := range map[string][]string{"apps": d.Apps, "roles": d.Roles, "approvals": d.Approvals} {
+		if len(list) > 0 {
+			data[key] = list[:min(len(list), stepDownListMax)]
+		}
+	}
+	if n := len(d.Approvals); n > 0 {
+		data["approvalsEnded"] = n
+	}
+	return newCloudEvent("strazad/"+uuid.NewString(), "straza.audit.admin", data)
 }
 
 // repairBreakGlassRole assigns straza-admin to the break-glass row u when u
@@ -365,12 +406,15 @@ func (a *App) bootstrapAdmin(ctx context.Context) (bool, error) {
 	// `strazactl users set-password admin`.
 	a.log.Warn("bootstrap admin created. Store this password now, it will not be shown again",
 		"username", "admin", "password", password)
+	a.firstStart.admin = password
 	return true, nil
 }
 
 // starterPolicyYAML is the starter seed: one visible, plainly safe guardrail
-// so a fresh standalone install demonstrates a deny-with-reason out of the box
-// without getting in the way of normal work. Everything else stays on the
+// and one sample rule, so a fresh standalone install demonstrates a
+// deny-with-reason out of the box without getting in the way of normal work.
+// The sample command only prints its own words, so trying it harms nothing
+// on a machine where Straza is not in the way. Everything else stays on the
 // standalone allow default (`git status` keeps working).
 // Patterns mirror the pinned conformance semantics in
 // spec/conformance/decisions/shell-standalone.yaml (argv-join matching
@@ -394,6 +438,12 @@ spec:
           - "sudo rm -fr *"
       effect: deny
       reason: "Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet."
+    - id: block-test-command
+      tools: [shell.exec]
+      command:
+        denyPatterns: ["echo straza-should-block-this"]
+      effect: deny
+      reason: "Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet."
 `
 
 // bootstrapStarterPolicy seeds the starter PolicySet on a fresh standalone
@@ -413,7 +463,7 @@ func (a *App) bootstrapStarterPolicy(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
-	a.log.Info("starter policy seeded. It denies six spellings of rm -rf with a reason. Edit or delete PolicySet standalone-starter to change this")
+	a.log.Info("starter policy seeded. It denies six spellings of rm -rf and the sample command echo straza-should-block-this, each with a reason. Edit or delete PolicySet standalone-starter to change this")
 	return nil
 }
 
@@ -422,7 +472,8 @@ func (a *App) bootstrapStarterPolicy(ctx context.Context) error {
 const reasonBootstrapAdmin = "first admin from oidc.bootstrapAdmin at sign-in"
 
 // maybeBootstrapAdmin breaks the enterprise first-admin circle:
-// with `oidc.bootstrapAdmin` set, an IdP-verified login matching it is
+// with `oidc.bootstrapAdmin` set, an IdP-verified login matching it, by the
+// name signIn the provider sends or by the username stored for that person, is
 // granted straza-admin, but only while NO straza-admin assignment exists,
 // so the knob goes inert the moment real role
 // management is in place: revoking the bootstrap admin later never
@@ -430,14 +481,14 @@ const reasonBootstrapAdmin = "first admin from oidc.bootstrapAdmin at sign-in"
 // (the no-database-read rule governs tool-call decisions, not
 // checkin/enroll). Best-effort: a failed grant logs and leaves the login
 // itself intact.
-func (a *App) maybeBootstrapAdmin(r *http.Request, u store.User) {
+func (a *App) maybeBootstrapAdmin(r *http.Request, u store.User, signIn string) {
 	if a.cfg.OIDC.BootstrapAdmin == "" {
 		return
 	}
-	if u.Username != a.cfg.OIDC.BootstrapAdmin {
-		if strings.EqualFold(u.Username, a.cfg.OIDC.BootstrapAdmin) && a.noAdminYet(r.Context()) {
+	if want := a.cfg.OIDC.BootstrapAdmin; signIn != want && u.Username != want {
+		if strings.EqualFold(signIn, want) && a.noAdminYet(r.Context()) {
 			a.log.Warn(fmt.Sprintf("the sign-in name %q differs from oidc.bootstrapAdmin %q only by case, and Straza compares names exactly, so this person was not made the first admin. "+
-				"Set oidc.bootstrapAdmin to the name as the identity provider sends it and restart strazad.", u.Username, a.cfg.OIDC.BootstrapAdmin))
+				"Set oidc.bootstrapAdmin to the name as the identity provider sends it and restart strazad.", signIn, want))
 		}
 		return
 	}

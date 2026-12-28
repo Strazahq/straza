@@ -20,13 +20,11 @@ it replaces a password the admin already has.
 
 Run it on the server host when no admin can sign in to set the password over
 the admin API, for example because the identity provider signs nobody in.
-strazad serve stops at boot when it cannot reach the identity provider that
-oidc.issuer names. In that case take oidc.issuer out of the settings first,
-so that strazad starts with only the emergency sign-in, then run this
-command. A running strazad reads the new password at the next emergency
-sign-in, with no restart. Give the command the same --config, --profile,
---data-dir and --store-dsn that strazad serve runs with, so that it finds the
-same database.
+strazad serve starts and runs while the identity provider is down, so leave
+oidc.issuer in the settings. A running strazad reads the new password at the
+next emergency sign-in, with no restart. Give the command the same --config,
+--profile, --data-dir and --store-dsn that strazad serve runs with, so that
+it finds the same database.
 
 ```
 strazad break-glass set-password [flags]

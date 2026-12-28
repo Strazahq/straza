@@ -74,7 +74,7 @@ func (r *reader) sortParams(list []map[string]any, at map[string]int, why string
 			if s.why == "" {
 				s.why = reasonCookie
 			}
-		case in == "header" && strings.EqualFold(name, "Content-Type"):
+		case in == "header" && (strings.EqualFold(name, "Content-Type") || strings.EqualFold(name, "Content-Length")):
 		case in == "body":
 			s.body = p
 		case in == "formData":
@@ -88,8 +88,8 @@ func (r *reader) sortParams(list []map[string]any, at map[string]int, why string
 
 // params converts the parameters of the path item and of the operation,
 // the operation's own winning by name and place. It drops a Content-Type
-// header, which the encoding sets, and each parameter that carries the
-// credential, and it keeps a Swagger 2 body and form fields for body. An
+// and a Content-Length header, which the body sets, and each parameter that
+// carries the credential, and it keeps a Swagger 2 body and form fields for body. An
 // operation without parameters of its own takes the item's as they were
 // sorted out once; one with them copies the item's, counted, and adds its
 // own.

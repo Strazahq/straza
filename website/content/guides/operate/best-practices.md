@@ -4,8 +4,8 @@ description: Run each agent in its own pod and let only Straza reach your MCP se
 summary: >-
   The gateway protects an MCP server only while it is the one road to that server. On
   Kubernetes you close the other roads with two network policies and one agent per pod.
-  This page gives the manifests, the one registration a server that requires `managed`
-  asks for, and a check you run from inside the agent.
+  This page gives the manifests, an optional pin of the agent image's client, and a check
+  you run from inside the agent.
 pagetype: how-to
 weight: 35
 draft: false
@@ -77,7 +77,7 @@ kubectl delete namespace np-check
 
 {{< see >}}`200` from the first probe and `000` from the second, five seconds later. kubectl also reports that the second probe pod ended with an error, which is the timeout.{{< /see >}}
 
-If the second probe also prints `200`, the plugin does not enforce policies. Stop here and change the plugin, because the rest of this page depends on it.
+If the second probe also prints `200`, the plugin does not enforce policies. Change the plugin before you go on.
 
 ## Let only Straza reach each MCP server
 
@@ -111,9 +111,9 @@ spec:
 
 The two selectors sit in one `from` entry, so a caller must match both: it runs in the namespace `straza` and carries the labels of the strazad pods. Written as two entries, the rule would admit every pod of that namespace.
 
-The separate namespace matters. In the test, a pod started in strazad's own namespace with strazad's two labels passed a rule that selected by label alone. With the server in `mcp`, the same pod got through only from inside the namespace `straza`. Whoever may create pods there can reach your servers, so keep that right narrow.
+In the test, a pod started in strazad's own namespace with strazad's two labels passed a rule that selected by label alone. With the server in `mcp`, the same pod got through only from inside the namespace `straza`. Whoever may create pods there can reach your servers, so keep that right narrow.
 
-For a server outside the cluster, the same rule is a firewall entry that admits strazad's outbound address. The server's credential stays in Straza either way.
+For a server outside the cluster, the same rule is a firewall entry that admits strazad's outbound address.
 
 ## Run each agent in its own pod
 
@@ -137,7 +137,7 @@ curl -s https://straza.example.com/.well-known/straza/snapshot-keys.json
 ```
 {{< /command >}}
 
-The answer lists each key with its `kid`. The ConfigMap takes one line for each, the `kid` and then the key.
+The ConfigMap takes one line for each key, with its `kid` in front.
 
 ```yaml
 apiVersion: v1
@@ -152,7 +152,9 @@ data:
       <kid>: <key>
 ```
 
-After you rotate the server's snapshot key, put the new key here and restart the pod, because the service verifies policy with these keys alone.
+`serverUrl` must be the server's `publicUrl`, because the agent signs in there and strazad refuses requests signed for another address. The address above is the one the chart derives when you set no `publicUrl`, ingress or TLS Secret.
+
+If the server signs with a new snapshot key, add it here and restart the pod, because the service verifies policy with these keys alone.
 
 {{< details summary="The Deployment this page was tested with" >}}
 ```yaml
@@ -259,7 +261,7 @@ A process that ignores the stop signal keeps a deleted pod alive for its grace p
 
 
 {{< details summary="If the pod should fetch the snapshot keys itself" >}}
-An init container can run the managed install in place of the ConfigMap. It reads the keys from the server at every pod start, so a restart of the pod picks up a rotated key. The install has to run as root, which a namespace at the level `restricted` refuses. It runs for `claude-code`, because the install has no form for a hookless agent yet, and the files it writes for Claude Code go unused.
+An init container can run the managed install in place of the ConfigMap. It reads the keys from the server at every pod start, so a restarted pod picks up a new key. The install has to run as root, which a namespace at the level `restricted` refuses. It runs for `claude-code`, because the install has no form for a hookless agent yet, and the files it writes for Claude Code go unused. `--server` takes the `publicUrl` too.
 
 Put this container in front of the service, make the volume `managed` an `emptyDir` and add an `emptyDir` named `install-scratch`.
 
@@ -292,7 +294,7 @@ Put this container in front of the service, make the volume `managed` an `emptyD
 ## Let the agent pod reach only Straza
 
 
-This rule allows the pod two destinations, strazad's port and the cluster's DNS, and lets nothing connect to the pod.
+This rule allows the pod two destinations, strazad's port and the cluster's DNS, and lets nothing connect to it. If `publicUrl` leads elsewhere, also allow what answers there, such as your ingress controller.
 
 ```yaml
 apiVersion: networking.k8s.io/v1
@@ -333,36 +335,39 @@ spec:
 
 Your agent also needs its model's API, and a network policy cannot name a host. It allows pods, namespaces and address ranges. An address range for an API behind a content delivery network admits every site at that address. Send the agent's model traffic through an egress proxy that allows host names, or use a network plugin with host name rules, and allow that one destination here.
 
-## Register the agent image where the server requires managed
+## Pin the agent image's client
 
 
-By default the enterprise profile gives no session to a client below the attestation level `managed`. A container agent reads `advisory` there until two things are true.
+By default the enterprise profile gives no session to a client below the attestation level `managed`. The managed configuration of the ConfigMap above is enough for that level, so this agent gets its session with no further step.
 
-The first is a managed configuration in the service's container, which the ConfigMap above provides.
-
-The second is one row in the server's registry that names the client binary of your image. Read the hash from the image and register it for the harness `exec-wrapper`, with the platform of your nodes.
+You can also pin the client. Read the hash of its binary from the image and register it for the platform of your nodes. Name no harness, because the client names its own, and a hash for one name judges that name alone.
 
 {{< command terminal="Terminal" purpose="administration" >}}
 ```sh
 docker run --rm -u 0 --entrypoint /usr/bin/sha256sum \
   registry.example/straza-agent:1 /opt/straza/bin/straza
 
-strazactl attestation add --artifact self --harness exec-wrapper \
+strazactl attestation add --artifact self \
   --platform linux/arm64 --hash sha256:5dd2d0ff0e6b3ca0ee5c96e12576b12fb866a36dc6c3e0b7ca35dccf971b6607
 ```
 {{< /command >}}
 
-The row belongs to that one binary. Add a row for each new client release before you roll the image out, or its sessions are refused.
+From then on a server that requires `managed` gives a session on that platform only to a client whose binary is registered. That includes people's machines on the same platform. The image compiles its own `straza`, so its hash is not the one of the Straza package, and you register the binary of those machines as well.
+
+Register each new client release before you roll it out, or its sessions are refused.
 
 {{< fails >}}
 `attestation level "advisory" is below the required level "managed"`
-: The registry holds no row for this binary and harness. The sentence goes on to name `straza install --managed`, which is not the step this pod is missing. Add the row above.
+: The service's container has no managed configuration that root owns. The sentence goes on to name `straza install --managed`, and in this pod the ConfigMap takes its place. Mount it at `/etc/straza`, as the Deployment above does.
+
+`attestation level "none" is below the required level "managed"`
+: A hash is registered for this platform, and this binary is another one. Register the hash of the image you run. An MCP client that starts `straza mcp` without `--harness exec-wrapper` gets this refusal too. Its session then checks in as `claude-code`, and this image has no Claude Code hooks to measure.
 {{< /fails >}}
 
 ## Check it from inside the agent
 
 
-Run a governed command in the agent's container, then list the sessions.
+Run a governed command in the agent's container, then list the sessions. The output here omits the column `LAST SEEN`.
 
 {{< command terminal="Terminal" purpose="administration" >}}
 ```sh
@@ -389,7 +394,7 @@ kubectl exec -n agents deploy/straza-agent -c agent -- python3 -c \
 
 {{< see >}}`urllib.error.URLError: <urlopen error timed out>` after five seconds. The same call to any address outside the cluster ends the same way.{{< /see >}}
 
-The agent's road to that server is the gateway. Its MCP client starts `straza mcp --harness exec-wrapper`, and a tool the agent's role covers answers there. In the test the call to the tool `echo` returned its text, and `strazactl audit tail --type straza.audit.mcp --user pod-agent` showed the record with the role that allowed it.
+The agent's road to that server is the gateway. Its MCP client starts `straza mcp --harness exec-wrapper`, and a tool the agent's role covers answers there. In the test a call to `echo` returned its text, and `strazactl audit tail --type straza.audit.mcp --user pod-agent` showed the record with the role that allowed it.
 
 ## What these rules leave open {.nostep}
 
@@ -397,7 +402,7 @@ The agent's road to that server is the gateway. Its MCP client starts `straza mc
 |---|---|
 | Anyone who may create pods in strazad's namespace passes the server rule. | Keep that namespace to strazad and its operators. |
 | The agent's own code runs inside the pod without a decision. | Put every tool whose arguments matter behind the gateway. |
-| A session does not prove which image it ran in. | The registry row pins the client binary. |
+| A session does not prove which image it ran in, because the client reports its own hash. | [Pin the agent image's client](#pin-the-agent-images-client) refuses a client you did not register, and your cluster's image policy decides which images may run. |
 
 ## Next {.nostep}
 

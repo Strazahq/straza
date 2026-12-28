@@ -72,11 +72,13 @@ type openapiImportAnswer struct {
 }
 
 // openapiToolAnswer is one tool, in the manifest's own JSON form, with the
-// operation's tags and the notes of its conversion.
+// operation's tags, the notes of its conversion and the names some notes
+// are about.
 type openapiToolAnswer struct {
-	Tool  manager.RestTool `json:"tool"`
-	Tags  []string         `json:"tags"`
-	Notes []string         `json:"notes"`
+	Tool  manager.RestTool    `json:"tool"`
+	Tags  []string            `json:"tags"`
+	Notes []string            `json:"notes"`
+	Names map[string][]string `json:"names,omitempty"`
 }
 
 // openapiLeftOutAnswer is one operation the manifest cannot express, and
@@ -149,7 +151,7 @@ func importAnswer(d *openapi.Document) openapiImportAnswer {
 		Servers: orEmpty(d.Servers), Credential: d.Credential, CredentialNote: d.CredentialNote,
 		Tools: make([]openapiToolAnswer, 0, len(d.Tools)), LeftOut: make([]openapiLeftOutAnswer, 0, len(d.LeftOut))}
 	for _, t := range d.Tools {
-		ans.Tools = append(ans.Tools, openapiToolAnswer{Tool: t.Rest, Tags: orEmpty(t.Tags), Notes: orEmpty(t.Notes)})
+		ans.Tools = append(ans.Tools, openapiToolAnswer{Tool: t.Rest, Tags: orEmpty(t.Tags), Notes: orEmpty(t.Notes), Names: t.Names})
 	}
 	for _, l := range d.LeftOut {
 		ans.LeftOut = append(ans.LeftOut, openapiLeftOutAnswer{Method: l.Method, Path: l.Path, Reason: l.Reason, Tags: orEmpty(l.Tags)})

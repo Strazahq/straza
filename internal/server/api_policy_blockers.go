@@ -11,12 +11,12 @@ import (
 )
 
 // policyBlockers answers, in the order validate runs them, the sentence
-// with which each of roleGates, obligationsGate, byNameGate and compileGate
-// refuses doc, and none when doc passes them all. It writes no answer, so
-// PUT can save a set that is still being written and say what turn-on
-// would refuse in it. The error is a failed read of the role table or of
-// the active snapshot, which is no blocker.
-func (a *App) policyBlockers(r *http.Request, doc policy.Document) ([]string, error) {
+// with which each of roleGates, obligationsGate, keysGate, byNameGate and
+// compileGate refuses doc, the document of text, and none when doc passes
+// them all. It writes no answer, so PUT can save a set that is still being
+// written and say what turn-on would refuse in it. The error is a failed
+// read of the role table or of the active snapshot, which is no blocker.
+func (a *App) policyBlockers(r *http.Request, doc policy.Document, text string) ([]string, error) {
 	roles, err := a.roleRefusal(r.Context(), doc)
 	if err != nil {
 		return nil, err
@@ -26,7 +26,7 @@ func (a *App) policyBlockers(r *http.Request, doc policy.Document) ([]string, er
 		return nil, err
 	}
 	var out []string
-	for _, refusal := range []string{roles, obligationsRefusal(doc), byName, compileRefusal(doc)} {
+	for _, refusal := range []string{roles, obligationsRefusal(doc), keysRefusal(text), byName, compileRefusal(doc)} {
 		if refusal != "" {
 			out = append(out, refusal)
 		}
@@ -74,7 +74,7 @@ func (a *App) turnOff(r *http.Request, live drafts.World, row store.PolicySet, s
 		doc, err := policy.Parse([]byte(held[0].Doc))
 		if err != nil {
 			blockers = []string{err.Error()}
-		} else if blockers, err = a.policyBlockers(r, doc); err != nil {
+		} else if blockers, err = a.policyBlockers(r, doc, held[0].Doc); err != nil {
 			return directChange{}, policyActivation{}, err
 		}
 		if len(blockers) == 0 {

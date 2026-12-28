@@ -6,34 +6,29 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Chip, Pill, Tag } from "@/components/chip";
+import { ForeignKeyBlock } from "@/components/draft-signin";
 import { HelpTip } from "@/components/help-tip";
 import { KIND_ICON } from "@/components/kind-icon";
 import type { Fact } from "@/components/server-overview";
 import { useListingFact } from "@/components/server-listing";
 import { type ApiError, type AppRow, type Credential, type SecretRow, listSecrets, removeSecret, setSecret } from "@/lib/api";
+import { type ForeignKey, foreignKey, signInFrom } from "@/lib/draft-values";
 import { sentKey } from "@/lib/manifest-edit";
 import { notify } from "@/lib/notify";
-import { PROOF_SECRET, SERVICE_TOKEN } from "@/lib/rest-wizard-words";
+import { SERVICE_TOKEN, secretWords, signsItself, tokenFacts } from "@/lib/rest-wizard-words";
 import { runtimeOf } from "@/lib/runtime-words";
+import { storedNotLoaded } from "@/lib/say";
 import { KIND_NAME, sentWords } from "@/lib/server-words";
+import { mayChange } from "@/lib/session";
 import { CREDENTIAL_CHOICES, ENV_WARNING_SHORT, SECRET_HINT, STORED_ENCRYPTED, absTime, agentsLine, kindLine, sendsWhat } from "@/lib/words";
 
 const CODE = "rounded-md bg-muted px-1 font-mono text-caption text-foreground";
 
 type SecretsState = { kind: "loading" } | { kind: "ready"; rows: SecretRow[] } | { kind: "error"; err: ApiError };
 
-const EMPTY_VALUE = "Type the secret the server expects.";
-// EMPTY_VALUE_TOKEN is EMPTY_VALUE on a server that gets its own token with
-// a client secret, which goes to the token address. EMPTY_VALUE_KEY is the
-// line for a private key, which signs the token request and is not sent.
-const EMPTY_VALUE_TOKEN = "Type the client secret the token address expects.";
-const EMPTY_VALUE_KEY = "Paste the private key this server signs its token request with.";
-
-// emptyValue is the line the Set form shows when no value was typed.
-function emptyValue(cred: Credential | undefined): string {
-  if (cred?.kind !== "service_token") return EMPTY_VALUE;
-  return cred.serviceToken?.grant === "assertion" ? EMPTY_VALUE_KEY : EMPTY_VALUE_TOKEN;
-}
+// rowWord names the server's own row in the toasts and the Remove dialogs:
+// what the way of a server's own token takes, else the shared secret.
+const rowWord = (cred: Credential | undefined) => (cred?.kind === "service_token" ? secretWords(cred).label.toLowerCase() : "shared secret");
 const NO_ROLE = "Pick the application role this secret is for.";
 const UNUSED = "This credential type does not read it. Remove it or let agents fall back to it.";
 // ONE_PROCESS_ROLES is what the help of Per-role secrets says on a command
@@ -46,14 +41,20 @@ const UNUSED_REMOVE ="Nothing reads it while this credential type is set. Removi
 // a row is picked and refuses the calls that would run on it.
 const otherKind = (caller: boolean) => "Saved for another credential type. " + (caller ? "Agents that fall back to it are" : "Calls are") + " refused until it is stored again.";
 const otherKindRole = (caller: boolean, role: string) => "Saved for another credential type. " + (caller ? "Agents in " : "Calls by ") + role + " are refused until it is stored again or removed.";
-// NO_ACCESS_REMOVE is the Remove line of a role's row whose role gives no
-// access to this server, and noAccessHelp the help of such a row.
+// NO_ACCESS_REMOVE is the Remove line of a role's row that no call reads,
+// because the role gives no access to this server or the server signs its
+// own tokens, and noAccessHelp the help of a row of a role without access.
 const NO_ACCESS_REMOVE = "Nothing reads it. Removing it changes no call. The stored value is deleted.";
 const noAccessHelp = (role: string) => role + " gives no access to this server. Remove its secret.";
+// The Remove lines of a command or a container server, whose one process
+// starts on another secret, or on none, when the one it runs on goes.
+const PROCESS_STOPS = "The server stops until a secret is set again.";
+const processStartsOn = (role: string) => "The server starts again on the secret of " + role + ", and every call runs on it.";
+const SHARED_FIRST = "No call uses this secret while the shared one is stored.";
+const processRunsOn = (role: string) => "No call uses this secret. The server runs on the secret of " + role + ".";
 
-// The words of the stored secret's row: its label where the wizard has no
-// constant for it, and the state chips and pills.
-const SECRET_LABEL = "Secret";
+// The words of the stored secret's row: its label for agents, and the
+// state chips and pills.
 const AGENTS_SECRET_LABEL = "Secret for agents";
 const STORED = "stored";
 const NOT_STORED = "not stored";
@@ -68,13 +69,17 @@ const ROLE_COLUMNS = ["Role", "Fingerprint", "State"];
 const NO_ROWS = "None";
 const NOT_USED_HERE = "not used here";
 const NO_ACCESS = "no access";
+// ONE_KEY stands beside the head on a server that signs its own tokens, in
+// place of the door to add a role's secret, with ONE_KEY_HELP behind it.
+const ONE_KEY = "one key for the whole server";
+const ONE_KEY_HELP = "The server signs with one key, so a role cannot have a key of its own.";
 
 // NOT_KNOWN is what a card says of a fact the manifest holds when the row
 // carries no manifest.
 export const NOT_KNOWN = "Not known here: the console cannot read a stored manifest for this server.";
 
 // readsShared tells whether a credential reads the server's shared secret:
-// kind static, the server's own token, which is fetched with it, or a
+// kind static, the server's own token, which is got with it, or a
 // caller kind whose agents fall back to it.
 export function readsShared(cred: Credential | undefined): boolean {
   const kind = (cred && cred.kind) || "none";
@@ -110,12 +115,17 @@ function kindMore(cred: Credential | undefined): string {
   return i < 0 ? "" : line.slice(i + 2);
 }
 
+// UseAccount starts the change of the server's account to the one of a
+// pasted key, and answers whether that change went live.
+export type UseAccount = (foreign: ForeignKey) => Promise<boolean>;
+
 type FormProps = {
   app: AppRow;
   perRole: boolean;
   // roles are the roles that reach this server, which the picker offers
   // for a role's row.
   roles?: string[];
+  onUseAccount?: UseAccount;
   onDone: (role: string) => void;
   onCancel: () => void;
   onRefused: (err: ApiError) => void;
@@ -124,8 +134,11 @@ type FormProps = {
 // SecretForm stores one sealed value: the server's shared row when perRole
 // is false, a role's own row otherwise. The value never leaves the input
 // except in the one POST. The primary stays clickable while a field is
-// missing and says what is missing under it.
-function SecretForm({ app, perRole, roles, onDone, onCancel, onRefused }: FormProps) {
+// missing and says what is missing under it. A key file of another account
+// than the server names is not sent: the form shows both accounts, and with
+// onUseAccount it offers to change the server's, keeps the key meanwhile and
+// stores it once that change is live.
+function SecretForm({ app, perRole, roles, onUseAccount, onDone, onCancel, onRefused }: FormProps) {
   const [value, setValue] = React.useState("");
   const [role, setRole] = React.useState("");
   const [busy, setBusy] = React.useState(false);
@@ -133,19 +146,29 @@ function SecretForm({ app, perRole, roles, onDone, onCancel, onRefused }: FormPr
   const input = React.useRef<HTMLInputElement>(null);
   const trigger = React.useRef<HTMLButtonElement>(null);
 
+  const sign = signInFrom(app.name, app.manifest);
+  const foreign = sign && value ? foreignKey(sign, {}, value) : null;
+
   const store = async () => {
     if (perRole && !role) { setMissing("role"); trigger.current?.focus(); return; }
     if (!value) { setMissing("value"); input.current?.focus(); return; }
     setMissing(null);
+    if (!foreign) await send();
+  };
+  const useAccount = async () => {
+    if (foreign && onUseAccount && (await onUseAccount(foreign))) await send();
+  };
+  const send = async () => {
     setBusy(true);
     try {
       await setSecret(app.id, value, perRole ? role : "");
-      notify.ok(perRole ? "The secret for " + role + " on " + app.name + " is stored." : "The shared secret for " + app.name + " is stored.");
+      notify.ok(perRole ? "The secret for " + role + " on " + app.name + " is stored." : "The " + rowWord(app.manifest?.straza?.credential) + " for " + app.name + " is stored.");
       onDone(perRole ? role : "");
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 401) return;
       onRefused(err);
+      if (storedNotLoaded(err)) onDone(perRole ? role : "");
     } finally {
       setBusy(false);
     }
@@ -179,13 +202,14 @@ function SecretForm({ app, perRole, roles, onDone, onCancel, onRefused }: FormPr
         />
         <Pill>{STORED_ENCRYPTED}</Pill>
         <HelpTip label={STORED_ENCRYPTED} text={SECRET_HINT} />
-        <Button size="sm" onClick={() => void store()} disabled={busy}>
+        <Button size="sm" onClick={() => void store()} disabled={busy || !!foreign}>
           {busy && <Loader2Icon className="animate-spin" />}
           Store it
         </Button>
         <Button size="sm" variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
       </div>
-      {missing && <p className="text-caption text-danger" role="alert">{missing === "role" ? NO_ROLE : emptyValue(app.manifest?.straza?.credential)}</p>}
+      {foreign && <div className="max-w-xl"><ForeignKeyBlock foreign={foreign} onUse={onUseAccount && !perRole ? () => void useAccount() : undefined} /></div>}
+      {missing && <p className="text-caption text-danger" role="alert">{missing === "role" ? NO_ROLE : secretWords(app.manifest?.straza?.credential).empty}</p>}
     </div>
   );
 }
@@ -194,10 +218,12 @@ function SecretForm({ app, perRole, roles, onDone, onCancel, onRefused }: FormPr
 // Credential card's rows, one fact each, with the doors to set or remove a
 // sealed secret, the Per-role secrets table to render under them, and the
 // remove confirm to render beside them. The doors stay on a server a file
-// defines, since a secret never lives in the file. The listing credential
+// defines, since a secret never lives in the file. A session that may not
+// change the server reads the facts without the doors. The listing credential
 // row follows the server's own secret where the page's objects answer says
-// the server takes one.
-export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => void): { facts: Fact[]; roles: React.ReactNode; overlay: React.ReactNode } {
+// the server takes one. onUseAccount is there for a session that may change
+// the account a server's own token is got for.
+export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => void, onUseAccount?: UseAccount): { facts: Fact[]; roles: React.ReactNode; overlay: React.ReactNode } {
   const [secrets, setSecrets] = React.useState<SecretsState>({ kind: "loading" });
   const [nonce, setNonce] = React.useState(0);
   const [form, setForm] = React.useState<"app" | "role" | null>(null);
@@ -215,24 +241,25 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
   }, [app.id, nonce]);
 
   const reload = () => setNonce((n) => n + 1);
+  const cred = app.manifest?.straza?.credential;
 
   const remove = async (row: SecretRow) => {
     setBusy(true);
     try {
       await removeSecret(app.id, row.role || "");
-      notify.ok(row.role ? "The secret for " + row.role + " on " + app.name + " was removed." : "The shared secret for " + app.name + " was removed.");
+      notify.ok(row.role ? "The secret for " + row.role + " on " + app.name + " was removed." : "The " + rowWord(cred) + " for " + app.name + " was removed.");
       reload();
     } catch (e) {
       const err = e as ApiError;
       if (err.status === 401) return;
       onRefused(err);
+      if (storedNotLoaded(err)) reload();
     } finally {
       setBusy(false);
       setAsk(null);
     }
   };
 
-  const cred = app.manifest?.straza?.credential;
   // An older server sends no manifest, so the kind is not known here; the
   // stored rows are what strazad holds, and the doors stay open the way the
   // old page kept them.
@@ -242,6 +269,9 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
   const what = kind === "token" ? "token" : "sign-in";
   const oneProcess = runtimeOf(app) === "command" || runtimeOf(app) === "oci";
   const sharedRow = !manifestKnown || readsShared(cred);
+  // oneKey says the server signs its own tokens, which reads its own row
+  // and no role's.
+  const oneKey = kind === "service_token" && signsItself(cred?.serviceToken?.grant);
   const rows = secrets.kind === "ready" ? secrets.rows : [];
   const own = rows.find((r) => r.scope === "app" || !r.role);
   const perRole = rows.filter((r) => r.role);
@@ -260,12 +290,12 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
   const noAccess = (r: SecretRow) => !oneProcess && !!r.role && !reached.includes(r.role);
   // rolesKeep is said on removing the shared secret only while every role's
   // row is one a call reads.
-  const rolesKeep = otherRoles.length > 0 ? "" : " Roles with their own secret keep working.";
+  const rolesKeep = oneKey || otherRoles.length > 0 ? "" : " Roles with their own secret keep working.";
   const doorsOpen = secrets.kind === "ready";
+  const canChange = mayChange(app);
   // secretLabel is the wizard's word for what the shared row holds: the
-  // proof of a server's own token, the secret agents fall back to on a
-  // caller kind, else the one shared secret.
-  const secretLabel = kind === "service_token" ? PROOF_SECRET[cred?.serviceToken?.grant === "assertion" ? "assertion" : "secret"].label : caller ? AGENTS_SECRET_LABEL : SECRET_LABEL;
+  // secret agents fall back to on a caller kind, else the credential's own.
+  const secretLabel = caller ? AGENTS_SECRET_LABEL : secretWords(cred).label;
   const fact = [...CREDENTIAL_CHOICES, SERVICE_TOKEN].find((c) => c.kind === kind)?.fact;
 
   const stored = (() => {
@@ -283,10 +313,12 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
           {state}
           <Pill>{absTime(own.set_at)}</Pill>
           <code className={CODE}>{own.fingerprint + "…"}</code>
-          <span className="-ml-3 flex basis-full">
-            <Button size="sm" variant="ghost" className="h-7" onClick={() => setForm("app")}>Set it again</Button>
-            <Button size="sm" variant="ghost" className="h-7" onClick={() => setAsk(own)}>Remove</Button>
-          </span>
+          {canChange && (
+            <span className="-ml-3 flex basis-full">
+              <Button size="sm" variant="ghost" className="h-7" onClick={() => setForm("app")}>Set it again</Button>
+              <Button size="sm" variant="ghost" className="h-7" onClick={() => setAsk(own)}>Remove</Button>
+            </span>
+          )}
         </div>
       );
     }
@@ -294,7 +326,7 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
       return (
         <div className="flex flex-wrap items-center gap-1.5">
           <Chip tone="warn">{NOT_STORED}</Chip>
-          <Button size="sm" variant="ghost" className="h-7" onClick={() => setForm("app")}>Set one</Button>
+          {canChange && <Button size="sm" variant="ghost" className="h-7" onClick={() => setForm("app")}>Set one</Button>}
         </div>
       );
     }
@@ -306,14 +338,10 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
     ? { label: "Type", body: <span className="inline-flex flex-wrap items-center gap-1.5"><Tag icon={KIND_ICON.credential}>{KIND_NAME[kind] || kind}</Tag>{fact && <Pill>{fact}</Pill>}</span>, help: kindMore(cred) || undefined }
     : { label: "Type", body: NOT_KNOWN + " The rows below are what Straza holds." });
   if (kind === "service_token") {
-    const st = cred?.serviceToken;
-    const scopes = st?.scopes || [];
-    facts.push(
-      { label: "Token address", body: <code className={CODE}>{st?.tokenUrl || ""}</code> },
-      { label: "Proves itself with", body: <Pill>{st?.grant === "assertion" ? "a private key" : "a client secret"}</Pill> },
-      { label: "Client id", body: <code className={CODE}>{st?.clientId || ""}</code> },
-      { label: "Scopes", body: scopes.length ? <code className={CODE}>{scopes.join(" ")}</code> : <Pill>none</Pill> },
-    );
+    facts.push(...tokenFacts(cred?.serviceToken).map((t): Fact => {
+      const codes = t.values.map((v) => <code key={v} className={CODE}>{v}</code>);
+      return { label: t.label, body: t.pill ? <Pill>{t.values[0]}</Pill> : codes.length > 1 ? <span className="flex flex-col items-start gap-1">{codes}</span> : codes[0] };
+    }));
   }
   if (kind === "oauth") {
     const scopes = cred?.oauth?.scopes || [];
@@ -323,7 +351,8 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
   if (caller) facts.push({ label: "Agents with nothing of their own", body: agentsLine(cred) });
   facts.push({
     label: secretLabel,
-    body: <>{stored}{form === "app" && doorsOpen && <SecretForm app={app} perRole={false} onDone={() => { setForm(null); reload(); }} onCancel={() => setForm(null)} onRefused={onRefused} />}</>,
+    help: kind === "service_token" ? secretWords(cred).hint : undefined,
+    body: <>{stored}{form === "app" && doorsOpen && <SecretForm app={app} perRole={false} onUseAccount={onUseAccount} onDone={() => { setForm(null); reload(); }} onCancel={() => setForm(null)} onRefused={onRefused} />}</>,
   });
   if (listing) facts.push(listing);
   if (kind !== "none" && cred?.inject?.as === "env") facts.push({ label: "Risk", body: ENV_WARNING_SHORT });
@@ -333,6 +362,7 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
   // container process runs every call on the secret it started with, so a
   // role's row of the other type refuses no call there and is not used.
   const roleState = (r: SecretRow): React.ReactNode => {
+    if (oneKey) return <Pill>{NOT_USED}</Pill>;
     if (!sharedRow) return <span className="flex items-center gap-1.5"><Pill>{NOT_USED}</Pill><HelpTip label={NOT_USED} text={UNUSED} /></span>;
     if (noAccess(r)) return <span className="flex items-center gap-1.5"><Chip tone="warn">{NO_ACCESS}</Chip><HelpTip label={NO_ACCESS} text={noAccessHelp(r.role)} /></span>;
     if (oneProcess && unread(r)) return <Pill>{NOT_USED}</Pill>;
@@ -342,9 +372,10 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
   // Every stored role row shows whatever the kind is, since a row the kind
   // does not read today applies again when agents fall back to the shared
   // secret. The door to add one stays where a role secret is read. Where
-  // each person's own token or sign-in is the credential and no role has a
-  // row, the head says so and no table stands under it.
-  const roleHelp = doorsOpen && sharedRow ? (oneProcess ? ONE_PROCESS_ROLES : "A role's own secret replaces the shared one for that role's " + (caller ? "agents" : "calls") + ".") : "";
+  // each person's own token or sign-in is the credential, or the server
+  // signs its own tokens, and no role has a row, the head says so and no
+  // table stands under it.
+  const roleHelp = doorsOpen && sharedRow && !oneKey ? (oneProcess ? ONE_PROCESS_ROLES : "A role's own secret replaces the shared one for that role's " + (caller ? "agents" : "calls") + ".") : "";
   const notUsedHere = doorsOpen && perRole.length === 0 && !sharedRow;
   const roles = (sharedRow || perRole.length > 0 || caller) && (
     <div className="mt-4" data-role-secrets>
@@ -352,9 +383,10 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
         <h3 className="text-caption font-semibold text-foreground">{ROLE_SECRETS}</h3>
         {roleHelp && <HelpTip label={ROLE_SECRETS} text={roleHelp} />}
         {notUsedHere && <><Pill>{NOT_USED_HERE}</Pill><HelpTip label={NOT_USED_HERE} text={"Each person's own " + what + " is the credential."} /></>}
-        {doorsOpen && sharedRow && reached.length > 0 && <Button size="sm" variant="ghost" className="ml-auto h-7" onClick={() => setForm("role")}>Add for a role</Button>}
+        {oneKey && <><Pill>{ONE_KEY}</Pill><HelpTip label={ONE_KEY} text={ONE_KEY_HELP} /></>}
+        {canChange && doorsOpen && sharedRow && !oneKey && reached.length > 0 && <Button size="sm" variant="ghost" className="ml-auto h-7" onClick={() => setForm("role")}>Add for a role</Button>}
       </div>
-      {doorsOpen && !notUsedHere && (
+      {doorsOpen && !notUsedHere && !(oneKey && perRole.length === 0) && (
         <div className="mt-2 overflow-hidden rounded-md border border-border">
           {/* The fixed columns fit their head, the fingerprint, the widest
               State and Remove; Role takes the rest, so the table fits the
@@ -374,51 +406,67 @@ export function useCredentialFacts(app: AppRow, onRefused: (err: ApiError) => vo
                   <TableCell className="pr-1"><Tag icon={KIND_ICON["role-application"]} title={r.role} className="max-w-full [&>svg]:shrink-0"><span className="min-w-0 truncate">{r.role}</span></Tag></TableCell>
                   <TableCell title={absTime(r.set_at)}><code className={CODE}>{r.fingerprint + "…"}</code></TableCell>
                   <TableCell className="pr-1">{roleState(r)}</TableCell>
-                  <TableCell className="px-1 text-right"><Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setAsk(r)}>Remove</Button></TableCell>
+                  <TableCell className="px-1 text-right">{canChange && <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setAsk(r)}>Remove</Button>}</TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
         </div>
       )}
-      {form === "role" && doorsOpen && sharedRow && <SecretForm app={app} perRole roles={reached} onDone={() => { setForm(null); reload(); }} onCancel={() => setForm(null)} onRefused={onRefused} />}
+      {form === "role" && doorsOpen && sharedRow && !oneKey && <SecretForm app={app} perRole roles={reached} onDone={() => { setForm(null); reload(); }} onCancel={() => setForm(null)} onRefused={onRefused} />}
     </div>
   );
 
+  // word names the server's own row in the sentences below.
+  const word = rowWord(cred);
   // roleRemove says what removing a role's row does, the first case that
   // fits. A role's row saved for the other type is still the row its
   // role's calls pick, and they are refused on it, so its removal lets
   // them fall back as any role's row does.
   const roleRemove = (r: SecretRow): string => {
     if (!sharedRow) return UNUSED_REMOVE;
-    if (noAccess(r)) return NO_ACCESS_REMOVE;
+    if (oneKey || noAccess(r)) return NO_ACCESS_REMOVE;
     if (!manifestKnown) return "Calls by " + r.role + " fall back to the shared secret. With none stored they run without one.";
     const who = (caller ? "Agents in " : "Calls by ") + r.role;
-    if (own && !unread(own)) return who + " fall back to the shared secret.";
-    if (own) return who + " are refused until the shared secret is stored again. The stored one was saved for the other credential type.";
-    return who + " are refused until a shared secret is set.";
+    if (own && !unread(own)) return who + " fall back to the " + word + ".";
+    if (own) return who + " are refused until the " + word + " is stored again. The stored one was saved for the other credential type.";
+    return who + " are refused until a " + word + " is set.";
+  };
+
+  // processRemove is what removing the row r does on a command or a
+  // container server, which runs on the shared secret when one is stored and
+  // else on the first role's by name. That row stops the server when it was
+  // saved for the other type, because Straza passes over none.
+  const processRemove = (r: SecretRow): string => {
+    const byName = [...perRole].sort((a, b) => (a.role < b.role ? -1 : 1));
+    if (r.role && own) return SHARED_FIRST;
+    if (r.role && byName[0].role !== r.role) return unread(byName[0]) ? NO_ACCESS_REMOVE : processRunsOn(byName[0].role);
+    const next = byName.find((x) => x.role !== r.role);
+    return next && !unread(next) ? processStartsOn(next.role) : PROCESS_STOPS;
+  };
+
+  // removeLine is the one line of the Remove dialog for the row r. A row
+  // saved for the other type has the words of any server.
+  const removeLine = (r: SecretRow): string => {
+    if (oneProcess && kind === "static" && !unread(r)) return processRemove(r);
+    if (r.role) return roleRemove(r);
+    if (!sharedRow || unread(r)) return UNUSED_REMOVE;
+    if (caller) return "Agents with no token or sign-in of their own are refused until a secret is set again." + rolesKeep;
+    if (kind === "static") return "Calls are refused until a secret is set again." + rolesKeep;
+    if (kind === "service_token") return "Calls are refused until a " + word + " is set again." + rolesKeep;
+    return "Calls and health checks run with no credential, except roles with their own. A server that needs one is degraded until a secret is set again.";
   };
 
   const overlay = (
     <AlertDialog open={ask !== null} onOpenChange={(open) => { if (!open) setAsk(null); }}>
       <AlertDialogContent className="sm:max-w-[560px]">
         <AlertDialogHeader>
-          <AlertDialogTitle>{ask?.role ? "Remove the secret for " + ask.role + "?" : "Remove the shared secret?"}</AlertDialogTitle>
-          <AlertDialogDescription>
-            {ask?.role
-              ? roleRemove(ask)
-              : !sharedRow || (ask && unread(ask))
-                ? UNUSED_REMOVE
-                : caller
-                  ? "Agents with no token or sign-in of their own are refused until a secret is set again." + rolesKeep
-                  : kind === "static" || kind === "service_token"
-                    ? "Calls are refused until a secret is set again." + rolesKeep
-                    : "Calls and health checks run with no credential, except roles with their own. A server that needs one is degraded until a secret is set again."}
-          </AlertDialogDescription>
+          <AlertDialogTitle>{ask?.role ? "Remove the secret for " + ask.role + "?" : "Remove the " + word + "?"}</AlertDialogTitle>
+          <AlertDialogDescription>{ask && removeLine(ask)}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>Cancel</AlertDialogCancel>
-          <AlertDialogAction className={DANGER_FILL} disabled={busy} onClick={() => { if (ask) void remove(ask); }}>Remove secret</AlertDialogAction>
+          <AlertDialogAction className={DANGER_FILL} disabled={busy} onClick={() => { if (ask) void remove(ask); }}>{kind === "service_token" && !ask?.role ? "Remove " + word : "Remove secret"}</AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
     </AlertDialog>

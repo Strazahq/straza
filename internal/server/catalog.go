@@ -74,6 +74,8 @@ type gwTarget struct {
 	// reviewed, says access: read, since any other server sets readOnlyHint
 	// itself and could set it on a tool that writes.
 	readOnly bool
+	files    map[string]any // the input schema of a tool that takes a file, else nil (fileSchema)
+	address  bool           // the tool sends its file to an address it takes as an argument (readAddress)
 }
 
 // readOnlyMark is the readOnly mark of gwTarget for t, a tool of a server
@@ -99,13 +101,25 @@ func grantingBinding(bs []gwBinding, tool string) (gwBinding, bool) {
 // the upstream tool's _meta: verbatim on the server's own endpoint, and
 // without the view links on the combined endpoint.
 type gwTool struct {
-	Name         string               `json:"name"`
-	Title        string               `json:"title,omitempty"`
-	Description  string               `json:"description,omitempty"`
-	InputSchema  any                  `json:"inputSchema"`
-	OutputSchema any                  `json:"outputSchema,omitempty"`
-	Annotations  *mcp.ToolAnnotations `json:"annotations,omitempty"`
-	Meta         map[string]any       `json:"_meta,omitempty"`
+	Name         string         `json:"name"`
+	Title        string         `json:"title,omitempty"`
+	Description  string         `json:"description,omitempty"`
+	InputSchema  any            `json:"inputSchema"`
+	OutputSchema any            `json:"outputSchema,omitempty"`
+	Annotations  *gwAnnotations `json:"annotations,omitempty"`
+	Meta         map[string]any `json:"_meta,omitempty"`
+}
+
+// gwAnnotations is the wire form of a tool's annotations. It leaves a
+// readOnlyHint and an idempotentHint of false out, where the SDK's type prints
+// them for every tool, also when the MCP server said nothing. The fields are
+// those of mcp.ToolAnnotations in their order, so one converts to the other.
+type gwAnnotations struct {
+	DestructiveHint *bool  `json:"destructiveHint,omitempty"`
+	IdempotentHint  bool   `json:"idempotentHint,omitempty"`
+	OpenWorldHint   *bool  `json:"openWorldHint,omitempty"`
+	ReadOnlyHint    bool   `json:"readOnlyHint,omitempty"`
+	Title           string `json:"title,omitempty"`
 }
 
 // catalogOverlay is the tier-2 per-session refinement of a tier-1 catalog.
@@ -193,7 +207,7 @@ func (a *App) buildCatalog(roles []string) *sessionCatalog {
 	c := &sessionCatalog{targets: map[string]gwTarget{}, servers: map[string]*serverCatalog{},
 		holdings: map[string][]heldBinding{}}
 	for _, view := range a.manager.Views() {
-		if view.Status != manager.StatusRunning && view.Status != manager.StatusDegraded {
+		if !manager.Served(view.Status) {
 			continue
 		}
 		var heldBindings []gwBinding
@@ -215,14 +229,14 @@ func (a *App) buildCatalog(roles []string) *sessionCatalog {
 			}
 			namespaced := view.Name + "__" + t.Name
 			c.targets[namespaced] = gwTarget{app: view.Name, tool: t.Name, bindingID: grant.ID, role: grant.Role,
-				readOnly: readOnlyMark(view.Runtime, t)}
+				readOnly: readOnlyMark(view.Runtime, t), files: fileSchema(view.Runtime, t), address: a.manager.SendsToAddress(view.Name, t.Name)}
 			entry := gwTool{
 				Name:         namespaced,
 				Title:        t.Title,
 				Description:  t.Description,
 				InputSchema:  t.InputSchema,
 				OutputSchema: servedOutputSchema(t.OutputSchema),
-				Annotations:  t.Annotations,
+				Annotations:  (*gwAnnotations)(t.Annotations),
 				Meta:         t.Meta,
 			}
 			sc.tools = append(sc.tools, entry)
@@ -510,24 +524,6 @@ func containsStr(ss []string, want string) bool {
 		}
 	}
 	return false
-}
-
-// sameStringSet reports whether a and b hold the same elements, order- and
-// duplicate-insensitive. Used by the checkin role-change nudge to decide
-// whether a session's resolved roles actually changed.
-func sameStringSet(a, b []string) bool {
-	seen := make(map[string]struct{}, len(a))
-	for _, s := range a {
-		seen[s] = struct{}{}
-	}
-	bset := make(map[string]struct{}, len(b))
-	for _, s := range b {
-		bset[s] = struct{}{}
-		if _, ok := seen[s]; !ok {
-			return false
-		}
-	}
-	return len(seen) == len(bset)
 }
 
 // changedRoles returns the set of role names whose bindings differ between the

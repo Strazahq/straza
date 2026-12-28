@@ -50,14 +50,23 @@ export type RuleView = {
   raw: Plain;
 };
 
+// IdentityKey names one identity list a set's match can hold.
+export type IdentityKey = "userType" | "agencyMode" | "swarmId";
+const IDENTITY_KEYS: IdentityKey[] = ["userType", "agencyMode", "swarmId"];
+
 // SetView is the set as its page head and facts read it.
 export type SetView = {
   name: string;
   description: string;
   priority: number;
   roles: string[];
-  // matchOther says the set is also scoped by users or identity.
+  // matchOther says the match also names a user or an identity list that
+  // holds a value. An empty list names nobody.
   matchOther: boolean;
+  // users are the usernames the match names, and identity each identity
+  // list that holds a value, in the order of IDENTITY_KEYS.
+  users: string[];
+  identity: { key: IdentityKey; values: string[] }[];
   capture: "verbatim" | "redact" | null;
   escape: boolean;
   rules: RuleView[];
@@ -240,18 +249,27 @@ export function readSet(doc: Doc): SetView {
   const metadata = asPlain(root.metadata);
   const spec = asPlain(root.spec);
   const match = asPlain(spec.match);
+  const users = strings(match.users);
+  const lists = asPlain(match.identity);
+  const identity = IDENTITY_KEYS.map((key) => ({ key, values: strings(lists[key]) })).filter((l) => l.values.length > 0);
   const capture = asPlain(spec.capture);
   return {
     name: typeof metadata.name === "string" ? metadata.name : "",
     description: typeof metadata.description === "string" ? metadata.description : "",
     priority: num(spec.priority, 0),
     roles: strings(match.roles),
-    matchOther: match.users !== undefined || match.identity !== undefined,
+    matchOther: users.length > 0 || identity.length > 0,
+    users,
+    identity,
     capture: capture.conversations === true ? (capture.mode === "redact" ? "redact" : "verbatim") : null,
     escape: spec.escape !== undefined,
     rules: rulesOf(doc),
   };
 }
+
+// namesNobody says a set's match names no role, no user and no identity
+// list, so the set applies to everyone.
+export const namesNobody = (s: SetView) => !s.roles.length && !s.users.length && !s.identity.length;
 
 export type ApproveEdit = { who?: Who; timeoutSeconds?: number; ticketTTLSeconds?: number; grantTTLSeconds?: number };
 

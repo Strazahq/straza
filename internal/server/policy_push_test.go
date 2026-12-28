@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 // TestPolicyActivationPushesNudge pins the policy-update push (spec/events
@@ -22,7 +23,7 @@ func TestPolicyActivationPushesNudge(t *testing.T) {
 	t.Parallel()
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		NoLog: true, NoSigs: true,
 	})
 	if err != nil {

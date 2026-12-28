@@ -75,13 +75,26 @@ On a `command` runtime the parser refuses the kind with "credential.kind token g
 This step is each person's own, for themselves or for an agent they sponsor.
 
 {{< console >}}
-On the self-service page at `/self-service/`, open **Credentials**. It lists every server the person's roles reach, one row each, in the bands `Needs you`, `Set`, `Nothing you can do here` and `Out of reach`. **Status** reads `Not set`, `Set` with the expiry, `Expired`, `Shared account` when an administrator set one, or `Shared only` on a `command` or `oci` server.
+On the self-service page at `/self-service/`, open **MCP servers**. It lists every server the person's roles reach, the ones with a problem first, with a line for the person and one for each agent they sponsor. **Account** says what the server is called with:
 
-{{< clicks "Credentials" "Paste a token" "Save token" >}}
+| Account | Meaning |
+| --- | --- |
+| `Your token`, `Your sign-in` | The person's own. On an agent's line it means that the agent runs on it. |
+| `Its own token` | The agent's own. |
+| `Its own account` | An agent that the provider knows as a client of its own, which Straza signs in for it. |
+| `No token`, `Not signed in`, `Expired` | Calls are refused until somebody pastes a token or signs in. |
+| `Cannot sign in` | An agent on a sign-in server with nothing to run on. |
+| `Shared account` | Every caller, or every agent, uses the server's own secret. |
+| `No account needed` | The server takes no credential. |
+| `Out of reach` | No role reaches the server any more, and something is still stored for it. |
+
+The help icon beside it says since when a token is set, until when it works and who set it.
+
+{{< clicks "MCP servers" "Paste a token" "Save token" >}}
 
 {{< shot name="selfservice-paste-token" caption="The sheet for the github server, with **Token**, **Stops working on, optional** and **Save token**." >}}
 
-Paste the token in **Token**, and type the date the vendor shows in **Stops working on, optional**. Straza tests the token once, except for a REST API server, then keeps only an encrypted copy. **Remove** takes the token away.
+Paste the token in **Token**, and type the date the vendor shows in **Stops working on, optional**. Straza tests the token once, except for a REST API server, then keeps only an encrypted copy. **Replace** changes the token, and **Remove** takes it away.
 {{< /console >}}
 
 
@@ -113,17 +126,17 @@ github    token  -         true       70c1         2026-12-31T00:00:00Z  sponsor
 midpoint  oauth  keycloak  false      -            -                     sponsor               -
 ```
 
-`straza disconnect github` takes the row away and prints `disconnected github`. `strazactl connect` and `strazactl disconnect` change another user's connection, named with `--user`, for an administrator and for scripts, on an admin API token that holds `apps:read` and `apps:write`, because `strazactl connect` reads the user's connections before it changes one. `strazactl connect github --user joe` pastes a token for the agent joe the same way, and `strazactl disconnect github --user joe` removes it. A sponsor sets or removes an agent's token in the sponsored-agent rows of the Credentials tab. An AI agent or a service account reads and changes only its own connection, whatever roles it holds, and cannot let agents use it. Naming another user answers 403, and a refused change writes one `connection.refused` record.
+`straza disconnect github` takes the row away and prints `disconnected github`. `strazactl connect` and `strazactl disconnect` change another user's connection, named with `--user`, for an administrator and for scripts, on an admin API token that holds `apps:read` and `apps:write`, because `strazactl connect` reads the user's connections before it changes one. `strazactl connect github --user joe` pastes a token for the agent joe the same way, and `strazactl disconnect github --user joe` removes it. A sponsor sets or removes an agent's token on the agent's line under **MCP servers**. An AI agent or a service account reads and changes only its own connection, whatever roles it holds, and cannot let agents use it. Naming another user answers 403, and a refused change sends one `connection.refused` event, which is not on the audit chain.
 {{< /cli >}}
 
 
-Straza forgets a removed credential at once, and the next call to that server is denied until the person connects again. The deny sentence an agent relays names the self-service page, so a person who meets it knows where to go.
+Straza forgets a removed credential at once, and the next call to that server is denied until the person connects again. The deny sentence an agent relays names the self-service page, so a person who meets it knows where to go. When a rule holds the tool for approval, Straza looks for the caller's credential first, so nobody is asked to approve a call that has none.
 
 {{< fails >}}
-`MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your credentials page at https://straza.example/self-service/credentials`
-: Paste a token on the Credentials tab, or run `straza connect github`.
+`MCP server github needs your own token and none is stored for you. Run straza connect github, or paste one on your MCP servers page at https://straza.example/self-service/credentials`
+: Paste a token under **MCP servers** on the self-service page, or run `straza connect github`.
 
-`your token for app github expired on 2026-12-31 (as it was recorded). Paste a new one on your credentials page at https://straza.example/self-service/credentials`
+`your token for app github expired on 2026-12-31 (as it was recorded). Paste a new one on your MCP servers page at https://straza.example/self-service/credentials`
 : Paste a new token. An expired row never falls through to another credential.
 {{< /fails >}}
 
@@ -197,22 +210,22 @@ An install that names a provider strazad does not know is refused with `credenti
 This step is each person's own.
 
 {{< console >}}
-On the self-service page, open **Credentials** and press **Sign in with keycloak** on the server's row, with your provider's name in place of keycloak. The provider's page opens, and after the sign-in the browser comes back to the Credentials tab, which stores the grant.
+On the self-service page, open **MCP servers** and press **Sign in** on your line of the server. The provider's page opens, and after the sign-in the browser comes back to **MCP servers**, which stores the grant.
 {{< /console >}}
 
 {{< cli >}}
-`straza connect midpoint` prints the address of that tab and waits there. The sign-in itself always finishes in a browser.
+`straza connect midpoint` prints the address of that page and waits there. The sign-in itself always finishes in a browser.
 {{< /cli >}}
 
 
-Straza keeps the sign-in's tokens sealed on the server and renews them before they expire, so the person signs in once. Every `oauth.refreshInterval`, one minute by default, strazad renews each sign-in whose token expires within `oauth.refreshWindow`, ten minutes by default, and stores the new refresh token when the provider sends one. Only a sign-in that came with a refresh token is renewed. A renewal the provider refuses keeps the old token, and once that expires the person's calls are denied until a later renewal works or the person signs in again. `straza disconnect midpoint` removes it. At Entra a refresh token lasts 90 days by default and each renewal brings a new one, so a sign-in in use stays until an administrator resets the person's password in the Entra or Microsoft 365 admin centre, or the person or an administrator revokes the person's sessions. A password the person changes themselves leaves it alone.
+Straza keeps the sign-in's tokens sealed on the server and renews them before they expire, so the person signs in once. Every `oauth.refreshInterval`, one minute by default, strazad renews each sign-in whose token expires within `oauth.refreshWindow`, ten minutes by default, and stores the new refresh token when the provider sends one. Only a sign-in that came with a refresh token is renewed. A renewal the provider refuses keeps the old token, and once that expires the person's calls are denied until a later renewal works or the person signs in again. Until then the line reads `Expired`, with **Sign in again** beside **Disconnect**. `straza disconnect midpoint` removes the sign-in. At Entra a refresh token lasts 90 days by default and each renewal brings a new one, so a sign-in in use stays until an administrator resets the person's password in the Entra or Microsoft 365 admin centre, or the person or an administrator revokes the person's sessions. A password the person changes themselves leaves it alone.
 
 
 One strazad replica at a time runs that renewal, under a lease in the database, so two replicas never redeem one refresh token together. A provider that revokes a used refresh token therefore keeps the sign-in. Replicas whose clocks differ by more than 90 seconds can still overlap for one pass.
 
 {{< fails >}}
-`MCP server midpoint needs your own keycloak sign-in and you have not connected. Run straza connect midpoint, or sign in on your credentials page at https://straza.example/self-service/credentials`
-: Sign in on the Credentials tab of the self-service page.
+`MCP server midpoint needs your own keycloak sign-in and you have not connected. Run straza connect midpoint, or sign in on your MCP servers page at https://straza.example/self-service/credentials`
+: Sign in under **MCP servers** on the self-service page.
 {{< /fails >}}
 
 ## Let your agents use your connection
@@ -221,10 +234,10 @@ One strazad replica at a time runs that renewal, under a lease in the database, 
 A person never falls back to another credential. Only an agent does, and only when the manifest allows it and, for `sponsor`, the row's owner allows it too. This step is the sponsor's.
 
 {{< console >}}
-On the self-service page, open **Credentials** and turn on **My agents may use this** on your own row of the server.
+On the self-service page, open **MCP servers** and turn on **My agents may use it** on your own line of the server.
 {{< /console >}}
 
-Your own switch has no command. A session that `straza` started on your machine can be used by an agent running as you, so from a session strazad turns the opt-in on, and changes another user's connection, only on your own sign-in in a browser. From any other session it answers that it needs your own sign-in in a browser and names the Credentials tab, and the audit chain records the refusal as `connection.refused`.
+Your own switch has no command. A session that `straza` started on your machine can be used by an agent running as you, so from a session strazad turns the opt-in on, and changes another user's connection, only on your own sign-in in a browser. From any other session it answers that it needs your own sign-in in a browser and names the page, and Straza sends a `connection.refused` event, which a sink receives and the audit chain does not hold.
 
 An organization that wants agents to run on people's connections by default switches the opt-in for each user from a script, on an admin API token that holds `apps:write`. `--allow-agents=false` takes it back.
 
@@ -234,16 +247,16 @@ strazactl connect github --user alice --allow-agents
 ```
 {{< /command >}}
 
-The `straza.identity.updated` record of a change made on a token carries `setBy` with the token's id and `actorVia` set to `api-token`, and the `SET BY` column of the connection's listing names the token. A change a person makes carries no `actorVia`.
+The `straza.identity.updated` record of a change made on a token carries `setBy` with the token's id and `actorVia` set to `api-token`. The `SET BY` column of the connection's listing names the token only when the token pasted the credential, and the switch leaves that column as it is. A change a person makes carries no `actorVia`.
 
-Before the switch, an agent joe sponsored by alice is denied with "agent joe has no token for app github, and its sponsor alice has not allowed agents on their github connection. alice allows it on their credentials page at https://straza.example/self-service/credentials, or an administrator sets the agent's own with strazactl connect github --user joe". After it, joe's calls carry alice's token, and the record of each call reads `credentialSource: sponsor` with `credentialOwner` holding alice's user id, so a review can tell an agent acting on its sponsor's account from alice acting on her own. The same switch exists on a sign-in connection, so an `oauth` server with `agents: sponsor` behaves the same way.
+Before the switch, an agent joe sponsored by alice is denied with "agent joe has no token for app github, and its sponsor alice has not allowed agents on their github connection. alice allows it on their MCP servers page at https://straza.example/self-service/credentials, or an administrator sets the agent's own with strazactl connect github --user joe". After it, joe's calls carry alice's token, and the record of each call reads `credentialSource: sponsor` with `credentialOwner` holding alice's user id, so a review can tell an agent acting on its sponsor's account from alice acting on her own. The same switch exists on a sign-in connection, so an `oauth` server with `agents: sponsor` behaves the same way.
 
 ## What agents run on {.nostep}
 
 
 An agent cannot open a browser or receive a token from a vendor, so the manifest's `agents` value says what an agent with no row of its own runs on:
 
-- `own`, the default, means nothing. The call is denied until the agent's sponsor pastes a token for it in the sponsored-agent rows of the Credentials tab, or an administrator does with `strazactl connect github --user joe`.
+- `own`, the default, means nothing. The call is denied until the agent's sponsor pastes a token for it on the agent's line under **MCP servers**, or an administrator does with `strazactl connect github --user joe`.
 - `sponsor` means the sponsor's own row, once the sponsor allowed it. The audit record then names the agent as the caller and the sponsor as the owner of the credential.
 - `shared` means the server's shared secret, set as for a static server.
 - `client_credentials`, on a sign-in server only, means a token the agent's own client gets at the provider, and only the manifest sets it. The provider's block in the config then needs `clientCredentials.assertionAudience`, the audience the provider wants in a client assertion: Keycloak takes its realm issuer URL, and Okta its token endpoint URL. For Microsoft Entra it names an agent blueprint instead, as [An agent's own Entra agent identity](#entra-agent-identity) shows. Straza's client assertion key signs that assertion. A full administrator creates the key with `strazactl signing-keys rotate client_assertion` and, a minute later, makes it the signing key with `strazactl signing-keys promote client_assertion <kid>`, or does both under Settings, **Agent signing keys** in the console. Every later rotation ends with the same promote, as [Keys, certificates and tokens]({{< relref "security/keys-certificates-and-tokens.md" >}}) explains.
@@ -253,7 +266,7 @@ An agent cannot open a browser or receive a token from a vendor, so the manifest
 
 When the server trusts Microsoft Entra, `client_credentials` gives each agent a token of its own Entra agent identity, so the upstream sees that agent and not a shared account. The agent never holds an Entra credential. Three things must be in place:
 
-1. An agent blueprint in your tenant that holds the certificate of Straza's client assertion key. A full administrator downloads it under Settings, **Agent signing keys** in the console, or prints it with `strazactl signing-keys certificate client_assertion <kid>`, and an Agent ID Administrator uploads it under the blueprint's Credentials, Certificates. The console shows the certificate's SHA-1 thumbprint, the value Entra lists it under, and the blueprint's client id from the provider block in step 3. Give Straza a blueprint of its own, because whoever holds a blueprint's credential can get a token as every agent identity under it, and Microsoft draws one blueprint around one trust boundary.
+1. An agent blueprint in your tenant that holds the certificate of Straza's client assertion key. A full administrator prints it with `strazactl signing-keys certificate client_assertion <kid>`, and an Agent ID Administrator uploads it under the blueprint's Credentials, Certificates. Once strazad runs with the provider block of step 3, the console offers the download under Settings, **Agent signing keys**. For a staged key it also shows the blueprint's client id and the SHA-1 thumbprint that Entra lists. Give Straza a blueprint of its own, because whoever holds a blueprint's credential can get a token as every agent identity under it, and Microsoft draws one blueprint around one trust boundary.
 2. For each agent, an agent identity under that blueprint, and its client id on the agent's Straza record as `entraAgentId`. Your IGA writes it over SCIM, or an administrator runs `strazactl users entra-agent-id set <agent> <client id>`. Where Straza takes agents from Entra, as [Role groups in Entra]({{< relref "guides/connect-identity/entra-role-groups.md" >}}) shows, Entra writes it and neither of the two may change it. The agent's page under Users in the console shows the client id it is linked to and who owns the link, and does not change it.
 3. A provider block that names the blueprint instead of an assertion audience:
 
@@ -313,20 +326,20 @@ Every other refusal from Entra names the step, the blueprint or the agent identi
 ## Who signs in for whom {.nostep}
 
 
-Nobody can finish a sign-in for an agent, and the agent cannot finish one either. A sign-in is finished in a browser, and strazad stores it only for the person who is signed in to Straza in that browser. The provider sends the browser back to `/v1/connect/callback`, which redeems nothing and hands the provider's code to the Credentials tab. The tab posts it with the person's session, and strazad compares the user who started the sign-in with the user of that session before it asks the provider for anything. A link somebody else started is refused with both names, and the refusal is recorded. No browser is signed in to Straza as an agent, so an agent that runs `straza connect midpoint` is refused in words, and neither an administrator with `--user` nor the sponsor can stand in. A pasted token has no such form, which is why `strazactl connect github --user joe` works on a `token` server and `strazactl connect midpoint --user joe` does not.
+Nobody can finish a sign-in for an agent, and the agent cannot finish one either. A sign-in is finished in a browser, and strazad stores it only for the person who is signed in to Straza in that browser. The provider sends the browser back to `/v1/connect/callback`, which redeems nothing and hands the provider's code to the self-service page. The page posts it with the person's session, and strazad compares the user who started the sign-in with the user of that session before it asks the provider for anything. A link somebody else started is refused with both names, and the refusal is recorded. No browser is signed in to Straza as an agent, so an agent that runs `straza connect midpoint` is refused in words, and neither an administrator with `--user` nor the sponsor can stand in. A pasted token has no such form, which is why `strazactl connect github --user joe` works on a `token` server and `strazactl connect midpoint --user joe` does not.
 
 | Who is calling | What they do | What the deny says until they do it |
 | --- | --- | --- |
-| A person | Signs in once at the provider from the Credentials tab of their self-service page. `straza connect midpoint` prints that tab's address and waits there. | MCP server midpoint needs your own keycloak sign-in and you have not connected. Run straza connect midpoint, or sign in on your credentials page at https://straza.example/self-service/credentials |
+| A person | Signs in once at the provider under **MCP servers** on their self-service page. `straza connect midpoint` prints that page's address and waits there. | MCP server midpoint needs your own keycloak sign-in and you have not connected. Run straza connect midpoint, or sign in on your MCP servers page at https://straza.example/self-service/credentials |
 | An agent with a sponsor | Nothing itself. An administrator sets `credential.agents: sponsor`, the sponsor turns the switch on, and the agent runs on the sponsor's sign-in. `shared`, which the wizard offers as Use a shared account, and `client_credentials`, which only the manifest sets, are the other two ways. | agent joe has no midpoint sign-in of its own. An agent cannot sign in through a browser. An administrator sets credential.agents on midpoint to sponsor so it runs on alice's sign-in once alice allows it, or to shared or client_credentials |
 | An agent with no sponsor | Nothing itself. An administrator picks Use a shared account in the wizard, which writes `credential.agents: shared`, or sets `client_credentials` in the manifest. | agent joe has no midpoint sign-in of its own. An agent cannot sign in through a browser. An administrator sets credential.agents on midpoint to shared or client_credentials |
 
-For that reason the wizard's sign-in row starts on `Run on their sponsor's sign-in`, which writes `agents: sponsor`. On a sign-in server, `Refused`, which writes `agents: own`, means an agent's calls are refused. On the sponsor's Credentials tab the agent's row reads "Cannot sign in" with the reason, and "Uses yours" once the sponsor's switch covers it.
+For that reason the wizard's sign-in row starts on `Run on their sponsor's sign-in`, which writes `agents: sponsor`. On a sign-in server, `Refused`, which writes `agents: own`, means an agent's calls are refused. On the sponsor's page the agent's line reads `Cannot sign in` with the reason behind its help icon, and `Your sign-in` once the sponsor's switch covers it.
 
 ## When Straza lists a server's objects {.nostep}
 
 
-A server with `kind: token` or `kind: oauth` can pin its objects as well, as [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md#objects" >}}) shows. Straza then calls the server's listing tool itself, with no person's session behind the call. That call carries the server's listing credential, a static secret stored for the listing alone, and never a person's token or sign-in, a sponsor's, the shared secret, or a token that `client_credentials` gets. Straza renders the listing credential through the manifest's `inject` block like any other credential, so with an `inject` block such as the two above, the listing sends `Authorization: Bearer` and the listing credential. Give it a token the upstream accepts on its listing tool, and store it once the pin is published, with `strazactl apps secret set` and `--listing`. Without one the listing fails, and Straza lists nothing for that server. A remote server that takes no credential is listed without one.
+A `remote` server with `kind: token` or `kind: oauth` can pin its objects, as [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md#objects" >}}) shows. Straza then calls the server's listing tool itself, with no person's session behind the call. That call carries the server's listing credential, a static secret stored for the listing alone, and never a person's token or sign-in, a sponsor's, the shared secret, or a token that `client_credentials` gets. Straza renders the listing credential through the manifest's `inject` block like any other credential, so with an `inject` block such as the two above, the listing sends `Authorization: Bearer` and the listing credential. Give it a token the upstream accepts on its listing tool, and store it once the pin is published, with `strazactl apps secret set` and `--listing`. Without one the listing fails, and Straza lists nothing for that server. A remote server that takes no credential is listed without one.
 
 ## Caveats {.nostep}
 

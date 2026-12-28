@@ -56,7 +56,7 @@ func Run(ctx context.Context, api API, o Options) error {
 	if status == nil || status.Kind != "token" {
 		if o.User != "" {
 			return fmt.Errorf("%s uses sign-in, which needs %s's own browser, so nobody can connect on their behalf. "+
-				"A person connects on the Credentials tab of the self-service page. An agent cannot sign in, "+
+				"A person connects under MCP servers on the self-service page. An agent cannot sign in, "+
 				"so an administrator sets credential.agents on %s instead", o.Server, o.User, o.Server)
 		}
 		return SignIn(ctx, api, o.Server, o.Tool, o.Out)

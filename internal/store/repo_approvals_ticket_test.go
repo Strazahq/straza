@@ -85,7 +85,7 @@ func TestMarkDecidedStampsGrant(t *testing.T) {
 			t.Errorf("grant_ttl_seconds round-trip = %d, want 3600", got.GrantTTLSeconds)
 		}
 		// A pending ticket has no grant deadline yet → not consumable.
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "", "r", "h-tk", now); !errors.Is(err, ErrNotFound) {
+		if _, err := soonest(s.Approvals().FindConsumableGrants(ctx, "u-req", "", "r", "h-tk", now, 1)); !errors.Is(err, ErrNotFound) {
 			t.Errorf("pending ticket must not be consumable: %v", err)
 		}
 
@@ -104,7 +104,7 @@ func TestMarkDecidedStampsGrant(t *testing.T) {
 			t.Errorf("grant_expires_at = %v, want %v", got.GrantExpiresAt, grantExp)
 		}
 		// The approved ticket is consumable.
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-req", "", "r", "h-tk", at.Add(time.Minute)); err != nil {
+		if _, err := soonest(s.Approvals().FindConsumableGrants(ctx, "u-req", "", "r", "h-tk", at.Add(time.Minute), 1)); err != nil {
 			t.Errorf("approved ticket not consumable after stamp: %v", err)
 		}
 
@@ -231,10 +231,10 @@ func TestMarkConsumedSingleUse(t *testing.T) {
 	})
 }
 
-// TestFindConsumableGrant pins the retry-path lookup: it returns the live,
+// TestFindConsumableGrants pins the retry-path lookup: it returns the live,
 // unconsumed, unexpired ticket grant bound to (user, argvHash) and excludes
 // consumed, expired, wrong-user, and hold rows.
-func TestFindConsumableGrant(t *testing.T) {
+func TestFindConsumableGrants(t *testing.T) {
 	forEachStore(t, func(t *testing.T, s Store) {
 		ctx := context.Background()
 		now := time.Now().UTC().Truncate(time.Microsecond)
@@ -265,19 +265,19 @@ func TestFindConsumableGrant(t *testing.T) {
 		mk(Approval{SessionID: "s5", UserID: "u-kim", RuleID: "r-1", ArgvHash: "sha256:deploy",
 			State: "approved", GrantExpiresAt: &grantExp}) // class defaults 'hold'
 
-		got, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "", "r-1", "sha256:deploy", now)
+		got, err := soonest(s.Approvals().FindConsumableGrants(ctx, "u-kim", "", "r-1", "sha256:deploy", now, 1))
 		if err != nil {
-			t.Fatalf("FindConsumableGrant: %v", err)
+			t.Fatalf("FindConsumableGrants: %v", err)
 		}
 		if got.ID != want.ID {
-			t.Fatalf("FindConsumableGrant = %s, want %s", got.ID, want.ID)
+			t.Fatalf("FindConsumableGrants = %s, want %s", got.ID, want.ID)
 		}
 
 		// Once consumed, the grant is no longer findable.
 		if _, err := s.Approvals().MarkConsumed(ctx, want.ID, "sess-X", now, now); err != nil {
 			t.Fatalf("MarkConsumed: %v", err)
 		}
-		if _, err := s.Approvals().FindConsumableGrant(ctx, "u-kim", "", "r-1", "sha256:deploy", now); !errors.Is(err, ErrNotFound) {
+		if _, err := soonest(s.Approvals().FindConsumableGrants(ctx, "u-kim", "", "r-1", "sha256:deploy", now, 1)); !errors.Is(err, ErrNotFound) {
 			t.Errorf("consumed grant still findable: %v", err)
 		}
 	})
@@ -318,7 +318,7 @@ func TestFindConsumableGrantBindsRule(t *testing.T) {
 						t.Fatalf("MarkConsumed = %v, %v", won, err)
 					}
 				}
-				got, err := s.Approvals().FindConsumableGrant(ctx, row.user, "", row.rule, key, now)
+				got, err := soonest(s.Approvals().FindConsumableGrants(ctx, row.user, "", row.rule, key, now, 1))
 				switch {
 				case row.want && (err != nil || got.ID != g.ID):
 					t.Errorf("find = %s, %v, want the grant %s", got.ID, err, g.ID)

@@ -71,7 +71,7 @@ postgres:
 # the chart refuses to render that shape (see templates/deployment.yaml).
 nats:
   enabled: true # bundled broker; ignored when url is set
-  image: nats:2
+  image: nats:2.15.4
   storage: 5Gi
   url: "" # e.g. nats://straza-nats:4222
 
@@ -269,7 +269,7 @@ autoscaling:
 #            surfaces; keep them on a restricted host.
 #   never    /metrics: UNAUTHENTICATED unless configYaml sets
 #            server.metricsToken, and it labels its counts by MCP server,
-#            sink, route, status, effect and lane (no metric names a session
+#            sink, route, status, effect, lane and door (no metric names a session
 #            or a user). Scrape it in-cluster over the Service; if it must cross
 #            an ingress at all, set metricsToken first and gate the path.
 
@@ -277,9 +277,14 @@ autoscaling:
 # a rate limit, so deployments that need the split leave ingress.enabled off
 # and route with their provider's CRDs (for example a Traefik IngressRoute
 # with ipAllowList/rateLimit middlewares).
+# annotations go onto the Ingress as they stand, for example the settings of
+# your ingress controller that a tool which sends files needs: a larger
+# request body and longer times. Write a number in quotes, because
+# Kubernetes takes text alone there.
 ingress:
   enabled: false
   className: ""
+  annotations: {}
   host: straza.example.com
   tls: false
 

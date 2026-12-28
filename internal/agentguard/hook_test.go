@@ -180,35 +180,20 @@ func TestHookUndetectedHarnessFailsClosed(t *testing.T) {
 }
 
 // TestGovernanceBannerAndUserLine pins the agent's session-start context
-// word for word and the person's one line. The context names the user and
-// no roles, server, snapshot or attestation, which only the person's line
-// shows. It leaves the next step after a denial to the denial's reason and
-// forbids no retry outright.
+// word for word and the person's one line. The context is one rule on a
+// denial. It names no user and no server, which only the person's line shows.
+// It leaves the next step to the denial's reason and forbids no retry
+// outright.
 func TestGovernanceBannerAndUserLine(t *testing.T) {
-	info := SessionInfo{
-		User: "bob", Roles: []string{"dev"},
-		SnapshotID:  "81e69834b9d78b8037ddc64150e79bad",
-		Attestation: "none", ServerURL: "http://localhost:8420",
+	info := SessionInfo{User: "bob", ServerURL: "https://straza.example.com"}
+	const rule = "When Straza denies a tool call, tell the user, follow the reason it gives, and do not work around it."
+	banner := GovernanceBanner("claude-code", info)
+	if banner != rule {
+		t.Fatalf("banner =\n%q\nwant\n%q", banner, rule)
 	}
-	const rules = `Straza governs this session as "bob". ` +
-		"Every tool call is checked against policy and recorded in the audit log. " +
-		"When a call is denied, tell the user what the reason says, then do what it says next: " +
-		"wait for a person's approval, change the call, or try once more later. " +
-		"A denial that says none of these is a policy decision, and the same call will be denied again. " +
-		"Do not try to reach the denied result another way."
-	if got := StartText("bob", false); got != rules {
-		t.Fatalf("StartText =\n%q\nwant\n%q", got, rules)
-	}
-	whoami := rules + " To see what this session may do, call the straza__whoami tool of the straza MCP server."
-	if got := StartText("bob", true); got != whoami {
-		t.Fatalf("StartText with whoami =\n%q\nwant\n%q", got, whoami)
-	}
-	banner := GovernanceBanner(info)
 	line := GovernanceUserLine(info)
-	for _, want := range []string{"bob", "dev", "http://localhost:8420", "81e69834b9d7", "attestation none", "Straza governance active"} {
-		if !strings.Contains(line, want) {
-			t.Errorf("user line missing %q: %s", want, line)
-		}
+	if want := "🛡 Straza active: bob @ straza.example.com"; line != want {
+		t.Errorf("user line = %q, want %q", line, want)
 	}
 
 	// claude-code SessionStart response carries BOTH the model context and the
@@ -231,33 +216,36 @@ func TestGovernanceBannerAndUserLine(t *testing.T) {
 	}
 
 	// Recording is named in the console's words, and only when policy
-	// records the session.
+	// records the session. The person's line ends with it. Only the context on
+	// Gemini names it too, because Gemini shows the person no line.
 	for _, tc := range []struct {
 		name       string
 		capture    policy.CaptureDirective
-		wantBanner string
+		wantGemini string
 		wantLine   string
 	}{
-		{"off", policy.CaptureDirective{}, rules, ""},
+		{"off", policy.CaptureDirective{}, rule, ""},
 		{"word for word", policy.CaptureDirective{Conversations: true, Mode: policy.CaptureModeVerbatim},
-			rules + " By policy, the prompts and responses of this session are recorded word for word in the audit log.",
+			rule + " By policy, the prompts and responses of this session are recorded word for word in the audit log.",
 			" · conversations recorded word for word"},
 		{"secrets masked", policy.CaptureDirective{Conversations: true, Mode: policy.CaptureModeRedact},
-			rules + " By policy, the prompts and responses of this session are recorded with secrets masked in the audit log.",
+			rule + " By policy, the prompts and responses of this session are recorded with secrets masked in the audit log.",
 			" · conversations recorded with secrets masked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := info
 			rec.Capture = tc.capture
-			banner, line := GovernanceBanner(rec), GovernanceUserLine(rec)
-			if banner != tc.wantBanner {
-				t.Errorf("banner =\n%q\nwant\n%q", banner, tc.wantBanner)
+			banner, line := GovernanceBanner("gemini", rec), GovernanceUserLine(rec)
+			if banner != tc.wantGemini {
+				t.Errorf("banner on gemini =\n%q\nwant\n%q", banner, tc.wantGemini)
 			}
-			if !strings.HasSuffix(line, tc.wantLine) {
-				t.Errorf("line %q does not end with %q", line, tc.wantLine)
+			for _, harness := range []string{"claude-code", "codex"} {
+				if got := GovernanceBanner(harness, rec); got != rule {
+					t.Errorf("banner on %s =\n%q\nwant\n%q", harness, got, rule)
+				}
 			}
-			if tc.wantLine == "" && strings.Contains(line, "recorded") {
-				t.Errorf("line %q speaks of recording for a session policy does not record", line)
+			if want := "🛡 Straza active: bob @ straza.example.com" + tc.wantLine; line != want {
+				t.Errorf("line = %q, want %q", line, want)
 			}
 			for _, retired := range []string{"capture", "ACTIVE", "verbatim", "redact"} {
 				if strings.Contains(banner, retired) || strings.Contains(line, retired) {
@@ -268,29 +256,54 @@ func TestGovernanceBannerAndUserLine(t *testing.T) {
 	}
 }
 
+// TestGovernanceUserLineServer pins how the person's line names the server:
+// its host, with a port when the URL names one, and the text as it stands when
+// it holds no host.
+func TestGovernanceUserLineServer(t *testing.T) {
+	for server, want := range map[string]string{
+		"https://straza.example.com":   "straza.example.com",
+		"https://straza.example.com/":  "straza.example.com",
+		"http://localhost:8420":        "localhost:8420",
+		"https://straza.example:8443/": "straza.example:8443",
+		"http://[::1]:8420":            "[::1]:8420",
+		"straza.example.com":           "straza.example.com",
+		"localhost:8420":               "localhost:8420",
+		"http://bad host":              "http://bad host",
+	} {
+		line := GovernanceUserLine(SessionInfo{User: "altair", ServerURL: server})
+		if want := "🛡 Straza active: altair @ " + want; line != want {
+			t.Errorf("server %q: line = %q, want %q", server, line, want)
+		}
+	}
+}
+
 // TestGovernanceBannerServerText pins whose start text the agent reads:
-// the server's when it sent one, the client's own when it sent none, and no
-// governance paragraph when it sent an empty one. The recording sentence
-// follows policy in every case.
+// the server's when it sent one, the client's own when it sent none, and
+// nothing when it sent an empty one. The recording sentence follows policy on
+// Gemini in every case and stays away on the other harnesses.
 func TestGovernanceBannerServerText(t *testing.T) {
 	recorded := "By policy, the prompts and responses of this session are recorded word for word in the audit log."
 	on := policy.CaptureDirective{Conversations: true, Mode: policy.CaptureModeVerbatim}
 	custom, empty := "Ask the platform team before you touch production.", ""
 	for _, tc := range []struct {
 		name    string
+		harness string
 		server  *string
 		capture policy.CaptureDirective
 		want    string
 	}{
-		{"an older server sends none", nil, policy.CaptureDirective{}, StartText("dana", false)},
-		{"an older server sends none, recorded", nil, on, StartText("dana", false) + " " + recorded},
-		{"the server's text", &custom, policy.CaptureDirective{}, custom},
-		{"the server's text, recorded", &custom, on, custom + " " + recorded},
-		{"the server turned it off", &empty, policy.CaptureDirective{}, ""},
-		{"the server turned it off, recorded", &empty, on, recorded},
+		{"an older server sends none", "claude-code", nil, policy.CaptureDirective{}, StartText},
+		{"an older server sends none, recorded", "claude-code", nil, on, StartText},
+		{"an older server sends none, recorded on gemini", "gemini", nil, on, StartText + " " + recorded},
+		{"the server's text", "claude-code", &custom, policy.CaptureDirective{}, custom},
+		{"the server's text, recorded", "codex", &custom, on, custom},
+		{"the server's text, recorded on gemini", "gemini", &custom, on, custom + " " + recorded},
+		{"the server turned it off", "gemini", &empty, policy.CaptureDirective{}, ""},
+		{"the server turned it off, recorded", "claude-code", &empty, on, ""},
+		{"the server turned it off, recorded on gemini", "gemini", &empty, on, recorded},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := GovernanceBanner(SessionInfo{User: "dana", StartText: tc.server, Capture: tc.capture})
+			got := GovernanceBanner(tc.harness, SessionInfo{User: "dana", StartText: tc.server, Capture: tc.capture})
 			if got != tc.want {
 				t.Errorf("banner =\n%q\nwant\n%q", got, tc.want)
 			}

@@ -1,0 +1,43 @@
+{
+  "specversion": "1.0",
+  "id": "019b4a10-3c11-7c40-8d11-2a3b4c5d6f41",
+  "type": "straza.audit.mcp",
+  "source": "strazad",
+  "time": "2026-12-23T09:14:21.507Z",
+  "data": {
+    "session": "0197fa3d-1111-7abc-9def-000000000001",
+    "user": "0197fa3c-0000-7abc-9def-000000000009",
+    "harness": "claude-code/2.1.0",
+    "event": "tool.pre",
+    "tool": "mcp.call",
+    "app": "appstore",
+    "toolName": "release_create",
+    "arguments": "{\"body\":{\"title\":\"Release 4.2\",\"pictures\":[{\"data\":{\"id\":\"f1\",\"name\":\"start.png\",\"mimeType\":\"image/png\",\"size\":182044,\"digest\":{\"algorithm\":\"sha-256\",\"value\":\"nSgtQ-fh_QjKcDO4N9DkK8jzAC0yxYUqpwND_4yo-jY\"}}},{\"data\":{\"id\":\"f2\",\"name\":\"settings.png\",\"mimeType\":\"image/png\",\"size\":96310,\"digest\":{\"algorithm\":\"sha-256\",\"value\":\"jOxZANs62TWTdZlhxvcfmqcK6aPKbgb1yXgi088jSWo\"}}}]}}",
+    "files": [
+      {
+        "field": "body.pictures[0].data",
+        "name": "start.png",
+        "type": "image/png",
+        "size": 182044,
+        "sha256": "9d282d43e7e1fd08ca7033b837d0e42bc8f3002d32c5852aa70343ff8ca8fa36"
+      },
+      {
+        "field": "body.pictures[1].data",
+        "name": "settings.png",
+        "type": "image/png",
+        "size": 96310,
+        "sha256": "8cec5900db3ad93593759961c6f71f9aa70ae9a3ca6e06f5c97822d3cf23496a"
+      }
+    ],
+    "effect": "allow",
+    "ruleId": "publish-releases",
+    "setName": "mobile",
+    "reason": "",
+    "snapshot": "sha256:44f0be1c",
+    "granted": true,
+    "default": false,
+    "bindingId": "0197fa3d-6666-7abc-9def-000000000006",
+    "role": "appstore-publishers",
+    "credentialId": "0197fa3d-3333-7abc-9def-000000000003"
+  }
+}

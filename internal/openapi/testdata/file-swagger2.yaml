@@ -1,0 +1,47 @@
+# File fields of Swagger 2, and a file whose form is named only in words.
+swagger: '2.0'
+info: {title: File Swagger, version: '1.0'}
+host: api.example.com
+basePath: /v1
+schemes: [https]
+paths:
+  /files.upload:
+    post:
+      operationId: files_upload
+      description: Uploads or creates a file.
+      consumes: [application/x-www-form-urlencoded]
+      parameters:
+        - {name: file, in: formData, type: string, description: 'File contents via `multipart/form-data`. If omitting this parameter, you must submit `content`.'}
+        - {name: content, in: formData, type: string, description: File contents via a POST variable.}
+        - {name: thread_ts, in: formData, type: number}
+  /files.update:
+    post:
+      operationId: files_update
+      description: Updates a file.
+      consumes: [application/x-www-form-urlencoded]
+      parameters:
+        - {name: file, in: formData, type: string, description: Specify a file by its ID.}
+        - {name: ids, in: formData, type: array, items: {type: string}}
+  /upload:
+    post:
+      operationId: upload
+      description: Uploads a file.
+      consumes: [multipart/form-data]
+      parameters:
+        - {name: file, in: formData, type: file, required: true, description: The file.}
+        - {name: tags, in: formData, type: array, collectionFormat: multi, items: {type: string}}
+        - {name: title, in: formData, type: string}
+  /raw:
+    put:
+      operationId: raw
+      description: Replaces the bytes.
+      consumes: [application/octet-stream]
+      parameters:
+        - {name: bytes, in: body, schema: {type: string, format: binary}}
+  /pictures:
+    put:
+      operationId: pictures
+      description: Replaces the picture.
+      consumes: [image/png, image/jpeg]
+      parameters:
+        - {name: picture, in: body, schema: {type: string, format: binary}}

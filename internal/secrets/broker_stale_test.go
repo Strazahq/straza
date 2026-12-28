@@ -3,22 +3,43 @@ package secrets
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/strazahq/straza/internal/store"
 )
 
-// afterWriteStore runs after once a credential write has landed, and fails
-// every ListByApp while broken is set. It plays a request that ends, the
+// afterWriteStore runs before ahead of each update of a row and after once a
+// credential write has landed, and fails every ListByApp while broken is
+// set. It plays a request that ends, the
 // way a client that disconnects or a proxy that times out ends it, or a
 // store read that fails, between a write and the reload after it. It runs
-// afterList once, after the next ListByApp has read its rows.
+// afterList once, after the next ListByApp has read its rows. It counts the
+// loads of the cache, refuses to remove a person's rows while refused is
+// set, and removes them and answers an error while lost is set.
 type afterWriteStore struct {
 	store.Store
+	before    func()
 	after     func()
 	afterList func()
 	broken    atomic.Bool
+	refused   bool
+	lost      bool
+	loads     int
+}
+
+func (s *afterWriteStore) Apps() store.AppRepo { return afterWriteApps{s.Store.Apps(), s} }
+
+type afterWriteApps struct {
+	store.AppRepo
+	s *afterWriteStore
+}
+
+func (r afterWriteApps) List(ctx context.Context) ([]store.App, error) {
+	r.s.loads++
+	return r.AppRepo.List(ctx)
 }
 
 func (s *afterWriteStore) Credentials() store.CredentialRepo {
@@ -38,8 +59,11 @@ func (r afterWriteCreds) Put(ctx context.Context, c store.Credential) (store.Cre
 	return row, err
 }
 
-func (r afterWriteCreds) Update(ctx context.Context, c store.Credential) (store.Credential, error) {
-	row, err := r.CredentialRepo.Update(ctx, c)
+func (r afterWriteCreds) Update(ctx context.Context, was, next store.Credential) (store.Credential, error) {
+	if r.s.before != nil {
+		r.s.before()
+	}
+	row, err := r.CredentialRepo.Update(ctx, was, next)
 	if r.s.after != nil {
 		r.s.after()
 	}
@@ -47,11 +71,31 @@ func (r afterWriteCreds) Update(ctx context.Context, c store.Credential) (store.
 }
 
 func (r afterWriteCreds) Delete(ctx context.Context, id string) error {
+	if r.s.refused {
+		return errors.New("the store refused the delete")
+	}
 	err := r.CredentialRepo.Delete(ctx, id)
 	if r.s.after != nil {
 		r.s.after()
 	}
+	if r.s.lost {
+		return errors.New("the answer of the delete was lost")
+	}
 	return err
+}
+
+func (r afterWriteCreds) DeleteByOwner(ctx context.Context, scope, owner string) ([]store.Credential, error) {
+	if r.s.refused {
+		return nil, errors.New("the store refused the delete")
+	}
+	rows, err := r.CredentialRepo.DeleteByOwner(ctx, scope, owner)
+	if r.s.after != nil {
+		r.s.after()
+	}
+	if r.s.lost {
+		return nil, errors.New("the answer of the delete was lost")
+	}
+	return rows, err
 }
 
 func (r afterWriteCreds) ListByApp(ctx context.Context, appID string) ([]store.Credential, error) {
@@ -66,33 +110,75 @@ func (r afterWriteCreds) ListByApp(ctx context.Context, appID string) ([]store.C
 	return rows, err
 }
 
-// TestStaleUpdateOnARowReplacedInPlace pins that a row replaced in place
-// by a row of the other kind is not then given the payload of the kind it
-// held before. SetAllowAgents reads the person's grant, their pasted token
-// replaces the grant in place with the same id, and the update of
-// SetAllowAgents must then find no row, so the token is what is sent.
-func TestStaleUpdateOnARowReplacedInPlace(t *testing.T) {
-	ctx := context.Background()
-	s := &afterWriteStore{Store: testStore(t)}
-	broker := NewBroker(s, testKEK(t))
-	app, err := s.Apps().Create(ctx, store.App{Name: "swap-api", RuntimeKind: "rest"})
-	if err != nil {
-		t.Fatal(err)
+// TestAgentsSwitchOnARowThatChanged pins what the agents switch does when
+// the person's row changes between its read and its write: it reads the row
+// again and switches the row that is there now, so the newest token and the
+// switch both survive. A row that went answers not found, and a row that
+// changes at every try ends the switch with an error after five.
+func TestAgentsSwitchOnARowThatChanged(t *testing.T) {
+	cases := []struct {
+		name   string
+		change func(ctx context.Context, b *Broker, appID string, n int) error
+		every  bool // the change runs ahead of every write, else ahead of the first
+		err    error
+		failed bool   // the switch answers an error that is not err
+		want   string // the value a call sends afterwards
+		tries  int
+	}{
+		{name: "a pasted token replaces the sign-in in place", change: func(ctx context.Context, b *Broker, appID string, _ int) error {
+			_, err := b.SetToken(ctx, appID, "user-ann", "pasted words", GrantMeta{})
+			return err
+		}, want: "pasted words", tries: 2},
+		{name: "the person signs in again", change: func(ctx context.Context, b *Broker, appID string, _ int) error {
+			_, err := b.SetGrant(ctx, appID, "user-ann", Grant{AccessToken: "newer access words"}, GrantMeta{Provider: "p"})
+			return err
+		}, want: "newer access words", tries: 2},
+		{name: "the person disconnects", change: func(ctx context.Context, b *Broker, appID string, _ int) error {
+			return b.DeleteGrant(ctx, appID, "user-ann")
+		}, err: store.ErrNotFound, tries: 1},
+		{name: "the row changes at every try", every: true, change: func(ctx context.Context, b *Broker, appID string, n int) error {
+			_, err := b.SetGrant(ctx, appID, "user-ann", Grant{AccessToken: fmt.Sprintf("access words %d", n)}, GrantMeta{Provider: "p"})
+			return err
+		}, failed: true, want: "access words 5", tries: 5},
 	}
-	if _, err := broker.SetGrant(ctx, app.ID, "user-ann", Grant{AccessToken: "access words", RefreshToken: "renewal words"}, GrantMeta{Provider: "p"}); err != nil {
-		t.Fatal(err)
-	}
-	s.afterList = func() {
-		if _, err := broker.SetToken(ctx, app.ID, "user-ann", "pasted words", GrantMeta{}); err != nil {
-			t.Errorf("SetToken: %v", err)
-		}
-	}
-	_, err = broker.SetAllowAgents(ctx, app.ID, "user-ann", true)
-	if !errors.Is(err, store.ErrNotFound) {
-		t.Errorf("SetAllowAgents over a row replaced in place answered %v, want not found", err)
-	}
-	if got := broker.ForUser(app.ID, "user-ann"); value(got.Secret) != "pasted words" || got.AllowAgents {
-		t.Errorf("the person's row answers %q with the opt-in %v, want the pasted token without the opt-in", value(got.Secret), got.AllowAgents)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			s := &afterWriteStore{Store: testStore(t)}
+			broker := NewBroker(s, testKEK(t))
+			app, err := s.Apps().Create(ctx, store.App{Name: "swap-api", RuntimeKind: "rest"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := broker.SetGrant(ctx, app.ID, "user-ann", Grant{AccessToken: "access words", RefreshToken: "renewal words"}, GrantMeta{Provider: "p"}); err != nil {
+				t.Fatal(err)
+			}
+			tries := 0
+			s.before = func() {
+				tries++
+				if tries > 1 && !tc.every {
+					return
+				}
+				if err := tc.change(ctx, broker, app.ID, tries); err != nil {
+					t.Errorf("the change: %v", err)
+				}
+			}
+			_, err = broker.SetAllowAgents(ctx, app.ID, "user-ann", true)
+			s.before = nil
+			switch {
+			case tc.failed && (err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, ErrNotLoaded)):
+				t.Errorf("the switch answered %v, want the error of a row that kept changing", err)
+			case !tc.failed && !errors.Is(err, tc.err):
+				t.Errorf("the switch answered %v, want %v", err, tc.err)
+			}
+			if tries != tc.tries {
+				t.Errorf("the switch wrote %d times, want %d", tries, tc.tries)
+			}
+			got := broker.ForUser(app.ID, "user-ann")
+			if value(got.Secret) != tc.want || got.AllowAgents != (err == nil) {
+				t.Errorf("the person's row answers %q with the opt-in %v, want %q with the opt-in %v", value(got.Secret), got.AllowAgents, tc.want, err == nil)
+			}
+		})
 	}
 }
 
@@ -178,8 +264,8 @@ func TestChangedSecretNotAnsweredAfterFailedReload(t *testing.T) {
 			}
 			err := tc.change(ctx, b, appID)
 			s.after = nil
-			if failed := err != nil; failed == tc.ends {
-				t.Errorf("the change answered %v, want an error only when the reload failed", err)
+			if errors.Is(err, ErrNotLoaded) == tc.ends || (tc.ends && err != nil) {
+				t.Errorf("the change answered %v, want ErrNotLoaded exactly when the reload failed", err)
 			}
 			want := func(when, value string) {
 				t.Helper()
@@ -233,7 +319,7 @@ func TestFailedReloadForgetsOnlyWhatTheWriteTouched(t *testing.T) {
 			_, err := b.SetToken(ctx, appID, "user-ann", "ann's new value", GrantMeta{})
 			return err
 		}, want: [5]string{server, dev, list, "", bob}, later: [5]string{server, dev, list, "ann's new value", bob}},
-		{name: "the renewal worker writes ann's grant", change: func(ctx context.Context, b *Broker, appID, _ string) error {
+		{name: "ann signs in again", change: func(ctx context.Context, b *Broker, appID, _ string) error {
 			_, err := b.SetGrant(ctx, appID, "user-ann", Grant{AccessToken: "ann's renewed value"}, GrantMeta{Provider: "p"})
 			return err
 		}, want: [5]string{server, dev, list, "", bob}, later: [5]string{server, dev, list, "ann's renewed value", bob}},
@@ -293,8 +379,8 @@ func TestFailedReloadForgetsOnlyWhatTheWriteTouched(t *testing.T) {
 			err = tc.change(bg, b, app.ID, role.ID)
 			s.after = nil
 			s.broken.Store(false)
-			if err == nil {
-				t.Fatal("the change answered no error, want the failed reload")
+			if !errors.Is(err, ErrNotLoaded) {
+				t.Fatalf("the change answered %v, want ErrNotLoaded", err)
 			}
 			answers := func() [5]string {
 				fromServer, _ := b.ForRole(app.ID, "", store.CredStatic)
@@ -336,14 +422,169 @@ func TestFailedReloadOfAPersonsFirstRow(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.after = func() { s.broken.Store(true) }
-	_, err = b.SetToken(bg, app.ID, "user-cy", "cy's first value", GrantMeta{AllowAgents: true})
+	row, err := b.SetToken(bg, app.ID, "user-cy", "cy's first value", GrantMeta{AllowAgents: true})
 	s.after = nil
 	s.broken.Store(false)
-	if err == nil {
-		t.Fatal("the first write answered no error, want the failed reload")
+	if !errors.Is(err, ErrNotLoaded) || row.ID == "" || row.OwnerID != "user-cy" {
+		t.Fatalf("the first write answered the row %+v and %v, want the stored row and ErrNotLoaded", row, err)
 	}
 	if got := b.ForUser(app.ID, "user-cy"); !got.Present || got.Secret != nil || got.AllowAgents {
 		t.Errorf("cy's row reads present %v, secret %q and opted in %v; want present with no secret and no opt-in",
 			got.Present, value(got.Secret), got.AllowAgents)
 	}
+}
+
+// TestDeleteUserRows pins the removal of everything one person holds: it
+// answers the removed rows, loads the cache once for all of them, and leaves
+// the other people's rows. When that load fails, none of the removed rows is
+// answered on any server. A delete that failed may have landed, so it
+// answers its error and none of the person's rows either, until the next
+// load reads what the store holds. A person who holds nothing causes no load.
+func TestDeleteUserRows(t *testing.T) {
+	bg := context.Background()
+	for _, tc := range []struct {
+		name                  string
+		user                  string
+		broken, refused, lost bool
+		removed, loads        int
+	}{
+		{name: "three rows", user: "user-ann", removed: 3, loads: 1},
+		{name: "three rows and the load fails", user: "user-ann", broken: true, removed: 3, loads: 1},
+		{name: "no row", user: "user-cy"},
+		{name: "the delete is refused", user: "user-ann", refused: true},
+		{name: "the delete lands and its answer is lost", user: "user-ann", lost: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &afterWriteStore{Store: testStore(t)}
+			b, apps := threeServers(t, s)
+			failed := tc.refused || tc.lost
+			s.refused, s.lost = tc.refused, tc.lost
+			s.after = func() { s.broken.Store(tc.broken) }
+			before := s.loads
+			rows, err := b.DeleteUserRows(bg, tc.user)
+			loads := s.loads - before
+			s.after = nil
+			s.broken.Store(false)
+			if len(rows) != tc.removed || loads != tc.loads {
+				t.Errorf("removed %d rows with %d loads, want %d with %d", len(rows), loads, tc.removed, tc.loads)
+			}
+			if errors.Is(err, ErrNotLoaded) != tc.broken || (err != nil) != (tc.broken || failed) {
+				t.Errorf("the removal answered %v", err)
+			}
+			answers := func(when string, kept, present bool) {
+				t.Helper()
+				for _, app := range apps {
+					if got := b.ForUser(app.ID, "user-ann"); (got.Secret != nil) != kept || got.AllowAgents != kept || got.Present != present {
+						t.Errorf("%s %s answers ann's row: present %v, a secret %v, opted in %v; want a secret %v, present %v",
+							when, app.Name, got.Present, got.Secret != nil, got.AllowAgents, kept, present)
+					}
+					if got := b.ForUser(app.ID, "user-bob"); value(got.Secret) != "bob's words" {
+						t.Errorf("%s %s answers %q for bob, want his own words", when, app.Name, value(got.Secret))
+					}
+				}
+			}
+			untouched := tc.user != "user-ann"
+			answers("after the removal", untouched, untouched || tc.broken || failed)
+			if err := b.catchUp(bg); err != nil {
+				t.Fatal(err)
+			}
+			answers("after the next load", untouched || tc.refused, untouched || tc.refused)
+		})
+	}
+}
+
+// TestFailedDisconnect pins a person's own disconnect whose delete answers an
+// error. One that landed leaves no secret in memory, also when the load after
+// it fails, and one that was refused keeps the row. The person is told that
+// it failed in every case, and never that it was stored.
+func TestFailedDisconnect(t *testing.T) {
+	bg := context.Background()
+	for _, tc := range []struct {
+		name                  string
+		refused, lost, broken bool
+		kept, present         bool
+	}{
+		{name: "refused", refused: true, kept: true, present: true},
+		{name: "landed with its answer lost", lost: true},
+		{name: "landed with its answer lost and the load fails", lost: true, broken: true, present: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &afterWriteStore{Store: testStore(t)}
+			b, apps := threeServers(t, s)
+			s.refused, s.lost = tc.refused, tc.lost
+			s.after = func() { s.broken.Store(tc.broken) }
+			err := b.DeleteGrant(bg, apps[0].ID, "user-ann")
+			s.after = nil
+			s.broken.Store(false)
+			if err == nil || errors.Is(err, ErrNotLoaded) {
+				t.Errorf("the disconnect answered %v, want the error of the delete", err)
+			}
+			if got := b.ForUser(apps[0].ID, "user-ann"); (got.Secret != nil) != tc.kept || got.Present != tc.present {
+				t.Errorf("after the disconnect the row reads present %v with a secret %v, want %v and %v", got.Present, got.Secret != nil, tc.present, tc.kept)
+			}
+			if got := b.ForUser(apps[1].ID, "user-ann"); got.Secret == nil {
+				t.Error("the disconnect took the sign-in at another server")
+			}
+			if err := b.catchUp(bg); err != nil {
+				t.Fatal(err)
+			}
+			if got := b.ForUser(apps[0].ID, "user-ann"); got.Present != tc.kept {
+				t.Errorf("after the next load the row reads present %v, want %v", got.Present, tc.kept)
+			}
+		})
+	}
+}
+
+// TestFailedDeleteBesideALoad pins that a load which read the rows ahead of
+// a delete that failed cannot install them after it.
+func TestFailedDeleteBesideALoad(t *testing.T) {
+	bg := context.Background()
+	s := &afterWriteStore{Store: testStore(t)}
+	b, apps := threeServers(t, s)
+	reading, goOn := make(chan struct{}), make(chan struct{})
+	s.afterList = func() { close(reading); <-goOn }
+	s.lost = true
+	loaded, deleted := make(chan error, 1), make(chan error, 1)
+	go func() { loaded <- b.Refresh(bg) }()
+	<-reading
+	go func() {
+		_, err := b.DeleteUserRows(bg, "user-ann")
+		deleted <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	close(goOn)
+	if err := <-loaded; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-deleted; err == nil {
+		t.Error("the delete whose answer was lost answered no error")
+	}
+	for _, app := range apps {
+		if got := b.ForUser(app.ID, "user-ann"); got.Secret != nil || got.AllowAgents {
+			t.Errorf("%s answers the row the load read before the delete", app.Name)
+		}
+	}
+}
+
+// threeServers answers a broker over s and three servers on each of which
+// ann holds a sign-in that agents may use and bob a token.
+func threeServers(t *testing.T, s *afterWriteStore) (*Broker, []store.App) {
+	t.Helper()
+	bg := context.Background()
+	b := NewBroker(s, testKEK(t))
+	var apps []store.App
+	for i := range 3 {
+		app, err := s.Apps().Create(bg, store.App{Name: fmt.Sprintf("api-%d", i), RuntimeKind: "remote"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		apps = append(apps, app)
+		if _, err := b.SetGrant(bg, app.ID, "user-ann", Grant{AccessToken: "ann's words"}, GrantMeta{Provider: "p", AllowAgents: true}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.SetToken(bg, app.ID, "user-bob", "bob's words", GrantMeta{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return b, apps
 }

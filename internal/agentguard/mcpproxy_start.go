@@ -12,6 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/version"
 )
 
@@ -95,7 +96,7 @@ func (p *mcpProxy) run(ctx context.Context, transport mcp.Transport, start func(
 		// it makes its first call. Only notification-driven resyncs get smeared.
 		p.resync(ctx)
 		p.listed(r)
-		go p.runPeriodicResync(ctx)
+		go p.runPeriodicResync(loopCtx)
 		return srv.Run(ctx, transport)
 	case <-timer.C:
 	}
@@ -108,7 +109,7 @@ func (p *mcpProxy) run(ctx context.Context, transport mcp.Transport, start func(
 // connects. A failure that does not heal still ends the bridge. stopLoop
 // ends the step when the harness leaves first.
 func (p *mcpProxy) serveWaiting(ctx context.Context, transport mcp.Transport, result <-chan connectResult, stopLoop context.CancelFunc) error {
-	srv := mcp.NewServer(&mcp.Implementation{Name: "straza", Version: version.Version}, waitingOptions(p.server))
+	srv := mcphold.NewServer(&mcp.Implementation{Name: "straza", Version: version.Version}, waitingOptions(p.server))
 	p.attach(srv)
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
@@ -124,7 +125,7 @@ func (p *mcpProxy) serveWaiting(ctx context.Context, transport mcp.Transport, re
 		p.adopt(r.cs)
 		p.resync(ctx)
 		p.listed(r)
-		go p.runPeriodicResync(ctx)
+		go p.runPeriodicResync(runCtx)
 		return <-ran
 	case err := <-ran:
 		// The harness left first. A session the step dials on its way out
@@ -147,7 +148,7 @@ func (p *mcpProxy) serveWaiting(ctx context.Context, transport mcp.Transport, re
 func waitingOptions(server string) *mcp.ServerOptions {
 	opts := proxyServerOptions(server, "")
 	if opts.Capabilities == nil {
-		opts.Capabilities = &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}}
+		opts.Capabilities = &mcp.ServerCapabilities{Logging: &mcp.LoggingCapabilities{}} //nolint:staticcheck // SA1019: logging is deprecated in the revision after mcphold.Revision
 	}
 	opts.Capabilities.Tools = &mcp.ToolCapabilities{ListChanged: true}
 	return opts
@@ -174,9 +175,12 @@ func (p *mcpProxy) adopt(cs *mcp.ClientSession) {
 // never again after that, because a start after a revoke starts a new
 // session. Then it dials the gateway. A failure that heals becomes the
 // waiting reason, in the service's own sentence when the dial's answer
-// carries one, and the next try follows after the revival's backoff.
+// carries one, and the next try follows after the revival's backoff. A server
+// that is not ready can stay so for days. So the dials after strazad said it
+// are the bridge's own, which bring no idle window a new session, and one that
+// finds the window idle keeps the reason.
 func (p *mcpProxy) connect(ctx context.Context, start func(context.Context) (localapi.SessionAnswer, error)) connectResult {
-	started, printed, serverURL := false, "", ""
+	started, printed, serverURL, notReady := false, "", "", ""
 	for fails := 1; ; fails++ {
 		var reason string
 		if !started {
@@ -201,14 +205,22 @@ func (p *mcpProxy) connect(ctx context.Context, start func(context.Context) (loc
 		}
 		if started {
 			dialCtx, kept := keepingRefusals(ctx)
+			if notReady != "" {
+				dialCtx = periodically(dialCtx)
+			}
 			cs, err := p.dialBounded(dialCtx)
 			switch {
 			case err == nil:
 				return connectResult{cs: cs, printed: printed != ""}
 			case ctx.Err() != nil:
 				return connectResult{err: ctx.Err()}
+			case notReady != "" && errors.Is(err, errWindowIdle):
+				reason = notReady
 			case !dialHeals(p.server, err):
 				return p.ended(dialExit(p.server, err))
+			case serverNotReady(err):
+				notReady = denyLine(gatewayAnswered(err).Message)
+				reason = notReady
 			case kept.Load() != nil:
 				// The service's sentence names the server and the next step,
 				// where go-sdk's text names only the answer's status.
@@ -284,13 +296,22 @@ func startHeals(err error) bool {
 // with no status number, such as `sending "initialize": Forbidden`. That
 // text says nothing about who answered or why, so it is not parsed and ends
 // the bridge like every unknown failure. A catalog refusal, a missing server
-// endpoint and the service's own refusal end it too. What heals: the service
-// out of reach or slow, the handshake bound, and go-sdk's transport
-// rejection -32005, which carries 429, 500, 502, 503, 504 and a request
-// that never reached the service.
+// endpoint and the service's own refusal end it too, and so does the
+// gateway's refusal of the notice after initialize (requestRefused). What
+// heals: a server that is not ready, the service out of reach or slow, the
+// handshake bound, a requestRefused whose status is a ProxyError, and go-sdk's
+// transport rejection -32005, which carries 429, 500, 502, 503, 504 and a
+// request that never reached the service.
 func dialHeals(server string, err error) bool {
+	if serverNotReady(err) {
+		return true
+	}
 	if serverRefusal(server, err) != nil || errors.As(err, new(*localapi.RefusalError)) {
 		return false
+	}
+	var refused *requestRefused
+	if errors.As(err, &refused) {
+		return ProxyError(refused.status)
 	}
 	var rejected *jsonrpc.Error
 	return errors.Is(err, localapi.ErrUnreachable) || errors.Is(err, localapi.ErrTimeout) ||

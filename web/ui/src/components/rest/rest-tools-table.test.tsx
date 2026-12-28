@@ -2,13 +2,15 @@ import * as React from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { RestToolsTable } from "./rest-tools-table";
-import { type FileUpdate, type ImportTool, type KeyChange, type LeftOutOp, NO_SELECTION, type Selection, keysOf, toolProblems, withEdit, withTick } from "@/lib/rest-model";
+import { type FileUpdate, type ImportTool, type KeyChange, type LeftOutOp, NO_SELECTION, type RestHeader, type Selection, keysOf, tickedTools, toolProblems, withEdit, withTick } from "@/lib/rest-model";
 import { NO_TOOL_MATCHES } from "@/lib/role-words";
 import {
   AT_MOST, CHANGED_IN_FILE, DESCRIBE, FIXED_DROPPED, FIXED_KEPT, KEY_CHANGE, KEY_HEAD, NAME_RULE, NOT_IN_FILE, NO_FIXED, OVER_LIMIT, READ_OFF, TOOLS_LINE, UPDATED, USE, USE_WORDS,
-  servedTooLong, twinNamed,
+  noteHelp, servedTooLong, twinNamed,
 } from "@/lib/rest-words";
+import { FINISH, PLACE, RESERVE, UPLOAD, UPLOAD_KEY } from "@/test/address-fixture";
 import { INVOICES, importTool, manyTools } from "@/test/rest-fixture";
 
 // The Tools step's body: the operations of an OpenAPI file as rows that
@@ -19,18 +21,18 @@ vi.mock("@/lib/rest-model", async (importOriginal) => {
   return { ...m, toolProblems: vi.fn(m.toolProblems) };
 });
 
-type Draw = { tools?: ImportTool[]; leftOut?: LeftOutOp[]; incomplete?: boolean; server?: string; checked?: boolean; start?: Selection; notInFile?: ReadonlySet<string>; narrow?: boolean };
+type Draw = { tools?: ImportTool[]; leftOut?: LeftOutOp[]; incomplete?: boolean; server?: string; checked?: boolean; start?: Selection; notInFile?: ReadonlySet<string>; narrow?: boolean; headers?: RestHeader[] };
 
 // draw holds the selection the way the wizard does, and hands the table a
 // new onSelection on each render, as a caller that does not memo it would.
-function draw({ tools = INVOICES.tools, leftOut = INVOICES.left_out, incomplete = false, server = "invoices", checked = false, start = NO_SELECTION, notInFile, narrow }: Draw = {}) {
+function draw({ tools = INVOICES.tools, leftOut = INVOICES.left_out, incomplete = false, server = "invoices", checked = false, start = NO_SELECTION, notInFile, narrow, headers }: Draw = {}) {
   const now = { selection: start };
   function Harness() {
     const [selection, setSelection] = React.useState(start);
     now.selection = selection;
-    return <RestToolsTable tools={tools} leftOut={leftOut} incomplete={incomplete} selection={selection} onSelection={(u) => setSelection(u)} server={server} checked={checked} notInFile={notInFile} narrow={narrow} />;
+    return <RestToolsTable tools={tools} leftOut={leftOut} incomplete={incomplete} selection={selection} onSelection={(u) => setSelection(u)} server={server} checked={checked} notInFile={notInFile} narrow={narrow} headers={headers} />;
   }
-  render(<Harness />);
+  render(<TooltipProvider><Harness /></TooltipProvider>);
   return now;
 }
 
@@ -41,6 +43,7 @@ const nameIn = (key: string) => within(row(key)).getByRole("textbox", { name: "t
 const descIn = (key: string) => within(row(key)).getByRole("textbox", { name: "what it does" }) as HTMLInputElement;
 const tick = (key: string) => within(row(key)).getByRole("checkbox") as HTMLInputElement;
 const says = (key: string) => [...row(key).querySelectorAll("[data-say]")].map((p) => p.getAttribute("data-say") + ": " + p.textContent);
+const pillsOf = (e: HTMLElement) => [...e.querySelectorAll("[data-sends-file], [data-file-type], [data-more-types], [data-file-size]")].map((p) => p.textContent);
 const pills = () => [...document.querySelectorAll("[data-tools-pill]")].map((p) => p.textContent);
 
 describe("the Tools step", () => {
@@ -182,12 +185,66 @@ describe("the notes and the operations left out", () => {
     expect(row(KEYS[0]).querySelectorAll("[data-note]")).toHaveLength(0);
   });
 
+  it("says the notes on files in their own words, each with a help", () => {
+    const notes = ["file-size-set", "file-size-from-text", "file-guessed", "file-unsure", "file-left-out", "form-simplified", "deprecated"];
+    draw({ tools: [importTool("POST", "/a", "a", "A.", { notes })] });
+    const drawn = row("POST /a");
+    expect([...drawn.querySelectorAll("[data-note]")].map((n) => n.textContent)).toEqual(
+      ["100 MB limit set", "limit from the text", "file guessed", "may take a file", "file left out", "form simplified", "deprecated"]);
+    // The answer named no argument, as an older server's does, so the guess has no help.
+    expect([...drawn.querySelectorAll("[data-help]")].map((h) => h.getAttribute("data-help"))).toEqual(
+      ["100 MB limit set", "limit from the text", "may take a file", "file left out", "form simplified"]);
+  });
+
+  it("shows under the request that a tool sends a file, with its types and its limit", () => {
+    const body = { type: "object", properties: { note: { type: "string" }, file: { type: "string", "x-straza-file": { types: ["image/*"], maxBytes: 5_000_000 } } } };
+    draw({ tools: [importTool("POST", "/a", "a", "A.", { body }), importTool("GET", "/b", "b", "B.")] });
+    const cell = row("POST /a").querySelector("[data-file-pills]") as HTMLElement;
+    expect(pillsOf(cell)).toEqual(["sends a file", "every image type", "at most 5 MB"]);
+    expect(within(cell).getByRole("button", { name: "Help: sends a file" })).toBeTruthy();
+    expect(row("GET /b").querySelector("[data-file-pills]")).toBeNull();
+  });
+
+  // The (i) stands in one box with the last pill, so it never stands on a
+  // line of its own, and it names the types that no pill does.
+  it("draws a pill for each of three types and counts the rest, which the help names", async () => {
+    const user = userEvent.setup();
+    const body = { type: "object", properties: { a: { type: "string", "x-straza-file": { types: ["image/png", "image/jpeg", "image/gif", "image/webp", "text/csv"], maxBytes: 2_097_152 } } } };
+    draw({ tools: [importTool("POST", "/a", "a", "A.", { body })] });
+    const cell = row("POST /a").querySelector("[data-file-pills]") as HTMLElement;
+    expect(pillsOf(cell)).toEqual(["sends a file", "image/png", "image/jpeg", "image/gif", "+2 types", "at most 2 MB"]);
+    const help = within(cell).getByRole("button", { name: "Help: sends a file" });
+    expect(help.parentElement?.querySelector("[data-file-size]")?.textContent).toBe("at most 2 MB");
+    await user.click(help);
+    expect((await screen.findAllByText("The agent gives a path on its machine, and Straza sends the file itself. It also takes image/webp and text/csv."))[0]).toBeTruthy();
+  });
+
+  it("breaks a path after a slash and never inside a word", () => {
+    draw({ tools: [importTool("POST", "/repos/{owner}/contents", "a", "A.", {})], leftOut: [] });
+    const tag = within(row("POST /repos/{owner}/contents")).getByText((_, e) => e?.textContent === "POST /repos/{owner}/contents" && e.querySelector(":scope > wbr") !== null);
+    expect(tag.innerHTML).toBe("POST /<wbr>repos/<wbr>{owner}/<wbr>contents");
+    expect(tag.className).not.toContain("break-all");
+  });
+
+  it.each<[string, { names?: Record<string, string[]>; headers?: RestHeader[]; narrow?: boolean }, string[]]>([
+    ["a header the tool does not send", { names: { "header-not-sent": ["X-One"] } }, ["header not sent"]],
+    ["one of two headers that the server sends with every call", { names: { "header-not-sent": ["X-One", "X-Two"] }, headers: [{ name: "x-two", value: "1" }] }, ["header not sent"]],
+    ["a header that the server sends with every call", { names: { "header-not-sent": ["X-One"] }, headers: [{ name: "x-one", value: "1" }] }, []],
+  ])("notes %s", async (_case, { names, headers }, want) => {
+    const user = userEvent.setup();
+    draw({ tools: [{ ...importTool("POST", "/a", "a", "A.", { notes: ["header-not-sent"] }), names }], headers });
+    expect([...row("POST /a").querySelectorAll("[data-note]")].map((n) => n.textContent)).toEqual(want);
+    if (!want.length) return;
+    await user.click(within(row("POST /a")).getByRole("button", { name: "Help: header not sent" }));
+    expect((await screen.findAllByText("The description names the header X-One, and the API file does not list it. If the API needs it, add it under Fixed headers in the Server step."))[0]).toBeTruthy();
+  });
+
   it("folds the operations left out, each with its reason", async () => {
     const user = userEvent.setup();
     draw();
     await user.click(screen.getByRole("button", { name: "2 operations left out" }));
     const fold = [...document.querySelectorAll("[data-left-out]")].map((l) => l.textContent);
-    expect(fold).toEqual(["POST /invoices/{invoiceId}/attachmentsIt uploads a file.", "/reports/exportIts entry in the file is not an operation."]);
+    expect(fold).toEqual(["POST /invoices/{invoiceId}/attachmentsIt takes an XML body.", "/reports/exportIts entry in the file is not an operation."]);
   });
 
   it.each<[string, LeftOutOp[], string | null]>([
@@ -261,6 +318,22 @@ describe("a stored tool a newer file changes", () => {
   };
   const FIELDS_ROW = [["key fields"], ["where query"], ["accent " + KEY_CHANGE.added], [NO_FIXED]];
 
+  // The help is about the file's request, also while the stored one is in use.
+  it.each<[string, string | undefined, boolean]>([
+    ["an argument, which can be a text again", "json", true],
+    ["a whole body, which cannot", "raw", false],
+  ])("says that Straza guessed the file which a newer file adds as %s", async (_case, encoding, removable) => {
+    const user = userEvent.setup();
+    const { tool } = INVOICES.tools[0];
+    const u: FileUpdate = { stored: tool, tool: { ...tool, request: { ...tool.request, encoding } }, keys: [], guessed: ["scan"] };
+    render(<TooltipProvider><RestToolsTable tools={[{ ...INVOICES.tools[0], notes: ["file-guessed"], names: { "file-guessed": ["scan"] } }]} leftOut={[]} incomplete={false} selection={NO_SELECTION}
+      onSelection={() => {}} server="invoices" checked={false} updates={new Map([[KEYS[0], u]])} updated={new Set()} onUpdate={() => {}} hideTickLine narrow /></TooltipProvider>);
+    expect([...toolCell(KEYS[0]).querySelectorAll("[data-note]")].map((n) => n.textContent)).toEqual(["file guessed"]);
+    await user.click(within(toolCell(KEYS[0])).getByRole("button", { name: "Help: file guessed" }));
+    expect((await screen.findAllByText(noteHelp("file-guessed", { names: ["scan"], encoding, exists: true })))[0]).toBeTruthy();
+    expect(noteHelp("file-guessed", { names: ["scan"], encoding, exists: true }).includes("remove x-straza-file")).toBe(removable);
+  });
+
   it.each<[string, KeyChange[], boolean, string, string, string[][][]]>([
     ["the stored request in use", [FIELDS, MODE], false, "plain " + CHANGED_IN_FILE, USE_WORDS.stored,
       [FIELDS_ROW, [["key mode"], ["where query"], ["warn " + KEY_CHANGE.removed], ["fixed fast", "kept " + FIXED_KEPT]]]],
@@ -331,6 +404,99 @@ describe("a stored tool a newer file changes", () => {
     const evil = "<img src=x onerror=alert(1)>";
     drawUpdates(update([{ place: "params", name: evil, where: evil, change: "removed", fixed: [evil] }]), true);
     expect(keyRows(KEYS[0])).toEqual([[["key " + evil], ["where " + evil], ["warn " + KEY_CHANGE.removed], ["fixed " + evil, "warn " + FIXED_DROPPED]]]);
+    expect(document.querySelector("img")).toBeNull();
+  });
+});
+
+describe("a tool that sends a file to an address", () => {
+  const TOOLS = [RESERVE, UPLOAD, FINISH].map((tool): ImportTool => ({ tool, tags: [], notes: [] }));
+  const RESERVE_KEY = keysOf(TOOLS)[0];
+  const ALL: Selection = { ticked: new Set(keysOf(TOOLS)), edits: new Map() };
+  const address = () => document.querySelector("[data-address]") as HTMLElement;
+  const drawAll = (more: Draw = {}) => draw({ tools: TOOLS, leftOut: [], server: "asc", start: ALL, ...more });
+
+  it("shows the method and the hosts as its request, and never an absent path", () => {
+    drawAll();
+    expect(within(row(UPLOAD_KEY)).getByText("PUT an address at *.blobstore.apple.com")).toBeTruthy();
+    expect(pillsOf(row(UPLOAD_KEY))).toEqual(["sends a file", "image/png", "application/pdf", "at most 20 MB"]);
+    expect(document.body.textContent).not.toContain("undefined");
+  });
+
+  it.each([["blobstore", [UPLOAD_KEY]], ["put an address", [UPLOAD_KEY]], ["undefined", []]])("is found by the filter %s only where its words hold it", async (text, keys) => {
+    drawAll();
+    await userEvent.type(screen.getByRole("textbox", { name: "Filter by name or path" }), text as string);
+    expect(shownKeys()).toEqual(keys);
+  });
+
+  it("opens to the address as its first parameter, with where it may be and which tools it comes from, then its other parameters", async () => {
+    drawAll();
+    expect(address()).toBeNull();
+    await userEvent.click(within(row(UPLOAD_KEY)).getByRole("button", { name: "parameters" }));
+    expect(address().querySelector(":scope > span")?.textContent).toBe("address");
+    expect([...address().querySelectorAll("[data-member-pill]")].map((p) => p.textContent)).toEqual(["required"]);
+    expect(address().querySelector("[data-member-text]")?.textContent).toBe("Straza sends the file there without the server's credential.");
+    expect([...address().querySelectorAll("dt")].map((dt) => [dt.textContent, [...(dt.nextElementSibling as HTMLElement).children].map((c) => c.textContent)])).toEqual([
+      ["Only at", ["*.blobstore.apple.com"]], ["Only from", ["asset_image_reserve" + PLACE]],
+    ]);
+    const line = address().querySelector("[data-address-from]") as HTMLElement;
+    expect([...line.children].map((c) => [c.textContent, c.className.includes("font-mono")])).toEqual([["asset_image_reserve", true], [PLACE, true]]);
+    const list = document.querySelector(`[data-members-of="${UPLOAD_KEY}"]`) as HTMLElement;
+    expect([...list.children].map((c) => c.getAttribute("data-member"))).toEqual(["address", "blobType", "body"]);
+    // Its cells stand in the columns of the other parameters.
+    expect(new Set([...list.children].map((c) => /grid-cols-\S+/.exec(c.className)?.[0])).size).toBe(1);
+    // A tool with a path has no such part.
+    await userEvent.click(within(row(RESERVE_KEY)).getByRole("button", { name: "parameters" }));
+    expect(document.querySelectorAll("[data-address]")).toHaveLength(1);
+  });
+
+  it("gives each host and each tool of the address its own place", async () => {
+    const tool = { ...UPLOAD, request: { ...UPLOAD.request, address: { hosts: ["a.example.com", "*.b.example.com"], from: { asset_image_reserve: PLACE, asset_image_finish: "data.url" } } } };
+    drawAll({ tools: [TOOLS[0], { tool, tags: [], notes: [] }, TOOLS[2]] });
+    await userEvent.click(within(row("PUT an address at a.example.com, *.b.example.com")).getByRole("button", { name: "parameters" }));
+    expect([...address().querySelectorAll("[data-address-host]")].map((h) => h.textContent)).toEqual(["a.example.com", "*.b.example.com"]);
+    expect([...address().querySelectorAll("[data-address-from]")].map((h) => h.textContent)).toEqual(["asset_image_reserve" + PLACE, "asset_image_finishdata.url"]);
+  });
+
+  it("follows a rename of the tool its address comes from, in the row and in the tool that goes out", async () => {
+    const now = drawAll();
+    await userEvent.click(within(row(UPLOAD_KEY)).getByRole("button", { name: "parameters" }));
+    await userEvent.clear(nameIn(RESERVE_KEY));
+    await userEvent.type(nameIn(RESERVE_KEY), "image_reserve");
+    expect(address().querySelector("[data-address-from]")?.textContent).toBe("image_reserve" + PLACE);
+    expect(tickedTools(TOOLS, now.selection)[1]).toEqual({ ...UPLOAD, request: { ...UPLOAD.request, address: { hosts: ["*.blobstore.apple.com"], from: { image_reserve: PLACE } } } });
+    expect(says(UPLOAD_KEY)).toEqual([]);
+  });
+
+  it("says at once in its row that the tool its address comes from is not ticked, until it is again", async () => {
+    drawAll();
+    await userEvent.click(tick(RESERVE_KEY));
+    expect(says(UPLOAD_KEY)).toEqual(["address: Takes its address from asset_image_reserve, which is not ticked."]);
+    expect(tick(UPLOAD_KEY).getAttribute("aria-invalid")).toBe("true");
+    expect(document.getElementById(tick(UPLOAD_KEY).getAttribute("aria-describedby") || "")?.textContent).toBe("Takes its address from asset_image_reserve, which is not ticked.");
+    // An unticked upload tool leaves the server, and says nothing.
+    await userEvent.click(tick(UPLOAD_KEY));
+    expect(says(UPLOAD_KEY)).toEqual([]);
+    expect(tick(UPLOAD_KEY).getAttribute("aria-invalid")).toBeNull();
+    await userEvent.click(tick(UPLOAD_KEY));
+    await userEvent.click(tick(RESERVE_KEY));
+    expect(says(UPLOAD_KEY)).toEqual([]);
+  });
+
+  it("offers no read for a PUT, and changes its description and access as for every tool", async () => {
+    const now = drawAll();
+    expect(within(row(UPLOAD_KEY)).getByRole("button", { name: "read" }).hasAttribute("disabled")).toBe(true);
+    await userEvent.click(within(row(UPLOAD_KEY)).getByRole("button", { name: "destructive" }));
+    await userEvent.clear(descIn(UPLOAD_KEY));
+    await userEvent.type(descIn(UPLOAD_KEY), "Sends one picture.");
+    expect(tickedTools(TOOLS, now.selection)[1]).toEqual({ ...UPLOAD, access: "destructive", description: "Sends one picture." });
+  });
+
+  it("shows a stranger's host, tool and place as text only", async () => {
+    const evil = "<img src=x onerror=alert(1)>";
+    const tool = { ...UPLOAD, request: { method: "PUT", address: { hosts: [evil], from: { [evil]: evil } } } };
+    draw({ tools: [{ tool, tags: [], notes: [] }], leftOut: [], start: { ticked: new Set(["PUT an address at " + evil]), edits: new Map() } });
+    await userEvent.click(screen.getByRole("button", { name: "parameters" }));
+    expect([...address().querySelectorAll("dd")].map((dd) => dd.textContent)).toEqual([evil, evil + evil]);
     expect(document.querySelector("img")).toBeNull();
   });
 });
@@ -444,6 +610,23 @@ describe("the parameters of a tool", () => {
     expect((within(members(key) as HTMLElement).getAllByRole("textbox", { name: "parameter description" })[1] as HTMLInputElement).placeholder).toBe("No description");
     await open(key);
     expect(members(key)).toBeNull();
+  });
+
+  it("marks the argument that takes a file, with its types and its size, in a form and as the whole body", async () => {
+    const mark = { types: ["image/png"], maxBytes: 200_000 };
+    const form = importTool("POST", "/f", "f", "F.", { body: { type: "object", properties: { note: { type: "string" }, picture: { type: "string", description: "The picture.", "x-straza-file": mark } } } });
+    const whole = importTool("PUT", "/w", "w", "W.", { request: { method: "PUT", path: "/w", encoding: "raw" }, body: { type: "string", description: "The picture.", "x-straza-file": mark } });
+    const now = draw({ tools: [form, whole] });
+    for (const key of ["POST /f", "PUT /w"]) await open(key);
+    const filed = (key: string) => [...(members(key) as HTMLElement).querySelectorAll<HTMLElement>("[data-member]")].map((m) => [m.getAttribute("data-member"), ...pillsOf(m)]);
+    expect(filed("POST /f")).toEqual([["note"], ["picture", "file", "image/png", "at most 200 KB"]]);
+    expect(filed("PUT /w")).toEqual([["body", "file", "image/png", "at most 200 KB"]]);
+    expect(memberRows("PUT /w")).toEqual([["body", "body required", "The picture."]]);
+    const user = userEvent.setup();
+    const field = within(members("PUT /w") as HTMLElement).getByRole("textbox", { name: "parameter description" });
+    await user.clear(field);
+    await user.type(field, "A logo.");
+    expect(tickedTools([form, whole], withTick(now.selection, "PUT /w", true))[0].body).toEqual({ type: "string", description: "A logo.", "x-straza-file": mark });
   });
 
   it("edits the description of a parameter and of a body member into the selection", async () => {

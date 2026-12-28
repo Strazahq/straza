@@ -138,10 +138,10 @@ func TestSlackTapOnAResolvedCard(t *testing.T) {
 		says                          func(decidedAt string) string
 	}{
 		{"an outsider repeats the verdict", "ola", "approve", "approved", func(string) string {
-			return "Could not record decision: you are not an authorized approver. Your Slack email matched the Straza user ola."
+			return "Could not record decision: You are not one of the people who may decide this request. An administrator can see in the console who can. Your Slack email matched the Straza user ola."
 		}},
 		{"an outsider posts the other verdict", "ola", "deny", "denied", func(string) string {
-			return "Could not record decision: you are not an authorized approver. Your Slack email matched the Straza user ola."
+			return "Could not record decision: You are not one of the people who may decide this request. An administrator can see in the console who can. Your Slack email matched the Straza user ola."
 		}},
 		{"a pool member repeats the verdict", "pat", "approve", "approved", func(at string) string {
 			return "This request was already approved by kim in the console at " + at +
@@ -174,5 +174,52 @@ func TestSlackTapOnAResolvedCard(t *testing.T) {
 				t.Errorf("the tap reads %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+// TestSlackSaysWhoMayDecide pins what Slack answers to a person who may not
+// decide the request on a card: why, and who can, for a colleague who taps a
+// confirm card, the requester of an approve card and an outsider. The same
+// sentence is the API's error, whole and short enough for a phone.
+func TestSlackSaysWhoMayDecide(t *testing.T) {
+	for _, tc := range []struct {
+		name, tapper string
+		confirm      bool
+		want         error
+		says         string
+	}{
+		{"a colleague taps a confirm card", "kim", true, ErrNotRequester,
+			"Only the person who made this request can confirm it, on their enrolled phone or browser."},
+		{"the requester taps an approve card", "nova", false, ErrSelfApproval,
+			"You made this request, so you cannot approve it yourself. Another approver has to decide it."},
+		{"an outsider taps an approve card", "ola", false, ErrNotApprover,
+			"You are not one of the people who may decide this request. An administrator can see in the console who can."},
+	} {
+		for _, action := range [][2]string{{"approve", "approved"}, {"deny", "denied"}} {
+			t.Run(tc.name+", "+action[0], func(t *testing.T) {
+				h := newHarness(t)
+				ctx := context.Background()
+				nova := h.seedUser(t, "nova")
+				h.seedUser(t, "kim", "sec-approvers")
+				h.seedUser(t, "ola")
+				fake := newSlackFake(t, tc.tapper+"@x.io", true)
+				attachSlack(t, h, fake.srv.URL, tc.tapper+"@x.io", true)
+				spec := policy.ApproveSpec{Roles: []string{"sec-approvers"}, TimeoutSeconds: 90, RetryTTLSeconds: 60}
+				in := req("s-1", nova.ID, "nova", spec)
+				in.Confirm = tc.confirm
+				rec, err := h.svc.Request(ctx, in)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp := slackCallback(t, h, rec.ID, action[0], action[1], rec.ExpiresAt, "U-TAP")
+				want := "Could not record decision: " + tc.says + " Your Slack email matched the Straza user " + tc.tapper + "."
+				if got := slackTapText(t, resp.Code, resp.Body.Bytes()); got != want {
+					t.Errorf("the tap reads %q, want %q", got, want)
+				}
+				if tc.want.Error() != tc.says || len(tc.says) > 300 {
+					t.Errorf("the error reads %q, want %q in at most 300 characters", tc.want, tc.says)
+				}
+			})
+		}
 	}
 }

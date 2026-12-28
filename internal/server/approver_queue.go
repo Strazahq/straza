@@ -10,6 +10,7 @@ import (
 
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/redact"
 )
 
 // --- pending / history ---
@@ -164,7 +165,7 @@ func toApproverRow(pr approval.PendingRow, decidable bool) approverRow {
 		Origin: approverOrigin{Actor: "agent_session"},
 		RuleID: pr.RuleID, SetName: pr.SetName, Summary: pr.Summary,
 		Justification:  pr.Justification,
-		ArgsPreview:    pr.ArgsPreview,
+		ArgsPreview:    redact.Indented(pr.ArgsPreview),
 		ArgsTruncated:  pr.ArgsTruncated,
 		ArgsBytes:      pr.ArgsBytes,
 		ArgvHashPrefix: pr.ArgvHashPrefix,

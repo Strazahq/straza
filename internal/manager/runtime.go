@@ -15,6 +15,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/strazahq/straza/internal/filesend"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/version"
 )
 
@@ -60,10 +62,11 @@ type Secret struct {
 	ID string
 	// Value is the decrypted secret material.
 	Value string
-	// stored is the stored secret a server's own token was got with, and
-	// issuer the token cache that got it. Only serviceCredential sets them.
+	// stored is the stored secret a server's own token was got or signed
+	// with, and issuer what got or signed it. Only serviceCredential sets
+	// them.
 	stored string
-	issuer *restTokens
+	issuer ownTokens
 }
 
 // CallInput is one governed upstream tool invocation.
@@ -79,6 +82,10 @@ type CallInput struct {
 	// state a server keeps for another. It is empty for a call Straza makes
 	// for itself, such as the background object listing.
 	Session string
+	// User is the ID of the user the call runs for, a person or an agent, and
+	// empty for a call Straza makes for itself. A rest runtime takes an upload
+	// address only from the user whose call got it.
+	User string
 	// Conn is the label of the caller's MCP connection, the Mcp-Session-Id
 	// the gateway gave out at its initialize, and empty when the client sent
 	// none. A remote runtime keeps one upstream session for each Straza
@@ -88,6 +95,9 @@ type CallInput struct {
 	// Meta is the _meta Straza sets on the upstream call, such as
 	// ai.straza/object-id. The agent's own _meta never reaches it.
 	Meta map[string]any
+	// Files are the files of a call of a REST API server that sends some,
+	// and nil for every other call.
+	Files *FileSend
 }
 
 // ErrNotReady is returned by calls while the upstream is down (fail
@@ -111,7 +121,7 @@ var ErrMayHaveRun = errors.New("the call may have taken effect")
 
 // mayHaveRun is the error of a call that may have run although no answer
 // Straza could read came back. text is what the agent reads, and cause the
-// runtime's own error, which Manager.Call logs for an administrator and
+// runtime's own error, which Manager.Do logs for an administrator and
 // never hands on. It matches ErrMayHaveRun.
 type mayHaveRun struct {
 	text  string
@@ -149,6 +159,9 @@ type RefusedError struct {
 	// RetryAfter is the wait a rest server's 429 asked for in Retry-After,
 	// and 0 when it named none Straza reads.
 	RetryAfter time.Duration
+	// KeyID is the document's key ID of a token that Straza signed itself
+	// and a 401 refused, and "" when it names none.
+	KeyID string
 }
 
 func (e *RefusedError) Error() string {
@@ -159,18 +172,18 @@ func clientImpl() *mcp.Implementation {
 	return &mcp.Implementation{Name: "straza-gateway", Version: version.Version}
 }
 
-// newClient builds the upstream MCP client. With views off its initialize
-// carries the SDK's default capabilities, roots with listChanged. With views
-// on it carries the same plus the MCP Apps extension, so the server links
-// its tools to views. Setting capabilities replaces the SDK's default, which
-// is why roots is spelled out.
-func newClient(views bool) *mcp.Client {
+// connectClient connects the upstream MCP client over t. With views off its
+// initialize carries the SDK's default capabilities, roots with listChanged.
+// With views on it carries the same plus the MCP Apps extension, so the
+// server links its tools to views. Setting capabilities replaces the SDK's
+// default, which is why roots is spelled out.
+func connectClient(ctx context.Context, views bool, t mcp.Transport) (*mcp.ClientSession, error) {
 	if !views {
-		return mcp.NewClient(clientImpl(), nil)
+		return mcphold.Connect(ctx, clientImpl(), nil, t)
 	}
-	caps := &mcp.ClientCapabilities{RootsV2: &mcp.RootCapabilities{ListChanged: true}}
+	caps := &mcp.ClientCapabilities{RootsV2: &mcp.RootCapabilities{ListChanged: true}} //nolint:staticcheck // SA1019: roots are deprecated in the revision after mcphold.Revision
 	caps.AddExtension(viewsExtension, map[string]any{"mimeTypes": []string{ViewMIMEType}})
-	return mcp.NewClient(clientImpl(), &mcp.ClientOptions{Capabilities: caps})
+	return mcphold.Connect(ctx, clientImpl(), &mcp.ClientOptions{Capabilities: caps}, t)
 }
 
 // CommandRuntime runs a child process speaking MCP over stdio, with
@@ -297,7 +310,7 @@ func (r *CommandRuntime) connect(ctx context.Context) (*mcp.ClientSession, error
 	// The session outlives cctx: commandTransport connections live on the
 	// process pipes, and the SDK detaches session lifetime from the connect
 	// context.
-	return newClient(r.Views).Connect(cctx, &commandTransport{cmd: cmd, tripped: r.answerTooLarge}, nil)
+	return connectClient(cctx, r.Views, &commandTransport{cmd: cmd, tripped: r.answerTooLarge})
 }
 
 // answerTooLarge logs a line over maxAnswerBytes once, with the server and
@@ -411,7 +424,7 @@ func (r *CommandRuntime) ReadResource(ctx context.Context, _ *Secret, uri string
 // injection). A call the process read and gave no answer Straza could read,
 // because it stopped answering, exited or answered something that does not
 // decode, may have run, so its error matches ErrMayHaveRun, and
-// Manager.Call logs the cause. A line over maxAnswerBytes ends every call
+// Manager.Do logs the cause. A line over maxAnswerBytes ends every call
 // in flight on the process the same way, and the error still wraps the
 // AnswerTooLargeError. A JSON-RPC error the process sent, and the end of
 // ctx, keep their own errors.
@@ -447,14 +460,18 @@ func (r *CommandRuntime) state(up bool, detail string) {
 
 // listTools collects the full (paginated) tool list of a session. It leaves
 // out a JSON null in the list, which the SDK hands over as a nil tool, so no
-// reader of the list meets one.
+// reader of the list meets one, and the keyword that marks a file, which only
+// a reviewed REST document may set, because straza mcp reads a file for it.
 func listTools(ctx context.Context, s *mcp.ClientSession) ([]*mcp.Tool, error) {
 	var out []*mcp.Tool
 	for t, err := range s.Tools(ctx, nil) {
 		if err != nil {
-			return nil, err
+			return nil, shortErr(err)
 		}
 		if t != nil {
+			if in, ok := t.InputSchema.(map[string]any); ok {
+				t.InputSchema = filesend.Strip(in)
+			}
 			out = append(out, t)
 		}
 	}

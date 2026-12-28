@@ -8,6 +8,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/strazahq/straza/internal/bodystore"
+	"github.com/strazahq/straza/internal/spine"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -17,6 +19,7 @@ import (
 // belongs to a dedicated auditor role or to straza-admin only.
 
 type turnPayload struct {
+	ID          string    `json:"id,omitempty"` // sent by the turns of a conversation alone
 	At          time.Time `json:"at"`
 	Kind        string    `json:"kind"`
 	Mode        string    `json:"mode"`
@@ -24,6 +27,11 @@ type turnPayload struct {
 	Truncated   bool      `json:"truncated,omitempty"`
 	ContentHash string    `json:"content_hash"`
 	AgentType   string    `json:"agent_type,omitempty"` // delegate class; "" = the main agent's own lane
+	// AgentID tells two delegates of one AgentType apart; "" = none was sent.
+	AgentID string `json:"agent_id,omitempty"`
+	// AnswerAt is the byte offset in Content at which a reply's final answer
+	// begins, after the notes written during the work; 0 = not split.
+	AnswerAt int `json:"answer_at,omitempty"`
 	// BodyMissing flags an INTEGRITY finding: the turn's body should
 	// be in the body store but was not found (or no store is configured for
 	// an external turn). Loud, never silent.
@@ -55,7 +63,13 @@ func (a *App) resolveBodies(ctx context.Context, turns []store.ConversationTurn)
 		go func(i int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			body, err := a.bodyStore.Get(ctx, turns[i].ContentHash)
+			// A row of an older strazad names no body, and its object
+			// stands under the content hash.
+			name := turns[i].ContentHash
+			if turns[i].BodyHash != "" {
+				name = bodystore.BodyName(turns[i].BodyHash)
+			}
+			body, err := a.bodyStore.Get(ctx, name)
 			if err != nil {
 				missing[i] = true
 				a.log.Warn("transcript body missing from body store (integrity)",
@@ -96,6 +110,7 @@ func (a *App) handleTranscriptsList(w http.ResponseWriter, r *http.Request) {
 		Preview   string    `json:"preview"`
 	}
 	out := make([]convPayload, len(convs))
+	var people textPeople
 	for i, c := range convs {
 		name, ok := usernames[c.UserID]
 		if !ok {
@@ -106,18 +121,33 @@ func (a *App) handleTranscriptsList(w http.ResponseWriter, r *http.Request) {
 		}
 		out[i] = convPayload{SessionID: c.SessionID, UserID: c.UserID, Username: name,
 			Turns: c.Turns, FirstAt: c.FirstAt, LastAt: c.LastAt, Preview: c.Preview}
+		if c.Preview != "" {
+			people.add(c.UserID, name)
+		}
+	}
+	if !a.auditTranscriptList(w, r, textList{rows: len(out), people: people}) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
+// sessionTranscriptMax is the most turns handleSessionTranscript answers.
+const sessionTranscriptMax = 1000
+
 // handleSessionTranscript returns one session's captured conversation in
-// order, for the console Transcript tab and `strazactl sessions transcript`.
+// order, for the Recording card of the console's session page and
+// `strazactl sessions transcript`. Of a session with more than
+// sessionTranscriptMax turns it answers the first ones and more.
 func (a *App) handleSessionTranscript(w http.ResponseWriter, r *http.Request) {
 	sessionID := r.PathValue("id")
-	turns, err := a.store.Conversations().ListBySession(r.Context(), sessionID, 0)
+	turns, err := a.store.Conversations().ListBySession(r.Context(), sessionID, sessionTranscriptMax+1)
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "transcript read failed", err)
 		return
+	}
+	more := len(turns) > sessionTranscriptMax
+	if more {
+		turns = turns[:sessionTranscriptMax]
 	}
 	missing := a.resolveBodies(r.Context(), turns)
 	username := ""
@@ -130,11 +160,16 @@ func (a *App) handleSessionTranscript(w http.ResponseWriter, r *http.Request) {
 		SessionID string        `json:"session_id"`
 		Username  string        `json:"username,omitempty"`
 		Turns     []turnPayload `json:"turns"`
-	}{SessionID: sessionID, Username: username, Turns: make([]turnPayload, len(turns))}
+		More      bool          `json:"more,omitempty"`
+	}{SessionID: sessionID, Username: username, Turns: make([]turnPayload, len(turns)), More: more}
 	for i, t := range turns {
 		out.Turns[i] = turnPayload{At: t.At, Kind: t.Kind, Mode: t.Mode,
 			Content: t.Content, Truncated: t.Truncated, ContentHash: t.ContentHash,
-			AgentType: t.AgentType, BodyMissing: missing[i]}
+			AgentType: t.AgentType, AgentID: t.AgentID, AnswerAt: spine.AnswerStart(t.Content, t.AnswerAt),
+			BodyMissing: missing[i]}
+	}
+	if turnsHoldText(turns) && !a.auditTranscriptRead(w, r, readSession, sessionID, turns[0].UserID, username) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -143,7 +178,7 @@ func (a *App) handleSessionTranscript(w http.ResponseWriter, r *http.Request) {
 // (substring scan) or ?hash=<sha256:...> (the client hashes the secret
 // value locally; the plaintext never travels) it is the leak hunt, ?user=
 // narrowing by id or username; with NO filter it is the browse view, the
-// newest captured turns org-wide (the console Transcripts landing).
+// newest captured turns org-wide.
 // Output answers "who said/leaked what, when".
 func (a *App) handleTranscriptSearch(w http.ResponseWriter, r *http.Request) {
 	q := store.ConversationSearch{
@@ -180,6 +215,7 @@ func (a *App) handleTranscriptSearch(w http.ResponseWriter, r *http.Request) {
 	missing := a.resolveBodies(r.Context(), hits)
 	usernames := map[string]string{}
 	out := make([]turnPayload, len(hits))
+	var people textPeople
 	for i, t := range hits {
 		name, ok := usernames[t.UserID]
 		if !ok {
@@ -190,7 +226,14 @@ func (a *App) handleTranscriptSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		out[i] = turnPayload{At: t.At, Kind: t.Kind, Mode: t.Mode, Content: t.Content,
 			Truncated: t.Truncated, ContentHash: t.ContentHash, AgentType: t.AgentType,
+			AgentID: t.AgentID, AnswerAt: spine.AnswerStart(t.Content, t.AnswerAt),
 			BodyMissing: missing[i], SessionID: t.SessionID, UserID: t.UserID, Username: name}
+		if t.Content != "" {
+			people.add(t.UserID, name)
+		}
+	}
+	if !a.auditTranscriptList(w, r, textList{rows: len(out), searched: q.Substring != "" || q.ContentHash != "", limited: q.UserID, people: people}) {
+		return
 	}
 	writeJSON(w, http.StatusOK, out)
 }

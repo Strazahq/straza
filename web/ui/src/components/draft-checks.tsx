@@ -2,11 +2,16 @@ import * as React from "react";
 import { CheckIcon, ChevronDownIcon, CircleHelpIcon, CircleXIcon, ClockIcon, InfoIcon, Loader2Icon, type LucideIcon, TriangleAlertIcon } from "lucide-react";
 import { Chip, Pill, Tag, type Tone } from "@/components/chip";
 import { RefusedError } from "@/components/error-state";
+import { ObjectTag } from "@/components/draft-parts";
+import { AddressRow, BOX, FileRows, sentencesOf } from "@/components/draft-rows";
+import { FilesTable } from "@/components/file-pills";
 import { HelpTip } from "@/components/help-tip";
 import { Button } from "@/components/ui/button";
 import { Ack, WidensBody } from "@/components/draft-widens";
 import type { ApiError, DraftDetail, DraftFinding, FindingClass } from "@/lib/api";
-import { type ConfirmBlock, UNLISTED_CODE, agentAccepts, askedLine, confirmBlocks, findingGroups, objectOf, remoteApp, secretAsks } from "@/lib/drafts-model";
+import { type Act, actsOf } from "@/lib/draft-acts";
+import { ruleOfLine } from "@/lib/drafts-access";
+import { type ConfirmBlock, UNLISTED_CODE, agentAccepts, askedLine, findingGroups, objectOf, remoteApp, secretAsks } from "@/lib/drafts-model";
 import { foldedWarnings, printed, widensOf } from "@/lib/drafts-widens";
 import {
   CHECKS_TITLE,
@@ -33,6 +38,8 @@ import {
   warningCount,
   widenCount,
 } from "@/lib/drafts-words";
+import { callsTitle } from "@/lib/policy-words";
+import { FILES, newAddresses } from "@/lib/publish-words";
 import { cn } from "@/lib/utils";
 import { absTime, agoWord } from "@/lib/words";
 
@@ -59,6 +66,30 @@ export function NameChips({ names, added, mark }: { names: string[]; added?: Set
       })}
     </span>
   );
+}
+
+// RuleTags follows the sentence of a folded line that names its policy
+// rules: one tag per rule in the server's order, in the code font of the
+// set card's rule names, with that rule's calls as the hover. A rule the
+// set's document does not hold has no hover. A line that names no rule
+// draws nothing.
+export function RuleTags({ detail, line, className }: { detail: DraftDetail; line: DraftFinding; className?: string }) {
+  if (!line.rules || !line.rules.length) return null;
+  const ruleOf = ruleOfLine(detail, line);
+  return (
+    <span className={cn("flex flex-wrap gap-1.5", className)} data-rule-tags>
+      {line.rules.map((id) => {
+        const r = ruleOf(id);
+        return <Tag key={id} title={r ? callsTitle(r) : undefined} className="max-w-full whitespace-normal break-all" data-rule-tag={id}>{id}</Tag>;
+      })}
+    </span>
+  );
+}
+
+// Sentence is the sentence of a finding, each tool on a line of its own
+// where the server sent it tool by tool.
+export function Sentence({ f }: { f: DraftFinding }) {
+  return f.lines?.length ? <>{f.lines.map((l) => <span key={l} className="block" data-line>{l}</span>)}</> : <>{f.sentence}</>;
 }
 
 // CLASS_LOOK is the icon, the hue of a line's icon and the tone of a count
@@ -119,11 +150,11 @@ export function ChecksHead({ detail, omit, more, onMore }: HeadProps) {
   const n = (list: DraftFinding[] | null | undefined) => (list || []).filter((f) => !left.has(f.key)).length;
   const notes = n(v.info);
   const passed = n(v.passed);
-  const blocks = confirmBlocks((v.risks || []).filter((f) => !left.has(f.key))).length;
+  const acts = actsOf(d, (v.risks || []).filter((f) => !left.has(f.key))).length;
   return (
     <>
       {n(v.refused) > 0 && <Count cls="refused">{refusedCount(n(v.refused))}</Count>}
-      {blocks > 0 && <Count cls="risk">{toConfirm(blocks)}</Count>}
+      {acts > 0 && <Count cls="risk">{toConfirm(acts)}</Count>}
       {n(v.warnings) > 0 && <Count cls="warning">{warningCount(n(v.warnings))}</Count>}
       {n(v.unchecked) > 0 && <Count cls="unchecked">{uncheckedCount(n(v.unchecked))}</Count>}
       {notes > 0 && <Count cls="info">{notesCount(notes)}</Count>}
@@ -134,6 +165,30 @@ export function ChecksHead({ detail, omit, more, onMore }: HeadProps) {
           {more ? HIDE : SHOW}<ChevronDownIcon className={cn("transition-transform", more && "rotate-180")} aria-hidden="true" />
         </Button>
       )}
+    </>
+  );
+}
+
+// ServerRows are the addresses and the files of each server of the draft,
+// under its name where the lines name several.
+function ServerRows({ detail, rows }: { detail: DraftDetail; rows: Act[] }) {
+  const objects = [...new Set(rows.map((a) => a.lines[0].object || ""))];
+  const Head = ({ a, children }: { a?: Act; children: string }) => (
+    <span className="flex items-center gap-1.5"><h4 className="m-0 text-dense font-semibold text-foreground">{children}</h4>{a && <HelpTip label={children} text={sentencesOf(a)} />}</span>
+  );
+  return (
+    <>
+      {objects.map((o) => {
+        const hosts = rows.filter((a) => a.host && a.lines[0].object === o);
+        const files = rows.filter((a) => a.files && a.lines[0].object === o);
+        return (
+          <div key={o} className="flex flex-col gap-2 border-b border-border px-3.5 py-3" data-server-rows={o}>
+            {objects.length > 1 && <span><ObjectTag kind="server" name={o.slice("App/".length)} /></span>}
+            {hosts.length > 0 && <><Head>{newAddresses(hosts.length)}</Head><div className={BOX}>{hosts.map((a) => <AddressRow key={a.id} d={detail.draft} a={a} />)}</div></>}
+            {files.map((a) => <React.Fragment key={a.id}><Head a={a}>{FILES}</Head><FileRows d={detail.draft} a={a} /></React.Fragment>)}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -178,12 +233,16 @@ export function DraftChecks({ detail, onContact, omit, more }: Props) {
 
   // An agent's change a person accepts says how on its own line, the first
   // of its block, and every other block says it once under the section.
-  const blocks = confirmBlocks(detail.verdict.risks || []);
+  const blocks = actsOf(detail.draft, detail.verdict.risks);
   const agentAck = new Map<string, ConfirmBlock>();
   for (const b of blocks) {
     const first = b.lines.find(agentAccepts);
     if (first) agentAck.set(first.key, b);
   }
+  // The lines about one address, and the files a server may send, read here
+  // as the rows the publish dialog confirms them in.
+  const rows = blocks.filter((b) => b.host || b.files);
+  const inRow = new Set(rows.flatMap((b) => b.lines.map((f) => f.key)));
   const left = new Set([...(omit || []), ...foldedWarnings(detail.verdict).keys()]);
   // fixOf is a line's fix. On an open draft the publish dialog asks for a
   // server's secret and listing credential, so their warnings say that in
@@ -199,12 +258,14 @@ export function DraftChecks({ detail, onContact, omit, more }: Props) {
         if (!lines.length) return null;
         const { icon: Icon, hue } = CLASS_LOOK[cls];
         const widens = cls === "risk" ? widensOf(detail, lines) : null;
-        const body = (widens ? widens.lines : lines).map((f, i, all) => {
+        const body = (widens ? widens.lines.filter((f) => !inRow.has(f.key)) : lines).map((f, i, all) => {
           const agent = agentAck.get(f.key);
           const fix = fixOf(f);
           // A fingerprint shows under Details alone, so its Now and After
-          // stay off the line.
-          const words = printed(f) ? "" : nowAfter(f.before || "", f.after || "");
+          // stay off the line, and a line that names its rules says them as
+          // tags instead. One that lists files has them in its table, and one
+          // that goes tool by tool says there what is new.
+          const words = printed(f) || f.rules?.length || f.files?.length || f.lines?.length ? "" : nowAfter(f.before || "", f.after || "");
           // Two lines of one code and object share a key, so the row key
           // adds the count of earlier ones.
           const key = f.key + "#" + all.slice(0, i).filter((g) => g.key === f.key).length;
@@ -212,7 +273,9 @@ export function DraftChecks({ detail, onContact, omit, more }: Props) {
             <div key={key} className="flex gap-2.5 border-b border-border px-3.5 py-2 last:border-b-0" data-finding={f.code}>
               <Icon className={cn("mt-0.5 size-4 shrink-0", hue)} aria-hidden="true" />
               <div className="flex min-w-0 max-w-[75ch] flex-col gap-1 text-body leading-relaxed text-text-2">
-                <span className="text-foreground">{f.sentence}</span>
+                <span className="text-foreground"><Sentence f={f} /></span>
+                <RuleTags detail={detail} line={f} />
+                {!!f.files?.length && <FilesTable files={f.files} note={f.note} />}
                 {fix && <span>{fix}</span>}
                 {words && <span className="min-w-0 text-dense [overflow-wrap:anywhere]">{words}</span>}
                 {agent && <span className="text-caption text-muted-foreground"><Ack b={agent} /></span>}
@@ -235,7 +298,7 @@ export function DraftChecks({ detail, onContact, omit, more }: Props) {
               {GROUP[cls]}
               {widens ? <span className="text-caption font-normal text-muted-foreground">{"· " + RISK_TAIL}</span> : <span className="font-mono text-caption font-normal text-muted-foreground">{lines.length}</span>}
             </h3>
-            {widens ? <WidensBody detail={detail} w={widens} blocks={blocks}>{body}</WidensBody> : body}
+            {widens ? <WidensBody detail={detail} w={widens} blocks={blocks}><ServerRows detail={detail} rows={rows} />{body}</WidensBody> : body}
           </section>
         );
       })}

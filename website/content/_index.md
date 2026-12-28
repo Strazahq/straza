@@ -55,4 +55,4 @@ quick:
 ---
 
 
-Straza is the control plane between your IGA and your agents. Your identity governance and administration system (IGA) says who people and agents are and which roles they hold. Straza turns those roles into a decision on each tool call that passes through it, on the agent's machine and at the gateway in front of your MCP servers, and a rule can ask a person first. Every decision becomes an audit record.
+Straza is the control plane between your IGA and your agents. Your identity governance and administration system (IGA) says who people and agents are and which roles they hold. Straza uses those roles to decide each tool call that passes through it, on the agent's machine and at the gateway in front of your MCP servers. A rule can ask a person first. Every decision becomes an audit record.

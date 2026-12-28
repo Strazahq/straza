@@ -39,36 +39,75 @@ func TestStatusIdentityLine(t *testing.T) {
 // says how long it lasts, a token that lapsed under an hour ago says how
 // long ago, the way straza doctor words it, and that it renews at the next
 // call unless the machine changed, which stopped the key that renews it. A
-// revoked window gives the reason instead.
+// window whose newer policy the server refused says until when its calls
+// run. A revoked window gives the reason instead.
 func TestStatusSessionLine(t *testing.T) {
 	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
 	base := localapi.SessionStatus{Harness: localapi.Harness{Name: "claude-code", Version: "2.1.0"}, SessionID: "s1", User: "alice",
 		Push: localapi.PushConnected}
 	lapsed := now.Add(-(20*time.Minute + 16*time.Second))
+	oldLocal := time.Local
+	time.Local = time.FixedZone("CET", 3600)
+	t.Cleanup(func() { time.Local = oldLocal })
 	tests := []struct {
 		name    string
 		expires time.Time
 		revoked string
 		changed bool // the enrollment's machine changed
+		refused bool // the server refused the newer policy
+		stop    time.Time
 		want    string
 	}{
-		{"live", now.Add(4 * time.Minute), "", false,
+		{"live", now.Add(4 * time.Minute), "", false, false, time.Time{},
 			"session    claude-code/2.1.0 s1 as alice (expires in 4m0s, kill switch connected)"},
-		{"expires this second", now, "", false,
+		{"expires this second", now, "", false, false, time.Time{},
 			"session    claude-code/2.1.0 s1 as alice (expires in 0s, kill switch connected)"},
-		{"lapsed twenty minutes ago", lapsed, "", false,
+		{"lapsed twenty minutes ago", lapsed, "", false, false, time.Time{},
 			"session    claude-code/2.1.0 s1 as alice (token expired 20m16s ago and renews at the next call, kill switch connected)"},
-		{"lapsed on a machine that changed", lapsed, "", true,
+		{"lapsed on a machine that changed", lapsed, "", true, false, time.Time{},
 			"session    claude-code/2.1.0 s1 as alice (token expired 20m16s ago, kill switch connected)"},
-		{"revoked", now.Add(-time.Minute), "an administrator revoked this session", false,
+		{"revoked", now.Add(-time.Minute), "an administrator revoked this session", false, false, time.Time{},
+			"session    claude-code/2.1.0 s1 as alice (revoked: an administrator revoked this session)"},
+		{"live with a refused policy", now.Add(4 * time.Minute), "", false, true, now.Add(17 * time.Minute),
+			"session    claude-code/2.1.0 s1 as alice (expires in 4m0s, kill switch connected, policy refused, calls stop at 2026-11-04 13:17:00 +01:00)"},
+		{"lapsed with a refused policy", lapsed, "", false, true, now.Add(-time.Minute),
+			"session    claude-code/2.1.0 s1 as alice (token expired 20m16s ago and renews at the next call, kill switch connected, policy refused, calls stop at 2026-11-04 12:59:00 +01:00)"},
+		{"a refused policy from a service that reports no time", now.Add(4 * time.Minute), "", false, true, time.Time{},
+			"session    claude-code/2.1.0 s1 as alice (expires in 4m0s, kill switch connected)"},
+		{"revoked with a refused policy", now.Add(4 * time.Minute), "an administrator revoked this session", false, true, now.Add(17 * time.Minute),
 			"session    claude-code/2.1.0 s1 as alice (revoked: an administrator revoked this session)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			s := base
-			s.ExpiresAt, s.Revoked = tt.expires, tt.revoked
+			s.ExpiresAt, s.Revoked, s.PolicyDeadline = tt.expires, tt.revoked, tt.stop
+			if tt.refused {
+				s.PolicyRefused = "The server refused it with HTTP 403 and gave no reason."
+			}
 			if got := sessionLine(s, now, tt.changed); got != tt.want {
 				t.Errorf("sessionLine = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestStatusSpoolLine pins the audit row of `straza status`: what waits to
+// upload, and the lost records only when there are any.
+func TestStatusSpoolLine(t *testing.T) {
+	tests := []struct {
+		name string
+		sp   localapi.SpoolStatus
+		want string
+	}{
+		{"nothing waiting, none lost", localapi.SpoolStatus{}, "audit      nothing waiting to upload"},
+		{"waiting, none lost", localapi.SpoolStatus{Pending: 3}, "audit      3 record(s) waiting to upload"},
+		{"waiting and lost", localapi.SpoolStatus{Pending: 3, Dropped: 40}, "audit      3 record(s) waiting to upload, 40 lost"},
+		{"nothing waiting, some lost", localapi.SpoolStatus{Dropped: 40}, "audit      nothing waiting to upload, 40 lost"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := spoolLine(tt.sp); got != tt.want {
+				t.Errorf("spoolLine(%+v) = %q, want %q", tt.sp, got, tt.want)
 			}
 		})
 	}

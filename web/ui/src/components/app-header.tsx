@@ -88,8 +88,8 @@ function ThemeMenu() {
 }
 
 // AppHeader holds page search, the link to the person's working draft,
-// readiness, timezone, theme and sign-out. Narrow layouts also expose the
-// permitted navigation and Self-service here.
+// readiness, timezone, theme and the user menu with Self-service and Sign
+// out. Narrow layouts also expose the permitted navigation here.
 export function AppHeader({ routes = [], user, yours, onOpenPalette, onSignOut }: Props) {
   const zone = useTimeZone();
   return (
@@ -131,6 +131,7 @@ export function AppHeader({ routes = [], user, yours, onOpenPalette, onSignOut }
             </Button>
           </DropdownMenuTrigger>
           <DropdownMenuContent align="end">
+            <DropdownMenuItem asChild><a href="/self-service/">Self-service</a></DropdownMenuItem>
             <DropdownMenuItem onSelect={onSignOut}>Sign out</DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>

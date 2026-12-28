@@ -4,7 +4,9 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"time"
 
+	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -14,6 +16,12 @@ import (
 // build numbers in step, so one number serves both. The build header is a
 // claim anyone with the bearer can set, so this is a compatibility rule and
 // not a control.
+//
+// The last build a phone reported also decides whether the next device of
+// its person waits to be allowed (approval.CanConfirm). A report that takes
+// that from a phone is recorded as approver.confirm-lost and not refused,
+// because a person who went back to an older app could otherwise neither
+// confirm a new device nor pair one.
 const minApproverAppBuild = 29
 
 // codeAppOutdated is the 426 code of a phone whose app build is below
@@ -28,12 +36,15 @@ const (
 	approverOutdatedReason = "the approver app is older than strazad accepts"
 )
 
-// requireCurrentApp is requireApprover for the routes that judge the app
-// build: GET /v1/approver/pending, GET /v1/approver/history and
-// POST /v1/approver/decide. After every check of requireApprover it refuses
-// a phone below minApproverAppBuild with 426 app_outdated. The other
-// approver routes stay open to an outdated app, so that it can still be
-// rung, renew its token and be removed.
+// requireCurrentApp is requireApprover for the routes that show or answer a
+// request: GET /v1/approver/pending, GET /v1/approver/history,
+// POST /v1/approver/decide and the two routes of a new device. After the
+// other checks of requireApprover it refuses a device that is no phone and
+// comes without its person's session (browserSignedIn), a device that waits
+// to be allowed with 403 device_pending, and a phone below
+// minApproverAppBuild with 426 app_outdated. The other approver routes stay
+// open to all three, so that such a device can still be rung, renew its
+// token and be removed.
 func (a *App) requireCurrentApp(next func(w http.ResponseWriter, r *http.Request, deviceID, userID string)) http.HandlerFunc {
 	return a.approverGate(next, true)
 }
@@ -62,18 +73,46 @@ func (a *App) refuseOutdatedApp(w http.ResponseWriter, r *http.Request, u store.
 	})
 }
 
+// markSeen records the first call of dev after its enrollment as its
+// last-seen time, on whichever route it is, and answers dev with the time.
+// A phone counts as one that can confirm a device only from then on
+// (approval.CanConfirm). Later calls are not written here. A failed write is
+// ignored, and the next call writes again.
+func (a *App) markSeen(ctx context.Context, dev store.ApproverDevice) store.ApproverDevice {
+	if dev.LastSeenAt == nil {
+		now := time.Now()
+		_ = a.store.Approvers().TouchDevice(ctx, dev.ID, now)
+		dev.LastSeenAt = &now
+	}
+	return dev
+}
+
 // recordDeviceApp writes the app version and build of a request to the
 // device row when both are valid and the pair differs from the row. When
 // either header is missing or invalid it writes nothing, and the row keeps
 // the pair it had. It rides the row the gate has already read, so a request
 // that changes nothing writes nothing. A failed write is ignored, as
 // TouchDevice's is, and the next request writes again.
-func (a *App) recordDeviceApp(ctx context.Context, dev store.ApproverDevice, version string, build int) {
+//
+// A report that takes from a phone of username that it can confirm a device
+// writes one approver.confirm-lost record with the row. The write counts
+// only while the row holds the build the gate read, so of requests that
+// cross only one lowers the build and records it.
+func (a *App) recordDeviceApp(ctx context.Context, dev store.ApproverDevice, username, version string, build int) {
 	version, build = approverAppPair(version, build)
 	if version == "" || (version == dev.AppVersion && build == dev.AppBuild) {
 		return
 	}
-	_ = a.store.Approvers().SetDeviceApp(ctx, dev.ID, version, build)
+	now := dev
+	now.AppVersion, now.AppBuild = version, build
+	var events []store.OutboxEvent
+	if approval.CanConfirm(dev) && !approval.CanConfirm(now) {
+		var err error
+		if events, err = a.confirmLostEvents(ctx, dev, build, username); err != nil {
+			return
+		}
+	}
+	_, _ = a.store.Approvers().SetDeviceApp(ctx, dev.ID, dev.AppBuild, version, build, events...)
 }
 
 // approverAppPair answers the version and build strazad stores for a

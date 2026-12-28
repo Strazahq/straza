@@ -218,13 +218,13 @@ func (s *credStore) agentCheckin(ctx context.Context, a *account, rec enrollment
 	if err != nil {
 		return agentguard.CheckinResponse{}, err
 	}
-	resp, err := api.Checkin(ctx, tok, "", h.Name, h.Version, measureAttestation(h.Name), s.host, folder)
+	resp, err := api.Checkin(ctx, tok, "", h.Name, h.Version, measureAttestation(h.Name), s.host, folder, conversationID(h.Session))
 	var refuse *agentguard.StatusError
 	if err != nil && cached && errors.As(err, &refuse) && refuse.Status == http.StatusUnauthorized {
 		if tok, _, err = s.agentToken(ctx, a, rec, true); err != nil {
 			return agentguard.CheckinResponse{}, err
 		}
-		resp, err = api.Checkin(ctx, tok, "", h.Name, h.Version, measureAttestation(h.Name), s.host, folder)
+		resp, err = api.Checkin(ctx, tok, "", h.Name, h.Version, measureAttestation(h.Name), s.host, folder, conversationID(h.Session))
 	}
 	if err == nil && resp.SessionToken == "" {
 		return resp, errNoSessionToken

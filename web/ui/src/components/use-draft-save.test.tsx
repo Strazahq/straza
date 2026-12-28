@@ -79,6 +79,16 @@ describe("Save draft", () => {
     expect(notify.ok).toHaveBeenCalledWith("Saved to your draft 39.");
   });
 
+  it.each<[string, string | undefined]>([["the fingerprint it was made from", "fp-1"], ["no fingerprint", undefined], ["an empty one", ""]])("sends each item with %s on the check and the save", async (_name, expected_base) => {
+    vi.mocked(createDraft).mockResolvedValue({ draft: draft("39", 3), verdict: EMPTY });
+    mount([{ ...ITEMS[0], expected_base }]);
+    await click("Save draft");
+    await waitFor(() => expect(createDraft).toHaveBeenCalled());
+    const want = expected_base ? [{ ...ITEMS[0], expected_base }] : ITEMS;
+    expect(vi.mocked(checkDraft).mock.calls[0][0]).toStrictEqual({ items: want });
+    expect(vi.mocked(createDraft).mock.calls[0][0]).toStrictEqual({ items: want, working: true });
+  });
+
   it("revises the working draft again on a second save, never through the update route", async () => {
     vi.mocked(createDraft).mockResolvedValueOnce({ draft: draft("39", 3), verdict: EMPTY }).mockResolvedValueOnce({ draft: draft("39", 4), verdict: EMPTY });
     mount();

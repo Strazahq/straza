@@ -23,6 +23,7 @@ var (
 	fakeAWS    = "AK" + "IA" + strings.ToUpper(testHex("aws", 16))
 	fakeStraza = "ws" + "t_" + testHex("straza", 24)
 	fakeBearer = "Bearer " + testHex("bearer", 24)
+	fakeSigned = testHex("signed", 20)
 	fakeKey    = "-----BEGIN " + "RSA PRIVATE KEY-----"
 	fakePass   = "s3cr3t" + "pass"
 	fakeBasic  = "Basic " + base64.StdEncoding.EncodeToString([]byte("user:"+fakePass))
@@ -45,7 +46,7 @@ func testHex(seed string, n int) string { return testDigest(seed, hex.EncodeToSt
 // testSecrets are every secret value the cases use. No finding may carry one.
 func testSecrets() []string {
 	return []string{fakeGitHub, fakeAWS, fakeStraza, fakeBearer[len("Bearer "):], fakeKey, fakePass, fakeBasic[len("Basic "):],
-		fakeRandom, fakeHex, "hunter2", "abc123", "plain-text-value"}
+		fakeRandom, fakeHex, fakeSigned, "hunter2", "abc123", "plain-text-value"}
 }
 
 const (
@@ -169,6 +170,8 @@ func TestScanSecrets(t *testing.T) {
 		{name: "an ssh address with a user in an argument", it: testCommandArgs(`["--from", "git+ssh://git@github.com/acme/mcp.git", "acme-mcp"]`)},
 		{name: "a secret query parameter", it: testRemoteURL("https://mcp.example.com/mcp?region=eu&api_key=abc123"),
 			want: []wantSecret{refused(codeSecretQuery, "straza.runtime.remote.url")}},
+		{name: "a signed address", it: testRemoteURL("https://mcp.example.com/mcp?a=1&X-Amz-Signature=" + fakeSigned),
+			want: []wantSecret{refused(codeSecretShape, "straza.runtime.remote.url"), refused(codeSecretQuery, "straza.runtime.remote.url")}},
 		{name: "an at sign in the path is not a user part", it: testRemoteURL("https://server.smithery.ai:443/@Hint-Services/obsidian-github-mcp/mcp")},
 		{name: "query parameters that name no secret", it: testRemoteURL("https://huggingface.co/mcp?login&version=2")},
 		{name: "a query placeholder", it: testRemoteURL("https://mcp.example.com/mcp?token={token}")},
@@ -213,6 +216,8 @@ func TestScanSecrets(t *testing.T) {
 		{name: "a token in a policy comment", it: testPolicy(policy + "      # break-glass token: " + fakeGitHub + "\n      tools: [shell.exec]\n      effect: deny\n"),
 			want: []wantSecret{refused(codeSecretShape, "line 8")}},
 		{name: "a Straza token in a rule reason", it: testPolicy(policy + "      tools: [shell.exec]\n      effect: deny\n      reason: 'use " + fakeStraza + "'\n"),
+			want: []wantSecret{refused(codeSecretShape, "line 10")}},
+		{name: "a signed address in a rule reason", it: testPolicy(policy + "      tools: [shell.exec]\n      effect: deny\n      reason: 'use https://b.example/o?sig=" + fakeSigned + "'\n"),
 			want: []wantSecret{refused(codeSecretShape, "line 10")}},
 		{name: "a plain policy", it: testPolicy(policy + "      tools: [shell.exec]\n      effect: deny\n      reason: \"Lockdown in effect. Contact security\"\n")},
 		{name: "an address pattern in a command pattern", it: testPolicy(policy + "      tools: [shell.exec]\n      command:\n        allowPatterns: [\"git clone ssh://git@github.com/*\", \"curl https://*:*@api.example.com/*?token=*\"]\n      effect: allow\n")},

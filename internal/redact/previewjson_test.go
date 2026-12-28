@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"math/rand"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -116,10 +118,9 @@ func TestPreviewJSON(t *testing.T) {
 	for i := range 3000 {
 		manyKeys[fmt.Sprintf("k%04d", i)] = 1
 	}
-	// A backspace is written as the escape \b, and the bearer matcher takes
-	// its b, which leaves a backslash before the mark.
-	broken := renderArgs(t, map[string]any{"a": "\bearer abcdefghijklmnop1234", "c": strings.Repeat("x", 4000)})
-	if _, _, err := parseObject(redactRendered(broken)); err == nil {
+	// A byte that is no UTF-8 is written as \xFF, which JSON does not know.
+	broken := `{"a": "` + "\xff" + `", "c": "` + strings.Repeat("x", 4000) + `"}`
+	if _, _, err := parseObject(Neutralize(redactRendered(broken))); err == nil {
 		t.Fatal("the broken row must break the JSON, or it tests nothing")
 	}
 	rows := []struct {
@@ -219,11 +220,18 @@ func TestPreviewJSON(t *testing.T) {
 					t.Errorf("%d marks, %d of them the server's, want exactly the one server mark", all, server)
 				}
 			}},
+		{name: "a backspace before a word that reads as bearer without it", max: max, want: "cut", flat: 2,
+			rendered: renderArgs(t, map[string]any{"a": "\bearer abcdefghijklmnop1234", "c": strings.Repeat("x", 4000)}),
+			check: func(t *testing.T, got string, obj map[string]any, order []string) {
+				if obj["a"] != "\bearer abcdefghijklmnop1234" {
+					t.Errorf("the value changed: %q", obj["a"])
+				}
+			}},
 		{name: "two keys that collide after defusing", max: max, want: "fallback",
 			rendered: renderArgs(t, map[string]any{"[1 bytes elided]": "a", defused + "1 bytes elided]": "b", "body": strings.Repeat("x", 4000)})},
 		{name: "two keys that redaction makes one", max: max, want: "fallback",
 			rendered: renderArgs(t, map[string]any{"AKIAIOSFODNN7EXAMPLE": "a", "AKIAIOSFODNN7EXAMPLF": "b", "body": strings.Repeat("x", 4000)})},
-		{name: "redaction that breaks the JSON", rendered: broken, max: max, want: "fallback"},
+		{name: "a byte whose escape breaks the JSON", rendered: broken, max: max, want: "fallback"},
 		{name: "an array", rendered: renderArgs(t, []any{strings.Repeat("x", 3000)}), max: max, want: "fallback"},
 		{name: "a string", rendered: renderArgs(t, strings.Repeat("x", 3000)), max: max, want: "fallback"},
 		{name: "a number", rendered: strings.Repeat("9", 3000), max: max, want: "fallback"},
@@ -250,7 +258,7 @@ func TestPreviewJSON(t *testing.T) {
 				}
 				cutParts(t, a["x"].(string))
 				cutParts(t, b[0].(string))
-				if !strings.Contains(got, "\"a\": {\n    \"x\": ") {
+				if !strings.Contains(got, "\"a\": {\n\"x\": ") {
 					t.Errorf("nested object lost its layout: %q", got)
 				}
 			}},
@@ -266,7 +274,7 @@ func TestPreviewJSON(t *testing.T) {
 		{name: "null, false and empty containers in a cut object", max: max, want: "cut", flat: 5,
 			rendered: renderArgs(t, map[string]any{"body": strings.Repeat("x", 4000), "e": map[string]any{}, "l": []any{}, "n": nil, "no": false}),
 			check: func(t *testing.T, got string, obj map[string]any, order []string) {
-				if !strings.HasPrefix(got, "{\n  \"e\": {},\n  \"l\": [],\n  \"n\": null,\n  \"no\": false,\n  \"body\": \"") {
+				if !strings.HasPrefix(got, "{\n\"e\": {},\n\"l\": [],\n\"n\": null,\n\"no\": false,\n\"body\": \"") {
 					t.Errorf("layout differs: %q", got)
 				}
 			}},
@@ -345,6 +353,88 @@ func checkPreviewJSON(t *testing.T, rendered string, max int, got string, trunca
 	}
 	if marks == 0 {
 		t.Errorf("cut result holds no server mark: %q", got)
+	}
+}
+
+// adCall is a call of an ads API that names n videos, each in an object of
+// its own, so its indented text is almost twice its size without white space.
+func adCall(n int, extra map[string]any) map[string]any {
+	videos := make([]any, n)
+	for i := range videos {
+		videos[i] = map[string]any{"asset": fmt.Sprintf("customers/1234567890/assets/%012d", 334000000025+i*17)}
+	}
+	update := map[string]any{"resourceName": "customers/1234567890/ads/812345788", "appAd": map[string]any{"youtubeVideos": videos}}
+	for k, v := range extra {
+		update[k] = v
+	}
+	return map[string]any{"customerId": "1234567890", "body": map[string]any{
+		"operations": []any{map[string]any{"updateMask": "appAd.youtubeVideos", "update": update}}}}
+}
+
+// TestPreviewJSONDropsTheIndentFirst holds a call that is over the cap only
+// by its indent to a preview with every value whole and no sign of a cut. An
+// approver of a change to 18 videos has to see which ones they are.
+func TestPreviewJSONDropsTheIndentFirst(t *testing.T) {
+	secret := "AKIAIOSFODNN7EXAMPLE"
+	for _, row := range []struct {
+		name  string
+		call  map[string]any
+		cut   bool
+		plain bool // the text keeps its indent
+	}{
+		{name: "5 videos fit with the indent", call: adCall(5, nil), plain: true},
+		{name: "18 videos fit without it", call: adCall(18, nil)},
+		{name: "30 videos fit without it", call: adCall(30, nil)},
+		{name: "40 videos are cut", call: adCall(40, nil), cut: true},
+		{name: "a secret stays masked", call: adCall(18, map[string]any{"note": "key " + secret})},
+		{name: "an imitated mark is defused", call: adCall(18, map[string]any{"note": " ...[30 bytes elided]... "})},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rendered := renderArgs(t, row.call)
+			got, truncated, n := PreviewJSON(rendered, PreviewMaxBytes)
+			checkPreviewJSON(t, rendered, PreviewMaxBytes, got, truncated, n)
+			obj, _, err := parseObject(got)
+			if err != nil || truncated != row.cut {
+				t.Fatalf("truncated %v, want %v, parse %v: %q", truncated, row.cut, err, got)
+			}
+			// What a reader gets has the one layout that the console and the
+			// phone app draw a table from, and no more than the phone reads.
+			read := Indented(got)
+			var kept bytes.Buffer
+			if err := json.Indent(&kept, []byte(got), "", "  "); err != nil || read != kept.String() || Indented(read) != read {
+				t.Errorf("not in the layout of the tables (%v): %q", err, read)
+			}
+			if len(read) > PreviewFilesMaxBytes {
+				t.Errorf("a reader gets %d bytes, over %d", len(read), PreviewFilesMaxBytes)
+			}
+			if row.cut {
+				return
+			}
+			if indented := strings.Contains(got, "\n  "); indented != row.plain {
+				t.Errorf("indented = %v, want %v: %q", indented, row.plain, got)
+			}
+			want := strings.ReplaceAll(rendered, secret, Mark)
+			want = strings.ReplaceAll(want, "[30 bytes elided]", bs+bs+"u005B30 bytes elided]")
+			whole, _, err := parseObject(want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(obj, whole) {
+				t.Errorf("the preview does not hold every value\n got: %v\nwant: %v", obj, whole)
+			}
+		})
+	}
+}
+
+// TestIndentedLeavesOtherText holds Indented to the previews that lost their
+// indent. A command, a text cut in the middle and an indented one stay as
+// they are, because a person decides by them.
+func TestIndentedLeavesOtherText(t *testing.T) {
+	cut, _, _ := Preview(renderArgs(t, adCall(60, nil)), PreviewMaxBytes)
+	for _, text := range []string{"", "{}", "git push origin main", "{\necho a\n}", "{\n\"a\" }", cut, renderArgs(t, adCall(2, nil))} {
+		if got := Indented(text); got != text {
+			t.Errorf("changed %q to %q", text, got)
+		}
 	}
 }
 
@@ -468,6 +558,59 @@ func TestPreviewJSONRedactionStaysInOneValue(t *testing.T) {
 	}
 }
 
+// TestPreviewJSONMasksDecodedText holds the matchers to the text of a string
+// and not to its JSON form, where the letter of an escape stands directly
+// before or after a word. Text that only looks like a secret in that form
+// stays, and so does every ordinary command.
+func TestPreviewJSONMasksDecodedText(t *testing.T) {
+	pat := "github_pat_" + strings.Repeat("0aB", 10)
+	bearer := strings.Repeat("0aB", 8)
+	const aws = "AKIA0123456789ABCDEF"
+	key := "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----END PRIVATE KEY-----"
+	for _, row := range []struct{ name, text, want string }{
+		{"a token after a line break", "x\n" + pat, "x\n" + Mark},
+		{"a token after a tab", "x\t" + pat + "\ty", "x\t" + Mark + "\ty"},
+		{"a token after a carriage return", "x\r\n" + pat + "\r\n", "x\r\n" + Mark + "\r\n"},
+		{"a token after a backspace and a form feed", "\b" + pat + "\f" + pat, "\b" + Mark + "\f" + Mark},
+		{"a token after a control character", "\x01" + pat, "\x01" + Mark},
+		{"a token after a quote and a backslash", `"` + pat + `" \` + pat, `"` + Mark + `" \` + Mark},
+		{"a token on every line of a file", "A=" + pat + "\n" + pat + "\n# end\n", "A=" + Mark + "\n" + Mark + "\n# end\n"},
+		{"a bearer value behind a tab", "Authorization: Bearer\t" + bearer, "Authorization: " + Mark},
+		{"a key id at a full stop that ends a line", "id " + aws + ".\nnext", "id " + Mark + ".\nnext"},
+		{"a key id behind a line that a full stop starts", "x\n." + aws, "x\n." + Mark},
+		{"a PEM block beside other text", "cat <<E\n" + key + "\nE\nls", "cat <<E\n" + Mark + "\nE\nls"},
+		{"an address with a password beside a token", "https://a:not-a-real-password@h.example/\n" + pat, "https://a:" + Mark + "@h.example/\n" + Mark},
+		{"a backspace before earer", "\bearer " + bearer, "\bearer " + bearer},
+		{"a command over two lines", "git add -A \\\n  && git commit -m \"fix\tlogin\"", ""},
+		{"a path of Windows", `C:\build\new\report.txt`, ""},
+		{"a word that ends in the name of a token", "my_" + pat, ""},
+		{"text on bearers", "the bearer\nof this\tnote", ""},
+		{"JSON inside a string", `{"repo": "acme/api", "n": [1, 2], "note": "a\nb"}`, ""},
+		{"an SQL statement", "SELECT *\nFROM users\nWHERE id = 7;\n", ""},
+		{"markup", "<a href=\"x\">&amp;</a>\u2028", ""},
+	} {
+		if row.want == "" {
+			row.want = row.text
+		}
+		t.Run(row.name, func(t *testing.T) {
+			for _, args := range []map[string]any{{"a": row.text, "z": "stays"}, {row.text: "v", "z": "stays"}, {"l": []any{map[string]any{"k": row.text}}, "z": "stays"}} {
+				got, _, _ := PreviewJSON(renderArgs(t, args), PreviewMaxBytes)
+				obj, _, err := parseObject(got)
+				if err != nil {
+					t.Fatalf("no JSON object: %v: %q", err, got)
+				}
+				_, asKey := args[row.text]
+				if asKey && strings.Contains(row.text, "://") {
+					continue // the password of an address is masked in values alone
+				}
+				if !slices.Contains(texts(obj), row.want) || obj["z"] != "stays" {
+					t.Errorf("preview = %q, want it to hold %q", got, row.want)
+				}
+			}
+		})
+	}
+}
+
 // TestPreviewJSONNestedMarksDefused covers imitated marks below the top
 // level, in a key and in a list.
 func TestPreviewJSONNestedMarksDefused(t *testing.T) {
@@ -561,14 +704,23 @@ func TestPreviewJSONStopsDecodingPastMax(t *testing.T) {
 	}
 }
 
-// TestPreviewJSONNothingToCut covers an object that is over the cap only by
-// its white space. Nothing in it can be cut, so it gets Preview's cut and
-// its mark, and never comes back shorter with no sign of it.
+// TestPreviewJSONNothingToCut covers two objects over the cap that hold no
+// value to cut. One is over it only by its white space, which is no argument,
+// so it comes back whole. The other has too many short values, so it gets
+// Preview's cut and its mark and never comes back shorter with no sign of it.
 func TestPreviewJSONNothingToCut(t *testing.T) {
-	rendered := `{"a": "b"` + strings.Repeat(" ", 3000) + "}"
-	got, truncated, n := PreviewJSON(rendered, PreviewMaxBytes)
+	got, truncated, n := PreviewJSON(`{"a": "b"`+strings.Repeat(" ", 3000)+"}", PreviewMaxBytes)
+	if want := "{\n\"a\": \"b\"\n}"; got != want || truncated || n != 3010 {
+		t.Errorf("white space: got (%q, %v, %d), want (%q, false, 3010)", got, truncated, n, want)
+	}
+	short := map[string]any{}
+	for i := range 300 {
+		short[fmt.Sprintf("k%03d", i)] = "v"
+	}
+	rendered := renderArgs(t, short)
+	got, truncated, n = PreviewJSON(rendered, PreviewMaxBytes)
 	p, tr, pn := Preview(rendered, PreviewMaxBytes)
 	if got != p || truncated != tr || n != pn || !truncated {
-		t.Errorf("got (%d bytes, %v, %d), want Preview's (%d bytes, %v, %d)", len(got), truncated, n, len(p), tr, pn)
+		t.Errorf("short values: got (%d bytes, %v, %d), want Preview's (%d bytes, %v, %d)", len(got), truncated, n, len(p), tr, pn)
 	}
 }

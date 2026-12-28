@@ -78,7 +78,7 @@ func TestSlackMapsATapToTheActivePerson(t *testing.T) {
 		{"a locked person and a newer active person", []store.User{ana, {Username: "ana-new"}}, "ana", "",
 			"Recorded: approved." + matched + "ana-new.", "ana-new", ""},
 		{"two active people, the older one no approver", []store.User{{Username: "ana-1"}, ana}, "", "ana-1",
-			"Could not record decision: you are not an authorized approver." + matched + "ana-1.", "", ""},
+			"Could not record decision: You are not one of the people who may decide this request. An administrator can see in the console who can." + matched + "ana-1.", "", ""},
 		{"an AI agent and a disabled person with no active person", []store.User{agent, disabled}, "", "", oldWords, "", ""},
 		{"an AI agent and a locked person with no active person", []store.User{agent, ana}, "ana", "", lockedWords, "", ""},
 		{"an AI agent only", []store.User{agent}, "", "", notLinked, "", "ana-agent"},

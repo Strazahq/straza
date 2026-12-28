@@ -15,6 +15,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/manager"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/redact"
 	"github.com/strazahq/straza/internal/store"
@@ -51,7 +52,7 @@ func (a *App) serveToolsList(w http.ResponseWriter, r *http.Request, req rpcRequ
 			a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err, slog.LevelError)
 			return
 		}
-		writeRPCResult(w, req.ID, map[string]any{"tools": tools})
+		writeRPCResult(w, req.ID, map[string]any{"tools": tools, "_meta": pageMeta})
 		return
 	}
 
@@ -74,7 +75,7 @@ func (a *App) serveToolsList(w http.ResponseWriter, r *http.Request, req rpcRequ
 	if end > len(tools) {
 		end = len(tools)
 	}
-	result := map[string]any{"tools": tools[offset:end]}
+	result := map[string]any{"tools": tools[offset:end], "_meta": pageMeta}
 	if end < len(tools) {
 		result["nextCursor"] = catalogCursor(tier1, overlay, server, end)
 	}
@@ -96,6 +97,13 @@ func (a *App) handleToolCall(w http.ResponseWriter, r *http.Request, req rpcRequ
 // server's tools. From there the path is the same, and a refusal of a server
 // whose views are on also carries the decision slot (toolRefusal).
 func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, claims authn.Claims, sub policy.Subject, srv *serverScope) {
+	a.runTool(w, r, req, claims, sub, srv, nil)
+}
+
+// runTool is callTool for a request with the files of its call behind it,
+// up, which is nil for every other request. A first request that describes a
+// file ends here with the answer "send the file" once the call may run.
+func (a *App) runTool(w http.ResponseWriter, r *http.Request, req rpcRequest, claims authn.Claims, sub policy.Subject, srv *serverScope, up *upload) {
 	var params struct {
 		Name      string          `json:"name"`
 		Arguments json.RawMessage `json:"arguments"`
@@ -104,21 +112,31 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 		writeRPCError(w, req.ID, -32602, "params.name is required")
 		return
 	}
-	v := a.decideCall(r.Context(), gatewayCall{claims: claims, sub: sub, srv: srv, name: params.Name, args: params.Arguments})
+	v := a.decideCall(r.Context(), gatewayCall{claims: claims, sub: sub, srv: srv, name: params.Name, args: nullIsNone(params.Arguments), upload: up})
 	switch {
 	case v.unknown:
 		writeRPCError(w, req.ID, -32602, v.refusal)
+		return
+	case v.blocked:
+		apiError(w, http.StatusForbidden, v.refusal)
+		return
+	case v.credential != nil:
+		a.refuseCredential(w, r, req.ID, srv, v.target.app, v.credential, v.slot.Audited)
 		return
 	case v.refusal != "":
 		writeRPCResult(w, req.ID, toolRefusal(v.refusal, srv, v.slot))
 		return
 	}
-	target, gate, decision, callArgs, rec := v.target, v.gate, v.decision, v.args, v.rec
+	sub, target, gate, decision, callArgs, rec := v.sub, v.target, v.gate, v.decision, v.args, v.rec
 
 	// gatewayAuth checked the denylist before the body was read, which can
 	// take minutes, so a disable, lock or revoke since then bites here,
 	// before a native tool runs, a token is fetched or the server is called.
 	if a.refuseBlocked(w, r, claims, rec, decision) {
+		return
+	}
+	if v.send {
+		a.answerSend(w, req.ID, claims.Session, v.approval.ref)
 		return
 	}
 
@@ -137,9 +155,12 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 	// call is its allow, and no ticket opens and no draft is stored
 	// unrecorded.
 	if target.app == nativeAppName {
-		answer, no := a.nativeCall(r.Context(), target.tool, callArgs, claims, sub)
+		answer, no := a.nativeCall(r.Context(), target.tool, callArgs, claims, sub, v.held)
 		if answer == nil {
 			rec.decision = refusedDecision(decision, no.reason)
+			if unreadRefusal(no.text) {
+				rec.args = nil
+			}
 			a.auditMCP(r.Context(), rec)
 			writeRPCResult(w, req.ID, nativeToolError(no.text))
 			return
@@ -156,26 +177,19 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 	// names the credential row the call uses and whose it is; resolution is
 	// in-memory, but for an agent's client token or a server's own token
 	// that is not in memory yet, which is fetched within its lane's own
-	// limit and the call's time, which the step and the send share. Every
-	// field of the caller comes from the verified session and none from the
-	// request. The Entra agent id is the token's eai claim, which gatewayAuth
-	// matched with the cached subject that sub came from, so the call runs as
-	// the identity it was decided for even if that subject is dropped now.
+	// limit and the call's time, which the step and the send share. The
+	// decision of a call that needs an approval looked for the credential
+	// before anybody was asked (credentialMissing). What a token address
+	// answers is known only here, so a token it refuses still ends a call
+	// whose approval is used.
 	timeout := a.upstreamTimeout(target.app)
 	credCtx, credCancel := context.WithTimeout(r.Context(), timeout)
 	defer credCancel()
 	stepStart := time.Now()
-	resolved, err := a.manager.Credential(credCtx, target.app, manager.Caller{
-		UserID: claims.Subject, User: sub.User, GrantingRole: target.role,
-		Agent: sub.UserType == store.UserTypeAgent, Sponsor: sub.Sponsor, SponsorID: sub.SponsorID,
-		Session: claims.Session, EntraAgentID: claims.EntraAgentID,
-	})
+	resolved, err := a.manager.Credential(credCtx, target.app, credentialCaller(claims, sub, target.role))
 	sendTime := timeout - time.Since(stepStart)
-	if err == nil && resolved.Source == manager.SourceSponsor && a.denylist.userBlocked(resolved.Owner) {
-		// A lock leaves the sponsor's status active, and the cached subject
-		// names the sponsor until the agent checks in again, so a lock or a
-		// disable must bite here, on every call.
-		err = blockedSponsorRefusal(sub, target.app)
+	if err == nil {
+		err = a.sponsorBlocked(sub, target.app, resolved)
 	}
 	if sendTime <= 0 || errors.Is(credCtx.Err(), context.DeadlineExceeded) {
 		// The step used the call's whole time, so nothing is sent and the
@@ -184,22 +198,13 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 	}
 	if err != nil {
 		rec.decision = refusedDecision(decision, err.Error())
-		audited := a.auditMCP(r.Context(), rec)
-		if srv != nil {
-			// On a server endpoint the refusal is a tool result, so a person
-			// in a view reads the sentence that says how to connect.
-			text := err.Error()
-			if !strings.HasPrefix(text, "Straza:") {
-				text = "Straza: " + text
-			}
-			writeRPCResult(w, req.ID, toolRefusal(text, srv, deniedSlot(text, audited, "")))
-			return
-		}
-		a.rpcFail(w, r, req.ID, -32000, fmt.Sprintf(credentialRefusedMsg, target.app, sentenceOf(err)), err, credentialRefusedLevel(err))
+		a.refuseCredential(w, r, req.ID, srv, target.app, err, a.auditMCP(r.Context(), rec))
 		return
 	}
 	secret := resolved.Secret
-	if secret != nil {
+	// A request to an upload address carries no credential, so its record
+	// names none.
+	if secret != nil && !target.address {
 		rec.credentialID = secret.ID
 		rec.credentialSource = resolved.Source
 		rec.credentialOwner = resolved.Owner
@@ -230,7 +235,13 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 	// handleMCP refused a malformed label before the body was read.
 	conn, _ := connLabel(r)
 	start := time.Now()
-	res, err := a.manager.Call(callCtx, claims.Session, conn, target.app, target.tool, callArgs, secret, objectMeta(gate))
+	var res *mcp.CallToolResult
+	if up == nil {
+		res, err = a.manager.Do(callCtx, target.app, manager.CallInput{Tool: target.tool, Args: callArgs, Secret: secret,
+			Session: claims.Session, User: claims.Subject, Conn: conn, Meta: objectMeta(gate)})
+	} else {
+		callCtx, res, err = up.send(chargeCtx, target, callArgs, resolved, timeout)
+	}
 	// A reader of the server that still runs books nothing more.
 	charge.close()
 	end := callEnd{took: time.Since(start)}
@@ -273,8 +284,13 @@ func (a *App) callTool(w http.ResponseWriter, r *http.Request, req rpcRequest, c
 // unsafeCredentialMsg takes the server and who sets its credential again.
 const (
 	credentialRefusedMsg = "Straza: the call was not sent to the MCP server %s: %s." // #nosec G101 -- a refusal sentence, not a credential
+	newerRevisionMsg     = "Straza: the MCP server %s did not get the call, because %s."
 	upstreamFailedMsg    = "Straza: the call to the MCP server %s failed: %s. Try the call once more in a minute. If it fails again, tell the user."
-	mayHaveRunMsg        = "Straza: the MCP server %s %s, so the call may have taken effect, and Straza does not send it again. " +
+	// serverLeftMsg takes the server whose API closed the connection before
+	// it had a request that carries files.
+	serverLeftMsg = "Straza: the server of %s closed the connection before it had the whole request, so the call did not run to its end. " +
+		"Try the call once more. If it fails again, tell the user."
+	mayHaveRunMsg = "Straza: the MCP server %s %s, so the call may have taken effect, and Straza does not send it again. " +
 		"Check whether it took effect before you try it once more."
 	credentialRejectedMsg = "Straza: the MCP server %s refused the credential Straza sent with the call (HTTP %d %s), so the call did not run. " +
 		"Tell the user, so that %s."
@@ -327,22 +343,25 @@ func credentialRefusedLevel(err error) slog.Level {
 }
 
 // callFailedMsg is the answer on /mcp to a call of the tool tool of the MCP
-// server app that failed with err under callCtx, whose time was timeout,
-// and the level of its log line, Warn for an end the server, the network to
-// it or the agent caused and Error for one that may be Straza's own. A call that may
-// have run, as manager.ErrMayHaveRun or the end of callCtx says, says so
-// and to check whether it took effect, with no retry, unless the catalog
-// marks the tool readOnly and its time ran out. A 4xx says the call did not
-// run: a refused credential names who renews it, credFix, a 429 the wait
-// its API asked for or the bounded retry, any other status the same answer.
-// A refused certificate says sending again will not help, and any other
-// failure names its cause and the bounded retry. manager.BusyError answers
-// its own sentence. An answer over a rest tool's limit, over the runtime's
-// cap or dropped for memory has its own sentence, answerOverBudgetMsg when
-// overBudget says it needs more than the whole budget.
+// server app that failed with err under callCtx, whose time was timeout, and
+// the level of its log line, Warn for an end the server, the network to it or
+// the agent caused and Error for one that may be Straza's own. A call that
+// may have run, by manager.ErrMayHaveRun or the end of callCtx, says so and
+// to check whether it took effect, with no retry, unless the catalog marks
+// the tool readOnly and its time ran out. A 4xx says the call did not run: a
+// refused credential names who renews it, credFix, or the key that signed it,
+// a 429 the wait its API asked for or the bounded retry, any other the same
+// answer. A refused certificate says sending again will not help, and any
+// other failure names its cause and the bounded retry. manager.BusyError,
+// manager.SecretChangedError and the two errors of mcphold answer their own
+// sentences, and so does an answer over a limit or dropped for memory, with
+// answerOverBudgetMsg for overBudget, an upload that was broken off, and one
+// whose server left.
 func callFailedMsg(callCtx context.Context, app, tool string, readOnly bool, timeout time.Duration, credFix string, err error, overBudget bool) (string, slog.Level) {
-	tooLarge := (*manager.AnswerTooLargeError)(nil)
+	tooLarge, fault := (*manager.AnswerTooLargeError)(nil), (*uploadFault)(nil)
 	switch {
+	case errors.As(err, &fault):
+		return fault.msg, slog.LevelWarn
 	case errors.As(err, &tooLarge) && tooLarge.Limit > 0:
 		return fmt.Sprintf(toolAnswerTooLargeMsg, app, manager.SizeWords(tooLarge.Limit), tool), slog.LevelWarn
 	case tooLarge != nil:
@@ -351,8 +370,10 @@ func callFailedMsg(callCtx context.Context, app, tool string, readOnly bool, tim
 		return fmt.Sprintf(answerOverBudgetMsg, app), slog.LevelWarn
 	case errors.Is(err, manager.ErrAnswerNoMemory):
 		return fmt.Sprintf(answerNoRoomMsg, app), slog.LevelWarn
-	case errors.Is(err, manager.ErrMayHaveRun), errors.As(err, new(*manager.BusyError)):
+	case errors.Is(err, manager.ErrMayHaveRun), errors.As(err, new(*manager.BusyError)), errors.As(err, new(*manager.SecretChangedError)), errors.As(err, new(*mcphold.InputRequiredError)):
 		return "Straza: " + sentenceOf(err) + ".", slog.LevelWarn
+	case errors.As(err, new(*mcphold.RevisionError)):
+		return fmt.Sprintf(newerRevisionMsg, app, sentenceOf(err)), slog.LevelWarn
 	case errors.Is(err, manager.ErrUnsafeCredential):
 		return fmt.Sprintf(unsafeCredentialMsg, app, credFix), slog.LevelWarn
 	case errors.Is(callCtx.Err(), context.DeadlineExceeded) && readOnly:
@@ -362,9 +383,15 @@ func callFailedMsg(callCtx context.Context, app, tool string, readOnly bool, tim
 	case callCtx.Err() != nil:
 		return fmt.Sprintf(mayHaveRunMsg, app, "did not answer the call before the request ended"), slog.LevelWarn
 	}
+	if errors.As(err, new(*manager.ServerLeftError)) {
+		return fmt.Sprintf(serverLeftMsg, app), slog.LevelWarn
+	}
 	if refused := (*manager.RefusedError)(nil); errors.As(err, &refused) {
 		switch refused.Status {
 		case http.StatusUnauthorized, http.StatusForbidden:
+			if refused.KeyID != "" {
+				credFix = fmt.Sprintf("an administrator checks that the key with the ID %s is still valid, and stores it again with strazactl apps secret set %s", refused.KeyID, app)
+			}
 			return fmt.Sprintf(credentialRejectedMsg, app, refused.Status, http.StatusText(refused.Status), credFix), slog.LevelWarn
 		case http.StatusTooManyRequests:
 			if refused.RetryAfter > 0 {
@@ -389,51 +416,6 @@ func callFailedMsg(callCtx context.Context, app, tool string, readOnly bool, tim
 	return failed, slog.LevelError
 }
 
-// callOutcome answers the outcome and the errorClass of the outcome record
-// of a call that answered res and err under callCtx. It makes the tests of
-// callFailedMsg in their order, after a withheld reply, and then tells a
-// server that is not running and a JSON-RPC error the server sent apart
-// from any other failure. The errorClass is one word of a fixed list, never
-// text of the server, and empty unless the outcome is error or unknown.
-func callOutcome(callCtx context.Context, res *mcp.CallToolResult, err error) (string, string) {
-	switch {
-	case err == nil && res != nil && res.IsError:
-		return "tool_error", ""
-	case err == nil:
-		return "ok", ""
-	case errors.Is(err, manager.ErrCredentialEcho):
-		return "error", "reply_withheld"
-	case errors.As(err, new(*manager.AnswerTooLargeError)):
-		return "error", "answer_too_large"
-	case errors.Is(err, manager.ErrAnswerNoMemory):
-		return "error", "memory_full"
-	case errors.Is(err, manager.ErrMayHaveRun):
-		return "unknown", "no_answer"
-	case errors.As(err, new(*manager.BusyError)):
-		return "error", "busy"
-	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
-		return "timeout", ""
-	case callCtx.Err() != nil:
-		return "unknown", "cancelled"
-	}
-	if refused := (*manager.RefusedError)(nil); errors.As(err, &refused) {
-		switch refused.Status {
-		case http.StatusUnauthorized, http.StatusForbidden:
-			return "error", "credential_rejected"
-		case http.StatusTooManyRequests:
-			return "error", "rate_limited"
-		}
-		return "error", "refused"
-	}
-	switch {
-	case errors.Is(err, manager.ErrNotReady):
-		return "error", "not_running"
-	case manager.ServerAnswered(err):
-		return "error", "rpc_error"
-	}
-	return "error", "upstream_failed"
-}
-
 // credentialFix answers who renews the credential a call to the MCP server
 // app ran on, by source, where the credential came from, as the end of a
 // sentence. sub is the caller. A person connects again, an administrator
@@ -447,16 +429,12 @@ func credentialFix(app, source string, sub policy.Subject) string {
 		}
 		return fmt.Sprintf("the user connects to %s again with straza connect %s", app, app)
 	case manager.SourceSponsor:
-		return fmt.Sprintf("the sponsor %s connects to %s again on their credentials page", sub.Sponsor, app)
+		return fmt.Sprintf("the sponsor %s connects to %s again on their MCP servers page", sub.Sponsor, app)
 	case manager.SourceClientCredentials:
 		return "an administrator checks the client of this agent at the provider of " + app
 	}
 	return "an administrator sets a working credential with strazactl apps secret set " + app
 }
-
-// sentenceOf answers the text of err without a final period, for a message
-// that ends the sentence itself.
-func sentenceOf(err error) string { return strings.TrimSuffix(err.Error(), ".") }
 
 // nativeRefusal is the refusal of a call of a built-in straza tool: text,
 // the sentence the agent reads, and reason, the words the call's record
@@ -501,7 +479,7 @@ func quotingRefusal(msg string) nativeRefusal {
 // before the record, and each opens its ticket, waits or stores its draft
 // only after it. approval_status, draft_status and whoami only read, so
 // each runs whole before the record, and its answer waits for the record.
-func (a *App) nativeCall(ctx context.Context, tool string, args json.RawMessage, claims authn.Claims, sub policy.Subject) (func() *mcp.CallToolResult, nativeRefusal) {
+func (a *App) nativeCall(ctx context.Context, tool string, args json.RawMessage, claims authn.Claims, sub policy.Subject, held *cachedSubject) (func() *mcp.CallToolResult, nativeRefusal) {
 	switch tool {
 	case nativeToolApprovalRequest:
 		ticket, msg := a.describeApprovalRequest(ctx, args, claims, sub)
@@ -517,15 +495,15 @@ func (a *App) nativeCall(ctx context.Context, tool string, args json.RawMessage,
 		wait, msg := a.awaitTicket(ctx, args, claims)
 		return wait, quotingRefusal(msg)
 	case nativeToolDraftSubmit:
-		return a.judgeDraftSubmit(ctx, args, claims)
+		return a.judgeDraftSubmit(ctx, args, claims, held)
 	case nativeToolWhoami:
-		res, msg := a.whoami(ctx, claims, sub)
+		res, msg := a.whoami(ctx, claims, sub, held)
 		if msg != "" {
 			return nil, nativeRefusal{text: msg, reason: msg}
 		}
 		return func() *mcp.CallToolResult { return res }, nativeRefusal{}
 	}
-	res := a.callNativeStraza(ctx, tool, args, claims)
+	res := a.callNativeStraza(ctx, tool, args, claims, held)
 	if !res.IsError {
 		return func() *mcp.CallToolResult { return res }, nativeRefusal{}
 	}

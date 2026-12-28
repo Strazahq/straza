@@ -291,7 +291,7 @@ straza:
 				return `Straza: rate limit exceeded for the MCP server "rateapp" (1 rps). Wait a few seconds, then try the call once more. If it is denied again, tell the user.`
 			},
 			wantEffect: "deny"},
-		{name: "a tool on a stopped server reads as an unbound one", user: "rae",
+		{name: "a tool on a paused server says that it is paused", user: "rae",
 			action: map[string]any{"tool": "mcp.call", "app": "rateapp", "tool_name": "echo", "args": map[string]any{}},
 			before: func(t *testing.T) {
 				if _, err := r.app.manager.Disable(ctx, "rateapp"); err != nil {
@@ -305,7 +305,7 @@ straza:
 					time.Sleep(50 * time.Millisecond)
 				}
 			},
-			wantText: func() string { return unknownTool("rateapp", "echo") }, wantEffect: "deny"},
+			wantText: func() string { return fmt.Sprintf(pausedText, "rateapp") + callEndText }, wantEffect: "deny"},
 	}
 	// The records are read once every call has answered, so the chain's
 	// flush is waited for once and not once per row.

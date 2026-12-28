@@ -29,10 +29,10 @@ func userCeiling(rps float64) (rate, burst float64) {
 // gets no more calls. The gateway asks only after the session's own bucket
 // let the call through, so one session cannot spend more of the ceiling
 // than its own rate, and never for the drafting tools, which keep the two
-// rates of their own.
-func (a *App) userRateRefusal(userID, app string, rps float64) string {
+// rates of their own. lane is what the key ends with, askLane or nothing.
+func (a *App) userRateRefusal(userID, app, lane string, rps float64) string {
 	rate, burst := userCeiling(rps)
-	if a.gateway.limiter.AllowBurst("user|"+userID+"|"+app, rate, burst) {
+	if a.gateway.limiter.AllowBurst("user|"+userID+"|"+app+lane, rate, burst) {
 		return ""
 	}
 	return fmt.Sprintf(userRateSentence, app, strconv.FormatFloat(math.Round(rate*1000)/1000, 'f', -1, 64))

@@ -25,6 +25,7 @@ import { credentialMore } from "@/lib/runtime-words";
 import { SECRET_WAITS } from "@/lib/save-words";
 import { ADDRESS_HINT, AGENT_ROWS, CALLER_NOT_HERE, COMMAND_OFF, CREDENTIAL_CHOICES, ENV_WARNING_SHORT, IMPORT_RECORD, LEDE, OCI_OFF, OTHER_WAYS, RUNTIMES, SERVER_NAME_HINT } from "@/lib/words";
 import { VERDICT } from "@/test/drafts-fixture";
+import { OUTAGE_SAID, STORED_SAID, outageError, storedError } from "@/test/stored-fixture";
 import { INVOICES, importTool, manyTools } from "@/test/rest-fixture";
 
 vi.mock("@/lib/api", async (orig) => ({
@@ -40,7 +41,7 @@ vi.mock("@/lib/public", () => ({ version: vi.fn() }));
 // The session's standing: root by default, and a server admin in the case
 // that proves the wizard is locked for an account that may not register.
 const sess = vi.hoisted(() => ({ areas: null as Record<string, true> | null, servers: 0 }));
-vi.mock("@/lib/session", () => ({ adminAreas: () => sess.areas, adminServers: () => sess.servers }));
+vi.mock("@/lib/session", () => ({ adminAreas: () => sess.areas, adminServers: () => sess.servers, mayWrite: (area: string) => sess.areas === null || !!sess.areas[area] }));
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn(), undo: vi.fn() } }));
 // The sheet has its own suite; here it only has to open with the server.
@@ -655,6 +656,28 @@ describe("the Add MCP server wizard", () => {
     expect(publishDraft).toHaveBeenCalledTimes(1);
   });
 
+  // The Check step after a store that did not answer 201. A secret that is
+  // stored but not loaded shows Straza's sentence alone, and no door back to
+  // the field. Another 503 keeps today's refusal.
+  it.each([
+    ["the secret is stored but not loaded, and the check ran on another one", storedError(), { status: "degraded", detail: "ping: upstream answered 401 Unauthorized", tools: [] },
+      "done", STORED_SAID, null, ["Recheck", "Open scout-tools"]],
+    ["the secret is stored but not loaded, and the server runs", storedError(), {}, "done", STORED_SAID, "running", ["Download app.yaml", "Add another server", "Test a call", "Open scout-tools"]],
+    ["another 503 stored nothing", outageError(), { status: "degraded", detail: "ping: upstream answered 401 Unauthorized", tools: [] },
+      "failed", "Secret refused. " + OUTAGE_SAID + ".", "refused", ["Set it again", "Recheck", "Open scout-tools"]],
+  ])("ends on the Check step when %s", async (_case, err, over, state, said, health, doors) => {
+    vi.mocked(setSecret).mockRejectedValue(err);
+    vi.mocked(recheckApp).mockResolvedValue(scout(over));
+    await toCheck();
+    expect(textOf("[data-landed]")).toContain(state + "Store its secret");
+    expect([...document.querySelectorAll("[data-stored-note], [data-refused-error]")].map((n) => n.textContent)).toEqual([said]);
+    expect(document.querySelector("[data-health]")?.getAttribute("data-health") ?? null).toBe(health);
+    expect(document.querySelector("[data-what-next]")).toBeNull();
+    expect(footButtons()).toEqual(doors);
+    const lost = state === "failed";
+    expect(lost ? vi.mocked(notify.failed).mock.calls : vi.mocked(notify.warn).mock.calls).toEqual([[lost ? "Storing the secret was refused: " + OUTAGE_SAID + "." : STORED_SAID]]);
+  }, 15000);
+
   // The whole install walk plus typed input takes about half of vitest's 5 s
   // default alone, so it carries its own budget for a loaded full suite.
   it("says the server exists on Cancel after the publish, and Set it again never publishes twice", async () => {
@@ -1250,6 +1273,31 @@ describe("the Add MCP server wizard", () => {
       await heading("Check");
       expect(setSecret).toHaveBeenCalledTimes(1);
       expect(setSecret).toHaveBeenCalledWith("app-9", stored);
+    }, LOADED);
+
+    it("asks a token the server signs itself for an issuer or a subject before it goes on, then publishes it without the fields of a token address", async () => {
+      await toRestCredential();
+      await userEvent.click(radio(SERVICE_TOKEN.label));
+      await userEvent.type(box(TOKEN_URL.label), "https://login.example.com/token");
+      await choose("proves itself with", GRANTS.self_signed.option);
+      await click("button", "Next: Review");
+      await waitFor(() => expect(document.activeElement).toBe(box("Issuer")));
+      expect(document.getElementById("mw-issuer-say")?.textContent).toBe("Type an issuer, a subject or both.");
+      expect(document.getElementById("mw-secret-say")?.textContent).toBe("Paste the private key this server signs its tokens with.");
+      await userEvent.type(box("Key id"), "2X9R4HXF34");
+      await userEvent.type(box("Subject"), "user");
+      await userEvent.type(box("Audience"), "appstoreconnect-v1");
+      await userEvent.click(screen.getByLabelText("secret"));
+      await userEvent.paste(PEM);
+      await click("button", "Next: Review");
+      await heading("Review");
+      await waitFor(() => expect(dryRunApp).toHaveBeenCalledTimes(1));
+      const sent = vi.mocked(dryRunApp).mock.calls[0][0];
+      expect(sent).toContain("    serviceToken:\n      grant: self_signed\n      keyId: 2X9R4HXF34\n      subject: user\n      audience: appstoreconnect-v1\n");
+      for (const not of ["tokenUrl", "clientId", "issuer", "inject", "pasted key"]) expect(sent).not.toContain(not);
+      await click("button", "Save and publish");
+      await heading("Check");
+      expect(setSecret).toHaveBeenCalledWith("app-9", pasted[0][2]);
     }, LOADED);
 
     // Each case is the credential the file declares, the row the step

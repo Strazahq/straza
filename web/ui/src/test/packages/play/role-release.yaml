@@ -1,0 +1,41 @@
+apiVersion: straza.dev/v1beta1
+kind: Role
+metadata:
+    name: play-alpha-release
+spec:
+    bindings:
+        - app: play-alpha
+          tools:
+            - bundle_upload
+            - bundles_list
+            - country_availability_get
+            - data_safety_set
+            - details_get
+            - details_patch
+            - edit_commit
+            - edit_get
+            - edit_insert
+            - edit_validate
+            - image_upload
+            - images_delete_all
+            - images_list
+            - inapp_products_list
+            - listing_get
+            - listing_patch
+            - listings_list
+            - onetime_product_get
+            - onetime_product_patch
+            - onetime_products_list
+            - releases_list
+            - review_get
+            - review_reply
+            - reviews_list
+            - testers_get
+            - testers_patch
+            - track_get
+            - track_update_production
+            - track_update_testing
+            - tracks_list
+    description: Prepares and releases app.alpha in Google Play Console; outward steps wait for a person
+    kind: application
+    server: play-alpha

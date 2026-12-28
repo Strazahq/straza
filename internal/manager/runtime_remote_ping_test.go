@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -362,15 +363,24 @@ func TestRemoteRuntimePingPassBounds(t *testing.T) {
 		}, time.Second, "", 1},
 		{"calls wait behind a dial to a stalled server", func(t *testing.T, r *RemoteRuntime, up *methodUpstream) (*Secret, func()) {
 			up.stall(t)
-			for i := 0; i < 2; i++ {
-				go func() {
-					ctx, cancel := context.WithTimeout(context.Background(), shortPing)
+			var calls sync.WaitGroup
+			call := func(timeout time.Duration) {
+				calls.Go(func() {
+					ctx, cancel := context.WithTimeout(context.Background(), timeout)
 					defer cancel()
 					_, _ = r.Call(ctx, CallInput{Tool: "echo"})
-				}()
+				})
 			}
-			time.Sleep(100 * time.Millisecond)
+			// The first call's dial outlasts the pass, and the second call
+			// queues behind it for less time than the pass does.
+			r.ConnectTimeout = 3 * shortPing
+			call(3 * shortPing)
+			waitFor(t, 2*time.Second, "the call's handshake at the upstream", func() bool { return up.count("initialize") == 1 })
+			r.ConnectTimeout = shortPing
+			call(shortPing / 2)
+			time.Sleep(50 * time.Millisecond)
 			return nil, func() {
+				calls.Wait()
 				if n := up.count("initialize"); n != 1 {
 					t.Errorf("handshakes the upstream got = %d, want 1: a call whose deadline passed in the queue dialed", n)
 				}
@@ -442,6 +452,42 @@ func TestRemoteRuntimePingPassBounds(t *testing.T) {
 				t.Errorf("eviction lines in the ring = %d, want %d", n, tc.wantEvictions)
 			}
 		})
+	}
+}
+
+// TestStalledServerIsDialedOneAtATime pins how many handshakes a server that
+// answers nothing gets while many calls and health passes wait for it: one at
+// a time, each for ConnectTimeout, and none for a call whose time ran out in
+// the queue.
+func TestStalledServerIsDialedOneAtATime(t *testing.T) {
+	t.Parallel()
+	up := newMethodUpstream(t)
+	r := besideRuntime("up", RemoteSpec{URL: up.URL}, nil)
+	r.ConnectTimeout = shortPing
+	t.Cleanup(r.Stop)
+	up.stall(t)
+	var waiting sync.WaitGroup
+	for range 20 {
+		waiting.Go(func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*shortPing)
+			defer cancel()
+			if _, err := r.Call(ctx, CallInput{Tool: "echo"}); err == nil {
+				t.Error("a call to a stalled server answered")
+			}
+		})
+		waiting.Go(func() {
+			if err := r.Ping(context.Background(), nil); err == nil {
+				t.Error("a ping of a stalled server answered")
+			}
+		})
+	}
+	waiting.Wait()
+	// The calls wait for three times ConnectTimeout, so three whole dials fit.
+	// A caller can start one more in its last moment, a pass at the end of the
+	// first dial and a call at the end of the third, and a busy machine spreads
+	// those moments. One handshake for each caller would be 40.
+	if n := up.count("initialize"); n < 1 || n > 10 {
+		t.Errorf("40 callers made %d handshakes, want at most 10", n)
 	}
 }
 

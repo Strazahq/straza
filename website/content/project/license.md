@@ -1,6 +1,6 @@
 ---
 title: License
-description: State the license terms Straza ships under.
+description: The license terms Straza ships under.
 pagetype: reference
 weight: 50
 draft: false
@@ -8,7 +8,7 @@ keywords: license agpl apache terms commercial copyright
 ---
 
 
-Straza ships under two licenses, split so that the platform stays open while integrating with it stays free of copyleft. The server, the clients and the console are AGPL-3.0-only, and everything you embed in your own agent or implement against, and the agent skill bundle, is Apache-2.0.
+Straza ships under two licenses. The server, the clients and the console are AGPL-3.0-only, so the platform stays open. Everything you embed in your own agent or implement against is Apache-2.0, so integrating with Straza stays free of copyleft. The agent skill bundle is Apache-2.0 too.
 
 | Component | License |
 |---|---|
@@ -17,7 +17,7 @@ Straza ships under two licenses, split so that the platform stays open while int
 | `kits/`, the agent SDKs | Apache-2.0 |
 | `pkg/`, the API contract and the client-facing types | Apache-2.0 |
 | `adapters/`, the harness mapping tables | Apache-2.0 |
-| `plugins/`, the agent skill bundle, including the copy the docs site serves from `/.well-known/skills/` | Apache-2.0 |
+| `plugins/`, the agent skill bundle, including the copies the docs site serves from `/.well-known/` | Apache-2.0 |
 | `.claude-plugin/marketplace.json`, the plugin catalog at the repository root | Apache-2.0 |
 | The prebuilt connector `deploy/compose/eval-stack/midpoint/connectors/universal-rest-connector.jar` for the evaluation stack, a separate program | Apache-2.0, its own license, with the license and notice files beside it |
 | The Straza approver app, in its own repository | Apache-2.0 |
@@ -25,15 +25,31 @@ Straza ships under two licenses, split so that the platform stays open while int
 ## What the split means
 
 
-The AGPL lets you run, study, change and share the platform, and asks one thing of a changed version that users interact with over a network: section 13 says such a version must offer those users its corresponding source, at no charge, from a network server. A fork or a hosted derivative therefore stays open source, and wrapping a modified Straza in a closed service is not a way around it. The Apache license on the specifications, the kits, the API types and the adapter tables grants you a copyright license and a patent license to use, change and redistribute them, with the notices kept, and imposes no copyleft, so code that you write against them never inherits the AGPL, and an independent implementation of the spec is welcome by design.
+The AGPL lets you run, study, change and share the platform. Section 13 covers a changed version that users interact with over a network: it must offer those users its corresponding source, at no charge, from a network server. A fork or a hosted derivative therefore stays open source, and wrapping a modified Straza in a closed service is not a way around it.
+
+The Apache license covers the specifications, the kits, the API types and the adapter tables. It grants you a copyright license and a patent license to use, change and redistribute them, with the notices kept. It imposes no copyleft, so code that you write against them never inherits the AGPL. An independent implementation of the spec is welcome.
 
 
-Running an unmodified copy inside your organization creates no obligation under either license, because the AGPL's network clause applies to a modified version and the rest of its terms govern conveying copies. If the AGPL does not work for your organization, a commercial license is available, and the contact for that, or for deployment and integration work, is hello@straza.ai.
+Running an unmodified copy inside your organization creates no obligation under either license. The AGPL's network clause applies to a modified version, and the rest of its terms govern conveying copies.
+
+If the AGPL does not work for your organization, a commercial license is available. Write to hello@straza.ai for that, or for deployment and integration work.
 
 ## Third-party files
 
 
-Vendored third-party files keep their own licenses. The console carries two kinds of third-party source: the QR encoder `qrcodegen.js` by Project Nayuki, with its MIT notice in its own header, and 18 interface components generated from shadcn/ui, under the MIT license in the LICENSE file beside them. Everything else the console is built from, the React runtime included, arrives as an npm package pinned to an exact version in the console's manifest and to a content hash in its lock file, and the console serves the notices of those packages at `/console/THIRD_PARTY_NOTICES.txt`. The Go dependencies carry the licenses their modules declare. Each release lists them in its software bill of materials and reproduces their notices in `THIRD_PARTY_NOTICES.txt`, in every archive, in every deb and rpm package under `/usr/share/doc/straza/`, and in the container image under `/licenses/`. Two typefaces ship with the docs site, Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, under the SIL Open Font License 1.1, with its text in `website/static/assets/fonts/OFL.txt`.
+Third-party files keep their own licenses:
+
+| Part | License | Where its text or notice is |
+|---|---|---|
+| `qrcodegen.js`, the console's QR encoder by Project Nayuki | MIT | In the file's own header |
+| 18 interface components of the console, generated from shadcn/ui | MIT | In the LICENSE file beside them |
+| The console's npm packages, the React runtime included | As each package declares | `/console/THIRD_PARTY_NOTICES.txt`, served by the console |
+| The Go dependencies | As each module declares | `THIRD_PARTY_NOTICES.txt` in each release |
+| Atkinson Hyperlegible Next and Atkinson Hyperlegible Mono, the typefaces of the docs site | SIL Open Font License 1.1 | `website/static/assets/fonts/OFL.txt` |
+
+The console carries no other third-party source. Its manifest pins each npm package to an exact version, and its lock file pins the content hash.
+
+Each release lists the Go dependencies in its software bill of materials. `THIRD_PARTY_NOTICES.txt` is in every archive, in every deb and rpm package under `/usr/share/doc/straza/`, and in the container image under `/licenses/`.
 
 The licenses grant no right to use the Straza name or logo. [TRADEMARKS.md](https://github.com/strazahq/straza/blob/main/TRADEMARKS.md) says how they may be used.
 

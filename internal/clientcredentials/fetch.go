@@ -33,12 +33,12 @@ var longRun = regexp.MustCompile(`[A-Za-z0-9_+=.-]{32,}`)
 // blueprint. It returns the token and its lifetime, or a refusal. The
 // assertion and the token go nowhere but the request and the return value.
 func (t *Tokens) fetch(ctx context.Context, p Provider, r Request) (string, time.Duration, error) {
-	if p.Blueprint != "" {
-		return t.exchange(ctx, p, r)
-	}
-	assertion, err := t.signer.SignAssertion(t.now(), r.ClientID, p.Audience)
+	assertion, kid, err := t.sign(p, r)
 	if err != nil {
-		return "", 0, t.unsigned(r, err)
+		return "", 0, err
+	}
+	if p.Blueprint != "" {
+		return t.exchange(ctx, p, r, assertion, kid)
 	}
 	form := url.Values{
 		"grant_type":            {"client_credentials"},

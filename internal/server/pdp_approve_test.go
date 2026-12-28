@@ -87,7 +87,7 @@ func TestResolveApproveHook(t *testing.T) {
 	if dec.Effect != policy.EffectDeny || id == "" {
 		t.Fatalf("first hook resolve = %+v id=%q, want deny + id", dec, id)
 	}
-	wantReason := "Straza: approval requested (notified roles [sec-approvers]); a person decides on the self-service page (" + base + "/self-service/), the console, or an enrolled phone. Retry this exact call after approval (ref " + id + ")"
+	wantReason := "Straza: approval requested (notified roles [sec-approvers]); a person decides on the self-service page (" + base + "/self-service/approvals), the console, or an enrolled phone. Retry this exact call after approval (ref " + id + ")"
 	if dec.Reason != wantReason {
 		t.Errorf("request reason = %q, want %q", dec.Reason, wantReason)
 	}
@@ -163,7 +163,7 @@ func TestResolveApproveHookV2KeyOnly(t *testing.T) {
 				if _, err := app.store.Approvals().Insert(ctx, store.Approval{
 					SessionID: "planning-sess", UserID: requester.ID, ArgvHash: tc.key,
 					RuleID: d.RuleID, SetName: d.SetName, Lane: "hook", Class: "ticket", State: "approved",
-					DecidedBy: approver.ID, DecidedByName: "secops",
+					ApproverRoles: d.Approve.Roles, DecidedBy: approver.ID, DecidedByName: "secops",
 					CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(24 * time.Hour),
 					GrantExpiresAt: &grantExp,
 				}); err != nil {

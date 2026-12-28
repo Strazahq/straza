@@ -19,7 +19,7 @@ import (
 )
 
 // resolveApproveHook resolves a `mode: approve` allow on the HOOK lane
-// (request-then-retry; the gateway lane's blocking resolveApprove lives in
+// (request-then-retry; the gateway lane's blocking gateApprove lives in
 // gateway_approve.go). It first uses the approval a prior human decision left
 // for the SAME call (person, session, rule, event key) inside its use window,
 // once, on any replica; on a hit the retry allows with the approved-by
@@ -55,13 +55,14 @@ func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub p
 	// hand): shell commands preview via the redacted command path, forwarded
 	// mcp args via the same bounded preview the gateway lane uses, a
 	// draft_submit as its digest, and an unclassified tool's forwarded args
-	// the same way, since the key binds them; a call of the five kinds shows
-	// what its key binds; the knob-off case returns empties.
+	// the same way, since the key binds them; a call of the five kinds, and a
+	// shell call whose key binds its input, shows what its key binds; the
+	// knob-off case returns empties.
 	prev := a.commandArgsPreview(ev.Command)
 	switch {
 	case (ev.Tool == policy.ToolMCPCall || ev.Tool == policy.ToolOther) && ev.Args != nil:
 		prev = a.callPreview(ev.App, ev.ToolName, ev.Args)
-	case bindsCall(ev):
+	case bindsCall(ev), input.Shown != "":
 		prev = a.localToolPreview(ev, in, input.Shown != "")
 	}
 	// Ticket class takes a different lane: never block, cash a grant that
@@ -71,7 +72,7 @@ func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub p
 		return a.resolveTicketHook(ctx, claims, sub, ev, decision, key, prev)
 	}
 
-	if rec, ok, err := a.approval.ConsumeHold(ctx, claims.Subject, claims.Session, decision.SetName, decision.RuleID, key); err != nil {
+	if rec, ok, err := a.approval.ConsumeHold(ctx, claims.Subject, claims.Session, decision.SetName, decision.RuleID, key, *decision.Approve, decision.Confirm); err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return storeDownApproveDeny(decision.RuleID, decision.SetName), ""
 	} else if ok {
@@ -116,6 +117,13 @@ func (a *App) resolveApproveHook(ctx context.Context, claims authn.Claims, sub p
 	})
 	if err != nil {
 		return a.approveRequestDeny(ctx, err, decision.RuleID, decision.SetName), ""
+	}
+	if rec.State == approval.StateDenied {
+		// A person denied it while Request was closing it for a changed rule.
+		return policy.Decision{
+			Effect: policy.EffectDeny, RuleID: decision.RuleID, SetName: decision.SetName,
+			Reason: holdDeniedFinalReason(rec),
+		}, rec.ID
 	}
 	if rec.Mode == policy.ModeConfirm {
 		// The record, not the rule, says who decides: a sponsor-routed rule
@@ -170,7 +178,7 @@ func approvalNotifiedClause(rec approval.Record) string {
 // consumable nor deny-final, so a fresh call simply opens a new ticket.
 func (a *App) resolveTicketHook(ctx context.Context, claims authn.Claims, sub policy.Subject, ev policy.Event, decision policy.Decision, key string, prev argsPreview) (policy.Decision, string) {
 	// An error on the lookup denies: uncertainty never opens a ticket.
-	if rec, ok, err := a.approval.ConsumeGrant(ctx, claims.Subject, decision.SetName, decision.RuleID, key, claims.Session); err != nil {
+	if rec, ok, err := a.approval.ConsumeGrant(ctx, claims.Subject, decision.SetName, decision.RuleID, key, claims.Session, *decision.Approve, decision.Confirm); err != nil {
 		a.failClosed(ctx, "hook", decision.RuleID, err)
 		return storeDownApproveDeny(decision.RuleID, decision.SetName), ""
 	} else if ok {
@@ -212,10 +220,12 @@ func (a *App) resolveTicketHook(ctx context.Context, claims authn.Claims, sub po
 	if err != nil {
 		return a.approveRequestDeny(ctx, err, decision.RuleID, decision.SetName), ""
 	}
-	return policy.Decision{
-		Effect: policy.EffectDeny, RuleID: decision.RuleID, SetName: decision.SetName,
-		Reason: a.ticketPendingReason(rec, decision.Approve.TicketTTLSeconds, a.awaitToolVisible(sub)),
-	}, rec.ID
+	reason := a.ticketPendingReason(rec, decision.Approve.TicketTTLSeconds, a.awaitToolVisible(sub))
+	if rec.State == approval.StateDenied {
+		// A person denied it while Request was closing it for a changed rule.
+		reason = ticketDeniedFinalReason(rec)
+	}
+	return policy.Decision{Effect: policy.EffectDeny, RuleID: decision.RuleID, SetName: decision.SetName, Reason: reason}, rec.ID
 }
 
 // failClosedApproveDeny is the hook lane's fail-closed deny for an
@@ -323,7 +333,7 @@ func (a *App) awaitToolVisible(sub policy.Subject) bool {
 // listener, so publicUrl is its base; an unset publicUrl degrades to the bare
 // path.
 func (a *App) approvalSurfacesHint() string {
-	return "the self-service page (" + a.selfServicePage() + "), the console, or an enrolled phone"
+	return "the self-service page (" + a.approvalsPage() + "), the console, or an enrolled phone"
 }
 
 // confirmSurfacesHint names where a requester can confirm their own call.
@@ -333,7 +343,7 @@ func (a *App) confirmSurfacesHint() string {
 	if a.cfg.Approval.UnsignedOwnDecisions {
 		return a.approvalSurfacesHint()
 	}
-	return "the requester's enrolled phone, or Requests on the self-service page (" + a.selfServicePage() + ") in a browser set up to approve"
+	return "the requester's enrolled phone, or Approvals on the self-service page (" + a.approvalsPage() + ") in a browser set up to approve"
 }
 
 // surfacesHintFor names where rec can be decided: a confirm record is its
@@ -424,10 +434,13 @@ func ticketDeniedFinalReason(rec approval.Record) string {
 	if who == "" {
 		who = "an approver"
 	}
-	return fmt.Sprintf(
-		"Straza: ticket %s was denied by %s; this call stays denied until %s",
-		rec.ID, who, rec.ExpiresAt.UTC().Format(time.RFC3339))
+	return deniedWith(fmt.Sprintf(
+		ticketDeniedHead+"%s was denied by %s; this call stays denied until %s",
+		rec.ID, who, rec.ExpiresAt.UTC().Format(time.RFC3339)), rec)
 }
+
+// ticketDeniedHead begins the refusal of a call whose ticket a person denied.
+const ticketDeniedHead = "Straza: ticket "
 
 // holdDeniedFinalReason is the hook lane's refusal of a retry while a
 // person's denial of the same hold stands: who denied it, the approval, and
@@ -439,9 +452,9 @@ func holdDeniedFinalReason(rec approval.Record) string {
 	if who == "" {
 		who = "an approver"
 	}
-	return fmt.Sprintf("Straza: approval denied by %s (ref %s). A person denied this exact call, so it did not run, "+
+	return deniedWith(fmt.Sprintf("Straza: approval denied by %s (ref %s). A person denied this exact call, so it did not run, "+
 		"and the same call stays denied until %s. Change the call, or tell the user that it was denied.",
-		who, rec.ID, rec.ExpiresAt.UTC().Format(time.RFC3339))
+		who, rec.ID, rec.ExpiresAt.UTC().Format(time.RFC3339)), rec)
 }
 
 // approveSummary is the human-facing label for an approval card: it names the
@@ -464,12 +477,17 @@ func approveSummary(ev policy.Event) string {
 		s, paths := ev.Tool, ev.Paths
 		switch ev.Tool {
 		case policy.ToolFileRead, policy.ToolFileWrite, policy.ToolFileEdit:
-			paths = approval.BoundPaths(ev)
+			paths = approval.ShownPaths(ev)
 		}
-		if len(paths) > 0 {
-			// A web fetch names its address, whose password the summary
-			// masks as the preview does.
-			s += ": " + redact.URLPasswords(strings.Join(paths, ", "))
+		// A web fetch names its address. Its password and a token in it are
+		// masked as the preview masks them, each path alone, so that no mask
+		// takes out the paths between two halves of a key block.
+		shown := make([]string, len(paths))
+		for i, p := range paths {
+			shown[i] = redact.Shown(redact.URLPasswords(p))
+		}
+		if len(shown) > 0 {
+			s += ": " + strings.Join(shown, ", ")
 		}
 		return s
 	}

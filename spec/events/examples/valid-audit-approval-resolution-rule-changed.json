@@ -1,0 +1,19 @@
+{
+  "specversion": "1.0",
+  "id": "a7e3c915-2b48-4d06-9f1e-9c0d1e2f3ae9",
+  "type": "straza.audit.approval",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-23T11:26:03.114Z",
+  "data": {
+    "phase": "resolution",
+    "approvalId": "0199e2b0-5555-7abc-9def-000000000051",
+    "session": "0197fa3d-1111-7abc-9def-000000000001",
+    "user": "0197fa3c-0000-7abc-9def-000000000009",
+    "rule": "push-needs-yes",
+    "set": "agent-guardrails",
+    "lane": "hook",
+    "summary": "shell.exec: git push origin main",
+    "state": "expired",
+    "reason": "the rule or its deciders changed"
+  }
+}

@@ -54,6 +54,7 @@ type issuerFixture struct {
 	tokens *TokenService
 	user   store.User
 	users  store.UserRepo
+	dsn    string
 }
 
 // newIssuerFixture boots a real store, token service and issuer behind an
@@ -102,7 +103,7 @@ func newIssuerFixture(t *testing.T) *issuerFixture {
 	iss.interval = time.Second
 	iss.Routes(mux)
 
-	return &issuerFixture{srv: srv, issuer: iss, tokens: tokens, user: user, users: s.Users()}
+	return &issuerFixture{srv: srv, issuer: iss, tokens: tokens, user: user, users: s.Users(), dsn: dsn}
 }
 
 // outwaitInterval stands in for "wait for the polling interval to pass": it
@@ -381,6 +382,8 @@ func TestLoginOnly(t *testing.T) {
 		wantStatus string
 	}{
 		{name: "the named account signs in", user: "kim", password: "hunter2!", wantDone: true, wantStatus: "approved"},
+		{name: "the named account in another case", user: "KIM", password: "hunter2!", wantDone: true, wantStatus: "approved"},
+		{name: "the password of a user of that name in another case", user: "Kim", password: "twin-pass-1", wantError: "Invalid username or password.", wantFires: 1, wantStatus: "pending"},
 		{name: "the named account with a wrong password", user: "kim", password: "nope", wantError: "Invalid username or password.", wantFires: 1, wantStatus: "pending"},
 		{name: "another user with a valid hash", user: "bob", password: "hunter2!", wantError: "This page signs in the account kim only. Everyone else signs in at your identity provider.", wantFires: 1, wantStatus: "pending"},
 		{name: "an unknown user", user: "ghost", password: "hunter2!", wantError: "This page signs in the account kim only.", wantFires: 1, wantStatus: "pending"},
@@ -396,6 +399,15 @@ func TestLoginOnly(t *testing.T) {
 			if _, err := f.users.Create(context.Background(), store.User{Username: "bob", Email: "bob@x.io", PasswordHash: hash}); err != nil {
 				t.Fatal(err)
 			}
+			twinHash, err := storetest.PasswordHash("twin-pass-1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			twin, err := f.users.Create(context.Background(), store.User{Username: "old-twin", PasswordHash: twinHash})
+			if err != nil {
+				t.Fatal(err)
+			}
+			storetest.StoreUsername(t, f.dsn, twin.ID, "Kim")
 			var fires int
 			var gotUser string
 			f.issuer.OnLoginFailed = func(username, _ string, _ *http.Request) {
@@ -426,7 +438,7 @@ func TestLoginOnly(t *testing.T) {
 			if fires != tc.wantFires {
 				t.Fatalf("OnLoginFailed fired %d times, want %d", fires, tc.wantFires)
 			}
-			if fires > 0 && tc.user != "kim" && gotUser != "" {
+			if fires > 0 && !strings.EqualFold(tc.user, "kim") && gotUser != "" {
 				t.Errorf("OnLoginFailed username = %q, want empty (no credential judged)", gotUser)
 			}
 			f.issuer.mu.Lock()
@@ -528,7 +540,7 @@ func TestDiscoveryAdvertisesCodeFlow(t *testing.T) {
 	}
 }
 
-// hookUsers runs onGet inside GetByUsername, which the password check calls
+// hookUsers runs onGet inside GetByUsernameAnyCase, which the password check calls
 // between reading the grant and approving it. A test uses it to change the
 // grant at that exact moment, as an overlapping submit would.
 type hookUsers struct {
@@ -536,9 +548,9 @@ type hookUsers struct {
 	onGet func()
 }
 
-func (h hookUsers) GetByUsername(ctx context.Context, username string) (store.User, error) {
+func (h hookUsers) GetByUsernameAnyCase(ctx context.Context, username string) (store.User, error) {
 	h.onGet()
-	return h.UserRepo.GetByUsername(ctx, username)
+	return h.UserRepo.GetByUsernameAnyCase(ctx, username)
 }
 
 // TestDeviceApprovalRechecksTheGrant pins that a correct password approves

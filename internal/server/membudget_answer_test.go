@@ -55,9 +55,11 @@ func answerRefused(t *testing.T, m *metrics.Set) float64 {
 func TestAnswerCharge(t *testing.T) {
 	t.Parallel()
 	const size = 48_000_000
-	excess := func(answer, printed int64, scan bool) int64 { return answerCost(answer, printed, scan) - requestFloor }
-	if got := answerCost(54_606, 1, true); got != requestFloor {
-		t.Fatalf("answerCost(54606, 1, true) = %d, want the floor %d for the row at the floor", got, requestFloor)
+	excess := func(answer, printed int64, scan bool) int64 {
+		return answerCost(answer, printed, 0, scan) - requestFloor
+	}
+	if got := answerCost(54_606, 1, 0, true); got != requestFloor {
+		t.Fatalf("answerCost(54606, 1, 0, true) = %d, want the floor %d for the row at the floor", got, requestFloor)
 	}
 	rows := []struct {
 		name      string
@@ -116,7 +118,7 @@ func TestAnswerCharge(t *testing.T) {
 				t.Fatal("withAnswerCharge made no charge from a context with a held charge")
 			}
 			for i, s := range row.sizes {
-				if got := c.book(s.answer, s.printed, s.scan); got != s.fits {
+				if got := c.book(s.answer, s.printed, 0, s.scan); got != s.fits {
 					t.Errorf("book %d (%d, %d, %v) = %v, want %v", i, s.answer, s.printed, s.scan, got, s.fits)
 				}
 				if i+1 == row.freeAfter {
@@ -152,7 +154,7 @@ func TestAnswerCharge(t *testing.T) {
 func TestAnswerChargeClosed(t *testing.T) {
 	t.Parallel()
 	const size = 48_000_000
-	excess := answerCost(1<<20, 0, false) - requestFloor
+	excess := answerCost(1<<20, 0, 0, false) - requestFloor
 	rows := []struct {
 		name     string
 		steps    func(t *testing.T, c *answerCharge)
@@ -161,27 +163,27 @@ func TestAnswerChargeClosed(t *testing.T) {
 		tooLarge bool
 	}{
 		{"a book after the close", func(t *testing.T, c *answerCharge) {
-			if !c.book(1<<20, 0, false) {
+			if !c.book(1<<20, 0, 0, false) {
 				t.Error("the book before the close was refused")
 			}
 			c.close()
-			if c.book(2<<20, 0, false) || c.book(1000, 0, false) {
+			if c.book(2<<20, 0, 0, false) || c.book(1000, 0, 0, false) {
 				t.Error("a book after the close answered true")
 			}
 		}, requestFloor + excess, 0, false},
 		{"a close before any book", func(t *testing.T, c *answerCharge) {
 			c.close()
-			if c.book(1000, 0, false) || c.book(1<<20, 1<<20, true) {
+			if c.book(1000, 0, 0, false) || c.book(1<<20, 1<<20, 0, true) {
 				t.Error("a book after the close answered true")
 			}
 		}, requestFloor, 0, false},
 		{"a close after a drop keeps its mark and its one count", func(t *testing.T, c *answerCharge) {
-			if c.book(20_000_001, 0, false) {
+			if c.book(20_000_001, 0, 0, false) {
 				t.Error("an answer over the whole budget was booked")
 			}
 			c.close()
 			c.close()
-			if c.book(1000, 0, false) {
+			if c.book(1000, 0, 0, false) {
 				t.Error("a book after the close answered true")
 			}
 		}, requestFloor, 1, true},
@@ -192,12 +194,12 @@ func TestAnswerChargeClosed(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					for step := int64(1); step <= 200; step++ {
-						c.book(step*int64(1000+r), 0, false)
+						c.book(step*int64(1000+r), 0, 0, false)
 					}
 				}()
 			}
 			c.close()
-			if c.book(1000, 0, false) {
+			if c.book(1000, 0, 0, false) {
 				t.Error("a book after the close answered true")
 			}
 			wg.Wait()
@@ -280,7 +282,7 @@ func TestAnswerChargeConcurrent(t *testing.T) {
 					defer readers.Done()
 					for step := int64(1); step <= 8; step++ {
 						n := step * int64(20_000+(i*7919+r*104729)%40_000)
-						if !c.book(n, n*(step%2), step%2 == 1) {
+						if !c.book(n, n*(step%2), 0, step%2 == 1) {
 							fell.Store(true)
 						}
 						if got := b.inFlight.Load(); got > size || got < 0 {
@@ -342,13 +344,13 @@ func TestAnswerChargesThatEachFitAlone(t *testing.T) {
 				}
 				alive := make([]bool, n)
 				for i, c := range charges {
-					if alive[i] = c.book(s+1, read, false); !alive[i] {
+					if alive[i] = c.book(s+1, read, 0, false); !alive[i] {
 						leases[i].release()
 					}
 				}
 				served := 0
 				for i, c := range charges {
-					if alive[i] && c.book(s, s+2, false) {
+					if alive[i] && c.book(s, s+2, 0, false) {
 						served++
 					}
 				}
@@ -398,7 +400,7 @@ func TestAnswerChargeWriteBound(t *testing.T) {
 			defer lease.release()
 			_, c := withAnswerCharge(withHeldCharge(context.Background(), lease, requestFloor))
 			for i, s := range row.sizes {
-				if got := c.book(s.answer, s.printed, s.scan); got != s.fits {
+				if got := c.book(s.answer, s.printed, 0, s.scan); got != s.fits {
 					t.Fatalf("book %d = %v, want %v", i, got, s.fits)
 				}
 			}

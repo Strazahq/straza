@@ -149,7 +149,7 @@ func (d *gitDoor) leave(uid string) {
 // helper run's id, or answers the refusal and reports false. A named
 // window gets its own live session or the refusal and never checks in, so
 // a burst of git commands adds no key check-in. An unnamed one takes the
-// caller's newest live session of the harness, as the MCP proxy does.
+// session the MCP proxy takes.
 func (d *gitDoor) window(w http.ResponseWriter, r *http.Request) (Session, string, bool) {
 	opID := r.Header.Get(localapi.HeaderGitOp)
 	if !validOpID(opID) {

@@ -1,12 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { UPGRADED } from "@/lib/upgraded";
 import { ScreenBoundary } from "./screen-boundary";
 
 let explode = true;
+let error = new Error("config.oidc is undefined");
 
 function Screen() {
-  if (explode) throw new Error("config.oidc is undefined");
+  if (explode) throw error;
   return <p>The screen rendered.</p>;
 }
 
@@ -14,6 +16,7 @@ describe("the screen boundary", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     explode = true;
+    error = new Error("config.oidc is undefined");
   });
 
   it("keeps the sidebar when a screen throws and offers try again", async () => {
@@ -37,5 +40,14 @@ describe("the screen boundary", () => {
     await userEvent.click(screen.getByRole("button", { name: "try again" }));
     expect(screen.getByText("The screen rendered.")).toBeTruthy();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("offers a reload alone when the screen is of another version of Straza", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    error = new Error(UPGRADED);
+    render(<ScreenBoundary><Screen /></ScreenBoundary>);
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toBe("Straza was upgraded while this page was open. Reload the page.Reload");
+    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Reload"]);
   });
 });

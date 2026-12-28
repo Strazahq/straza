@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -223,7 +224,7 @@ func TestGatewayInstructions(t *testing.T) {
 		server  string   // empty for /mcp
 		want    string   // empty for no instructions member
 		heads   []string // on /mcp, the servers whose head lines stand unquoted
-		refused bool
+		refused string   // the refusal, empty for an answer
 	}{
 		{name: "two servers in name order", user: "kim", want: both, heads: []string{"alpha", "beta"}},
 		{name: "a role that lists one of them", user: "lee", want: betaOnly, heads: []string{"beta"}},
@@ -234,7 +235,7 @@ func TestGatewayInstructions(t *testing.T) {
 		{name: "line breaks alone on a server endpoint, as they are", user: "kim", server: "blank", want: "\n\n"},
 		{name: "no text on a server endpoint, so no member", user: "kim", server: "quiet"},
 		{name: "no text or line breaks alone on /mcp, so no member", user: "sam"},
-		{name: "a server whose tools policy hides entirely", user: "kim", server: "hidden", refused: true},
+		{name: "a server whose tools policy hides entirely", user: "kim", server: "hidden", refused: notInCatalogMsg("hidden")},
 		{name: "a degraded server is served", user: "kim", want: both, heads: []string{"alpha", "beta"}, prep: func(t *testing.T) {
 			mcp.AddTool(betaSrv, &mcp.Tool{Name: "pong", Description: "pong"}, pingAnswer)
 			if v, _ := app.manager.HealthCheckOne(ctx, "beta"); v.Status != "degraded" {
@@ -247,7 +248,7 @@ func TestGatewayInstructions(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "a stopped server's own endpoint", user: "kim", server: "alpha", refused: true},
+		{name: "a stopped server's own endpoint", user: "kim", server: "alpha", refused: fmt.Sprintf(pausedText, "alpha")},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -265,9 +266,9 @@ func TestGatewayInstructions(t *testing.T) {
 				if strings.Contains(string(raw), "dev must never read") {
 					t.Fatalf("the answer %s holds the text of hidden", raw)
 				}
-				if row.refused {
-					if code, msg := rpcErrorOf(t, res, raw); code != -32602 || msg != notInCatalogMsg(row.server) {
-						t.Errorf("initialize = %d %q, want -32602 %q", code, msg, notInCatalogMsg(row.server))
+				if row.refused != "" {
+					if code, msg := rpcErrorOf(t, res, raw); code != -32602 || msg != row.refused {
+						t.Errorf("initialize = %d %q, want -32602 %q", code, msg, row.refused)
 					}
 					continue
 				}

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 )
@@ -44,5 +45,51 @@ func TestLeasedPass(t *testing.T) {
 		if got != st.want || ran != st.want {
 			t.Errorf("%s: leasedPass = %v, pass ran = %v, want %v", st.name, got, ran, st.want)
 		}
+	}
+}
+
+// TestLeasedLoop pins that a turn with work left is followed by the next one
+// at once, that a turn without waits out the interval, that no two run at a
+// time, and that the lease is free once the loop ended.
+func TestLeasedLoop(t *testing.T) {
+	t.Parallel()
+	app, _ := testApp(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	more := []bool{true, true, false}
+	var turns []int
+	idle := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		app.leasedLoop(ctx, "test-loop", time.Hour, func() bool {
+			n := len(turns)
+			turns = append(turns, n)
+			if held, err := app.store.Leases().Acquire(ctx, "test-loop", app.instance, time.Now(), time.Now().Add(time.Hour)); err != nil || !held {
+				t.Errorf("turn %d does not hold the lease: %v", n, err)
+			}
+			if n == len(more)-1 {
+				close(idle)
+			}
+			return more[n]
+		})
+	}()
+	select {
+	case <-idle:
+	case <-time.After(20 * time.Second):
+		t.Fatal("three turns with work left between them did not run within 20 s of an hourly loop")
+	}
+	select {
+	case <-done:
+		t.Fatal("the loop ended without a stop")
+	case <-time.After(300 * time.Millisecond):
+	}
+	cancel()
+	<-done
+	if !slices.Equal(turns, []int{0, 1, 2}) {
+		t.Errorf("the turns %v ran, want three and then the pause", turns)
+	}
+	if held, err := app.store.Leases().Acquire(t.Context(), "test-loop", "strazad/other", time.Now(), time.Now().Add(time.Hour)); err != nil || !held {
+		t.Errorf("another replica gets the lease after the stop = %v, %v, want true", held, err)
 	}
 }

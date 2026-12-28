@@ -36,6 +36,10 @@ func TestNotRunningSentences(t *testing.T) {
 			_, err := mgr.Credential(ctx, "ghost", Caller{})
 			return err
 		}},
+		{name: "a look for the credential of a server with no instance", want: notRunning("ghost"), call: func() error {
+			_, err := mgr.CredentialReady("ghost", Caller{})
+			return err
+		}},
 		{name: "a call to a server with no instance", want: notRunning("ghost"), call: func() error {
 			_, err := mgr.Call(ctx, "ses-1", "", "ghost", "echo", nil, nil, nil)
 			return err

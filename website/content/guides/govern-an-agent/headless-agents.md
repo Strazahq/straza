@@ -1,6 +1,6 @@
 ---
 title: Headless agents
-description: An AI agent with no person at the keyboard holds a key of its own, enrolls without a browser, and has a destructive command denied by your policy.
+description: An AI agent with no person at the keyboard holds a key of its own, enrolls without a browser, and has a sample command denied by your policy.
 summary: >-
   An AI agent with no person at the keyboard gets an identity of its own and an Ed25519 key,
   which the Straza background service on its machine holds, so the private half never reaches
@@ -11,7 +11,7 @@ weight: 70
 draft: false
 tested:
   version: v1.0.0-1570-gaf326165-dirty
-  platform: An Alpine 3.20 container against a standalone server, both built from a development working tree before its commit, where straza service ran with STRAZA_HOME in the agent's home directory, every curl and strazactl step ran with the page's admin API token, the assign step ran on a developer role made with strazactl roles create, and keygen, the headless enrollment, both wrapper calls and doctor ran through that service. The key revoke was run on 2026-10-06 at v1.1.0-117-g106081a8. The sentences that say a key change ends the agent's sessions and that the server refuses an ID token issued for an old key were written from the code on 2026-10-27 and not walked. The console forms were checked against the console's source and not clicked, and the demo stack's role list was read there and its guardrails reason and wrapper output come from its seed policy and the walk of 2026-09-19, because the demo stack takes no writes. The sentences on a fresh enterprise server and the section that hands an enrolled OS account to an agent were written from the code on 2026-11-01 and not walked
+  platform: An Alpine 3.20 container against a standalone server, both built from a development working tree before its commit, where straza service ran with STRAZA_HOME in the agent's home directory, every curl and strazactl step ran with the page's admin API token, the assign step ran on a developer role made with strazactl roles create, and keygen, the headless enrollment, both wrapper calls and doctor ran through that service. The key revoke was run on 2026-10-06 at v1.1.0-117-g106081a8. The sentences that say a key change ends the agent's sessions and that the server refuses an ID token issued for an old key were written from the code on 2026-10-27 and not walked. The console forms were checked against the console's source and not clicked, and the demo stack's role list was read there and its guardrails reason and wrapper output come from its seed policy, because the demo stack takes no writes. On 2026-12-23 keygen, the headless enrollment and both wrapper calls ran again in an Alpine 3.20 container against a standalone server that held the demo stack's guardrails. The sentences on a fresh enterprise server and the section that hands an enrolled OS account to an agent were written from the code on 2026-11-01 and not walked
   date: 2026-10-21
   except: the console forms, the session end at a key change, the fresh enterprise server and the OS account handoff, none walked
 applies_to: both
@@ -24,7 +24,7 @@ keywords: headless nhi enroll key assertion straza service client secret
 ---
 
 
-You give an AI agent that runs with no person at the keyboard, such as a build job or an always-on service, a key of its own. You work as the admin on the server, and in a terminal on the agent's machine. At the end, the agent enrolls without a browser, and your Straza policy has denied it a destructive command.
+You give an AI agent that runs with no person at the keyboard, such as a build job or an always-on service, a key of its own. You work as the admin on the server, and in a terminal on the agent's machine. At the end, the agent enrolls without a browser, and your Straza policy has denied it a sample command.
 
 
 `straza service`, the Straza background service on the agent's machine, holds the agent's Ed25519 key, and you register the matching public key on the agent's identity. At each session start the service checks in without a device or a browser, with a fresh proof from that key, so the session token is bound to it. The ID token that check-in carries comes from an assertion the key signs, which the service signs again once the ID token it holds runs out. That ID token names the key it was issued for, so the server refuses it once you replace or remove the key, and refuses a check-in proof from any other key. The agent's own files and environment hold no key and no token, so there is nothing long-lived for the agent to copy.
@@ -34,7 +34,7 @@ You give an AI agent that runs with no person at the keyboard, such as a build j
 
 - The `straza` binary on the agent's machine, a Linux, macOS or Windows machine, with `straza service` running. Run the service under an OS account other than the agent's, as the [sandbox]({{< relref "guides/govern-an-agent/hookless-processes.md" >}}) and the demo stack do with a service container of their own, so the agent cannot read its key. The `straza` package for Linux does that too, because it runs the service under the straza-service OS account, as [Install]({{< relref "guides/operate/install.md#install-the-package-on-linux" >}}) shows. On Windows the service always runs under its own OS account, as the Windows service that [Install]({{< relref "guides/operate/install.md#install-the-service-on-windows" >}}) sets up, and on a Mac the Straza package for macOS runs it under its own OS account, as [Install]({{< relref "guides/operate/install.md#install-the-service-on-macos" >}}) shows. On a Linux or macOS machine with no system service and no managed install, a service the agent's own user starts with `STRAZA_HOME` set works too, and then the key sits where the agent can read it.
 - An admin's console sign-in, or `strazactl` on an admin API token in `STRAZA_API_TOKEN`, minted in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows.
-- A role to assign the agent. The example assigns the role `developer`, which the [demo stack]({{< relref "evaluate/try-it-on-the-demo-stack.md" >}}) seeds on `http://127.0.0.1:8420`. A fresh enterprise server holds no such role and no PolicySet, and it denies every local tool that no rule allows, so an admin first creates the roles and the PolicySet of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}). A standalone server has no `developer` role, and the agent needs none there, because the seeded `standalone-starter` PolicySet governs every identity, one with no roles included.
+- A role to assign the agent. The example assigns the role `developer`, which the [demo stack]({{< relref "evaluate/try-it-on-the-demo-stack.md" >}}) seeds on `http://127.0.0.1:8420`. A fresh enterprise server holds no such role and no PolicySet, and it denies every local tool that no rule allows, so an admin first creates the roles and the PolicySet of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}). By default an enterprise server also refuses a session below the attestation level `managed`. For `straza exec` the machine needs a [managed install]({{< relref "guides/govern-an-agent/enroll-a-machine.md#attestation-levels" >}}), from `sudo straza install --managed --server <server-url> claude-code`. That managed configuration also serves agents without hooks. In a pod, that is the managed configuration of [Run each agent in its own pod]({{< relref "guides/operate/best-practices.md#run-each-agent-in-its-own-pod" >}}). A standalone server has no `developer` role, and the agent needs none there, because the seeded `standalone-starter` PolicySet governs every identity, one with no roles included.
 - For the `curl` calls, an admin API token in `ADMIN_API_TOKEN`, minted with `strazactl api-token create --name docs --scope identity:read,identity:write`. The token belongs to a person and never to the agent, because an AI agent is refused on every admin route, whatever role it holds.
 
 ## Create the agent identity
@@ -43,7 +43,7 @@ You give an AI agent that runs with no person at the keyboard, such as a build j
 When an identity manager feeds your server, it creates the identity and gives it its roles, as [AI agents as identities]({{< relref "guides/connect-identity/nhi-provisioning.md" >}}) shows. In that case, start at [Generate the agent's key](#generate-the-agents-key). Assigning a role here whose membership the identity manager writes is drift, and the identity manager's next full write of that role's membership removes it.
 
 
-{{< only form="cli" >}}The console has no way to add a user, because identities arrive over SCIM or through `strazactl`.{{< /only >}}
+{{< only form="cli" >}}The console has no way to add a user, because identities arrive over SCIM, from Microsoft Entra or through `strazactl`.{{< /only >}}
 
 
 Otherwise, create an agent user yourself. The `kind` is `nhi`, the same signal the identity manager carries over SCIM. Set `user_type` to `agent` for an AI agent that acts for a person, or to `service` for a technical account with no agency. When the field is left out, the server stores `agent`.
@@ -90,7 +90,7 @@ strazactl assign developer --user build-bot
 {{< see >}}`assigned developer to build-bot`{{< /see >}}
 {{< /cli >}}
 
-The identity then shows `effective_roles` `["demo-tools-sandbox","developer","midpoint-self-service","views-demo-tools"]`, because `developer` composes the other three. With the starter of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}) on an enterprise server, they are `developer` and the `local-tools` it composes. On a standalone server, skip this step, or assign a role you created with `strazactl roles create`.
+The identity then shows `effective_roles` `["demo-tools-sandbox","developer","midpoint-self-service","objects-demo-tools","views-demo-tools"]`, because `developer` composes the other four. With the starter of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}) on an enterprise server, they are `developer` and the `local-tools` it composes. On a standalone server, skip this step, or assign a role you created with `strazactl roles create`.
 
 ## Generate the agent's key
 
@@ -123,7 +123,7 @@ On a machine with a managed install, the last line leaves out `--server`, becaus
 
 {{< fails >}}
 ``A key for you already exists on this machine. Run `straza keygen --force` to replace it, and then have an admin register the new public key, because the old one stops working.``
-: The agent's user already has a key with the service. Keep it, or replace it with `--force` and register the new public half.
+: The agent's user already has a key with the service. Keep it, or replace it with `--force`, register the new public half and enroll again.
 
 ``This OS account holds a person's enrollment on this machine, so an agent's key or enrollment cannot replace it. Only `straza enroll` replaces a person's machine key. Run the agent under its own OS account.``
 : A person enrolled this OS account. If an agent's key could replace that enrollment, an agent that runs as the person could unenroll the person's machine. So neither `straza keygen`, with or without `--force`, nor `straza enroll --headless` runs here, and no command removes a person's enrollment. Create an OS account for the agent and run its commands there, or have an administrator hand this account to the agent, as [Hand an enrolled OS account to an agent](#hand-an-enrolled-os-account-to-an-agent) shows.
@@ -192,7 +192,7 @@ Enrolled headless as build-bot. The Straza background service holds this agent's
 
 {{< fails >}}
 ``Straza: this agent is disabled on the server. Ask a Straza admin to enable it, then start the session again.``
-: An administrator or the identity manager disabled this agent. Enable the user and start the session again. In the first ten minutes after the agent's last sign-in the same case reads ``Straza: this user is disabled, so Straza refuses this request. Ask your IGA owner or a Straza administrator to enable the user.``
+: An administrator or Microsoft Entra disabled this agent. Enable it where it was disabled and start the session again. In the first ten minutes after the agent's last sign-in the same case reads ``Straza: this user is disabled, so Straza refuses this request. Ask your IGA owner or a Straza administrator to enable the user.`` A SCIM deactivation by your identity manager also removes the agent's key, so after those ten minutes the refusal says `client authentication failed` instead. Enable the agent in the identity manager and register its key again.
 {{< /fails >}}
 
 ## Prove a governed call
@@ -200,24 +200,24 @@ Enrolled headless as build-bot. The Straza background service holds this agent's
 
 {{< only form="cli" >}}The proof runs on the agent's machine.{{< /only >}}
 
-Run one safe and one destructive command through the wrapper. The session starts from the key with no interaction.
+Run one command that policy allows and one that it denies through the wrapper. The denied one is a sample that only prints its own words. The session starts from the key with no interaction.
 
 {{< command terminal="Terminal" purpose="on the agent's machine" >}}
 ```sh
 straza exec -- date
-straza exec -- rm -rf /tmp/probe
+straza exec -- echo straza-should-block-this
 ```
 {{< /command >}}
 
-{{< see >}}The date, then the policy's reason for the deny. The `rm -rf` line exits 2.{{< /see >}}
+{{< see >}}The date, then the policy's reason for the deny. The second line exits 2.{{< /see >}}
 
 ```text
-Sat Sep 19 10:33:01 UTC 2026
-Straza: destructive command denied by the agent guardrails
+Wed Dec 23 17:36:24 UTC 2026
+Straza: sample command denied by the agent guardrails
 ```
 
 
-Against a standalone server, the denied line carries the reason of the seeded `standalone-starter` PolicySet, `Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.` On the demo stack, the always-on `agent-sam` container runs as the AI agent `sam-sre-agent` and enrolls the same way at boot, through a service container of its own. Its logs show the signed assertion accepted, a session bound to the service's key, and a destructive command denied with the same reason.
+Against a standalone server, the denied line carries the reason of the seeded `standalone-starter` PolicySet, `Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.` If your own policy allows the sample command, run one that it denies. On the demo stack, the always-on `agent-sam` container runs as the AI agent `sam-sre-agent` and enrolls the same way at boot, through a service container of its own. Its logs show the signed assertion accepted, a session bound to the service's key, and `rm -rf` denied by the same policy.
 
 
 Check the agent's setup with the doctor.
@@ -284,7 +284,7 @@ Check the uid or the SID before you delete, because each folder there holds one 
 ## Retire the agent {.nostep}
 
 
-To retire the agent, soft-delete the user with `DELETE /v1/admin/users/{id}`. Neither the console nor `strazactl` has this. The delete revokes its sessions, ends its assignments, and removes its assertion key and per-user OAuth grants, with audit records for the changes.
+To retire the agent, soft-delete the user with `DELETE /v1/admin/users/{id}`. Neither the console nor `strazactl` has this. The delete revokes its sessions, ends its assignments, and removes its assertion key and per-user OAuth grants, with audit records for the changes. For an agent from Microsoft Entra the delete answers 409, so delete the agent identity in Entra instead.
 
 The delete, the end of the assignments, the revocation record and the event that tells the other servers commit as one write. When the database refuses it, nothing changes, and the answer says so.
 
@@ -313,12 +313,12 @@ strazactl users nhi-key unset build-bot
 The API form is `DELETE /v1/admin/users/{id}/nhi-key`.
 {{< /cli >}}
 
-Revoking the key ends the sessions that already run, with one `session.end` record each. The service still holds the agent's last ID token, but the server refuses it, because the token names the removed key, and the service then cannot get a new one. Registering a different key ends the running sessions the same way. After `straza keygen --force` on the agent's machine and the registration of its new public key, run `straza enroll --headless` there again, and the agent starts new sessions with the new key. To stop the agent's access on every lane at once, lock the user, as the [Kill-switch runbook]({{< relref "guides/operate/kill-switch-runbook.md" >}}) shows.
+Revoking the key ends the sessions that already run, with one `session.end` record each. The server also refuses the ID token the service still holds, because it names the removed key, and the service cannot get a new one. Registering a different key ends the running sessions the same way. To start sessions with a new key, run `straza keygen --force --user build-bot` on the agent's machine, register the new public key, and run the enroll command that keygen printed. To stop the agent's access on every lane at once, lock the user, as the [Kill-switch runbook]({{< relref "guides/operate/kill-switch-runbook.md" >}}) shows.
 
 ## Protect the key {.nostep}
 
 
-The key in the service's state directory is the agent's durable secret. Protect that directory and its backups as you would a password, and rotate the key with `straza keygen --force` and a new registration. Humans are excluded from this grant on purpose, so a stolen key can never become a password-equivalent human login.
+The key in the service's state directory is the agent's durable secret. Protect that directory and its backups as you would a password, and rotate the key with `straza keygen --force --user build-bot`, a new registration and a new enrollment. Humans are excluded from this grant on purpose, so a stolen key can never become a password-equivalent human login.
 
 An enterprise server offers two ways to enroll an agent. One is a per-agent key at the built-in issuer, as on this page, which needs no identity-provider step. The other is the identity provider's own client-credentials grant, with a client id and secret, and then that secret is the durable credential. The service reads it from a file that only the service can read, `agent-<uid>.json` with `client_id` and `client_secret`, named by the agent's uid. That file sits in the directory systemd names in `CREDENTIALS_DIRECTORY`, or else in `credentials/` under the service's state directory. The service never reads it from the agent's environment, and it makes a key of its own for the proofs that bind each session. A standalone server has only the key, because the built-in issuer is the only issuer there.
 
@@ -334,7 +334,7 @@ LoadCredential=agent-1001.json:/etc/credstore/agent-1001.json
 On Windows an administrator puts the file in `C:\ProgramData\straza-service\credentials`, named for the SID of the agent's Windows account, such as `agent-S-1-5-21-1004336348-1177238915-682003330-1001.json`. `whoami /user` in the agent's own PowerShell prints that SID. Files there take the folder's access rules, so only the service, SYSTEM and Administrators can read them.
 
 
-An agent that an older Straza client enrolled kept its key in a file of its own home or its client secret in its environment. A standalone server still accepts that agent's check-in without a proof. An enterprise server refuses it with a sentence that starts `Straza refused this session because the user` and says to enroll the agent with a current `straza service`. After you update Straza on the agent's machine, run `straza keygen` through the service and have an admin register the new public key with `strazactl users nhi-key set`, which replaces the old one. Rotate every identity provider client secret that sat in an agent's environment.
+An agent that an older Straza client enrolled kept its key in a file of its own home or its client secret in its environment. A standalone server still accepts that agent's check-in without a proof. An enterprise server refuses it with a sentence that starts `Straza refused this session because the user` and says to enroll the agent with a current `straza service`. After you update Straza on the agent's machine, run `straza keygen --user build-bot` through the service, and have an admin register the new public key with `strazactl users nhi-key set`, which replaces the old one. Then run the enroll command that keygen printed. Rotate every identity provider client secret that sat in an agent's environment.
 
 ## Next {.nostep}
 

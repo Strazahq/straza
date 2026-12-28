@@ -34,11 +34,12 @@ export const deniedLine = (count: number, last: string) => "denied " + (count ==
 
 // HARNESS_WORD names a harness the way the guides do. The last four are
 // the names a session of the console, of the self-service page, of
-// strazactl and of the exec wrapper checks in with.
-export const HARNESS_WORD: Record<string, string> = {
+// strazactl and of the exec wrapper checks in with. A client chooses its
+// name, so the table is an object that holds no name but these.
+export const HARNESS_WORD: Record<string, string> = Object.assign(Object.create(null), {
   "claude-code": "Claude Code", codex: "Codex", gemini: "Gemini", "python-sdk": "Python kit",
   console: "Console", "self-service": "Self-service page", strazactl: "strazactl", "exec-wrapper": "exec wrapper",
-};
+});
 export const harnessWords = (names: string[]) => names.map((n) => HARNESS_WORD[n] || n).join(", ");
 
 // The Denied by default view of Policies.

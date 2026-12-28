@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -36,16 +37,31 @@ func v2Key(t *testing.T, ev policy.Event) string {
 	return k
 }
 
+// adaID is the id of ada, who gave the approvals that a test seeds, because
+// an approval counts only while the account that gave it is active.
+func adaID(t *testing.T, app *App) string {
+	t.Helper()
+	ctx := context.Background()
+	u, err := app.store.Users().GetByUsername(ctx, "ada")
+	if errors.Is(err, store.ErrNotFound) {
+		u, err = app.store.Users().Create(ctx, store.User{Username: "ada"})
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u.ID
+}
+
 // seedTicketGrant inserts a live approved grant for (userID, the v2 key of ev) as a
-// prior/other session's approval would leave behind, under the rule ruleID
-// of the policy set setName.
-func seedTicketGrant(t *testing.T, app *App, userID, setName, ruleID string, ev policy.Event) {
+// prior/other session's approval would leave behind, given by one of the
+// approver roles under the rule ruleID of the policy set setName.
+func seedTicketGrant(t *testing.T, app *App, userID, setName, ruleID string, roles []string, ev policy.Event) {
 	t.Helper()
 	grantExp := time.Now().UTC().Add(time.Hour)
 	if _, err := app.store.Approvals().Insert(context.Background(), store.Approval{
 		SessionID: "planning-sess", UserID: userID, ArgvHash: v2Key(t, ev),
 		RuleID: ruleID, SetName: setName, Lane: "hook", Class: "ticket", State: "approved",
-		DecidedBy: "u-appr", DecidedByName: "Ada Approver",
+		ApproverRoles: roles, DecidedBy: adaID(t, app), DecidedByName: "Ada Approver",
 		CreatedAt: time.Now().Add(-time.Minute), ExpiresAt: time.Now().Add(24 * time.Hour),
 		GrantExpiresAt: &grantExp,
 	}); err != nil {
@@ -178,7 +194,7 @@ func TestResolveApproveHookTicketConsumes(t *testing.T) {
 	sub := policy.Subject{User: "kim"}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}
 	d := ticketDecision()
-	seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, ev)
+	seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, d.Approve.Roles, ev)
 
 	dec, id := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
 	if dec.Effect != policy.EffectAllow {
@@ -226,7 +242,7 @@ func TestTicketBindPredicateBindsExactCall(t *testing.T) {
 				sub := policy.Subject{User: "kim"}
 				d := ticketDecision()
 				d.Approve.Bind, d.Approve.Binding = bind, policy.ApproveBindingCall
-				seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, lane.approved)
+				seedTicketGrant(t, app, requester.ID, d.SetName, d.RuleID, d.Approve.Roles, lane.approved)
 				allowed := func(ev policy.Event) bool {
 					if lane.name == "hook" {
 						dec, _ := app.resolveApproveHook(ctx, claims, sub, ev, nil, d)
@@ -299,7 +315,7 @@ func TestResolveApproveHookTicketServiceError(t *testing.T) {
 	app, _ := testApp(t)
 	requester := seedIdentity(t, app)
 	ctx := context.Background()
-	_ = app.store.Close() // break the DB: FindConsumableGrant/Request both fail
+	_ = app.store.Close() // break the DB: FindConsumableGrants/Request both fail
 
 	claims := authn.Claims{Session: "sess-2", Subject: requester.ID}
 	ev := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, Command: "deploy-prod"}

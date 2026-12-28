@@ -43,16 +43,13 @@ func (s exchangeStep) String() string {
 
 // exchange gets the token of the request's Entra agent identity in the two
 // grants of the Entra agent identity exchange, inside the one fetch limit.
-// The blueprint signs in with Straza's certificate assertion and asks for an
-// exchange token for the agent identity, named in fmi_path. The agent
-// identity then presents that token as its client assertion and gets the
-// token of the configured resource. The exchange token lives only in this
-// function: it is sent once and never kept, logged or returned.
-func (t *Tokens) exchange(ctx context.Context, p Provider, r Request) (string, time.Duration, error) {
-	assertion, kid, err := t.signer.SignCertificateAssertion(t.now(), p.Blueprint, p.TokenURL)
-	if err != nil {
-		return "", 0, t.unsignedEntra(p, r, err)
-	}
+// The blueprint signs in with assertion, Straza's certificate assertion that
+// the key kid signed, and asks for an exchange token for the agent identity,
+// named in fmi_path. The agent identity then presents that token as its
+// client assertion and gets the token of the configured resource. The
+// exchange token lives only in this function: it is sent once and never
+// kept, logged or returned.
+func (t *Tokens) exchange(ctx context.Context, p Provider, r Request, assertion, kid string) (string, time.Duration, error) {
 	first := url.Values{
 		"grant_type":            {"client_credentials"},
 		"client_id":             {p.Blueprint},

@@ -244,6 +244,7 @@ func (p *directRun) check(live drafts.World, ch directChange) (directCheck, bool
 		if ch.Draft != nil {
 			msg = savedEditSecondPersonRefusal(ch.Draft)
 		}
+		refusalCode(p.r.Context(), codeSecondPerson)
 		apiError(p.w, http.StatusConflict, msg)
 		return directCheck{}, false
 	}

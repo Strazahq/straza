@@ -36,14 +36,51 @@ export const DESC_INPUT = "what it does";
 export const accessOf = (tool: string) => "access of " + tool;
 export const leftOutFold = (n: number) => n + (n === 1 ? " operation left out" : " operations left out");
 // noteWord is a note code of the import answer as the table shows it, such
-// as name-shortened as "name shortened".
-export const noteWord = (code: string) => code.replaceAll("-", " ");
+// as name-shortened as "name shortened". The notes on files have words of
+// their own, and noteHelp is the help beside them, the sentences of
+// internal/openapi/schema.go, "" for a note that needs none. Two notes name
+// what they are about, and their help says what a person can do in the
+// console.
+const FILE_NOTES: Record<string, [string, string]> = {
+  "file-size-set": ["100 MB limit set", "The OpenAPI file gives no size limit, so Straza set 100 MB."],
+  "file-size-from-text": ["limit from the text", "The size limit was read from a description."],
+  "file-guessed": ["file guessed", ""],
+  "file-unsure": ["may take a file", "A field may take a file, but this tool sends it as text."],
+  "file-left-out": ["file left out", "The API also takes a file with this call, but this tool sends none."],
+  "form-simplified": ["form simplified", "A list or an object of the form became one value."],
+};
+export const noteWord = (code: string) => FILE_NOTES[code]?.[0] ?? code.replaceAll("-", " ");
+// NoteAbout is what a note's help needs to know: the arguments or headers
+// the note is about, how the tool's body is sent, and whether the server
+// exists already, whose fixed headers stand on a card. A body that is one
+// file or holds one beside an object is no body without its mark, so its
+// help names no way to remove it.
+export type NoteAbout = { names?: string[]; encoding?: string; exists?: boolean };
+export function noteHelp(code: string, { names = [], encoding, exists }: NoteAbout = {}): string {
+  const list = names.join(" and "), one = names.length < 2;
+  if (code === "file-guessed" && names.length) {
+    const said = "The API file does not say that " + list + (one ? " takes" : " take") + " a file. Straza guessed it, so the agent gives the path of a file there, and Straza sends its content.";
+    return encoding === "raw" || encoding === "related" ? said : said + " If your agents write this text themselves, save the text of View as YAML as app.yaml, remove x-straza-file there, and hand it in with strazactl drafts create -f app.yaml.";
+  }
+  if (code === "header-not-sent" && names.length) {
+    return "The description names the " + (one ? "header " : "headers ") + list + ", and the API file does not list " + (one ? "it. If the API needs it, add it" : "them. If the API needs them, add them") +
+      " under Fixed headers " + (exists ? "on the Connection card." : "in the Server step.");
+  }
+  return FILE_NOTES[code]?.[1] ?? "";
+}
 // The parameters of a tool, under its row: where each travels, and the
 // input of its description.
 export const PARAMS_BUTTON = "parameters";
 export const PARAM_DESC_INPUT = "parameter description";
 export const REQUIRED = "required";
 export const IN_BODY = "body";
+// The argument address of a tool that sends a file to an address, as the
+// first of its parameters: its name, what Straza does with it, and the
+// labels of the hosts it may be at and of the tools whose answers it may
+// come from. fromNotTicked stands in the tool's row when one of those is
+// not ticked.
+export const ADDRESS = { name: "address", says: "Straza sends the file there without the server's credential.", at: "Only at", from: "Only from" };
+export const fromNotTicked = (name: string) => "Takes its address from " + name + ", which is not ticked.";
 // INCOMPLETE says the import route stopped before the end of the file.
 // INCOMPLETE_COMMAND is its end, drawn as code.
 export const INCOMPLETE_COMMAND = "strazactl apps import --openapi FILE --tag TAG -o server.yaml";

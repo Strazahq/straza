@@ -37,10 +37,9 @@ type serverScope struct {
 
 // serverScopeFor resolves the endpoint of the server name for one caller.
 // It returns nil when the caller's catalog, after the session's overlay hides
-// the tools its policy denies, holds no tool of that server, so an unknown
-// server, a stopped one and one the caller's roles do not reach look the
-// same. It reads the same in-memory catalog and overlay as /mcp, never the
-// database.
+// the tools its policy denies, holds no tool of that server: an unknown
+// server, a stopped one or one the caller's roles do not reach. It reads the
+// same in-memory catalog and overlay as /mcp, never the database.
 func (a *App) serverScopeFor(session string, sub policy.Subject, name string) *serverScope {
 	tier1 := a.catalogFor(sub.Roles)
 	sc := tier1.servers[name]
@@ -156,25 +155,34 @@ func (s *serverScope) viewsOn() bool {
 	return s != nil && s.cat.viewsOn
 }
 
-// notInCatalogMsg is the one refusal of a server endpoint whose server the
-// caller's catalog does not hold, the same sentence for an unknown, a stopped
-// and an ungranted server, so the endpoint does not reveal which servers
-// exist.
+// notInCatalogMsg is the refusal of a server endpoint for a server the
+// caller has no access row to, the same sentence for an unknown server and
+// for one that exists, served or not, so the endpoint does not reveal which
+// servers exist.
 func notInCatalogMsg(name string) string {
 	return fmt.Sprintf("Straza: no MCP server named %q is in your catalog. Check the name, or ask an administrator for access to it.", name)
 }
 
 // refuseServer answers any request on the endpoint of a server the caller's
 // catalog does not hold with JSON-RPC error -32602 and notInCatalogMsg, the
-// same for every name. A message without an id never reaches it, since
-// handleMCPPost answers one before the server scope. A tools/call and a
-// resources/read still leave one deny record whose reason is that sentence,
-// as a probe of an unbound tool does on /mcp, so a sweep of server names
-// reaches the SIEM. The server name and the tool name are the caller's, so
-// the answer and the record quote both cut by cutUnresolved.
-func (a *App) refuseServer(w http.ResponseWriter, r *http.Request, req rpcRequest, claims authn.Claims, name string) {
+// same for every name, or with unservedMsg when the caller has an access row
+// to a server that is not ready. The error then carries the data notReady, by
+// which a client knows that the same request can succeed later without a change
+// on its side. A message without an id never reaches it,
+// since handleMCPPost answers one before the server scope. A tools/call and
+// a resources/read still leave one deny record whose reason is that
+// sentence, as a probe of an unbound tool does on /mcp, so a sweep of server
+// names reaches the SIEM. The server name and the tool name are the
+// caller's, so the answer and the record quote both cut by cutUnresolved.
+func (a *App) refuseServer(w http.ResponseWriter, r *http.Request, req rpcRequest, claims authn.Claims, sub policy.Subject, name string) {
+	refusal := rpcError{Code: -32602, Message: a.unservedMsg(sub.Roles, name, req.Method == "tools/call")}
 	name = cutUnresolved(name)
-	msg := notInCatalogMsg(name)
+	if refusal.Message == "" {
+		refusal.Message = notInCatalogMsg(name)
+	} else {
+		refusal.Data = map[string]bool{"notReady": true}
+	}
+	msg := refusal.Message
 	switch req.Method {
 	case "tools/call":
 		var p struct {
@@ -189,5 +197,5 @@ func (a *App) refuseServer(w http.ResponseWriter, r *http.Request, req rpcReques
 		_ = json.Unmarshal(req.Params, &p)
 		a.auditViewDenied(r.Context(), claims, name, p.URI, msg)
 	}
-	writeRPCError(w, req.ID, -32602, msg)
+	writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": req.ID, "error": refusal})
 }

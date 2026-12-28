@@ -10,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 // TestAuditStreamDefaultBounds pins that a default deployment's STRAZA_AUDIT
@@ -59,7 +60,7 @@ func TestAuditStreamDefaultBounds(t *testing.T) {
 // audit stream cannot stop the relay, and with it revocation delivery.
 func TestAuditStreamCapKeepsPublishing(t *testing.T) {
 	cfg := config.Config{
-		DataDir: t.TempDir(),
+		DataDir: eventstest.Dir(t),
 		Events: config.Events{
 			Embedded:            true,
 			AuditStreamMaxAge:   time.Hour,
@@ -103,7 +104,7 @@ func TestAuditStreamCapKeepsPublishing(t *testing.T) {
 // derived defaults.
 func TestAuditStreamExplicitKnobs(t *testing.T) {
 	cfg := config.Config{
-		DataDir: t.TempDir(),
+		DataDir: eventstest.Dir(t),
 		Events: config.Events{
 			Embedded:            true,
 			AuditStreamMaxAge:   48 * time.Hour,
@@ -132,5 +133,30 @@ func TestAuditStreamExplicitKnobs(t *testing.T) {
 	}
 	if info.Config.MaxBytes != 5<<20 {
 		t.Errorf("MaxBytes = %d, want %d", info.Config.MaxBytes, 5<<20)
+	}
+}
+
+// TestAuditStreamAge pins the default age of the audit stream: 60 days, or
+// twice the retention of recorded text when that is longer. A shorter
+// retention shortens only the life of the text, because a record that the
+// chain has not taken when strazad goes down is gone once the stream drops
+// it.
+func TestAuditStreamAge(t *testing.T) {
+	t.Parallel()
+	const day = 24 * time.Hour
+	for _, tt := range []struct{ retention, set, want time.Duration }{
+		{0, 0, 60 * day},
+		{time.Hour, 0, 60 * day},
+		{30 * day, 0, 60 * day},
+		{183 * day, 0, 366 * day},
+		{time.Hour, 48 * time.Hour, 48 * time.Hour},
+		{183 * day, 48 * time.Hour, 48 * time.Hour},
+	} {
+		cfg := config.Config{Events: config.Events{AuditStreamMaxAge: tt.set}, Governance: config.Governance{CaptureRetention: tt.retention}}
+		for _, def := range streamDefsFor(cfg) {
+			if def.Name == "STRAZA_AUDIT" && def.MaxAge != tt.want {
+				t.Errorf("with a retention of %s and auditStreamMaxAge %s the stream keeps a record %s, want %s", tt.retention, tt.set, def.MaxAge, tt.want)
+			}
+		}
 	}
 }

@@ -60,7 +60,10 @@ vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/r
 // The session's admin grants: full by default, none for a server admin,
 // whose standing comes from the servers it administers.
 const sess = vi.hoisted(() => ({ grants: "full" }));
-vi.mock("@/lib/session", () => ({ snapshot: () => ({ user: "alice", roles: [], grants: sess.grants, expiresIn: 300, sessionID: "s1" }) }));
+vi.mock("@/lib/session", () => ({
+  snapshot: () => ({ user: "alice", roles: [], grants: sess.grants, expiresIn: 300, sessionID: "s1" }),
+  mayWrite: (area: string) => sess.grants === "full" || sess.grants.split(",").includes(area + ":write"),
+}));
 
 const app: AppRow = { id: "app-9", name: "demo-tools", runtime: "http", status: "running", reached_by: [] };
 

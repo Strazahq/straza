@@ -1,14 +1,15 @@
 import { describe, expect, it } from "vitest";
 import type { ManifestDoc } from "./api";
 import {
-  NO_SELECTION, accessProblem, baseProblem, carried, credentialHeader, descriptionProblem, editHeaders, fromFile, headerProblem, headerProblems, headerRow, headerRows, keyChanges, keysOf,
+  NO_SELECTION, accessProblem, addressFrom, addressProblem, baseProblem, carried, credentialHeader, descriptionProblem, editHeaders, fromFile, headerProblem, headerProblems, headerRow, headerRows, keyChanges, keysOf,
   membersOf, nameProblem, newerRows, replaceTools, restHeaders, restRuntime, sameValue, storedRows, tickedTools, ticksProblem, toolProblems, toolsReady, twinNames, withEdit,
-  withTick, withUpdate, type HeaderRow, type KeyChange, type Member, type RestBlock, type RestRows, type RestToolDoc,
+  withTick, withUpdate, type HeaderRow, type KeyChange, type Member, type RestBlock, type RestRows, type RestToolDoc, type Selection,
 } from "./rest-model";
 import {
   BASE_EMPTY, BASE_HTTPS, BASE_PARTS, DESCRIBE, HEADER_BAD, NAME_RULE, NAME_THE_HEADER, OVER_LIMIT, PICK_ONE, READ_OFF, HEADER_HOST, TYPE_AGAIN, VALUE_BAD, VALUE_MISSING,
   credentialTravels, headerFrames, headerOverrides, listedTwice, onlyStraza, otherMethod, servedTooLong, twinNamed,
 } from "./rest-words";
+import { FINISH, PLACE, RESERVE, UPLOAD, UPLOAD_KEY } from "@/test/address-fixture";
 import { INVOICES, importTool } from "@/test/rest-fixture";
 
 describe("the ticks of the Tools step", () => {
@@ -334,8 +335,28 @@ describe("the parameters and body members of a tool", () => {
     ["a tool with no parameters and no body", {}, []],
     ["a body of type array, whose items have no name", { body: { type: "array", items: { type: "string" } } }, []],
     ["a body without properties", { body: { type: "object" } }, []],
+    ["a body that is one text", { body: { type: "string" } }, []],
   ])("lists none for %s", (_case, more, want) => {
     expect(membersOf({ name: "t", access: "write", description: "T.", request: { method: "POST", path: "/t" }, ...more })).toEqual(want);
+  });
+
+  it("lists the limits of the files a member takes, and a body that is one file as the member body", () => {
+    const mark = { types: ["image/png"], maxBytes: 5 };
+    const file = { type: "string", "x-straza-file": mark };
+    const of = (body: Record<string, unknown>) => membersOf({ ...tool, params: undefined, body }).map((m) => [m.name, m.required, m.description, m.files]);
+    expect(of({ type: "object", required: ["a"], properties: { a: file, rows: { type: "array", items: { type: "object", properties: { b: file } } }, note: { type: "string" } } }))
+      .toEqual([["a", true, "", [mark]], ["rows", false, "", [mark]], ["note", false, "", undefined]]);
+    expect(of({ ...file, description: "The logo." })).toEqual([["body", true, "The logo.", [mark]]]);
+  });
+
+  it("keeps the description of a body that is one file when a newer file changes its limits", () => {
+    const whole = (maxBytes: number, description: string): RestToolDoc => ({ ...tool, body: { type: "string", description, "x-straza-file": { types: ["image/png"], maxBytes } } });
+    expect(fromFile(whole(5, "Mine."), whole(9, "Theirs.")).tool.body).toEqual({ type: "string", description: "Mine.", "x-straza-file": { types: ["image/png"], maxBytes: 9 } });
+    const form: RestToolDoc = { ...tool, params: undefined, body: { type: "object", properties: { pic: { type: "string", "x-straza-file": { types: ["image/png"], maxBytes: 9 } } } } };
+    expect(keyChanges({ ...whole(5, "Mine."), params: undefined }, form)).toEqual<KeyChange[]>([
+      { place: "body", name: "pic", where: "body", change: "added", fixed: [], files: [{ types: ["image/png"], maxBytes: 9 }] },
+      { place: "body", name: "body", where: "body", change: "removed", fixed: [], files: [{ types: ["image/png"], maxBytes: 5 }] },
+    ]);
   });
 
   it("writes an edited description where the manifest holds it, and keeps every other member", () => {
@@ -476,6 +497,72 @@ describe("the rows of a stored server's Change tools sheet", () => {
     const r = newerRows(STORED, [FILE[1]], storedRows(STORED));
     expect([...r.notInFile]).toEqual(["GET /invoices", "POST /invoices/{id}/send", "DELETE /customers/{id}"]);
     expect(tickedTools(r.tools, r.selection)).toEqual(STORED);
+  });
+});
+
+// A tool that sends a file to an address names in request.address.from the
+// tools whose answers hold it. The table cannot make one, and keeps one it
+// finds member for member.
+describe("a tool that sends a file to an address", () => {
+  const STORED = [RESERVE, UPLOAD, FINISH];
+  const was = storedRows(STORED);
+  const RESERVE_KEY = "POST /v1/appAssetLibraryImages";
+  const edited = (change: (s: Selection) => Selection, r: RestRows = was) => ({ ...r, selection: change(r.selection) });
+  const from = (r: RestRows) => tickedTools(r.tools, r.selection).find((t) => t.request.address)?.request.address?.from;
+  const says = (r: RestRows) => addressProblem(addressFrom(UPLOAD, r.tools, r.selection));
+
+  it("has a key of its method and hosts, and one of its own for a second tool of the same", () => {
+    expect(keysOf(storedRows([UPLOAD, { ...UPLOAD, name: "upload_again" }, RESERVE]).tools)).toEqual([UPLOAD_KEY, UPLOAD_KEY + " #2", RESERVE_KEY]);
+  });
+
+  it.each<[string, RestRows]>([
+    ["no edit", was],
+    ["another tool edited", edited((s) => withEdit(s, "PATCH /v1/appAssetLibraryImages/{id}", { name: "done", description: "Done." }))],
+    ["a file read again", newerRows(STORED, [importTool("POST", "/v1/appAssetLibraryImages", "images_create", "Creates one.", { request: RESERVE.request, body: RESERVE.body }), importTool("PUT", "/v1/other", "upload_send", "Other.")], was)],
+  ])("goes out member for member as stored after %s", (_case, r) => {
+    expect(tickedTools(r.tools, r.selection)[1]).toEqual(UPLOAD);
+    expect(toolsReady(r.tools, r.selection, "asc")).toBe(true);
+  });
+
+  it("changes in its name, description and access alone", () => {
+    const r = edited((s) => withEdit(s, UPLOAD_KEY, { name: "picture_send", description: "Sends one picture.", access: "destructive" }));
+    expect(tickedTools(r.tools, r.selection)).toEqual([RESERVE, { ...UPLOAD, name: "picture_send", description: "Sends one picture.", access: "destructive" }, FINISH]);
+    expect(JSON.stringify(UPLOAD)).toBe(JSON.stringify(STORED[1]));
+  });
+
+  // Each case is what the admin did to the rows, the tools the address
+  // comes from in the document that goes out, and the sentence of the row.
+  const FILE = [importTool("POST", "/v2/images", "asset_image_reserve", "Reserves an upload."), importTool("GET", "/v1/apps", "apps_list", "Lists the apps.")];
+  const read = newerRows(STORED, FILE, was);
+  const twoFrom: RestToolDoc = { ...UPLOAD, request: { ...UPLOAD.request, address: { hosts: ["*.blobstore.apple.com"], from: { asset_image_reserve: PLACE, asset_image_finish: "data.url" } } } };
+  const NOT_TICKED = (name: string) => "Takes its address from " + name + ", which is not ticked.";
+  const CASES: [string, RestRows, Record<string, string>, string][] = [
+    ["the tool renamed", edited((s) => withEdit(s, RESERVE_KEY, { name: "image_reserve" })), { image_reserve: PLACE }, ""],
+    ["the tool renamed and named back", edited((s) => withEdit(withEdit(s, RESERVE_KEY, { name: "x" }), RESERVE_KEY, { name: "asset_image_reserve" })), { asset_image_reserve: PLACE }, ""],
+    ["two tools that trade their names", edited((s) => withEdit(withEdit(s, RESERVE_KEY, { name: "asset_image_finish" }), "PATCH /v1/appAssetLibraryImages/{id}", { name: "asset_image_reserve" })), { asset_image_finish: PLACE }, ""],
+    ["the tool unticked", edited((s) => withTick(s, RESERVE_KEY, false)), { asset_image_reserve: PLACE }, NOT_TICKED("asset_image_reserve")],
+    ["the tool renamed and unticked", edited((s) => withTick(withEdit(s, RESERVE_KEY, { name: "image_reserve" }), RESERVE_KEY, false)), { image_reserve: PLACE }, NOT_TICKED("image_reserve")],
+    ["the tool unticked with its name emptied", edited((s) => withTick(withEdit(s, RESERVE_KEY, { name: "" }), RESERVE_KEY, false)), { asset_image_reserve: PLACE }, NOT_TICKED("asset_image_reserve")],
+    // The file holds the operation under a new path and the same name.
+    ["the file's tool of that name ticked in its place", edited((s) => withTick(withTick(s, RESERVE_KEY, false), "POST /v2/images", true), read), { asset_image_reserve: PLACE }, ""],
+    ["a tool of another name ticked in its place", edited((s) => withTick(withTick(s, RESERVE_KEY, false), "GET /v1/apps", true), read), { asset_image_reserve: PLACE }, NOT_TICKED("asset_image_reserve")],
+  ];
+  it.each(CASES)("names the tools its address comes from, with %s", (_case, r, want, sentence) => {
+    expect(from(r)).toEqual(want);
+    expect(says(r)).toBe(sentence);
+    expect(toolsReady(r.tools, r.selection, "asc")).toBe(sentence === "");
+  });
+
+  it("names the first of two tools that is not ticked, and takes a rename of either", () => {
+    const rows = storedRows([RESERVE, twoFrom, FINISH]);
+    const r = edited((s) => withTick(withEdit(s, RESERVE_KEY, { name: "reserve" }), "PATCH /v1/appAssetLibraryImages/{id}", false), rows);
+    expect(from(r)).toEqual({ reserve: PLACE, asset_image_finish: "data.url" });
+    expect(addressProblem(addressFrom(twoFrom, r.tools, r.selection))).toBe(NOT_TICKED("asset_image_finish"));
+  });
+
+  it("holds nothing back while the tool with the address is not ticked itself", () => {
+    const r = edited((s) => withTick(withTick(s, UPLOAD_KEY, false), RESERVE_KEY, false));
+    expect(toolsReady(r.tools, r.selection, "asc")).toBe(true);
   });
 });
 
@@ -861,6 +948,32 @@ describe("the rows of a newer file that changes a stored tool", () => {
     expect(r.updated.size).toBe(0);
     expect(tickedTools(r.tools, r.selection)).toEqual(STORED);
     expect(storedRows(STORED).updates.size).toBe(0);
+  });
+
+  // A file the reader guessed is a note on the stored tool that gains it,
+  // with the stored request and with the file's. A guess that the stored
+  // tool holds already, or that a kept member hides, is none.
+  const file = { type: "string", "x-straza-file": { types: ["*/*"], maxBytes: 5 } };
+  const text = { type: "string" };
+  const of = (properties: Record<string, unknown>) => ({ type: "object", properties });
+  it.each<[string, Record<string, unknown>, Record<string, unknown>, string[], string[]]>([
+    ["a new argument", of({ note: text }), of({ note: text, scan: file }), ["scan"], ["scan"]],
+    ["a text that becomes a file", of({ scan: text }), of({ scan: file }), ["scan"], ["scan"]],
+    ["a whole body", of({ note: text }), file, ["body"], ["body"]],
+    ["one beside a file stored already", of({ scan: file }), of({ scan: file, copy: file }), ["scan", "copy"], ["copy"]],
+    ["one of the same name in another place", of({ scan: file }), of({ scan: file, rows: { type: "array", items: of({ scan: file }) } }), ["scan"], ["scan"]],
+    ["a list of files", of({}), of({ scans: { type: "array", items: file } }), ["scans"], ["scans"]],
+    ["a file stored already", of({ scan: file }), of({ scan: file, cc: text }), ["scan"], []],
+    ["a member whose const is kept", of({ meta: of({ kind: { const: "a" }, scan: text }) }), of({ meta: of({ scan: file }), cc: text }), ["scan"], []],
+    ["no guess", of({}), of({ scan: file }), [], []],
+  ])("notes the guess of %s", (_case, was, now, names, want) => {
+    const stored = [{ ...STORED[1], body: was }];
+    const op = importTool("POST", "/invoices/{id}/send", "x", "X.", { params: STORED[1].params, body: now });
+    const r = newerRows(stored, [{ ...op, notes: ["file-size-set", ...(names.length ? ["file-guessed"] : [])], ...(names.length && { names: { "file-guessed": names } }) }], storedRows(stored));
+    expect(r.updates.size).toBe(1);
+    for (const rows of [r, withUpdate(r, SEND_KEY, true), withUpdate(withUpdate(r, SEND_KEY, true), SEND_KEY, false)]) {
+      expect([rows.tools[0].notes, rows.tools[0].names]).toEqual(want.length ? [["file-guessed"], { "file-guessed": want }] : [[], undefined]);
+    }
   });
 
   it("sends the updated tool after the update, and the stored one again after the undo", () => {

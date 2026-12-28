@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -28,7 +29,7 @@ const testSigningSecret = "8f742231b10c8538a610bffdff6d825b"
 // slackFake records calls and answers the three Web API methods we use.
 type slackFake struct {
 	srv     *httptest.Server
-	posted  int
+	posted  atomic.Int32 // two notifications can arrive at once
 	mu      sync.Mutex
 	updates []slackUpdate // every chat.update body, in arrival order
 	email   string        // users.info reply email
@@ -60,7 +61,7 @@ func newSlackFake(t *testing.T, email string, usersOK bool) *slackFake {
 	f := &slackFake{email: email, usersOK: usersOK}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/chat.postMessage", func(w http.ResponseWriter, r *http.Request) {
-		f.posted++
+		f.posted.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"ok":true,"ts":"111.222","channel":"C1"}`))
 	})
@@ -154,8 +155,8 @@ func TestSlackNotifyStoresRefs(t *testing.T) {
 	rec := recordFromStore(seeded)
 
 	sc.created(rec)
-	if fake.posted != 1 {
-		t.Errorf("chat.postMessage called %d times, want 1", fake.posted)
+	if n := fake.posted.Load(); n != 1 {
+		t.Errorf("chat.postMessage called %d times, want 1", n)
 	}
 	got, _ := h.st.Approvals().GetByID(context.Background(), rec.ID)
 	if got.ChannelRefs["slack_ts"] != "111.222" || got.ChannelRefs["slack_channel"] != "C1" {
@@ -213,7 +214,7 @@ func TestSlackCallbackSelfApproval(t *testing.T) {
 	rec, _ := h.svc.Request(context.Background(), req("s-1", requester.ID, "nova", spec))
 
 	resp := slackCallback(t, h, rec.ID, "approve", "approved", rec.ExpiresAt, "U-NOVA")
-	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "your own request") {
+	if resp.Code != http.StatusOK || !strings.Contains(resp.Body.String(), "you cannot approve it yourself") {
 		t.Fatalf("self-approval callback = %d %s", resp.Code, resp.Body.String())
 	}
 	got, _ := h.svc.Get(context.Background(), rec.ID)

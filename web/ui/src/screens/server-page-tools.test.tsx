@@ -13,7 +13,12 @@ vi.mock("@/lib/api", async (orig) => ({
   listApps: vi.fn(), listTools: vi.fn(), listBindings: vi.fn(), listAudit: vi.fn(), listChanges: vi.fn(), listSecrets: vi.fn(), listRoles: vi.fn(), listUsers: vi.fn(),
   catalogPreview: vi.fn(), getConfig: vi.fn(),
 }));
-vi.mock("@/lib/session", () => ({ adminAreas: vi.fn() }));
+vi.mock("@/lib/session", () => {
+  const adminAreas = vi.fn<() => Record<string, true> | null>();
+  // An area these suites name is one the session may write too.
+  const mayWrite = (area: string) => { const areas = adminAreas(); return areas === null || !!areas[area]; };
+  return { adminAreas, mayWrite, mayChange: (row?: { may_change?: boolean }) => mayWrite("apps") || !!row?.may_change };
+});
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 vi.mock("@/components/origin-line", () => ({ OriginLine: () => null }));

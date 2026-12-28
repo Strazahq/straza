@@ -43,6 +43,7 @@ type rpcRequest struct {
 type rpcError struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
+	Data    any    `json:"data,omitempty"`
 }
 
 func writeRPCResult(w http.ResponseWriter, id json.RawMessage, result any) {
@@ -98,7 +99,7 @@ func (a *App) gatewayAuth(w http.ResponseWriter, r *http.Request) (authn.Claims,
 	// the request path.
 	if minAtt := a.cfg.Governance.MinAttestation; minAtt != "" &&
 		config.AttestationRank(claims.Attestation) < config.AttestationRank(minAtt) {
-		msg := fmt.Sprintf("Straza: attestation level %q is below the required level %q. "+managedInstallStep, claims.Attestation, minAtt)
+		msg := attestationDenied(claims, minAtt)
 		a.auditDoorRefusal(r, claims, "attestation", msg)
 		apiError(w, http.StatusForbidden, msg)
 		return authn.Claims{}, policy.Subject{}, false
@@ -143,7 +144,7 @@ func (a *App) handleMCP(w http.ResponseWriter, r *http.Request) {
 		a.handleMCPPost(w, r, claims, sub)
 	case http.MethodGet:
 		if !refuseVersion(w, r) {
-			a.gateway.streams.serve(w, r, claims.Session)
+			a.gateway.streams.serve(w, r, claims.Session, claims.Subject, toolView(sub))
 		}
 	case http.MethodDelete:
 		if !refuseVersion(w, r) {
@@ -261,6 +262,10 @@ func parseErrorMsg(body []byte, err error) string {
 }
 
 func (a *App) handleMCPPost(w http.ResponseWriter, r *http.Request, claims authn.Claims, sub policy.Subject) {
+	if carriesFiles(r) {
+		a.handleUpload(w, r, claims, sub)
+		return
+	}
 	// What the request holds counts against the pod's memory budget from
 	// before its body is read until it is answered. A refusal here reads
 	// no body, so it comes before the bulk window.
@@ -298,7 +303,7 @@ func (a *App) handleMCPPost(w http.ResponseWriter, r *http.Request, claims authn
 			a.refuseMemoryFull(w, body, a.mem.refusalMsg(cost, memoryFullMsg, memoryTooLargeMsg))
 			return
 		}
-		r = r.WithContext(withHeldCharge(r.Context(), lease, heldCost(int64(len(body)))))
+		r = withFileClient(r.WithContext(withHeldCharge(r.Context(), lease, heldCost(int64(len(body))))))
 	}
 	if err != nil {
 		// A read that failed otherwise, as the read of a body shorter than
@@ -350,7 +355,7 @@ func (a *App) handleMCPPost(w http.ResponseWriter, r *http.Request, claims authn
 	var srv *serverScope
 	if name := r.PathValue("server"); name != "" {
 		if srv = a.serverScopeFor(claims.Session, sub, name); srv == nil {
-			a.refuseServer(w, r, req, claims, name)
+			a.refuseServer(w, r, req, claims, sub, name)
 			return
 		}
 	}

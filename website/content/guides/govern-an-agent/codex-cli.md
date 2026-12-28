@@ -1,6 +1,6 @@
 ---
 title: Codex CLI
-description: Codex CLI on this machine hands every tool call to your Straza policy, and you have seen a destructive command denied with a reason.
+description: Codex CLI on this machine hands every tool call to your Straza policy, and you have seen a sample command denied with a reason.
 summary: >-
   Codex CLI passes every tool call to `straza hook`, and the Straza background service decides
   it against a signed policy snapshot before the tool runs. Codex runs user-mode hooks only
@@ -11,7 +11,7 @@ weight: 20
 draft: false
 tested:
   version: v1.1.0-117-g106081a8
-  platform: An Alpine 3.20 container against a standalone server, as the local user alice enrolled by the device flow, where the SessionStart, deny, allow and no-session payloads and the managed-attestation refusal were fired, while straza install, the trust step in Codex, the doctor's codex-hooks line and straza uninstall were not run because this box never runs straza install and has no Codex, and the demo stack's guardrails reason was read from its seed policy and the agent-sam log instead of fired, because the demo stack takes no writes
+  platform: An Alpine 3.20 container against a standalone server, as the local user alice enrolled by the device flow, where the SessionStart, deny, allow and no-session payloads and the managed-attestation refusal were fired, while straza install, the trust step in Codex, the doctor's codex-hooks line and straza uninstall were not run because this box never runs straza install and has no Codex. On 2026-12-23 the call of the sample command ran in an Alpine 3.20 container against a standalone server that held the demo stack's guardrails
   date: 2026-10-06
   except: straza install, the trust step in Codex, the doctor's codex-hooks line and straza uninstall, which were not run
 applies_to: both
@@ -22,7 +22,7 @@ keywords: codex cli hooks enroll install harness
 ---
 
 
-You wire Codex CLI to Straza on the workstation where it runs. At the end, Codex hands every tool call to Straza before it runs it, and you have seen a destructive command denied with a reason.
+You wire Codex CLI to Straza on the workstation where it runs. At the end, Codex hands every tool call to Straza before it runs it, and you have seen a sample command denied with a reason.
 
 
 Codex uses the same hook contract as Claude Code. Before Codex runs a tool, it passes the call to `straza hook`, which hands it to `straza service`, the Straza background service on the machine, to decide against a signed policy snapshot the service holds. Its answer is an allow, or a deny with a reason that the model reads back. Codex also skips a hook until you trust its exact definition, so this page has one step more than the Claude Code page.
@@ -59,7 +59,7 @@ The wiring registers `straza hook --harness codex` on the seven Codex events Str
 {{< /details >}}
 
 
-The command above is the user-mode install. A fleet machine takes the managed install instead. So does any machine whose server runs the enterprise profile, because an enterprise server refuses a user-mode session by default. Either install works against a standalone server and the demo stack.
+The command above is the user-mode install. A fleet machine takes the managed install instead. So does any machine whose server runs the enterprise profile, because an enterprise server refuses a user-mode session by default. The managed install first needs the [Straza package]({{< relref "guides/operate/install.md" >}}), or the MSI on Windows. Either install works against a standalone server and the demo stack.
 
 {{< command terminal="Terminal" purpose="as an administrator" >}}
 ```sh
@@ -67,19 +67,19 @@ sudo straza install --managed --server https://straza.example.com codex
 ```
 {{< /command >}}
 
-`--server` names the server that the root-owned layout pins for every user of the machine, and the install refuses to run without it. Use your own address in place of the example. Each person still enrolls once as themselves, so every call is decided and audited as the person who made it. The background service reads that server from the managed layout when a person enrolls, so after an administrator points the layout at another server, each person runs `straza enroll` again, as [Move a machine to another server]({{< relref "guides/govern-an-agent/enroll-a-machine.md#move-a-machine-to-another-server" >}}) shows. It reads the snapshot keys the layout pins each time it fetches a new policy and when it starts.
+`--server` names the server that the root-owned layout pins for every user of the machine, and the install refuses to run without it. Each person still enrolls once as themselves, so every call is decided and audited as the person who made it. The background service reads that server from the managed layout when a person enrolls, so after an administrator points the layout at another server, each person runs `straza enroll` again, as [Move a machine to another server]({{< relref "guides/govern-an-agent/enroll-a-machine.md#move-a-machine-to-another-server" >}}) shows. It reads the snapshot keys the layout pins each time it fetches a new policy and when it starts.
 
 | Install | Who can change the wiring | Sessions attest as |
 |---|---|---|
 | User mode | You, and Codex runs it only after you trust it | `advisory` |
-| Managed | An administrator only. Codex trusts these hooks with no `/hooks` step, and a user cannot switch them off | `managed`, when the server holds the hashes of its files |
+| Managed | An administrator only. Codex trusts these hooks with no `/hooks` step, and a user cannot switch them off | `managed`, when the server holds the hash of its hook wiring |
 
 A user-scope Codex hook is advisory, because its user can always switch it off. The managed install writes `/etc/codex/requirements.toml`, or its Windows equivalent. It also pins `[features] hooks = true`, so a user's own `hooks = false` cannot disable the hooks. [Attestation levels]({{< relref "guides/govern-an-agent/enroll-a-machine.md#attestation-levels" >}}) explains how the server sets the level.
 
 ## Trust the hooks in Codex
 
 
-Codex skips a hook from a user-scope file until you review and trust its exact definition. Open Codex, run `/hooks`, and trust the Straza entries. Codex keys that trust to a hash of the definition, so a later re-install asks for it again. Writing `hooks.json` is not enough, which is why every user-mode install ends with this notice:
+Codex skips a hook from a user-scope file until you review and trust its exact definition. Open Codex, run `/hooks`, and trust the Straza entries. Codex keys that trust to a hash of the definition, so a re-install that changes the definition, for example after the `straza` binary moved, asks again. Writing `hooks.json` is not enough, which is why every user-mode install ends with this notice:
 
 ```text
 ACTION REQUIRED (codex will NOT run these hooks until you trust them):
@@ -124,9 +124,9 @@ printf %s '{"hook_event_name":"SessionStart"}' | straza hook --harness codex
 ```
 {{< /command >}}
 
-{{< see >}}Exit code 0, and a `systemMessage` with `Straza governance active:` followed by your identity, roles, server, policy snapshot and attestation.{{< /see >}}
+{{< see >}}Exit code 0, and a `systemMessage` with `Straza active:` followed by your username and the host of the server.{{< /see >}}
 
-The same answer carries the banner the model reads at the start of each session. [What the agent reads back]({{< relref "guides/govern-an-agent/what-the-agent-reads-back.md" >}}) quotes it in full.
+The same answer carries the sentence the model reads at the start of each session. [What the agent reads back]({{< relref "guides/govern-an-agent/what-the-agent-reads-back.md" >}}) quotes it in full.
 
 {{< fails >}}
 `attestation level "advisory" is below the required level "managed"`
@@ -136,23 +136,23 @@ The same answer carries the banner the model reads at the start of each session.
 ## Check a deny and an allow
 
 
-Send the hook a `Bash` call of a destructive command, the way Codex sends it.
+Send the hook a `Bash` call of a sample command, the way Codex sends it.
 
 {{< command terminal="Terminal" purpose="on the agent's machine" >}}
 ```sh
-printf %s '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}' | straza hook --harness codex
+printf %s '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo straza-should-block-this"}}' | straza hook --harness codex
 ```
 {{< /command >}}
 
 {{< see >}}The policy's reason on stderr, and exit code 2. Codex reads only stderr on a block and ignores the JSON that goes to stdout first.{{< /see >}}
 
 ```text
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: destructive command denied by the agent guardrails"}}
-Straza: destructive command denied by the agent guardrails
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: sample command denied by the agent guardrails"}}
+Straza: sample command denied by the agent guardrails
 ```
 
 
-That reason comes from the demo stack's guardrails policy. On a standalone server, the seeded `standalone-starter` PolicySet denies the same command for every identity, with the reason `Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.`
+That reason comes from the demo stack's guardrails policy. On a standalone server, the seeded `standalone-starter` PolicySet gives a reason that starts `Straza starter policy:`. On another server, send one your policy denies.
 
 
 Now send a safe command.
@@ -175,7 +175,7 @@ Codex checks hook output strictly for each event, so the only valid allow is no 
 ## Remove the wiring {.nostep}
 
 
-Run `straza uninstall codex` to remove the hook entries and the Straza block in `config.toml`. An MCP registration you wrote yourself stays. A managed install comes off with `sudo straza uninstall --managed codex`.
+Run `straza uninstall codex` to remove the hook entries and the Straza block in `config.toml`. An MCP registration you wrote yourself stays. An administrator unwires a managed install with `sudo straza uninstall --managed codex`. The managed config, `/etc/straza/config.yaml` on Linux and macOS, pins the server until the administrator deletes it.
 
 ## When a hook seems silent {.nostep}
 
@@ -188,7 +188,7 @@ When the server cannot be reached, the service keeps deciding for the offline gr
 ## When Codex adds a tool {.nostep}
 
 
-When a Codex release adds a tool that this Straza client does not know yet, the hook sends the tool as `other` with its own name and its input. Its audit record keeps that input as sent in `arguments`, as every tool's record does, so it can hold a secret the tool takes. An enterprise server denies it with a reason that names the tool and the rule that allows it, and a standalone server allows it by default. An admin allows, holds or denies exactly that tool with a rule of `tools: [other]` and `toolNames: {allow: [<name>]}`, with no Straza release, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows. A later Straza release puts the tool into its kind, and the rule keeps governing it.
+When a Codex release adds a tool that neither this Straza client nor your strazad knows yet, the hook sends the tool as `other` with its own name and its input. Its audit record keeps up to 8 KiB of that input as sent in `arguments`, as every harness tool's record does, so it can hold a secret the tool takes. An enterprise server denies it with a reason that names the tool and the rule that allows it, and a standalone server allows it by default. An admin allows, holds or denies exactly that tool with a rule of `tools: [other]` and `toolNames: {allow: [<name>]}`, with no Straza release, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows. A later strazad puts the tool into its kind, and the rule keeps governing it.
 
 {{< details summary="Write the rule in the console" >}}
 

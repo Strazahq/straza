@@ -34,7 +34,7 @@ import {
 } from "@/lib/save-words";
 import { openServer } from "@/lib/server-roles-words";
 import { REGISTER_NEEDS_GLOBAL } from "@/lib/server-words";
-import { adminAreas } from "@/lib/session";
+import { mayWrite } from "@/lib/session";
 import { navigate, setLeaveGuard } from "@/lib/router";
 import { routeByKey } from "@/lib/routes";
 import { IMPORT_RECORD, LEDE } from "@/lib/words";
@@ -93,11 +93,10 @@ export function AddServer() {
     set({ ...base, ...(fresh ? restCredential(answer.credential) : {}) });
   });
 
-  // Registering needs the apps grant: a session that administers servers
-  // through their admin roles reads why and where to go, and asks for none
-  // of the lists the wizard needs.
-  const areas = adminAreas();
-  const locked = areas !== null && !areas.apps;
+  // Registering writes the apps area: a session that administers servers
+  // through their admin roles, or that only reads servers, reads why and
+  // where to go, and asks for none of the lists the wizard needs.
+  const locked = !mayWrite("apps");
   const loadApps = React.useCallback(() => soft(listApps()).then((r) => setApps(Array.isArray(r) ? r : null)), []);
   React.useEffect(() => {
     let alive = true;
@@ -273,7 +272,7 @@ export function AddServer() {
   } else if (step === "tools") {
     body = answer && (
       <div className="flex flex-col gap-5">
-        <RestToolsTable tools={answer.tools} leftOut={answer.left_out} incomplete={answer.incomplete} selection={rest.selection} onSelection={rest.select} server={name} checked={checked.tools} />
+        <RestToolsTable tools={answer.tools} leftOut={answer.left_out} incomplete={answer.incomplete} selection={rest.selection} onSelection={rest.select} server={name} checked={checked.tools} headers={restHeaders(headers)} />
         <ManifestFold yaml={yaml} />
       </div>
     );
@@ -329,11 +328,11 @@ export function AddServer() {
         {push}
         <Button variant="ghost" onClick={another}>Add another server</Button>
         {!isRest && <Button variant="outline" onClick={() => setTestOpen(true)}>Test a call</Button>}
-        {!whatNextShown(landed.rows, landed.read) && <Button onClick={open}>{openServer(installed.name)}</Button>}
+        {!whatNextShown(landed.rows, landed.read, install.problem) && <Button onClick={open}>{openServer(installed.name)}</Button>}
       </>
     ) : (
       <>
-        {landed.read && landed.read.kind === "refused" && needsSecret(f) && <Button variant="outline" onClick={() => setStep("credential")} disabled={install.busy}>{SET_AGAIN}</Button>}
+        {landed.read && landed.read.kind === "refused" && needsSecret(f) && !install.problem?.stored && <Button variant="outline" onClick={() => setStep("credential")} disabled={install.busy}>{SET_AGAIN}</Button>}
         <Button variant="outline" onClick={() => void install.recheck()} disabled={install.busy}><RefreshCwIcon className={cn(install.busy && "animate-spin")} />{RECHECK}</Button>
         {push}
         <Button variant="ghost" onClick={open}>{finishLater(installed.name)}</Button>
@@ -363,7 +362,7 @@ export function AddServer() {
       />
       <div className="flex flex-1 flex-col gap-5 px-6 pt-5 pb-6">
         {/* What next ends the wizard, so every step reads as done there. */}
-        <StepStrip labels={steps.map((s) => SERVER_STEP[s])} at={step === "check" && landed && whatNextShown(landed.rows, landed.read) ? steps.length : at} />
+        <StepStrip labels={steps.map((s) => SERVER_STEP[s])} at={step === "check" && landed && whatNextShown(landed.rows, landed.read, install.problem) ? steps.length : at} />
         <div>
           <div className="flex flex-wrap items-baseline justify-between gap-x-4">
             <h2 ref={heading} tabIndex={-1} className="text-body leading-6 font-semibold text-foreground outline-none">{SERVER_STEP[step]}</h2>

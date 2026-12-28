@@ -32,6 +32,21 @@ Payload:
 | `localDefault` | Profile default effect for local tools (`allow` \| `deny`). |
 | `maxAgeSecs` | Offline grace bound: past `session expiry + maxAgeSecs` a client fails closed. |
 | `createdUnix` | Compile time (staleness surfacing). |
+| `toolNames` | Optional. For each harness, native tool names with their canonical kind and, where they differ from the kind's, the input keys that carry a command or paths. A client reads it only for a name its own table does not know, and a rule's deny in either reading stands (spec/hook-profile). |
+
+`toolNames` is a map from the harness name to a map of `kinds`, the native
+tool names with their kind, and `inputs`, absent when it is empty, the
+native tool names with a map of `command` and `paths`, each a list of input
+keys in the order they are tried. A name in `inputs` with an empty map has
+no command and no path, and a name that is missing there has the keys of
+its kind. A kind is one of `shell.exec`, `file.read`, `file.write`,
+`file.edit`, `net.fetch` and `task.spawn`. A name is not empty, has at most
+256 bytes and does not start with `mcp__`, and the table holds at most 512
+names over all harnesses. The producer refuses to compile a table that
+breaks one of these rules, and it writes the keys of every map of the table
+in the bytewise order of their encoding. A client MUST ignore an entry that
+breaks a rule, and the whole table when it holds more than 512 names, and it
+MUST keep the policy beside it.
 
 The snapshot id is the sha256 hex of the SIGNED envelope bytes: signing is
 deterministic (ed25519), so identical policy state reproduces identical
@@ -67,3 +82,4 @@ bytes and id.
   without one. The envelope is unchanged. This makes a request header
   required, which the additive-only rule forbids, and it is a stated
   exception because it lands before the first public version.
+- **Harness tool names** (2026-12-22): the payload gains the optional `toolNames`. Additive: `format` stays 1, a snapshot without the field has the bytes it had, and an older client ignores it.

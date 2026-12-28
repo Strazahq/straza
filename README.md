@@ -27,7 +27,7 @@
 </p>
 
 <p align="center">
-  <strong>Straza is under heavy development.</strong> v2.5.0 is the latest release. Read the release
+  <strong>Straza is under heavy development.</strong> v2.6.0 is the latest release. Read the release
   notes before you upgrade, and the <a href="https://docs.straza.ai/project/roadmap/">roadmap</a>
   for what comes next.
 </p>
@@ -78,9 +78,9 @@ Kubernetes MCP server, which the demo stack does not ship.</em></p>
 ## Run the whole stack on one machine
 
 The demo stack, `deploy/compose/eval-stack`, runs Straza with midPoint as the
-IGA, Keycloak and a working AI agent. It needs Docker with Compose 2.24 or later, 4 cores, 8 GB of
-memory with swap and 20 GB of free disk. `up.sh` publishes every port on every interface with
-public lab passwords, so run it on a trusted network only, or use the
+IGA, Keycloak and a working AI agent. It needs Docker Engine 25 or later with Compose 2.24 or
+later, 4 cores, 8 GB of memory with swap and 20 GB of free disk. `up.sh` publishes every port on
+every interface with public lab passwords, so run it on a trusted network only, or use the
 [loopback shape](https://docs.straza.ai/guides/operate/demo-stack-defaults/).
 
 ```sh
@@ -131,21 +131,21 @@ export STRAZA_HOME="$HOME/.straza"
 straza service
 ```
 
-In a third terminal, enroll this machine, sign in as `admin` in the browser, and run a destructive
-command:
+In a third terminal, enroll this machine, sign in as `admin` in the browser, and run a sample
+command that the starter policy denies:
 
 ```sh
 export STRAZA_HOME="$HOME/.straza"
 straza enroll --server http://127.0.0.1:8420
-straza exec -- rm -rf /tmp/x
+straza exec -- echo straza-should-block-this
 ```
 
 ```text
-Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.
+Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.
 ```
 
-The command never runs. `straza install claude-code` puts the same decision in front of every
-Claude Code tool call, and
+The command never runs, and without Straza it only prints its own words. `straza install claude-code`
+puts the same decision in front of every Claude Code tool call, and
 [Try it on one laptop](https://docs.straza.ai/evaluate/try-it-on-one-laptop/) goes on to an approval.
 
 <details>
@@ -211,7 +211,7 @@ happen in the [approver app](https://docs.straza.ai/guides/approve/phone/) or th
 ## Security model
 
 Straza fails closed. When `straza` needs the server for a decision and cannot reach it, it denies
-within 2 seconds. Straza does not govern what a model thinks or writes, does not protect an
+within about 4 seconds. Straza does not govern what a model thinks or writes, does not protect an
 endpoint from its own root and does not replace your IGA.
 
 [docs/compliance.md](docs/compliance.md) maps its controls to ISO/IEC 27001 Annex A and NIS2

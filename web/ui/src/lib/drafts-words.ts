@@ -6,7 +6,7 @@
 import type { ApiError, DraftDoor, DraftKind, DraftObjectName, DraftPrincipal, DraftState, FindingClass, GainOutcome } from "./api";
 import { CHANGE_WORD as DRAFT_CHANGE, OUTCOME_WORD } from "./chip-words";
 import type { ObjectsMove } from "./drafts-access";
-import { AGENT_LOOSEN_CODE, AGENT_REACH_CODE, agentAccepts, type ChangeCount, type ChangeWhat, type ConfirmBlock, type Shown } from "./drafts-model";
+import { AGENT_LOOSEN_CODE, AGENT_REACH_CODE, agentAccepts, type ChangeWhat, type ConfirmBlock, type Shown } from "./drafts-model";
 import { type Nouns, cap, counted } from "./object-words";
 import type { Bucket } from "./policy-model";
 import { list, plural } from "./policy-words";
@@ -126,7 +126,6 @@ export const IN_DRAFT_COLUMN = { kind: "Kind", name: "Name", change: "Change", d
 
 // What changes.
 export const CHANGES_TITLE = "What changes";
-const KIND_COUNTED: Record<DraftKind, [string, string]> = { App: ["MCP server", "MCP servers"], Role: ["role", "roles"], PolicySet: ["policy", "policies"] };
 export const ITEM_KIND: Record<DraftKind, string> = { App: "MCP server", Role: "Role", PolicySet: "Policy" };
 const ROLE_KIND: Record<string, string> = { application: "Application role", business: "Business role", approver: "Approver role", straza: "Straza role" };
 // roleKind names a role's kind as the Roles area does.
@@ -283,7 +282,7 @@ export const machineNote = (server: string) => "It matches any MCP server a pers
 export const appliesTo = (name: string | null) => "applies to " + (name === null ? "you" : name);
 // Details of Widens access: the versions the lines name, and the lines by
 // check code, with the warnings folded into them.
-export const VERSION_COLUMN = { name: "Policy rule", now: "Version now", after: "After publishing" };
+export const VERSION_COLUMN = { name: "Name", now: "Version now", after: "After publishing" };
 export const NO_VERSION = "none";
 export function checkLines(codes: { code: string; objects: string[] }[], folded: string[]): string {
   const parts = codes.map((c) => c.code + (c.objects.length ? " on " + c.objects.join(" and on ") : ""));
@@ -324,21 +323,6 @@ export const SHOW_TEXT = "Show the text";
 export const PICKS_MISSING = "Pick a value for every field.";
 
 // The publish dialog.
-export const publishTitle = (id: string) => "Publish draft " + id + "?";
-// publishOne titles the dialog of a draft that adds one object and changes
-// nothing else.
-export const publishOne = (name: string) => "Publish " + name + "?";
-const VERB: Record<ChangeWhat, string> = { new: "adds", changed: "changes", on: "turns on", off: "turns off", removed: "removes" };
-// goLive is the lead of the publish dialog: what publishing does to each
-// kind, by what it does, so a removal never reads as going live.
-export function goLive(counts: ChangeCount[]): string {
-  const phrases = (Object.keys(VERB) as ChangeWhat[])
-    .map((what) => counts.filter((c) => c.what === what))
-    .filter((cs) => cs.length)
-    .map((cs) => VERB[cs[0].what] + " " + list(cs.map((c) => plural(c.n, ...KIND_COUNTED[c.kind]))));
-  return phrases.length ? "Publishing " + list(phrases) + "." : "Publishing changes nothing.";
-}
-
 // Does is what publishing does to the objects a risk line names: a verb,
 // then the noun it counts in the singular and the plural.
 export type Does = [verb: string, one: string, many: string];
@@ -410,7 +394,6 @@ export const typePrompt = (verb: string): [string, string] => ["Type", "to " + v
 export const MATCHED = "Typed correctly.";
 export const typedWrong = (expect: string, verb: string) => "That is not " + expect + ". Type " + expect + " to " + verb + ".";
 export const BLOCKED = "You cannot confirm this block, because a line in it names something you may not read. Ask an admin who may read it to publish this draft.";
-export const ACK_MISSING = "Confirm each block to publish.";
 // sponsorLine tells the sponsor of the agent that proposed the draft that a
 // draft with a risk needs another admin while second-person publishing is on.
 export const sponsorLine = (agent: string, risky: boolean) =>
@@ -420,25 +403,19 @@ export const CANCEL = "Cancel";
 export const NOT_PUBLISHED = "Nothing was published.";
 export const publishedToast = (id: string) => "Draft " + id + " is live.";
 
-// The secret of a server with one shared secret and none stored: its row on
-// the server's card, its line under Checks, and the section of the publish
-// dialog that asks for it and stores it once the publish lands.
-export const SECRET_ROW = "Secret";
-export const SECRET_LINE = "None is stored yet. Whoever publishes this draft enters it in the publish dialog.";
+// The secret of a server that needs one with none stored: its line under
+// Checks, and the field of the publish dialog that asks for it and stores it
+// once the publish lands.
 export const SECRET_CHECKS_LINE = "Whoever publishes this draft enters it in the publish dialog.";
-export const secretsHead = (n: number) => (n === 1 ? "Secret" : "Secrets");
-export const secretsLead = (names: string[]) =>
-  names.length === 1
-    ? names[0] + " has no secret yet. Every call to it fails until one is stored."
-    : list(names) + " have no secret yet. Every call to them fails until one is stored.";
-export const secretLabel = (name: string) => "Secret of " + name;
+// secretLabel is the label of the field, takes the word of the server's
+// credential for what it takes, such as Private key.
+export const secretLabel = (name: string, takes: string) => takes + " of " + name;
 // secretHint names the agent that wrote the draft, which never sees the
 // secret, and leaves it out of a draft only people wrote.
 export const secretHint = (agent: string | null) =>
   "Stored encrypted and never shown again." + (agent ? " " + agent + ", the agent that wrote this draft, never sees it." : "");
 export const ADD_LATER = "Add it later";
 export const laterLine = (name: string) => name + " goes live with no secret. Every call fails until one is stored.";
-export const enterOr = (name: string) => "Enter the secret of " + name + ", or tick Add it later.";
 // notSent says a refused publish sent none of the n values typed, which the
 // dialog dropped.
 export const notSent = (n: number) =>
@@ -462,17 +439,11 @@ export const CLOSE = "Close";
 // Straza's own listing call carries. pin is the type, its plural and the
 // tool that lists them.
 type Pin = { type: string; plural: string; tool: string };
-export const SECRET_LINE_BOTH = "Neither its secret nor its listing credential is stored yet. Whoever publishes this draft enters both in the publish dialog.";
-export const leadBoth = (name: string, pin: Pin) =>
-  name + " has no secret and no listing credential yet, so every call to it fails and Straza cannot list its " + pin.plural + ".";
-export const leadListing = (name: string, pin: Pin) =>
-  name + " has no listing credential yet, so Straza cannot list its " + pin.plural + ".";
 export const listingLabel = (name: string) => "Listing credential of " + name;
 export const listingHint = (pin: Pin, agent: string | null) =>
   "Straza uses it only to list " + pin.plural + ". Stored encrypted and never shown again." +
   (agent ? " " + agent + ", the agent that wrote this draft, never sees it." : "");
 export const laterListing = (name: string, pin: Pin) => "Until the listing credential is set, only roles on every " + pin.type + " can use the " + pin.type + " tools of " + name + ".";
-export const enterListingOr = (name: string) => "Enter the listing credential of " + name + ", or tick Add it later.";
 export const storeListingRow = (name: string) => "Store the listing credential of " + name;
 export const listsSoon = (name: string, pin: Pin) => "Straza lists the " + pin.plural + " of " + name + " within about 30 seconds.";
 export const listingNotStored = (name: string) => "The listing credential of " + name + " was not stored.";

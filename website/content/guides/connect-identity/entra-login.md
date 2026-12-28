@@ -5,7 +5,7 @@ summary: >-
   People sign in to Straza with their Entra ID account, in a browser on the machine they
   enroll, and Straza never holds their password. You register Straza in Entra as a public
   client with a 127.0.0.1 redirect and the auth_time claim, and point strazad at your tenant.
-  Your IGA provisions the people over SCIM.
+  Your IGA provisions the people over SCIM, or Straza takes them from Entra.
 pagetype: how-to
 weight: 32
 draft: false
@@ -24,14 +24,14 @@ keywords: entra microsoft azure oidc login provider sign in browser
 
 You make Microsoft Entra ID the login provider of an enterprise Straza, as the admin of both. You register an app for Straza in the Microsoft Entra admin center, point strazad at your tenant, and enroll a machine. At the end people sign in to Straza with their Entra account, in a browser on the machine they enroll, and Straza never holds their password.
 
-The steps on this page were walked in an Entra lab tenant, apart from the answers that say they have not been seen from a real tenant.
+The steps were walked in an Entra lab tenant, except the redirect added in the manifest, the fixed loopback port, the sign-in with a code, and the answers marked as not seen from a real tenant.
 
 ## Before you start {.nostep}
 
 - An Entra role that registers applications and manages enterprise applications, such as Application Administrator.
 - Your tenant id, which the Overview page of Microsoft Entra ID shows as Tenant ID.
 - Access to strazad's configuration, and a person's Linux machine with the `straza` package, as [Enroll a machine]({{< relref "guides/govern-an-agent/enroll-a-machine.md" >}}) describes.
-- An identity manager that provisions people into Straza over SCIM, because the enterprise profile creates no user at sign-in.
+- An IGA tool that provisions people over SCIM, or the sync of [role groups in Entra]({{< relref "guides/connect-identity/entra-role-groups.md" >}}) set to read `people`, because the enterprise profile creates no user at sign-in.
 
 ## What depends on Entra {.nostep}
 
@@ -67,7 +67,7 @@ If the form refuses 127.0.0.1, add the redirect in the app's manifest instead. O
 
 In the older AAD Graph format, it goes under `replyUrlsWithType`, with the type `InstalledClient`. Either way, **Authentication** then lists it under **Mobile and desktop applications**. A redirect registered only as `http://localhost/callback` does not match, because Straza never sends localhost.
 
-Entra ignores the port of a 127.0.0.1 redirect of a desktop app, so a sign-in on the port that `straza enroll` picks matches the redirect without one. So leave `oidc.loopbackPort` at 0. If Entra refuses the redirect because of its port, register a fixed one instead, such as `http://127.0.0.1:8765/callback`, and set `oidc.loopbackPort: 8765` on strazad.
+Entra ignores the port of a 127.0.0.1 redirect of a desktop app, so leave `oidc.loopbackPort` at 0. If Entra refuses the redirect because of its port, register a fixed one instead, such as `http://127.0.0.1:8765/callback`, and set `oidc.loopbackPort: 8765` on strazad.
 
 ## Add the console address
 
@@ -91,7 +91,7 @@ Open **Token configuration**, press **Add optional claim**, pick the token type 
 
 Open **API permissions**, press **Add a permission**, pick **Microsoft Graph**, then **Delegated permissions**, and tick `openid` and `profile` under **OpenId permissions**. Then press **Grant admin consent** for your tenant, so nobody is asked to consent at their first sign-in.
 
-Straza asks for both scopes on every sign-in. With `profile`, Entra puts the person's object ID as `oid` and their `preferred_username` in the ID token, which strazad matches to the account your identity manager provisioned.
+Straza asks for both scopes on every sign-in. With `profile`, Entra puts the person's object ID as `oid` and their `preferred_username` in the ID token, which strazad matches to the person's account.
 
 ## Require assignment
 
@@ -100,7 +100,7 @@ In **Enterprise applications**, open **Straza**, then **Properties**, set **Assi
 ## Allow sign-in with a code
 
 
-Skip this step unless people need it. A machine with no display enrolls with `straza enroll --use-device-code`, which needs the device code flow, which Entra allows when you set **Allow public client flows** to **Yes** under **Authentication**, in **Advanced settings**. That setting also allows the password grant for this app, which hands a person's password to whatever program asks, so leave it off when nobody needs the code.
+Skip this step unless people need it. A machine with no display enrolls with `straza enroll --use-device-code`, which Entra allows when you set **Allow public client flows** to **Yes** under **Authentication**, in **Advanced settings**. That setting also allows the password grant for this app, which hands a person's password to whatever program asks, so leave it off when nobody needs the code.
 
 Microsoft's managed Conditional Access policy Block device code flow turns itself on in some tenants, and then `--use-device-code` fails whatever **Allow public client flows** says. A machine enrolled with a code is still refused while `governance.minSignIn` is `browser`, the enterprise default, so lower it to `code` only when you accept a sign-in that cannot show which machine it was approved for.
 
@@ -116,12 +116,12 @@ oidc:
   jitProvision: false
 ```
 
-`STRAZA_OIDC_ISSUER` and `STRAZA_OIDC_CLIENT_ID` are the environment forms of the first two keys. Write the issuer exactly as above, with `/v2.0` and no trailing slash, because it must equal the issuer in Entra's ID tokens. strazad reads the tenant's discovery document when it starts and refuses to start when it cannot reach it. Restart strazad after the change.
+`STRAZA_OIDC_ISSUER` and `STRAZA_OIDC_CLIENT_ID` are the environment forms of the first two keys. Write the issuer exactly as above, with `/v2.0` and no trailing slash, because it must equal the issuer in Entra's ID tokens. strazad reads the tenant's discovery document when it starts. When Entra does not answer, strazad starts anyway, logs a warning and asks again by itself, and nobody can sign in through Entra until it answers. Restart strazad after the change.
 
 ## How a token finds its account {.nostep}
 
 
-Entra writes the person's object ID into the ID token as `oid`, and it is the same for every app of your tenant. strazad first looks for the account whose `externalId` is that object ID, then for one whose `externalId` is the token's `sub`, which Entra makes different for each app. An account found by the `sub` gets the object ID as its `externalId` at that sign-in, and the audit trail records one `user.update` whose `changed` names `external_id`. When neither matches, the first sign-in links the account whose `userName` equals the token's `preferred_username`, if that account has no `externalId` yet, and stores the object ID as its `externalId`. Entra's `preferred_username` is usually the person's user principal name, so provision `userName` with the same value.
+Entra writes the person's object ID into the ID token as `oid`, and it is the same for every app of your tenant. strazad first looks for the account whose `externalId` is that object ID, then for one whose `externalId` is the token's `sub`, which Entra makes different for each app. An account found by the `sub` gets the object ID as its `externalId` at that sign-in, and the audit trail records one `user.update` whose `changed` names `external_id`. When neither matches, the first sign-in links the account whose `userName` equals the token's `preferred_username` in any upper and lower case, if that account has no `externalId` yet, and stores the object ID as its `externalId`. Entra's `preferred_username` is usually the person's user principal name, so provision `userName` with the same value.
 
 strazad reads `oid` only when `oidc.issuer` is one tenant's v2.0 issuer, written as the previous step shows. With any other issuer, the token's `sub` links the account.
 
@@ -177,7 +177,7 @@ Straza can also write one security group into Entra for each role and give the r
 ## Caveats {.nostep}
 
 
-Without `people` in `identity.entra.read`, disabling a person in Entra stops new sign-ins and enrollments and nothing more. Your IGA's SCIM deactivation cuts the person's running Straza sessions and refuses every check-in from their machines until your IGA reactivates them, so a leaver flow triggers both. With `people` in that setting, the sync of [role groups in Entra]({{< relref "guides/connect-identity/entra-role-groups.md" >}}) runs the same cut itself at its next pass after the disable in Entra. While Entra cannot sign anyone in, the break-glass admin still signs in through **Emergency sign-in** on the console's sign-in card, which opens Straza's own sign-in page, and mints a token there when strazactl is needed.
+Without `people` in `identity.entra.read`, disabling a person in Entra stops new sign-ins and enrollments and nothing more. Your IGA's SCIM deactivation cuts the person's running Straza sessions and removes their machine enrollments and approver devices. A reactivation does not bring them back, so the person enrolls again. A leaver flow therefore triggers both. With `people` in that setting, the sync of [role groups in Entra]({{< relref "guides/connect-identity/entra-role-groups.md" >}}) cuts the sessions and refuses the check-ins itself at its next pass after the disable in Entra. It keeps the machine enrollments and approver devices for a later enable. While Entra cannot sign anyone in, the break-glass admin signs in through **Emergency sign-in** on the console's sign-in card and mints a token there when strazactl is needed. That account starts with no password, so [set one]({{< relref "guides/operate/enterprise-shape.md#watch-one-replica-boot" >}}) beforehand.
 
 ## Next {.nostep}
 

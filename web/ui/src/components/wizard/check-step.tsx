@@ -39,8 +39,9 @@ function openNewRole(server: string) {
 
 // whatNextShown says the run landed whole on a server that runs and lists
 // a tool, the one outcome that ends on What next. Every other outcome keeps
-// the rows, the check's words and their doors.
-export const whatNextShown = (rows: Row[], read: HealthRead | null) => !!read && read.kind === "running" && rows.every((r) => r.state === "done");
+// the rows, the check's words and their doors, and so does a secret that is
+// stored and not loaded yet, whose sentence stands under the rows.
+export const whatNextShown = (rows: Row[], read: HealthRead | null, problem: Problem | null) => !!read && read.kind === "running" && rows.every((r) => r.state === "done") && !problem?.stored;
 
 type Tile = { key: RouteKey; kind: Kind; title: string; line: string; onClick: () => void };
 
@@ -109,13 +110,14 @@ function Snippet({ name, tools, rest }: { name: string; tools: string[]; rest?: 
 // CheckStep is what landed and what the server answered. A run that landed
 // whole on a server that runs ends on What next; any other outcome shows
 // the rows, the check's words and, once the server runs, the door to the
-// role that gives access to it.
+// role that gives access to it. A check that ran before the stored secret
+// was loaded says nothing about that secret, so its words stay away.
 export function CheckStep({ rows, read, name, tools, problem, onOpen, rest }: Props) {
-  if (whatNextShown(rows, read)) return <WhatNext name={name} tools={tools} onOpen={onOpen} rest={rest} />;
+  if (whatNextShown(rows, read, problem)) return <WhatNext name={name} tools={tools} onOpen={onOpen} rest={rest} />;
   return (
     <div className="flex flex-col gap-4">
       <Landed rows={rows} />
-      {read && (rest && read.kind !== "running"
+      {read && !(problem?.stored && read.kind !== "running") && (rest && read.kind !== "running"
         ? <div className="rounded-md border border-danger/40 bg-danger-bg px-3 py-2.5 text-dense text-foreground" data-health={read.kind}>{restNotLoaded(name)}</div>
         : <HealthBox read={read} />)}
       <ProblemBlock problem={problem} />

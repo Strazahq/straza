@@ -5,10 +5,12 @@ import { Button, DANGER_FILL } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { EmptyState } from "@/components/empty-state";
-import { FetchError, RefusedError } from "@/components/error-state";
+import { FetchError, RefusedError, StoredNote } from "@/components/error-state";
 import { HelpTip } from "@/components/help-tip";
 import { Chip, OutcomeChip, Pill, Tag } from "@/components/chip";
+import { FilePills } from "@/components/file-pills";
 import { KIND_ICON, KindTile } from "@/components/kind-icon";
+import { PATH_WRAP, PathText } from "@/components/path-text";
 import { PageHead } from "@/components/page-head";
 import { RoleKindTag } from "@/components/role-kind";
 import { ServerActivity } from "@/components/server-activity";
@@ -22,6 +24,7 @@ import { TestACall } from "@/components/test-a-call";
 import { SaveNoteLine, useDraftSave } from "@/components/use-draft-save";
 import { type ApiError, type AppRow, type BindingRow, type PreviewEntry, type RoleRow, type ToolRow, appLogs, catalogPreview, disableApp, enableApp, getConfig, listApps, listAudit, listBindings, listRoles, listTools, recheckApp } from "@/lib/api";
 import { OUTCOME_WORD, type Outcome } from "@/lib/chip-words";
+import { fileLimits, requestWords } from "@/lib/file-words";
 import { manifestYAML } from "@/lib/manifest";
 import {
   BANNER, FROM_SUMMARY, LAST_CALL_NOT_READABLE, LAST_CALL_UNREAD, NOT_CHECKED_YET, NO_MANIFEST_LINE, NO_ROLE_ACCESS, POLICY_NOT_READABLE, REACH_NOT_READABLE, REMOVE_DELETES, REMOVE_NO_ROLE, REMOVE_RULES_STAY,
@@ -32,8 +35,9 @@ import { navigate } from "@/lib/router";
 import { routeByKey } from "@/lib/routes";
 import { CHANGE_PATH_REST, ENABLE_REST, NO_TOOLS_REST, ONLY_GLOBAL_REST, PAUSE_REST, addressAndToolsHeld, runtimeOf } from "@/lib/runtime-words";
 import { REMOVE_OPEN, SAVE_DRAFT, removeTitle, removedToast } from "@/lib/save-words";
+import { storedNotLoaded } from "@/lib/say";
 import { TAB_ROLES, TOOLS_TAB_LINE } from "@/lib/server-roles-words";
-import { adminAreas } from "@/lib/session";
+import { adminAreas, mayChange, mayWrite } from "@/lib/session";
 import { notify } from "@/lib/notify";
 import { POLICY_HELP, aboutServer, absTime, noToolWords, probeSay, probeWords, reachedBy, relTimeText, removedAt, runWord } from "@/lib/words";
 import { downloadText } from "@/lib/utils";
@@ -60,7 +64,7 @@ const CODE = "rounded-md bg-muted px-1 font-mono text-caption text-foreground";
 type LastCall = { kind: "none" } | { kind: "reading" } | { kind: "unread" } | { kind: "closed" } | { kind: "call"; user: string; tool: string; t: string; verdict: string };
 type Data = { app: AppRow; tools: ToolRow[]; bindings: BindingRow[]; bindingsRead: boolean; roles: RoleRow[]; last: LastCall; toolsRead: boolean };
 type State = { kind: "loading" } | { kind: "missing" } | { kind: "locked"; message: string } | { kind: "error"; message: string } | { kind: "ready"; data: Data; problem: string | null; lastRead: Date };
-type Problem = { subject: string; unreachable: boolean; sentence: string };
+type Problem = { subject: string; unreachable: boolean; sentence: string; stored?: boolean };
 type Busy = "recheck" | "pause" | "enable" | null;
 
 // Run is one outcome in a tool's Policy cell: the word on the chip, the
@@ -138,7 +142,9 @@ function Banner({ app, reach, roles, last, reachReadable }: { app: AppRow; reach
 // card, onChange, and none for a server the console cannot change. A REST
 // API server's door opens its Change tools sheet, and held is the line
 // that stands in its place for a person who may not change its tools.
-function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, globalAdmin, onChange, held }: { app: AppRow; tools: ToolRow[]; bindings: BindingRow[]; roles: RoleRow[]; reachReadable: boolean; policyReadable: boolean; globalAdmin: boolean; onChange: (() => void) | null; held: string }) {
+// ownAdmin says the person changes this server through its admin role, so
+// the tab says where they give a role its tools.
+function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, ownAdmin, onChange, held }: { app: AppRow; tools: ToolRow[]; bindings: BindingRow[]; roles: RoleRow[]; reachReadable: boolean; policyReadable: boolean; ownAdmin: boolean; onChange: (() => void) | null; held: string }) {
   // No previews are asked for when the Policy column is not readable: the
   // preview is a read of the whole apps area, refused as the tool list was.
   const reach = policyReadable ? bindings.filter((b) => b.app === app.name).map((b) => b.role).filter((r, i, xs) => xs.indexOf(r) === i).sort() : [];
@@ -198,11 +204,11 @@ function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, 
   const exposedWords = offered === undefined || rest ? "" : offered === names.length ? "Every tool the server lists is exposed." : names.length + " of the " + offered + " tools the server lists are exposed.";
   return (
     <div>
-      {(exposedWords || onChange || !globalAdmin) && (
+      {(exposedWords || onChange || ownAdmin) && (
         <div className="mb-3 flex flex-wrap items-center gap-2" data-tools-head>
           <p className="min-w-0 flex-1 text-caption text-muted-foreground">{exposedWords}</p>
           {held && <span className="text-caption text-muted-foreground" data-held-door>{held}</span>}
-          {!globalAdmin && <span className="text-caption text-muted-foreground" data-roles-door>{TOOLS_TAB_LINE}</span>}
+          {ownAdmin && <span className="text-caption text-muted-foreground" data-roles-door>{TOOLS_TAB_LINE}</span>}
           {onChange && <Button variant="outline" size="sm" onClick={onChange}>Change tools</Button>}
         </div>
       )}
@@ -230,13 +236,13 @@ function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, 
               const rs = reachedBy(bindings, app.name, t.name);
               const how = howItRuns(t.name);
               const doc = rest ? docOf(t.name) : undefined;
-              const request = doc?.request ? [doc.request.method || "", doc.request.path || ""].filter(Boolean).join(" ") : "";
+              const request = requestWords(doc?.request);
               return (
                 <TableRow key={t.name} className="text-dense">
                   <TableCell className="align-top font-mono text-foreground">{t.name}</TableCell>
                   <TableCell className="whitespace-normal align-top text-text-2">{doc ? doc.description : t.description}</TableCell>
                   {rest && <TableCell className="align-top">{doc?.access && <Pill data-access={doc.access}>{doc.access}</Pill>}</TableCell>}
-                  {rest && <TableCell className="whitespace-normal align-top">{request && <Tag className="max-w-full whitespace-normal [overflow-wrap:anywhere]" data-request>{request}</Tag>}</TableCell>}
+                  {rest && <TableCell className="whitespace-normal align-top">{request && <Tag className={"max-w-full " + PATH_WRAP} data-request><PathText>{request}</PathText></Tag>}{/* The pills take the width the request gives the column, so a long type leaves What it does its room. */}<FilePills limits={fileLimits(doc?.body)} className="mt-1.5 min-w-[190px] [contain:inline-size]" /></TableCell>}
                   <TableCell className="align-top">{!reachReadable ? <span className="text-muted-foreground">not readable</span> : rs.length ? <span className="flex flex-wrap gap-y-1" data-reached-by>{rs.map((r) => <RoleKindTag key={r} name={r} role={roles.find((x) => x.name === r)} />)}</span> : <Pill>no role</Pill>}</TableCell>
                   <TableCell className="whitespace-normal align-top text-text-2">
                     {typeof how === "string" ? how : (
@@ -273,8 +279,9 @@ function ToolsTab({ app, tools, bindings, roles, reachReadable, policyReadable, 
 // that proposes drafts for a server a file names, and the install command
 // for a row that carries none, whose Overview has no Change button either.
 // A REST API server's path is its Tools tab and its Change buttons, named
-// only while it has a stored manifest those can edit.
-function ManifestTab({ app }: { app: AppRow }) {
+// only while it has a stored manifest those can edit. A person who may not
+// change the server reads the manifest alone.
+function ManifestTab({ app, canChange }: { app: AppRow; canChange: boolean }) {
   const yaml = app.manifest ? manifestYAML(app.manifest) : null;
   const file = app.file ? fileParts(app.file) : null;
   return (
@@ -289,7 +296,7 @@ function ManifestTab({ app }: { app: AppRow }) {
           {NO_MANIFEST_LINE}
         </p>
       )}
-      {runtimeOf(app) === "rest" ? (
+      {!canChange ? null : runtimeOf(app) === "rest" ? (
         yaml ? <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{CHANGE_PATH_REST}</p> : null
       ) : file && yaml ? (
         <p className="mt-1.5 text-caption text-muted-foreground" data-change-path>{"Change it on Overview. An edit of " + file.base + (file.dir ? " in " + file.dir : "") + " proposes a draft."}</p>
@@ -340,6 +347,9 @@ export function ServerPage({ id, tab }: Props) {
   const [problem, setProblem] = React.useState<Problem | null>(null);
   const [testOpen, setTestOpen] = React.useState(false);
   const [sheet, setSheet] = React.useState<ChangeWhich | null>(null);
+  // account is the account of a pasted key the Credential sheet opens with,
+  // and live hears whether its change was published before the sheet closed.
+  const [account, setAccount] = React.useState<{ fill: Record<string, string>; live: (yes: boolean) => void } | null>(null);
   const [upstreamTimeout, setUpstreamTimeout] = React.useState<number | null>(null);
   const [remoteRps, setRemoteRps] = React.useState<number | null>(null);
   const [, tick] = React.useState(0);
@@ -428,6 +438,11 @@ export function ServerPage({ id, tab }: Props) {
   // carries that heading itself.
   const refuse = (subject: string, err: ApiError) => {
     if (err.status === 401) return;
+    if (storedNotLoaded(err)) {
+      setProblem({ subject, unreachable: false, sentence: err.message, stored: true });
+      notify.warn(err.message);
+      return;
+    }
     const sentence = err.unreachable ? "Straza did not answer. Check the connection, then try again."
       : err.status === 404 ? subject + " refused: Straza no longer knows this MCP server. Reload the list."
         : subject + " refused: " + err.message.replace(/\.$/, "") + ".";
@@ -524,18 +539,21 @@ export function ServerPage({ id, tab }: Props) {
   // offered only to a session whose standing reaches that area.
   const areas = adminAreas();
   const canTest = areas === null || !!areas.policy;
-  // A session with the apps grant is the global admin of every server: it
-  // reaches the roles of any server and may widen a role holders were
-  // certified on, which the server's own admin may not.
-  const globalAdmin = areas === null || !!areas.apps;
-  // Removal stays with an apps grant, because it also deletes the office:
+  // A session that may write the apps area is the global admin of every
+  // server: it reaches the roles of any server and may widen a role holders
+  // were certified on, which the server's own admin may not.
+  const globalAdmin = mayWrite("apps");
+  // Removal stays with a global admin, because it also deletes the office:
   // a server admin pauses their server and never removes it.
   const canRemove = globalAdmin;
+  // The Change doors, Pause, Recheck and Enable stay off for a session that
+  // only reads this server.
+  const canChange = mayChange(app);
   // A REST API server's Tools tab opens its Change tools sheet, which only
   // a global admin may use. Every other kind's opens the Settings sheet.
   const kind = runtimeOf(app);
-  const toolsHeld = !!app.manifest && addressAndToolsHeld(kind, globalAdmin);
-  const changeTools = !app.manifest || toolsHeld ? null : () => setSheet(kind === "rest" ? "tools" : "settings");
+  const toolsHeld = !!app.manifest && canChange && addressAndToolsHeld(kind, globalAdmin);
+  const changeTools = !app.manifest || !canChange || toolsHeld ? null : () => setSheet(kind === "rest" ? "tools" : "settings");
   const ownedRoles = state.data.roles.filter((r) => r.server === app.name);
   const pinned = app.manifest?.straza?.objects;
   const shown = current === "objects" && !pinned ? "overview" : current;
@@ -553,7 +571,7 @@ export function ServerPage({ id, tab }: Props) {
           {remover.busy !== null && <Loader2Icon className="animate-spin" />} Remove server
         </Button>
       )}
-      {!stopped && (
+      {canChange && !stopped && (
         <Button variant="outline" onClick={() => setAsk("pause")} disabled={others("pause")} aria-busy={busy === "pause" || undefined}>
           {busy === "pause" && <Loader2Icon className="animate-spin" />} Pause
         </Button>
@@ -562,7 +580,7 @@ export function ServerPage({ id, tab }: Props) {
       <Button variant="outline" onClick={download} aria-disabled={!yaml || undefined} title={yaml ? undefined : "There is no stored manifest to download."}>
         <DownloadIcon /> Download app.yaml
       </Button>
-      {stopped ? (
+      {!canChange ? null : stopped ? (
         <>
           {recheckButton(false)}
           <Button onClick={enable} disabled={others("enable")} aria-busy={busy === "enable" || undefined}>
@@ -588,7 +606,7 @@ export function ServerPage({ id, tab }: Props) {
         {state.problem && <FetchError subject="MCP server" detail={state.problem} lastRead={state.lastRead} />}
         <Banner app={app} reach={reach} roles={state.data.roles} last={last} reachReadable={state.data.bindingsRead} />
         {remover.note && <SaveNoteLine note={remover.note} />}
-        {problem && (problem.unreachable
+        {problem && (problem.stored ? <StoredNote said={problem.sentence} /> : problem.unreachable
           ? <FetchError subject={problem.subject} heading={didNotRun(problem.subject)} detail={problem.sentence} />
           : <RefusedError subject={problem.subject} message={cap(problem.sentence.slice(problem.subject.length + " refused: ".length))} />)}
         <ObjectsReadContext.Provider value={objects}>
@@ -603,12 +621,12 @@ export function ServerPage({ id, tab }: Props) {
               <TabsTrigger value="manifest">Manifest</TabsTrigger>
             </TabsList>
           </div>
-          <TabsContent value="overview"><SetupCard app={app} read={objects} toolCount={names.length} onPublished={() => void load()} /><ServerOverview app={app} upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} onInspectAccess={() => navigate("servers", [id, "tools"], true)} onTest={canTest ? () => setTestOpen(true) : undefined} globalAdmin={globalAdmin} onChange={setSheet} onRefused={(err) => refuse("Secret", err)} /></TabsContent>
-          <TabsContent value="tools"><ToolsTab app={app} tools={tools} bindings={bindings} roles={state.data.roles} reachReadable={state.data.bindingsRead} policyReadable={state.data.bindingsRead && state.data.toolsRead} globalAdmin={globalAdmin} onChange={changeTools} held={toolsHeld ? ONLY_GLOBAL_REST : ""} /></TabsContent>
+          <TabsContent value="overview"><SetupCard app={app} read={objects} toolCount={names.length} onPublished={() => void load()} /><ServerOverview app={app} upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} onInspectAccess={() => navigate("servers", [id, "tools"], true)} onTest={canTest ? () => setTestOpen(true) : undefined} globalAdmin={globalAdmin} onChange={canChange ? setSheet : null} onRefused={(err) => refuse("Secret", err)} onUseAccount={(k) => new Promise((live) => { setAccount({ fill: { [k.key]: k.account }, live }); setSheet("credential"); })} /></TabsContent>
+          <TabsContent value="tools"><ToolsTab app={app} tools={tools} bindings={bindings} roles={state.data.roles} reachReadable={state.data.bindingsRead} policyReadable={state.data.bindingsRead && state.data.toolsRead} ownAdmin={canChange && !globalAdmin} onChange={changeTools} held={toolsHeld ? ONLY_GLOBAL_REST : ""} /></TabsContent>
           {pinned && <TabsContent value="objects"><React.Suspense fallback={null}><ServerObjects app={app} roles={state.data.roles} /></React.Suspense></TabsContent>}
           <TabsContent value="roles"><ServerRolesTab app={app} roles={ownedRoles} tools={tools} bindings={state.data.bindingsRead ? bindings : null} globalAdmin={globalAdmin} onChanged={() => void load()} /></TabsContent>
           <TabsContent value="activity"><ServerActivity app={app} /></TabsContent>
-          <TabsContent value="manifest"><ManifestTab app={app} /></TabsContent>
+          <TabsContent value="manifest"><ManifestTab app={app} canChange={canChange} /></TabsContent>
         </Tabs>
         </ObjectsReadContext.Provider>
       </div>
@@ -617,7 +635,7 @@ export function ServerPage({ id, tab }: Props) {
 
       {sheet && (
         <React.Suspense fallback={null}>
-          <ChangeSheet app={app} which={sheet} tools={names} upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} onClose={() => setSheet(null)} onSaved={() => { setSheet(null); void load(); }} />
+          <ChangeSheet app={app} which={sheet} tools={names} upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} fill={account?.fill} onClose={() => { setSheet(null); account?.live(false); setAccount(null); }} onSaved={() => { setSheet(null); void load(); account?.live(true); setAccount(null); }} />
         </React.Suspense>
       )}
 

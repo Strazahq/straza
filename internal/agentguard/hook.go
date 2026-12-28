@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net/url"
 	"strings"
 	"time"
 
@@ -132,7 +133,8 @@ func runHook(hio HookIO, store *Store, svc *localapi.Client, decider Decider) er
 func handleSessionStart(hio HookIO, store *Store, svc *localapi.Client, harness string, n Normalized) error {
 	start := time.Now()
 	tl := store.Trace()
-	ans, err := svc.StartSession(context.Background(), localapi.SessionRequest{Harness: windowOf(n), Folder: sessionFolder(n.Event.Workspace)})
+	ans, err := svc.StartSession(context.Background(), localapi.SessionRequest{Harness: windowOf(n), Folder: sessionFolder(n.Event.Workspace),
+		Process: harnessProcess()})
 	if err != nil {
 		journalDecision(tl, n, policy.Decision{Effect: policy.EffectDeny},
 			decisionFacts{start: start, failClosed: true})
@@ -140,20 +142,20 @@ func handleSessionStart(hio HookIO, store *Store, svc *localapi.Client, harness 
 	}
 	journalDecision(tl, n, policy.Decision{Effect: policy.EffectAllow},
 		decisionFacts{start: start, snapshot: ans.SnapshotID})
-	info := SessionInfo{User: ans.User, Roles: ans.Roles, SnapshotID: ans.SnapshotID,
-		Attestation: ans.Attestation, ServerURL: ans.ServerURL, Capture: ans.Capture, StartText: ans.StartText}
-	return encodeSessionStart(hio, harness, n.NativeEvent, GovernanceBanner(info), GovernanceUserLine(info))
+	info := SessionInfo{User: ans.User, ServerURL: ans.ServerURL, Capture: ans.Capture, StartText: ans.StartText}
+	return encodeSessionStart(hio, harness, n.NativeEvent, GovernanceBanner(harness, info), GovernanceUserLine(info))
 }
 
-// GovernanceUserLine is the human-visible one-liner (systemMessage) shown in
-// the harness transcript at session start.
+// GovernanceUserLine is the one line the person sees at session start
+// (systemMessage): that Straza is active, as whom and at which server. It is
+// also where the person is told that the session is recorded, so that notice
+// stays however short the line gets.
 func GovernanceUserLine(info SessionInfo) string {
-	snap := info.SnapshotID
-	if len(snap) > 12 {
-		snap = snap[:12]
+	server := info.ServerURL
+	if u, err := url.Parse(server); err == nil && u.Host != "" {
+		server = u.Host
 	}
-	line := fmt.Sprintf("🛡 Straza governance active: %s (%s) @ %s · policy %s · attestation %s",
-		info.User, strings.Join(info.Roles, ","), info.ServerURL, snap, info.Attestation)
+	line := fmt.Sprintf("🛡 Straza active: %s @ %s", info.User, server)
 	if info.Capture.Conversations {
 		line += " · conversations recorded " + RecordingWords(info.Capture.Mode)
 	}
@@ -170,22 +172,19 @@ func RecordingWords(mode string) string {
 }
 
 // GovernanceBanner is the agent's session-start context: the start text the
-// server sent, or StartText(info.User, false) when it sent none, then whether
-// policy records the conversation. An empty start text from the server
-// turns the governance paragraph off. It names no roles, server, snapshot or
-// attestation, because the agent cannot act on them and a long role list
-// costs tokens in every session. GovernanceUserLine shows them to the person.
-func GovernanceBanner(info SessionInfo) string {
-	text := StartText(info.User, false)
+// server sent, or StartText when it sent none. An empty start text from the
+// server turns it off. GovernanceUserLine tells the person who the session
+// acts as and whether it is recorded, on a screen: claude -p and codex exec
+// show no such line. Gemini never shows one, so there the context ends with
+// the recording sentence, also when the server turned the start text off.
+func GovernanceBanner(harness string, info SessionInfo) string {
+	text := StartText
 	if info.StartText != nil {
 		text = *info.StartText
 	}
-	if !info.Capture.Conversations {
+	if harness != "gemini" || !info.Capture.Conversations {
 		return text
 	}
-	// The recording sentence stays even when the server turned the start
-	// text off, because Gemini shows no session-start line to the person,
-	// so on Gemini this sentence is the only notice of the recording.
 	recorded := fmt.Sprintf("By policy, the prompts and responses of this session are recorded %s in the audit log.",
 		RecordingWords(info.Capture.Mode))
 	if text == "" {
@@ -194,25 +193,13 @@ func GovernanceBanner(info SessionInfo) string {
 	return text + " " + recorded
 }
 
-// StartText is the governance paragraph an agent reads at session start for
-// user. strazad writes it into its check-in answer, and the client uses its
-// own copy, with whoami false, only when the server sent none. It leaves
-// what to do after a denial to the denial's reason, because each reason
-// says whether a person can approve the call, the call needs changing, or a
-// later try may pass. whoami adds the sentence that names the whoami tool,
-// which strazad sets only when the session's policy lets it call the tool.
-func StartText(user string, whoami bool) string {
-	text := fmt.Sprintf("Straza governs this session as %q. "+
-		"Every tool call is checked against policy and recorded in the audit log. "+
-		"When a call is denied, tell the user what the reason says, then do what it says next: "+
-		"wait for a person's approval, change the call, or try once more later. "+
-		"A denial that says none of these is a policy decision, and the same call will be denied again. "+
-		"Do not try to reach the denied result another way.", user)
-	if whoami {
-		text += " To see what this session may do, call the straza__whoami tool of the straza MCP server."
-	}
-	return text
-}
+// StartText is what an agent reads at session start. strazad writes it into
+// its check-in answer, and the client uses its own copy only when the server
+// sent none. It stays in the model's context for the whole session, so it
+// holds only what changes how the agent acts, and it is the same for every
+// session: no user, no role, no server. The next step after a denial stands
+// in the denial's reason.
+const StartText = "When Straza denies a tool call, tell the user, follow the reason it gives, and do not work around it."
 
 // encodeDecision writes the decision in the harness's response dialect.
 // Only tool.pre / permission.request are enforceable; other events are

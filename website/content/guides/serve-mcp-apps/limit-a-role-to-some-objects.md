@@ -37,7 +37,7 @@ ghapp marks its own tools, so you write no declaration by hand. Each of its 14 r
 
 - ghapp running where strazad can reach it, started with `--http` on that address, with its App id and private key. The App on this page is installed on the organization `ghapp-straza-test`, whose repositories carry the custom property `team`, and ghapp starts with `GHAPP_MCP_ATTRIBUTES=team` so its listing reports it.
 - Two random values in ghapp's config. `GHAPP_MCP_GATEWAY_SECRET` is the server's own secret, which Straza sends on every tool call. `GHAPP_MCP_LISTING_TOKEN` opens `repo_list` alone and becomes the listing credential. The console can make this second value for you, and ghapp reads it when it starts.
-- A Straza global admin to add ghapp. From the pin to the roles, ghapp's own admin may do every Straza step in the console. For the strazactl steps, an admin API token in `STRAZA_API_TOKEN` that holds `apps:read`, `apps:write`, `drafts:read` and `drafts:write`, minted in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows. Reading the audit log needs a global admin or an admin role whose areas include `audit:read`, as [Delegated admin]({{< relref "guides/operate/delegated-admin.md" >}}) sets up.
+- A Straza global admin to add ghapp. From the pin to the roles, ghapp's own admin may do every Straza step in the console. For the strazactl steps, an admin API token in `STRAZA_API_TOKEN` that holds `apps:read`, `apps:write`, `drafts:read`, `drafts:write` and `audit:read`, minted in the console as [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) shows. Reading the audit log needs a global admin or an admin role whose areas include `audit:read`, as [Delegated admin]({{< relref "guides/operate/delegated-admin.md" >}}) sets up.
 - midPoint connected to Straza as [midPoint]({{< relref "guides/connect-identity/midpoint.md" >}}) sets it up, an admin API token with the scope `scim:read`, and a midPoint admin login for the assignment. Any SCIM client reads the same `covers` values.
 - An AI agent that calls through Straza's gateway, such as `joe-java-developer-agent` of the demo stack.
 
@@ -113,11 +113,11 @@ While ghapp's tools name repositories and nothing is pinned, Overview opens with
 
 The dialog `Pin repos on ghapp?` says what pinning does: `Straza will check every call against the repos the caller's role covers. Nobody's access changes when you pin: roles made before keep every repo.` Under it, **Object type** reads `repo`, **Read from** reads `the repo argument, on 14 of 15 tools`, and **Listed by** reads `repo_list, which reaches every repo`. A help icon under them says what happens when ghapp changes a mark later.
 
-Press **Save draft** to open the draft's page before anything goes live, or **Pin and publish** to make the draft and publish it in one step, as **Save and publish** does in the other editors. Either way the draft is checked and recorded. A draft with nothing to read publishes at once, with the toast `Repos are pinned on ghapp.`, and a warning, such as the one below, opens the publish dialog first. The draft is titled `Change server ghapp`. Its card shows the pinned type and the tool marks, each as the value now, an arrow and the value after publishing, and ends `No other field changes.` After **Save draft**, publish it with **Publish…** in the band at the top of the draft's page.
+Press **Save draft** to open the draft's page before anything goes live, or **Pin and publish** to make the draft and publish it in one step, as **Save and publish** does in the other editors. Either way the draft is checked and recorded. A draft with nothing to read publishes at once, with the toast `Repos are pinned on ghapp.`, and a warning, such as the one below, opens the publish dialog first. The draft is titled `Change server ghapp`. Its card shows **Pinned type** as the value now, an arrow and the value after publishing. After **Save draft**, publish it with **Publish…** in the band at the top of the draft's page.
 
 {{< fails >}}
 `ghapp is not running, so Straza cannot read its tool marks. Start it, then draft again.`
-: The dialog shows ghapp's own sentence in place of its buttons, and it does the same for a broken mark. Start ghapp, or fix the mark on its side, then press **Pin repos** again.
+: Here, and for a broken mark, only **Cancel** stays under Straza's sentence. Start ghapp, or fix the mark on its side, then press **Pin repos** again.
 {{< /fails >}}
 {{< /console >}}
 
@@ -181,7 +181,7 @@ The first command prints the `straza.objects` block that ghapp's marks declare. 
 {{< /cli >}}
 
 
-The draft's check compares the copy with ghapp's live tools. `repo_list` must be marked read-only, and `repo` must be a required string argument of every tool that names it. Until the next step, the check warns that ghapp has no listing credential yet, and that warning does not stop the publish. When ghapp already has roles, the first pin gives each of them `covers: every`, and the check says so, such as `Pinning repos on ghapp keeps today's reach: ghapp-devs now covers every repo. Narrow it in this draft or later.`
+The draft's check compares the copy with ghapp's live tools. `repo_list` must be marked read-only, and `repo` must be a required string argument of every tool that names it. The check also warns that ghapp has no listing credential yet. The publish dialog on the draft's page asks for it under **Sign-in**: paste the value of `GHAPP_MCP_LISTING_TOKEN` into **Listing credential** and skip the next step, or press **Add it later**. When ghapp already has roles, the first pin gives each of them `covers: every`, and the check says so, such as `Pinning repos on ghapp keeps today's reach: ghapp-devs now covers every repo. Narrow it in this draft or later.`
 
 {{< details summary="The pinned block, as a manifest file keeps it" >}}
 
@@ -249,7 +249,7 @@ Type the value of `GHAPP_MCP_LISTING_TOKEN` at the hidden prompt. The answer nam
 {{< /cli >}}
 
 
-Straza lists ghapp's repositories within about 15 seconds of the store. A listing credential can be stored only once the type is pinned, which is why this step follows the publish. Until one is stored, the Repos tab says `ghapp has no listing credential, so Straza cannot list its repos. Set one under Server authentication on Overview, or with strazactl apps secret set ghapp --listing.`, and `strazactl apps objects ghapp` says `ghapp has no listing credential, so Straza cannot list its repos. Add one with strazactl apps secret set ghapp --listing, then refresh with strazactl apps objects refresh ghapp.`
+Straza lists ghapp's repositories within about 15 seconds of the store. A listing credential can be stored only once the type is pinned, which is why this step follows the publish. Until one is stored, the Repos tab says `ghapp has no listing credential, so Straza cannot list its repos. Set one under Server authentication on Overview, or with strazactl apps secret set ghapp --listing.`, and `strazactl apps objects ghapp` says `ghapp has no listing credential, so Straza cannot list its repos. Set one on its server page under Server authentication, or with strazactl apps secret set ghapp --listing. Then press List again on its repos tab, or run strazactl apps objects refresh ghapp.`
 
 ## Check the list
 
@@ -556,7 +556,7 @@ A covered call then meets your policies like any other call. An approval that a 
 ## What ghapp promises {.nostep}
 
 
-Straza checks the repository a call names, and ghapp keeps the call to that repository. Every marked server makes three promises that Straza cannot check: a call touches only the object its argument names, the value names exactly one object at the time of the call, and the server accepts calls only from the gateway. Straza checks repositories in its gateway only, and its harness hooks never run this check, so an agent that reached ghapp some other way would meet no repository check. [Object marks for server authors]({{< relref "reference/object-marks.md#promises" >}}) states the promises for a server's author, and [the security model]({{< relref "security/security-model.md#the-object-boundary" >}}) draws the boundary.
+Straza checks the repository a call names, and ghapp keeps the call to that repository. Every marked server makes three promises that Straza cannot check: a call touches only the object its argument names, the value names exactly one object at the time of the call, and the server accepts calls only from the gateway. Straza checks repositories in its MCP gateway and before it issues a git grant. Its harness hooks never do, so an agent that reached ghapp some other way would meet no repository check. [Object marks for server authors]({{< relref "reference/object-marks.md#promises" >}}) states the promises for a server's author, and [the security model]({{< relref "security/security-model.md#the-object-boundary" >}}) draws the boundary.
 
 {{< details summary="How ghapp keeps them" >}}
 ghapp compares the name with GitHub's own spelling byte for byte and never follows a rename redirect. When a role on some repositories admitted the call, Straza sends the repository's id from its list as `params._meta["ai.straza/object-id"]`, and ghapp refuses the call when the name now leads to another id, such as a repository deleted and made again. It then makes a GitHub token for that one repository with only the tool's permissions. Its last guard is the caller: ghapp accepts the gateway secret, a token from a listed identity provider client whose only credential is Straza's client assertion key, and the listing token on `repo_list` alone.

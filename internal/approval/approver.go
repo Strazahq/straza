@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -83,14 +85,23 @@ type EnrollInput struct {
 	AttestationBlob  string
 	AppVersion       string // the app version the device reported, empty when none
 	AppBuild         int    // the app build the device reported, 0 when none
+
+	// Events answers the records of the enrollment, which are written in the
+	// transaction that stores the device. Nil writes none.
+	Events func(EnrollResult) ([]store.OutboxEvent, error)
 }
 
 // EnrollResult is what the API needs to mint the device token after enrolment
-// and to name the person whose enroll token was consumed in the audit record.
+// and to name the person whose enroll token was consumed in the audit record,
+// with the state of the new device and the reason of it.
 type EnrollResult struct {
-	DeviceID string
-	UserID   string
-	Username string
+	DeviceID     string
+	Name         string // the device's name as strazad keeps it
+	UserID       string
+	Username     string
+	State        string // allowed|pending
+	Reason       string
+	PendingUntil time.Time // zero for an allowed device
 }
 
 // EnrollTokenGrant is the one-time enroll credential; Token is the opaque
@@ -214,7 +225,11 @@ func (s *Service) MintEnrollToken(ctx context.Context, userID, channel string) (
 // ErrEnrollTokenUsed, and an unknown or expired token, a channel mismatch or
 // a disabled or lock-revoked bound user is ErrEnrollTokenInvalid. Only the
 // holder of the code learns that it was used. A code refused on its first
-// use does not say why.
+// use does not say why. The device is allowed, or it waits when the person
+// has a phone that can confirm it (newDeviceState). While another new
+// device holds the person's waiting place the answer is a
+// DeviceWaitingError and the code stays unspent. No name refuses a device
+// (keptDeviceName).
 func (s *Service) Enroll(ctx context.Context, in EnrollInput) (EnrollResult, error) {
 	if in.EnrollToken == "" {
 		return EnrollResult{}, ErrEnrollTokenInvalid
@@ -223,44 +238,58 @@ func (s *Service) Enroll(ctx context.Context, in EnrollInput) (EnrollResult, err
 	if _, err := parseP256SPKI(in.PublicKeyB64); err != nil {
 		return EnrollResult{}, ErrBadKey
 	}
-	tok, err := s.st.Approvers().ConsumeEnrollToken(ctx, sha256hex(in.EnrollToken), s.now())
+	code, err := s.readEnrollCode(ctx, in.EnrollToken)
+	if err != nil {
+		return EnrollResult{}, err
+	}
+	in.Name = withoutOwnCode(keptDeviceName(in.Name), in.PublicKeyB64)
+	// A code that opens nothing is refused above, so only the holder of a
+	// good one takes the lock.
+	s.enrollMu.Lock()
+	defer s.enrollMu.Unlock()
+	state, reason, err := s.newDeviceState(ctx, code, in)
+	if err != nil {
+		return EnrollResult{}, err
+	}
+	// From here on a client that leaves stops nothing, so no code is spent
+	// without a device because of it.
+	uctx, cancel := afterCommit(ctx)
+	defer cancel()
+	tok, err := s.st.Approvers().ConsumeEnrollToken(uctx, sha256hex(in.EnrollToken), s.now())
 	if errors.Is(err, store.ErrEnrollTokenUsed) {
 		return EnrollResult{}, ErrEnrollTokenUsed
 	}
 	if err != nil {
 		return EnrollResult{}, ErrEnrollTokenInvalid
 	}
-	u, err := s.st.Users().GetByID(ctx, tok.UserID)
-	if err != nil || u.Status != store.UserActive || s.userBlocked(u.ID) {
-		return EnrollResult{}, ErrEnrollTokenInvalid
-	}
-	// Channel scope: a token enrolls only its channel's platforms. Any other
-	// stamp fails closed, the empty one of an unscoped token minted before
-	// every token had a channel included. The token is already spent by the
-	// CAS above, so a mismatch burns it, matching every other post-consume
-	// failure, and answers the same coarse 401.
-	switch tok.Channel {
-	case EnrollChannelMobile:
-		if surfaceForPlatform(in.Platform) != "phone" {
-			return EnrollResult{}, ErrEnrollTokenInvalid
-		}
-	case EnrollChannelBrowser:
-		if surfaceForPlatform(in.Platform) != "browser" {
-			return EnrollResult{}, ErrEnrollTokenInvalid
-		}
-	default:
-		return EnrollResult{}, ErrEnrollTokenInvalid
-	}
-	dev, err := s.st.Approvers().InsertDevice(ctx, store.ApproverDevice{
-		UserID: tok.UserID, Name: in.Name, Platform: in.Platform, KeyAlg: in.KeyAlg,
-		PublicKey: in.PublicKeyB64, KeySecurityLevel: in.KeySecurityLevel,
-		AttestationKind: in.AttestationKind, AttestationBlob: in.AttestationBlob,
-		AppVersion: in.AppVersion, AppBuild: in.AppBuild,
-	})
+	// The token is already spent by the CAS above, so an inactive person or
+	// a platform outside the token's channel burns it, matching every other
+	// post-consume failure, and answers the same coarse 401.
+	u, err := s.enrollsFor(uctx, tok, in.Platform)
 	if err != nil {
 		return EnrollResult{}, err
 	}
-	return EnrollResult{DeviceID: dev.ID, UserID: tok.UserID, Username: u.Username}, nil
+	dev := store.ApproverDevice{
+		ID:     "apd_" + uuid.Must(uuid.NewV7()).String(),
+		UserID: tok.UserID, Name: in.Name, Platform: in.Platform, KeyAlg: in.KeyAlg,
+		PublicKey: in.PublicKeyB64, KeySecurityLevel: in.KeySecurityLevel,
+		AttestationKind: in.AttestationKind, AttestationBlob: in.AttestationBlob,
+		AppVersion: in.AppVersion, AppBuild: in.AppBuild, State: state, CreatedAt: s.now(),
+	}
+	res := EnrollResult{DeviceID: dev.ID, Name: dev.Name, UserID: tok.UserID, Username: u.Username, State: state, Reason: reason}
+	if state == store.ApproverPending {
+		res.PendingUntil = WaitEnds(dev)
+	}
+	var events []store.OutboxEvent
+	if in.Events != nil {
+		if events, err = in.Events(res); err != nil {
+			return EnrollResult{}, err
+		}
+	}
+	if err := s.storeNewDevice(ctx, dev, events...); err != nil {
+		return EnrollResult{}, err
+	}
+	return res, nil
 }
 
 // Decidable returns the pending records the bound user MAY decide, by
@@ -442,7 +471,8 @@ func (s *Service) History(ctx context.Context, userID, beforeID string, limit in
 }
 
 // DecideSigned verifies a hardware-signed mobile decision and applies it. Order:
-// verdict/timestamp/reason sanity → device row (revocation) + enrolled key →
+// verdict/timestamp/reason sanity → device row (revocation, and the state, so
+// a device that waits to be allowed decides nothing) + enrolled key →
 // ECDSA-P256 verify over the reconstructed message (built from PARSED fields,
 // never the raw body) → atomic single-use challenge consume (replay gate) → the
 // SAME authorization every lane runs via Decide (fresh role check, NHI
@@ -467,6 +497,9 @@ func (s *Service) DecideSigned(ctx context.Context, in SignedDecision) (Record, 
 	}
 	if err != nil || dev.UserID != in.DeciderUserID {
 		return Record{}, ErrDeviceRevoked
+	}
+	if err := DeviceStanding(dev, s.now()); err != nil {
+		return Record{}, err
 	}
 	pub, err := parseP256SPKI(dev.PublicKey)
 	if err != nil {

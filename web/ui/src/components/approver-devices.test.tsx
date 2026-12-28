@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { DevicesTab } from "./approver-devices";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -8,6 +8,7 @@ import { deviceNeedsLook, devicePasses, shortID } from "@/lib/approval-model";
 import {
   ATTESTATION_UNCHECKED,
   BY_PUSH,
+  CAN_APPROVE,
   DEVICE_CHIP,
   DEVICES_EMPTY_BODY,
   DEVICES_EMPTY_TITLE,
@@ -16,12 +17,14 @@ import {
   KEY_HELP,
   MUST_CHECK,
   MUST_CHECK_LINE,
+  NOT_ALLOWED,
   NOT_ATTESTED,
   REVOKE_DEVICE,
   SEEN_NEVER,
   SOFTWARE_BROWSER,
   SOFTWARE_KEY,
   SUBJECT_DEVICES,
+  WAITING_TO_BE_ALLOWED,
   devicesTotal,
   groupDevices,
   hideDevices,
@@ -267,7 +270,7 @@ describe("the approver devices tab", () => {
     await waitFor(() => expect(row("Pixel 8")).toBeTruthy());
     expect(row("Pixel 8").querySelector("[data-kind-icon]")?.getAttribute("data-kind-icon")).toBe("phone");
     expect(row("Firefox on Windows").querySelector("[data-kind-icon]")?.getAttribute("data-kind-icon")).toBe("browser");
-    expect((row("Pixel 8").closest("table") as HTMLElement).style.minWidth).toBe("984px");
+    expect((row("Pixel 8").closest("table") as HTMLElement).style.minWidth).toBe("1006px");
   });
 
   it("says what could not be read when the first read never arrives", async () => {
@@ -425,5 +428,119 @@ describe("the approver devices tab", () => {
     await userEvent.click(alice);
     expect(screen.getByRole("button", { name: hideDevices("alice") })).toBeTruthy();
     expect(document.querySelectorAll("[data-device]").length).toBe(10);
+  });
+});
+
+describe("a new device that waits or was not allowed", () => {
+  const MIN = 60000;
+  const phone = (id: string, name: string, extra: Partial<ApproverDeviceRow> = {}): ApproverDeviceRow => ({
+    id, user_id: "usr_lena", username: "lena", name, platform: "ios", key_security_level: "secure-enclave", attestation: "none",
+    enrolled_at: at(-24 * HOUR), last_seen: at(-HOUR), push_routes: 1, state: "allowed", can_confirm: false, ...extra,
+  });
+  const lenas = phone("apd_lena_iphone", "Lena's iPhone", { can_confirm: true });
+  const fresh = { enrolled_at: at(-3 * MIN), last_seen: null, push_routes: 0, platform: "android" };
+  const waiting = phone("apd_lena_pixel", "Pixel 8", { ...fresh, state: "pending", pending_until: at(12 * MIN) });
+  const ended = phone("apd_lena_edge", "Edge on Windows", { ...fresh, platform: "browser", state: "ended", pending_until: "2026-12-22T09:46:00Z" });
+  const laptop = phone("apd_lena_chrome", "Chrome on Windows", { platform: "browser" });
+
+  const show = async (list: ApproverDeviceRow[]) => {
+    vi.mocked(listApproverDevices).mockReset().mockResolvedValue(list);
+    vi.mocked(revokeApproverDevice).mockReset().mockResolvedValue({ status: "revoked" });
+    mount();
+    await waitFor(() => expect(row(list[0].name)).toBeTruthy());
+  };
+  const chipOf = (name: string) => row(name).querySelector("[data-device-state]");
+  const askFor = async (name: string) => {
+    await userEvent.click(within(row(name)).getByRole("button", { name: "Revoke " + name }));
+    return ask();
+  };
+
+  it("marks the device that waits with the time left, and the one that was not allowed with when the place frees", async () => {
+    await show([waiting, ended, lenas]);
+    expect([chipOf("Pixel 8")?.textContent, chipOf("Pixel 8")?.getAttribute("data-tone")]).toEqual([WAITING_TO_BE_ALLOWED, "warn"]);
+    expect(within(row("Pixel 8")).getByText("12 min left")).toBeTruthy();
+    expect(row("Pixel 8").querySelector("[data-last-seen]")?.textContent).toBe(SEEN_NEVER);
+    expect([chipOf("Edge on Windows")?.textContent, chipOf("Edge on Windows")?.getAttribute("data-tone")]).toEqual([NOT_ALLOWED, "danger"]);
+    expect(within(row("Edge on Windows")).getByText("Free again at 09:46 UTC")).toBeTruthy();
+    expect(within(row("Edge on Windows")).queryByText(/min left/)).toBe(null);
+    // A device that may approve is the normal row, with no chip of its own.
+    expect(chipOf("Lena's iPhone")).toBe(null);
+    expect(screen.queryByText(CAN_APPROVE)).toBe(null);
+  });
+
+  it("does not ask to check a device that approves nothing for its notifications", async () => {
+    await show([waiting, ended, lenas]);
+    expect(within(row("Pixel 8")).queryByText(MUST_CHECK)).toBe(null);
+    expect(within(row("Edge on Windows")).queryByText(MUST_CHECK)).toBe(null);
+    expect(devicePasses(waiting, "mustcheck")).toBe(false);
+    expect(devicePasses(ended, "mustcheck")).toBe(false);
+    expect(devicePasses({ ...lenas, push_routes: 0 }, "mustcheck")).toBe(true);
+  });
+
+  it.each([["one that waits", waiting], ["one that was not allowed", ended]])("revokes %s, which frees the place", async (_what, device) => {
+    await show([device, lenas]);
+    await userEvent.click(within(await askFor(device.name)).getByRole("button", { name: REVOKE_DEVICE }));
+    await waitFor(() => expect(revokeApproverDevice).toHaveBeenCalledWith(device.id));
+  });
+
+  // A device that waits or was not allowed never approved, so its revoke says
+  // that its person can set up a new one.
+  it.each([
+    ["a device that waits", waiting, "It can then no longer be allowed, and lena can set up a new device.", "Revoked. Pixel 8 can no longer be allowed."],
+    ["a device that was not allowed", ended, "This device cannot approve. Once it is revoked, lena can set up a new device at once.", "Revoked. lena can set up a new device."],
+    ["a device that approves", lenas, revokeBody("lena"), revokedToast("lena", "Lena's iPhone")],
+  ])("says on the revoke of %s what it does, and says so when it did", async (_what, device, body, toast) => {
+    await show([device, laptop]);
+    vi.mocked(notify.ok).mockClear();
+    const dialog = await askFor(device.name);
+    expect(dialog.querySelector("[data-slot=alert-dialog-description]")?.firstChild?.textContent).toBe(body);
+    await userEvent.click(within(dialog).getByRole("button", { name: REVOKE_DEVICE }));
+    await waitFor(() => expect(notify.ok).toHaveBeenCalledWith(toast));
+  });
+
+  it.each<[string, Partial<ApproverDeviceRow>, string, string]>([
+    ["allowed", { state: "allowed", pending_until: undefined }, revokeBody("lena"), revokedToast("lena", "Pixel 8")],
+    ["denied", { state: "ended" }, "This device cannot approve. Once it is revoked, lena can set up a new device at once.", "Revoked. lena can set up a new device."],
+  ])("follows a device that is %s while the dialog is open", async (_what, then, body, toast) => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      await show([waiting, lenas]);
+      vi.mocked(notify.ok).mockClear();
+      const dialog = await askFor("Pixel 8");
+      expect(dialog.textContent).toContain("It can then no longer be allowed");
+      vi.mocked(listApproverDevices).mockResolvedValue([{ ...waiting, ...then }, lenas]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(60000); });
+      expect(dialog.textContent).toContain(body);
+      await userEvent.click(within(dialog).getByRole("button", { name: REVOKE_DEVICE }));
+      await waitFor(() => expect(notify.ok).toHaveBeenCalledWith(toast));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // The person's next device pairs without being allowed when no phone is
+  // left that can confirm it, so a line under the revoke of a phone says so.
+  const NO_PHONE = "lena has no other phone, so the next device lena pairs approves at once, without being allowed.";
+  const NO_APP = "No other phone of lena runs an app that can confirm a device, so the next device lena pairs approves at once, without being allowed.";
+  const work = phone("apd_lena_work", "Work phone", { can_confirm: true });
+  const oldWork = { ...work, can_confirm: false };
+  const cases: [string, ApproverDeviceRow[], string, string | null][] = [
+    ["the person's only phone", [lenas], "Lena's iPhone", NO_PHONE],
+    ["the last phone beside a browser", [lenas, laptop], "Lena's iPhone", NO_PHONE],
+    ["the last phone beside one that only waits", [lenas, waiting], "Lena's iPhone", NO_PHONE],
+    ["the last phone beside another person's", [lenas, { ...pixel, can_confirm: true }], "Lena's iPhone", NO_PHONE],
+    ["a phone beside one that can confirm a device", [lenas, work], "Lena's iPhone", null],
+    ["a phone beside one with an older app", [lenas, oldWork], "Lena's iPhone", NO_APP],
+    ["a phone beside one an older strazad lists", [lenas, { ...work, can_confirm: undefined }], "Lena's iPhone", NO_APP],
+    ["a phone beside one with an older app and one that can confirm", [lenas, oldWork, phone("apd_lena_tab", "Galaxy Tab", { can_confirm: true })], "Lena's iPhone", null],
+    ["a phone beside one with an older app and another person's", [lenas, oldWork, { ...pixel, can_confirm: true }], "Lena's iPhone", NO_APP],
+    ["the phone with the older app beside one that can confirm", [lenas, oldWork], "Work phone", null],
+    ["a browser", [lenas, laptop], "Chrome on Windows", null],
+    ["a phone that waits", [waiting, lenas], "Pixel 8", null],
+  ];
+  it.each(cases)("says on the revoke of %s whether the next device pairs at once", async (_what, list, name, said) => {
+    await show(list);
+    const dialog = await askFor(name);
+    expect(dialog.querySelector("[data-last-phone]")?.textContent ?? null).toBe(said);
   });
 });

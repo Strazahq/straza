@@ -1,11 +1,13 @@
 package server
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/objects"
 	"github.com/strazahq/straza/internal/redact"
 	"github.com/strazahq/straza/internal/spine"
 )
@@ -87,6 +89,11 @@ func (a *App) handleSinksList(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, out)
 }
 
+// replayBusSilent answers a replay that waited too long for the event bus,
+// formatted with the wait and the events that went to the sink and left the
+// list before.
+const replayBusSilent = "The replay stopped, because the event bus did not answer for %s. %s went to the sink before that. Check that NATS runs, then replay again."
+
 // handleSinkReplay re-delivers a sink's parked events (oldest first, up to
 // limit per call, default and cap 1000) and reports what it moved and what
 // remains. Stops at the first refusal and says so; nothing is re-parked.
@@ -117,6 +124,15 @@ func (a *App) handleSinkReplay(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	res, err := spine.ReplaySink(r.Context(), a.bus, target, req.Limit, a.metrics)
+	a.auditSinkReplay(r, name, res, err)
+	if errors.Is(err, spine.ErrReplayBusSilent) {
+		went := fmt.Sprintf("%d events", res.Replayed)
+		if res.Replayed == 1 {
+			went = "1 event"
+		}
+		a.fail(w, r, http.StatusServiceUnavailable, fmt.Sprintf(replayBusSilent, humanDuration(spine.ReplayBusWait), went), fmt.Errorf("sink %s: %w", name, err))
+		return
+	}
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "replay failed; see strazad log", fmt.Errorf("sink %s: %w", name, err))
 		return
@@ -125,8 +141,24 @@ func (a *App) handleSinkReplay(w http.ResponseWriter, r *http.Request) {
 	// the request's correlation id, like every state-transition line.
 	a.reqlog(r.Context()).Info("sink replay", "component", "sink", "sink", name,
 		"replayed", res.Replayed, "remaining", res.Remaining, "stopped", res.Stopped)
-	a.emitEvent(r, "straza.audit.admin", map[string]any{"action": "sink.replay", "sink": name,
-		"replayed": res.Replayed, "remaining": res.Remaining, "stopped": res.Stopped})
 	writeJSON(w, http.StatusOK, map[string]any{"sink": name, "replayed": res.Replayed,
 		"remaining": res.Remaining, "stopped": res.Stopped})
+}
+
+// replayReasonMax is the most bytes of an error's text that the record of a
+// failed replay holds.
+const replayReasonMax = 300
+
+// auditSinkReplay writes the sink.replay record of a replay of sink that
+// ended with res, or with res and err. A failed one did not read how many
+// events remain, so its record gives none.
+func (a *App) auditSinkReplay(r *http.Request, sink string, res spine.ReplayResult, err error) {
+	data := map[string]any{"action": "sink.replay", "sink": sink, "replayed": res.Replayed}
+	if err != nil {
+		reason, _ := objects.Cut(err.Error(), replayReasonMax)
+		data["outcome"], data["reason"] = "failed", reason
+	} else {
+		data["remaining"], data["stopped"] = res.Remaining, res.Stopped
+	}
+	a.emitEvent(r, "straza.audit.admin", data)
 }

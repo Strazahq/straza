@@ -37,8 +37,8 @@ export const PAUSE_REST = "Its tools leave every session's list and new calls ar
 export const ENABLE_REST = "Straza loads its tools now and sends no request to the API.";
 
 // The log of a REST API server holds Straza's own lines about its state.
-export const LOG_HELP_REST = "A REST API server has no process. This log holds each change of its state, such as a fault in its document, and each failure to get its token. Calls and refusals are in Audit.";
-export const LOG_EMPTY_REST = "Nothing yet. A REST API server writes here when its state changes or its token cannot be fetched.";
+export const LOG_HELP_REST = "A REST API server has no process. This log holds each change of its state, such as a fault in its document, and each failure to get or sign its token. Calls and refusals are in Audit.";
+export const LOG_EMPTY_REST = "Nothing yet. A REST API server writes here when its state changes or its token cannot be fetched or signed.";
 
 // NO_TOOLS_REST is the Tools tab's empty line of a REST API server, whose
 // tools come from its document.
@@ -48,21 +48,22 @@ export const NO_TOOLS_REST = "No tools are loaded. The state on Overview says wh
 // credential sheet of a REST API server, because strazad refuses them a
 // change of credential.kind to or from service_token and of anything under
 // credential.serviceToken: Straza sends the server's secret to the token
-// address. ONLY_GLOBAL_SETS_TOKEN stands beside the row when another kind
-// is stored, ONLY_GLOBAL_CHANGES_TOKEN beside every other row when the
-// server's own token is.
+// address or signs tokens with it. ONLY_GLOBAL_SETS_TOKEN stands beside the
+// row when another kind is stored, ONLY_GLOBAL_CHANGES_TOKEN beside every
+// other row when the server's own token is.
 export const ONLY_GLOBAL_SETS_TOKEN = "Only a global admin sets a server's own token.";
 export const ONLY_GLOBAL_CHANGES_TOKEN = "Only a global admin changes a server's own token.";
 
 // TOKEN_DESC_REST is the long form of a person's own token on a REST API
 // server, which Straza stores without a test.
-const TOKEN_DESC_REST = "Each person pastes a token the API issued to them, once, on the Credentials tab of their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it.";
+const TOKEN_DESC_REST = "Each person pastes a token the API issued to them, once, under MCP servers on their self-service page. Straza encrypts it and adds it to that person's calls, so two people are two identities at the API. Straza does not test it.";
 
 // SERVICE_TOKEN_MORE is the long form of a server's own token, as
 // internal/manager gets it: HTTP Basic with the client id and the stored
-// secret, or an RS256 assertion signed with the stored key, renewed before
-// it expires and sent as Authorization: Bearer.
-const SERVICE_TOKEN_MORE = "Straza asks the token address for a token, with the client id and the stored client secret or with a request signed by the stored private key. It adds the token to every call as Authorization: Bearer and gets a new one when it expires. The API sees one identity. Straza's audit keeps the person or agent.";
+// secret or an RS256 assertion signed with the stored key at a token
+// address, or a token signed with the stored key, renewed before it
+// expires and sent as Authorization: Bearer.
+const SERVICE_TOKEN_MORE = "Straza gets a short-lived token at the token address, with the client id and the stored client secret or with a request signed by the stored private key. Or it signs the token itself with the stored private key, for an API without a token address. It adds the token to every call as Authorization: Bearer and renews it before it ends. The API sees one identity. Straza's audit keeps the person or agent.";
 
 // credentialMore is the long form of a credential kind on a runtime: on a
 // REST API server one shared secret goes with every call only, since Straza

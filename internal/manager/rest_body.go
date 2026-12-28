@@ -213,8 +213,8 @@ func compileSchema(m map[string]any, depth int) (*restSchema, bool) {
 		case "additionalProperties":
 			if closed, isBool := v.(bool); isBool {
 				s.closed = !closed
-			} else {
-				s.extra, ok = sub(v)
+			} else if s.extra, ok = sub(v); looseMark(v) {
+				ok = false
 			}
 		case "items":
 			s.items, ok = sub(v)
@@ -232,7 +232,7 @@ func compileSchema(m map[string]any, depth int) (*restSchema, bool) {
 			ok, s.konst = canon, &konst
 		case "uniqueItems":
 			s.unique, ok = v.(bool)
-		case "format", "title", "description", "default":
+		case "format", "title", "description", "default", restFileKey: // restCheck.files checked the last one
 		default:
 			ok = s.setBound(k, v)
 		}

@@ -18,20 +18,36 @@ func (a *App) emitEvent(r *http.Request, subject string, data map[string]any) {
 }
 
 // emitEventCtx is the context-only variant, for callers without a request
-// (snapshot service, background workers). The CE source carries the pod's
-// unique instance id so consumers can tell their own events from other
-// pods' (the convergence consumer skips self-events; in-process handlers
-// already applied the change). The chained records of straza.audit.admin,
-// straza.audit.authn and straza.audit.identity and the straza.identity.*
-// announcements are written even when ctx is cancelled, because the change
-// they record has already happened, and each insert waits at most
-// auditInsertTimeout for the store. Such a record whose insert fails is
-// tried once more, and one still not written is logged at Error with its
-// subject and action, never its fields, and counted in
-// straza_outbox_records_lost_total. An event on any other subject is tried
-// once, on the caller's context.
+// (snapshot service, background workers).
+// It logs an event that storeEvent could not write: a record at Error with
+// its subject and action, never its fields, and counted in
+// straza_outbox_records_lost_total, and any other event at Warn.
 func (a *App) emitEventCtx(ctx context.Context, subject string, data map[string]any) {
-	record := false
+	record, err := a.storeEvent(ctx, subject, data)
+	switch {
+	case err == nil:
+	case record:
+		a.recordLost()
+		action, _ := data["action"].(string)
+		a.reqlog(ctx).Error("outbox: a record could not be written after one retry, so the change it records stands without it on the audit chain",
+			"subject", subject, "action", action, "err", err)
+	default:
+		a.log.Warn("outbox insert failed", "subject", subject, "err", err)
+	}
+}
+
+// storeEvent inserts one event into the outbox. The CE source carries the
+// pod's unique instance id so consumers can tell their own events from
+// other pods' (the convergence consumer skips self-events; in-process
+// handlers already applied the change). The chained records of
+// straza.audit.admin, straza.audit.authn and straza.audit.identity and the
+// straza.identity.* announcements are written even when ctx is cancelled,
+// because what they record has already happened. Each insert of one waits at
+// most auditInsertTimeout for the store, and one that fails is tried once
+// more. record says that the event is one of them. An event on any other
+// subject is tried once, on the caller's context. The caller logs or answers
+// an error.
+func (a *App) storeEvent(ctx context.Context, subject string, data map[string]any) (record bool, err error) {
 	switch {
 	case subject == "straza.audit.admin", subject == "straza.audit.authn", subject == "straza.audit.identity",
 		strings.HasPrefix(subject, "straza.identity."):
@@ -48,25 +64,14 @@ func (a *App) emitEventCtx(ctx context.Context, subject string, data map[string]
 	// requireAdmin stored in the context: cloudEvent is the one seam that
 	// stamps it, for every emit site and for the records of a publish.
 	ev, err := a.cloudEvent(ctx, subject, data)
-	if !record {
-		if err == nil {
-			_, err = a.store.Outbox().Insert(ctx, ev)
-		}
-		if err != nil {
-			a.log.Warn("outbox insert failed", "subject", subject, "err", err)
-		}
-		return
-	}
-	if err == nil {
+	switch {
+	case err != nil:
+	case record:
 		err = a.insertRecord(ctx, ev)
+	default:
+		_, err = a.store.Outbox().Insert(ctx, ev)
 	}
-	if err == nil {
-		return
-	}
-	a.recordLost()
-	action, _ := data["action"].(string)
-	a.reqlog(ctx).Error("outbox: a record could not be written after one retry, so the change it records stands without it on the audit chain",
-		"subject", subject, "action", action, "err", err)
+	return record, err
 }
 
 // recordLost counts one record that could not be written to the outbox

@@ -233,7 +233,7 @@ func TestSelfRead(t *testing.T) {
 	}
 }
 
-// TestRootRedirect pins the door: GET / answers 302 to /approvals/ (302 not
+// TestRootRedirect pins the door: GET / answers 302 to /console/ (302 not
 // 301: the door choice must stay revisable without fighting browser caches).
 func TestRootRedirect(t *testing.T) {
 	t.Parallel()
@@ -249,7 +249,7 @@ func TestRootRedirect(t *testing.T) {
 	if resp.StatusCode != http.StatusFound {
 		t.Fatalf("GET / = %d, want 302", resp.StatusCode)
 	}
-	if loc := resp.Header.Get("Location"); loc != "/self-service/" {
-		t.Fatalf("GET / Location = %q, want /self-service/", loc)
+	if loc := resp.Header.Get("Location"); loc != "/console/" {
+		t.Fatalf("GET / Location = %q, want /console/", loc)
 	}
 }

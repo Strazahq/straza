@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"strconv"
 	"unicode/utf8"
 
@@ -54,11 +55,13 @@ func printedLen(s string) int64 {
 }
 
 // answerSize answers the bytes a call's result holds, the sum of the
-// lengths of its strings and its binary data, and the length json.Marshal
-// prints for it. It walks the content items, the structured content and
+// lengths of its strings and its binary data, the length json.Marshal
+// prints for it, and what its content items and the values of its structured
+// content and _meta hold, priced as valueCount prices their JSON. It walks the content items, the structured content and
 // the _meta without allocating in proportion to the answer, and sizes an
-// item or value of a type it does not know by marshaling that one.
-func answerSize(res *mcp.CallToolResult) (answerBytes, printedBytes int64) {
+// item or value of a type it does not know, and the requests of an answer
+// that asks for input, by marshaling that one.
+func answerSize(res *mcp.CallToolResult) (answerBytes, printedBytes, valueBytes int64) {
 	var s answerSizer
 	s.lit(len(`{"content":}`))
 	if len(res.Meta) > 0 {
@@ -73,14 +76,33 @@ func answerSize(res *mcp.CallToolResult) (answerBytes, printedBytes int64) {
 	if res.IsError {
 		s.lit(len(`,"isError":true`))
 	}
-	return s.data, s.printed
+	s.field("resultType", resultTypeOf(res))
+	if len(res.InputRequests) > 0 {
+		s.lit(len(`,"inputRequests":`))
+		s.marshaled(res.InputRequests)
+	}
+	s.field("requestState", res.RequestState)
+	return s.data, s.printed, s.values
 }
 
-// serverText answers the text of err that Manager.Call books, and "" for
+// resultTypeField is where the SDK keeps the result type of an answer.
+var resultTypeField, _ = reflect.TypeFor[mcp.CallToolResult]().FieldByName("resultType")
+
+// resultTypeOf answers the result type of res, which the SDK keeps as the
+// server sent it, any string of any length, and shows only in the JSON it
+// prints. It is empty for an SDK without the field.
+func resultTypeOf(res *mcp.CallToolResult) string {
+	if resultTypeField.Index == nil {
+		return ""
+	}
+	return reflect.ValueOf(res).Elem().FieldByIndex(resultTypeField.Index).String()
+}
+
+// serverText answers the text of err that Manager.Do books, and "" for
 // nil. Any error may quote what a server sent, so the text of every error
 // is booked. The message of a JSON-RPC error the server answered is read
 // from the SDK's error. The text of the cause of a call that may have run,
-// which Manager.Call also scans and logs, and of any other error is read
+// which Manager.Do also scans and logs, and of any other error is read
 // once through Error.
 func serverText(err error) string {
 	if err == nil {
@@ -98,7 +120,7 @@ func serverText(err error) string {
 
 // answerSizer adds up what answerSize answers.
 type answerSizer struct {
-	data, printed int64
+	data, printed, values int64
 }
 
 // lit counts n bytes of JSON that are no part of the answer's own data.
@@ -142,6 +164,7 @@ func (s *answerSizer) contents(items []mcp.Content, wire bool) {
 		return
 	}
 	s.lit(len("[]") + max(len(items)-1, 0))
+	s.values += int64(listHeld + max(len(items)-1, 0)*commaHeld + len(items)*objectHeld)
 	for _, c := range items {
 		s.content(c, wire)
 	}
@@ -187,16 +210,20 @@ func (s *answerSizer) content(c mcp.Content, wire bool) {
 			s.lit(len(`,"resource":{"uri":}`))
 			s.str(r.URI)
 			s.field("mimeType", r.MIMEType)
-			s.field("text", r.Text)
 			if r.Blob != nil {
+				// JSON leaves out a text beside a blob, and the answer holds it.
 				s.lit(len(`,"blob":`))
 				s.blob(r.Blob)
+				s.data += int64(len(r.Text))
+			} else {
+				s.lit(len(`,"text":`))
+				s.str(r.Text)
 			}
 			s.meta(r.Meta)
 		}
 		s.meta(c.Meta)
 		s.annotations(c.Annotations)
-	case *mcp.ToolUseContent:
+	case *mcp.ToolUseContent: //nolint:staticcheck // SA1019: a server on mcphold.Revision may send it
 		if wire {
 			s.marshaled(c)
 			return
@@ -210,7 +237,7 @@ func (s *answerSizer) content(c mcp.Content, wire bool) {
 			s.object(c.Input)
 		}
 		s.meta(c.Meta)
-	case *mcp.ToolResultContent:
+	case *mcp.ToolResultContent: //nolint:staticcheck // SA1019: a server on mcphold.Revision may send it
 		if wire {
 			s.marshaled(c)
 			return
@@ -278,7 +305,7 @@ func (s *answerSizer) annotations(a *mcp.Annotations) {
 		s.lit(len(`"lastModified":`))
 		s.str(a.LastModified)
 	}
-	if a.Priority != 0 {
+	if a.HasPriority() {
 		fields++
 		s.lit(len(`"priority":`) + floatLen(a.Priority, 64))
 	}
@@ -312,6 +339,7 @@ func (s *answerSizer) object(m map[string]any) {
 		return
 	}
 	s.lit(len("{}") + max(len(m)-1, 0))
+	s.values += int64(objectHeld + len(m)*keyHeld + max(len(m)-1, 0)*commaHeld)
 	for k, v := range m {
 		s.str(k)
 		s.lit(len(":"))
@@ -364,6 +392,7 @@ func (s *answerSizer) value(v any) {
 			return
 		}
 		s.lit(len("[]") + max(len(v)-1, 0))
+		s.values += int64(listHeld + max(len(v)-1, 0)*commaHeld)
 		for _, e := range v {
 			s.value(e)
 		}

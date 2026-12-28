@@ -74,15 +74,19 @@ type App struct {
 	// replaced approver token whose refusal is on the chain (approver_authn.go).
 	approverSuperseded sync.Map
 	// approverRefused holds, per approver device, the token and reason of the
-	// last user_inactive or app_outdated refusal on the chain (approver_authn.go).
+	// last user_inactive, app_outdated or device_pending refusal on the chain (approver_authn.go).
 	approverRefused sync.Map
+	waitRefused     recordOnce // the held waiting places, refused phone removals and browsers without their person on the chain
+	transcriptReads recordOnce // the reads of recorded text on the chain (transcripts_audit.go)
 	audit           *auditSpool
 	metrics         *metrics.Set
 	mem             *memBudget        // memory budget of requests in flight at /mcp, /v1/decide, the drafts routes and /v1/admin/apps/import/openapi
+	uploads         *uploads          // the files on their way to an API (upload_limits.go)
 	classifier      policy.Classifier // mode: classify backend (the embedded heuristic)
 	approval        *approval.Service // mode: approve workflow; always constructed (console channel #0)
 	relay           *spine.Relay
-	pushHub         *pushHub // gateway-edge push fan-out; nil = lane down, endpoint 503s
+	pushHub         *pushHub      // gateway-edge push fan-out; nil = lane down, endpoint 503s
+	pushRefused     *pushRefusals // the refused live connections in the log (push_refusals.go)
 	auditCons       *spine.AuditConsumer
 	turnsCons       *spine.ConversationConsumer
 	revCons         *spine.RevocationConsumer
@@ -162,7 +166,8 @@ type App struct {
 	// approverURLDerived: automint filled approverTLS.publicUrl itself (no
 	// operator value); the phone-enroll guard refuses derived-loopback QRs.
 	approverURLDerived bool
-	projectID          string // persistent deployment identity (settings KV, first-boot generated); approver apps key multi-backend enrollments on it
+	projectID          string     // persistent deployment identity (settings KV, first-boot generated); approver apps key multi-backend enrollments on it
+	firstStart         firstStart // the passwords Run shows once (first_start.go)
 
 	// Per-user OAuth connect: resolved provider registrations, the
 	// shared exchange client, and the grant refresh worker.
@@ -393,6 +398,8 @@ func (a *App) routeTable() []route {
 		{"PUT", "/v1/approver/push", a.requireApprover(a.handleApproverPushPut)},
 		{"DELETE", "/v1/approver/push", a.requireApprover(a.handleApproverPushDelete)},
 		{"GET", "/v1/approver/history", a.requireCurrentApp(a.handleApproverHistory)},
+		{"GET", "/v1/approver/device-requests", a.requireCurrentApp(a.handleApproverDeviceRequests)},
+		{"POST", "/v1/approver/device-requests/{id}", a.requireCurrentApp(a.handleApproverDeviceVerdict)},
 		// Self-unenroll (0.66.0): the device's own bearer retires the calling
 		// enrollment; same effect as the admin revoke below, attributed via=self.
 		{"DELETE", "/v1/approver/enrollment", a.requireApprover(a.handleApproverSelfUnenroll)},
@@ -416,7 +423,7 @@ func (a *App) routeTable() []route {
 		{"POST", "/v1/admin/api-tokens", admin(a.handleAPITokenCreate)},
 		{"GET", "/v1/admin/api-tokens", admin(a.handleAPITokenList)},
 		{"DELETE", "/v1/admin/api-tokens/{id}", admin(a.handleAPITokenRevoke)},
-	}, a.selfApprovalRoutes()...)
+	}, append(a.selfApprovalRoutes(), a.conversationRoutes()...)...)
 }
 
 type route struct {
@@ -460,11 +467,11 @@ func (a *App) routes() http.Handler {
 	mux.Handle("GET /self-service", http.RedirectHandler("/self-service/", http.StatusMovedPermanently))
 	mux.Handle("GET /approvals/", http.RedirectHandler("/self-service/", http.StatusMovedPermanently))
 	mux.Handle("GET /approvals", http.RedirectHandler("/self-service/", http.StatusMovedPermanently))
-	// The door: / lands on the self-service
-	// page, which offers admins the console. 302 on purpose: the door choice
+	// The door: / lands on the console, which sends a person without admin
+	// standing on to the self-service page. 302 on purpose: the door choice
 	// must stay revisable without fighting a browser's permanent-redirect
 	// cache.
-	mux.Handle("GET /{$}", http.RedirectHandler("/self-service/", http.StatusFound))
+	mux.Handle("GET /{$}", http.RedirectHandler("/console/", http.StatusFound))
 	// The MCP gateway PEP. Outside /v1: it speaks MCP streamable
 	// HTTP, not the admin REST contract. /mcp/{server} is the same handler
 	// limited to one server, with its own tool names and its views.

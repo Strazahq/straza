@@ -66,3 +66,28 @@ func TestOpenAPIMatchesRoutes(t *testing.T) {
 	}
 	fmt.Printf("openapi drift check: %d /v1 operations in sync\n", len(routeSet))
 }
+
+// TestOpenAPIReadsInOlderParsers fails on an unquoted value with a colon
+// inside braces. libyaml before 0.2.2 refuses the whole file for one, and
+// client generators that build on it refuse it too.
+func TestOpenAPIReadsInOlderParsers(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(filepath.Join("..", "..", "pkg", "api", "openapi.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	var walk func(n *yaml.Node, braces bool)
+	walk = func(n *yaml.Node, braces bool) {
+		if n.Kind == yaml.ScalarNode && braces && n.Style&(yaml.DoubleQuotedStyle|yaml.SingleQuotedStyle) == 0 && strings.Contains(n.Value, ":") {
+			t.Errorf("line %d: %q holds a colon inside braces, so quote it", n.Line, n.Value)
+		}
+		for _, c := range n.Content {
+			walk(c, braces || n.Style&yaml.FlowStyle != 0)
+		}
+	}
+	walk(&doc, false)
+}

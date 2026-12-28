@@ -41,7 +41,7 @@ strazad watches one directory. When a manifest file appears there, or changes, i
 {"time":"2026-09-28T20:08:26.198971261Z","level":"INFO","msg":"apps GitOps watcher ready","dir":"data/apps"}
 ```
 
-The container image `ghcr.io/strazahq/straza` sets the data directory to `/var/lib/straza`, so there the directory is `/var/lib/straza/apps`. The Helm chart mounts it at `/etc/straza/apps`. Only files ending in `.yaml` or `.yml` directly in the directory are read, and subdirectories and other files are ignored.
+The container image `ghcr.io/strazahq/straza` sets the data directory to `/var/lib/straza`, so there the directory is `/var/lib/straza/apps`. With at least one entry under `apps.manifests`, the Helm chart mounts the directory at `/etc/straza/apps`. Only files ending in `.yaml` or `.yml` directly in the directory are read, and subdirectories and other files are ignored.
 
 ## Write a manifest
 
@@ -76,7 +76,7 @@ strazactl spec validate app -f gitops-tools.yaml
 {{< see >}}`gitops-tools.yaml: app OK`{{< /see >}}
 
 
-Keep secrets out of the file. A file that holds a secret-shaped value is refused, and the server's secret belongs in a stored credential, as [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) shows. `strazactl drafts check -f gitops-tools.yaml` sends the file to strazad and prints the verdict its draft would get, storing nothing.
+Keep secrets out of the file. A file that holds a secret-shaped value is refused, and the server's secret belongs in a stored credential, as [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) shows. `strazactl drafts check -f gitops-tools.yaml` sends the file to strazad and prints a draft's verdict, storing nothing. For a live server, it can accept a `[REDACTED]` mask from an export, which the apps directory refuses.
 
 ## Copy it into the directory
 
@@ -102,14 +102,14 @@ With the Helm chart, you copy nothing. The chart's `apps.manifests` value takes 
 ## Read and publish the draft
 
 
-Within a second or two a new draft waits. Its proposer is `strazad`, it came in through the apps directory, and its title starts with the file's name, as in `gitops-tools.yaml: Add server gitops-tools`. Straza has checked it against live state, and nothing is installed yet. This step belongs to a person who may publish.
+Within a second or two a new draft waits. Its proposer is `strazad`, it came in through the apps directory, and its title starts with the file's name, as in `gitops-tools.yaml: Add server gitops-tools`. Straza has checked it against live state, and nothing is installed yet.
 
 {{< console >}}
 {{< clicks "Drafts" "Waiting" "gitops-tools.yaml: Add server gitops-tools" "Publish…" "Publish" >}}
 
 {{< shot name="draft-gitops" caption="The draft's **Checks**, where the server's address is not contacted yet and **Contact it now** reads its tools." >}}
 
-The draft's page shows In short, What changes and Checks. The publish dialog groups the lines that widen access into blocks, one per kind, and **Publish** works once you confirm each block.
+The draft's page shows In short, What changes and Checks. The publish dialog lists the server's new address and every other line that widens access, and **Publish** stays off until nothing is open.
 {{< /console >}}
 
 {{< cli >}}
@@ -127,7 +127,7 @@ strazactl runs on an admin API token, and only a person publishes a draft, so pu
 {{< /cli >}}
 
 
-Straza does not dial an address that only a draft names. Until a person asks, the check lists among what it could not check `Straza has not contacted mcp.example.com yet, so the tool names of gitops-tools are unknown. It contacts an address in a draft only when a person asks.` To read the tool names before you publish, press **Contact it now** on the draft's page. Only a person contacts it, so strazactl, which runs on an admin API token, has no way to. strazad dials the address once, with no credential, follows no redirect, starts nothing, and keeps the tool names on the draft for its check. The audit chain records who asked. [Propose and publish a change]({{< relref "guides/changes/propose-and-publish.md" >}}) walks the whole life of a draft.
+Straza does not dial an address that only a draft names. Until a person asks, the check lists among what it could not check `Straza has not contacted mcp.example.com yet, so the tool names of gitops-tools are unknown. It contacts an address in a draft only when a person asks.` To read the tool names before you publish, press **Contact it now** on the draft's page. strazactl cannot, because it runs on an admin API token. strazad dials the address once, with no credential, follows no redirect, starts nothing, and keeps the tool names on the draft for its check. The audit chain records who asked. [Propose and publish a change]({{< relref "guides/changes/propose-and-publish.md" >}}) walks the whole life of a draft.
 
 Publishing installs the server on every replica and writes `apps.install` with you as its actor. `strazactl apps list` shows `gitops` in the SOURCE column of a server whose last change was published from a file. The new server gives nobody access, so give a role access to it next, as [Access per role]({{< relref "guides/serve-mcp-apps/catalogs-per-role.md" >}}) shows.
 
@@ -173,7 +173,7 @@ straza:
 Every tool but `repo_list` names its repository in the argument `repo`, the searches included, because ghapp searches one repository per call. `repo_list` lists every repository, so it reaches them all. With `GHAPP_PUBLIC_URL` and `GHAPP_GIT_GRANT_ISSUER` set, ghapp's git endpoint is on, and its git tools take `repo` as well: `git_fetch`, and `git_push` unless `GHAPP_MCP_READ_ONLY` is true. They hand out no ticket. They check the repository and answer with the plain git command for it, and git runs through Straza's git grants once the file also carries a `straza.git` block, as [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md" >}}) shows. ghapp reports the GitHub custom properties its `GHAPP_MCP_ATTRIBUTES` names, here `team`. It decides `setBy` when it starts: `org` when every organization that defines the property lets only its owners set the values, and `object` otherwise, also when it cannot read the property's schema.
 
 
-While a running server pins nothing, `strazactl apps objects <server>` prints the block its marks declare, so you can copy it into the file instead of writing it by hand. Publish the file without the block first, and add the block in a later revision once the server runs. Publishing a change that touches only `straza.objects` keeps the server running, and Straza lists the objects within about 15 seconds after it. A file that adds a server and pins its objects in one publish can meet a server that is still starting, and that first listing then fails and runs again in about a minute. For ghapp the first listing after the pin fails either way with `ghapp has no listing credential, so Straza cannot list its repos. Add one with strazactl apps secret set ghapp --listing, then refresh with strazactl apps objects refresh ghapp.`, because its listing credential can be stored only once the pin is published, and storing it starts a listing at once. The first publish that pins a server gives every role on it `covers: every`, so no role loses or gains a repository. From then on Straza refuses a call whose `repo` argument it cannot read, for every role, and an approval or ticket given before the pin, for a tool that names its repository, is asked for again, because the approval then carries the repository. The listing credential Straza lists with never goes in the file: set it once the pin is published, with `strazactl apps secret set <server> --listing`, as [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md#objects" >}}) shows. Taking the block out of the file proposes an unpin, and its check names each role that loses its list, as in `Removing ghapp's pinned repos makes every role on ghapp reach every repo again: ghapp-write-payments loses its list of repos.` Only a global admin may publish an unpin while a role names repositories.
+While a running server pins nothing, `strazactl apps objects <server>` prints the block its marks declare, so you can copy it into the file instead of writing it by hand. Publish the file without the block first, and add the block in a later revision once the server runs. Publishing a change that touches only `straza.objects` keeps the server running, and Straza lists the objects within about 15 seconds after it. A file that adds a server and pins its objects in one publish can meet a server that is still starting, and that first listing then fails and runs again in about a minute. For ghapp the first listing after the pin fails either way with `ghapp has no listing credential, so Straza cannot list its repos. Set one on its server page under Server authentication, or with strazactl apps secret set ghapp --listing. Then press List again on its repos tab, or run strazactl apps objects refresh ghapp.`, because its listing credential can be stored only once the pin is published, and storing it starts a listing at once. The first publish that pins a server gives every role on it `covers: every`, so no role loses or gains a repository. From then on Straza refuses a call whose `repo` argument it cannot read, for every role, and an approval or ticket given before the pin, for a tool that names its repository, is asked for again, because the approval then carries the repository. The listing credential Straza lists with never goes in the file: set it once the pin is published, with `strazactl apps secret set <server> --listing`, as [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md#objects" >}}) shows. Taking the block out of the file proposes an unpin, and its check names each role that loses its list, as in `Removing ghapp's pinned repos makes every role on ghapp reach every repo again: ghapp-write-payments loses its list of repos.` Only a global admin may publish an unpin while a role names repositories.
 
 
 The apps directory reads App manifests and nothing else. Which repositories a role covers is part of its Role document, which you keep in the same repository and propose with `strazactl drafts create -f`, as [Access per role]({{< relref "guides/serve-mcp-apps/catalogs-per-role.md#covers" >}}) shows. A role on every repository carries `covers: every` in its binding:
@@ -215,23 +215,23 @@ Type `gitops-tools` where the dialog asks, then press **Publish**.
 {{< /cli >}}
 
 
-Discarding that draft keeps the server as it is and ends its link to the file, so Straza does not propose the removal again. In the console that is **Discard**, an optional reason and **Discard draft**. A person discards it there, because an admin API token discards only the drafts it wrote, so `strazactl drafts discard` refuses a draft the directory proposed. From then on the server is changed like any server the console or the API installed.
+Discarding that draft keeps the server as it is and ends its link to the file, so Straza does not propose the removal again. In the console that is **Discard**, an optional reason and **Discard draft**. `strazactl drafts discard` refuses that draft, because an admin API token discards only the drafts it wrote. From then on the server is changed like any server the console or the API installed.
 
-A file deleted while strazad was down is proposed for removal at the next start. When another file of the directory cannot be read or does not parse at that start, strazad logs the files to fix and proposes nothing, because that file may still name the server. Moving a file to another name, or a second file that names the same server, proposes no removal while any file still names the server. Changing `metadata.name` in a file proposes one draft that adds the new server and removes the old one.
+A file deleted while strazad was down is proposed for removal at the next start. When another file of the directory cannot be read or does not parse at that start, strazad logs the files to fix and proposes nothing, because that file may still name the server. Fix them, then restart strazad, which looks for such removals only at a start. Moving a file to another name, or a second file that names the same server, proposes no removal while any file still names the server. Changing `metadata.name` in a file proposes one draft that adds the new server and removes the old one.
 
 ## The directory and the other ways in {.nostep}
 
 
-A file owns nothing. `strazactl apps install -f`, the admin API and the console change and remove a server that a file names like any other server, and each change is its own publish. The admin API's list of servers names the file in `file`, and `file_differs` is true while that file's manifest differs from the live server, for example after a change on the console. In the console, the server's page then says `Live differs from the file.`
+A file owns nothing. `strazactl apps install -f`, the admin API and the console change and remove a server that a file names like any other server, and each change is its own publish. The admin API's list of servers names the file in `file`, and `file_differs` is true while that file's manifest differs from the live server, for example after a change on the console. In the console, the server's page then says `Live differs from the file` and, if you may read all drafts, who published which draft and when.
 
-To bring the file back in line with live, start from `strazactl apps export <server>`, which prints the live manifest. The export prints `[REDACTED]` in place of every environment value, every value and default in the `server` block and every value the secret scan reads as a secret, and it hides the user part, the query, the fragment and a generated path part of every address. The apps directory takes no mask, and a file that still holds one is refused, so write each masked value back into the file before you commit it, or move one secret into a stored credential. A second secret, or one a server takes only as an argument, stays in the file.
+To bring the file back in line with live, start from `strazactl apps export <server>`, which prints the live manifest. The export prints `[REDACTED]` in place of every environment value, every value and default in the `server` block and every value the secret scan reads as a secret, and it hides the user part, the query, the fragment and a generated path part of every address. The apps directory refuses a file that still holds a mask, so write each masked value back into the file before you commit it, or move one secret into a stored credential. A second secret, or one a server takes only as an argument, stays in the file.
 
 A server paused with `strazactl apps disable` takes a file's change like any other. Publishing the draft stores the new manifest and the server stays stopped until `strazactl apps enable` starts it with that manifest.
 
 ## Verify {.nostep}
 
 
-Every draft the directory proposes is one log line, `apps directory: proposed a draft, which a person publishes or discards`, with the draft, its title and the file. The audit chain holds a `draft.create` for each, with the file and its sha256 and no actor, and every publish and discard has its own record. To undo a server the directory installed, delete the file and publish the removal it proposes. Discarding a draft the directory proposed changes nothing live.
+Every draft the directory proposes is one log line, `apps directory: proposed a draft, which a person publishes or discards`, with the draft, its title and the file. The audit chain holds a `draft.create` for each, with the file and its sha256 and no actor, and every publish and discard has its own record. To undo a server the directory installed, delete the file and publish the removal it proposes.
 
 ## Next {.nostep}
 

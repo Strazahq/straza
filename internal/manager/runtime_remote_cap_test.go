@@ -5,10 +5,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -114,6 +119,173 @@ func TestRemoteCallAnswerTooLarge(t *testing.T) {
 			}
 			if got := up.inits.Load(); got != 2 {
 				t.Errorf("the server got %d initialize POSTs, want 2: the next call did not run on a new session", got)
+			}
+		})
+	}
+}
+
+// fillTo answers a finished result whose JSON-RPC answer to the request id
+// is size bytes long, prefix included.
+func fillTo(size int, prefix, id string) string {
+	const head, tail = `{"content":[{"type":"text","text":"`, `"}]}`
+	frame := len(prefix) + len(`{"jsonrpc":"2.0","id":,"result":}`) + len(id)
+	return head + strings.Repeat("x", size-frame-len(head)-len(tail)) + tail
+}
+
+// TestAnswerAtTheCapPasses pins that an answer of exactly maxAnswerBytes
+// reaches the caller as a JSON body, as one event of a stream and as one line
+// of a process, so no limit of the SDK trips before Straza's own, and that
+// one byte more is an AnswerTooLargeError on each.
+func TestAnswerAtTheCapPasses(t *testing.T) {
+	t.Parallel()
+	for _, over := range []int{0, 1} {
+		check := func(lane string, err error) {
+			if tooLarge := errors.As(err, new(*AnswerTooLargeError)); tooLarge != (over == 1) || (err != nil) != (over == 1) {
+				t.Errorf("%s, %d bytes over the cap: %v", lane, over, err)
+			}
+		}
+		for _, stream := range []bool{false, true} {
+			up := newOnceUpstream(t, true, stream)
+			prefix := ""
+			if stream {
+				prefix = "data: \n" // the newline that ends the line is part of the event
+			}
+			up.result = fillTo(maxAnswerBytes+over, prefix, "2")
+			r := besideRuntime("once", RemoteSpec{URL: up.URL}, nil)
+			t.Cleanup(r.Stop)
+			_, err := r.Call(context.Background(), CallInput{Tool: "act"})
+			check(fmt.Sprintf("over HTTP, stream %v", stream), err)
+		}
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "answer"), []byte(fillTo(maxAnswerBytes+over, "", "2")), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r := startCommandRuntime(t, helperSpec(t, EnvVar{Name: "STRAZA_RAW_HELPER", Value: dir}))
+		_, err := r.Call(context.Background(), CallInput{Tool: "act"})
+		check("over stdio", err)
+	}
+}
+
+// TestLostAnswerEndsItsOwnCallAlone pins what a call loses when another call
+// of the same session gets an answer Straza cannot take: nothing. A small
+// call waits on the session while a big one beside it passes the cap, is
+// refused by its charge or breaks off, as a JSON body and as an event
+// stream. The small call still gets its text, and the big one its own error.
+func TestLostAnswerEndsItsOwnCallAlone(t *testing.T) {
+	t.Parallel()
+	refuse := func(ctx context.Context) context.Context {
+		return WithAnswerCharge(ctx, (&chargeLog{refuse: refuseOver(256 << 10)}).charge)
+	}
+	plain := func(ctx context.Context) context.Context { return ctx }
+	for _, tc := range []struct {
+		name string
+		size int
+		cut  bool // the server drops the connection within the big answer
+		with func(context.Context) context.Context
+		is   func(error) bool
+	}{
+		{"past the cap", maxAnswerBytes, false, plain, func(err error) bool { return errors.As(err, new(*AnswerTooLargeError)) }},
+		{"refused by its charge", 1 << 20, false, refuse, func(err error) bool { return errors.Is(err, ErrAnswerNoMemory) }},
+		{"broken off", 1 << 20, true, plain, func(err error) bool { return errors.Is(err, ErrMayHaveRun) }},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, stream %v", tc.name, stream), func(t *testing.T) {
+				t.Parallel()
+				held, gate := make(chan struct{}, 1), make(chan struct{})
+				release := sync.OnceFunc(func() { close(gate) })
+				srv := mcp.NewServer(&mcp.Implementation{Name: "pair", Version: "1.0.0"}, nil)
+				text := func(s string) *mcp.CallToolResult {
+					return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: s}}}
+				}
+				mcp.AddTool(srv, &mcp.Tool{Name: "small"}, func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
+					held <- struct{}{}
+					select {
+					case <-gate:
+					case <-ctx.Done():
+					}
+					return text("small answer"), nil, nil
+				})
+				mcp.AddTool(srv, &mcp.Tool{Name: "big"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+					return text(strings.Repeat("x", tc.size)), nil, nil
+				})
+				handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{JSONResponse: !stream})
+				up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					body, _ := io.ReadAll(r.Body)
+					r.Body = io.NopCloser(bytes.NewReader(body))
+					if tc.cut && bytes.Contains(body, []byte(`"big"`)) {
+						// net/http drops the connection of an answer shorter
+						// than it says.
+						w.Header().Set("Content-Type", map[bool]string{true: "text/event-stream", false: "application/json"}[stream])
+						w.Header().Set("Content-Length", strconv.Itoa(tc.size))
+						_, _ = io.WriteString(w, strings.Repeat("x", tc.size/2))
+						return
+					}
+					handler.ServeHTTP(w, r)
+				}))
+				t.Cleanup(up.Close)
+				t.Cleanup(release)
+				r := besideRuntime("pair", RemoteSpec{URL: up.URL}, nil)
+				t.Cleanup(r.Stop)
+
+				type answer struct {
+					res *mcp.CallToolResult
+					err error
+				}
+				small := make(chan answer, 1)
+				go func() {
+					res, err := r.Call(context.Background(), CallInput{Tool: "small", Session: "ses-1"})
+					small <- answer{res, err}
+				}()
+				<-held
+				if _, err := r.Call(tc.with(context.Background()), CallInput{Tool: "big", Session: "ses-1"}); !tc.is(err) {
+					t.Errorf("the big call = %.200v, want its own error", err)
+				}
+				select {
+				case a := <-small:
+					t.Fatalf("the small call ended with the big one: %v, %v", a.res, a.err)
+				case <-time.After(500 * time.Millisecond): // time for a session that ends to end its calls
+				}
+				release()
+				if a := <-small; a.err != nil || textOf(a.res) != "small answer" {
+					t.Errorf("the small call beside it = %v, %v, want its answer", a.res, a.err)
+				}
+			})
+		}
+	}
+}
+
+// TestJSONAnswerReadsAsWritten pins that the way Straza hands the JSON answer
+// of a tool call to the SDK changes nothing in it: an answer over several
+// lines reads as one of one line, and a raw line break or tab inside a text,
+// which JSON does not allow, is refused as before.
+func TestJSONAnswerReadsAsWritten(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body, want string // want "" for an answer Straza cannot read
+	}{
+		{"one line", `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"a\nb: c"}]}}`, "a\nb: c"},
+		{"several lines", "\n{\r\n  \"jsonrpc\": \"2.0\",\n\n\r\n  \"id\": %s,\r  \"result\": {\n\"content\": [{\"type\": \"text\", \"text\": \"data: a  \"}]\n}\n}\n\n", "data: a  "},
+		{"a text that looks like the end of an event", `{"jsonrpc":"2.0","id":%s,"result":{"content":[{"type":"text","text":"\n\ndata: {}\n\n"}]}}`, "\n\ndata: {}\n\n"},
+		{"a raw line break in a text", "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"a\nb\"}]}}", ""},
+		{"a raw carriage return in a text", "{\"jsonrpc\":\"2.0\",\"id\":%s,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"a\rb\"}]}}", ""},
+		{"an empty body", "%.0s", ""},
+		{"no JSON", "data: %s\n\n", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			up := newMethodUpstream(t)
+			up.answerNext("tools/call", func(w http.ResponseWriter, id string) {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				_, _ = fmt.Fprintf(w, tc.body, id)
+			})
+			r := besideRuntime("up", RemoteSpec{URL: up.URL}, nil)
+			t.Cleanup(r.Stop)
+			res, err := r.Call(context.Background(), CallInput{Tool: "echo"})
+			switch {
+			case tc.want == "" && !errors.Is(err, ErrMayHaveRun):
+				t.Errorf("the call = %v, %v, want ErrMayHaveRun", res, err)
+			case tc.want != "" && (err != nil || textOf(res) != tc.want):
+				t.Errorf("the call = %v, %v, want %q", res, err, tc.want)
 			}
 		})
 	}

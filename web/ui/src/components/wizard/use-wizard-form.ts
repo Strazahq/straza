@@ -10,14 +10,18 @@ export type SetFn = (patch: Partial<Form>) => void;
 // schema. Nothing validates on its own before a step's primary is clicked;
 // after that a field with an error re-checks on every change, so the
 // message leaves as soon as the answer is fixed, and a typed value is
-// checked when the field loses focus.
+// checked when the field loses focus. A subject answers the question the
+// issuer asks, so a change of it checks the issuer again too.
 export function useWizardForm() {
   const form = useForm<Form>({ defaultValues: EMPTY_FORM, resolver: zodResolver(formSchema) });
   const f = form.watch();
 
   const field: FieldFn = (name) =>
     form.register(name, {
-      onChange: () => { if (form.getFieldState(name).error) void form.trigger(name); },
+      onChange: () => {
+        const stale = (name === "subject" ? [name, "issuer" as const] : [name]).filter((n) => form.getFieldState(n).error);
+        if (stale.length) void form.trigger(stale);
+      },
       onBlur: () => { if (String(form.getValues(name) ?? "").trim()) void form.trigger(name); },
     });
 

@@ -1,8 +1,10 @@
 package agentguard
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 
 	"gopkg.in/yaml.v3"
@@ -10,11 +12,14 @@ import (
 
 // specTable is the slice of a published mapping table the drift guard checks:
 // the events and tools maps. (The embedded-adapter side is the full Adapter
-// type; a spec table carries the same two maps plus prose the guard ignores.)
+// type; a spec table carries the same maps plus prose the guard ignores.)
 type specTable struct {
 	Harness string            `yaml:"harness"`
 	Events  map[string]string `yaml:"events"`
 	Tools   map[string]string `yaml:"tools"`
+	// ToolInputs holds the input keys of the tools whose keys differ from
+	// their kind's, under the tool's own name.
+	ToolInputs map[string]map[string][]string `yaml:"toolInputs"`
 }
 
 // TestAdapterSpecMappingDrift is the drift tripwire of the hook dialects:
@@ -55,6 +60,7 @@ func TestAdapterSpecMappingDrift(t *testing.T) {
 
 			unionEvents := map[string]string{}
 			unionTools := map[string]string{}
+			unionInputs := map[string]map[string][]string{}
 			eventsFrom := map[string]string{} // key -> table file that first published it
 			toolsFrom := map[string]string{}
 			harness := ""
@@ -78,6 +84,7 @@ func TestAdapterSpecMappingDrift(t *testing.T) {
 				}
 				mergeInto(t, "event", base, unionEvents, eventsFrom, st.Events)
 				mergeInto(t, "tool", base, unionTools, toolsFrom, st.Tools)
+				maps.Copy(unionInputs, st.ToolInputs)
 			}
 
 			a := adapters[harness]
@@ -86,6 +93,11 @@ func TestAdapterSpecMappingDrift(t *testing.T) {
 			}
 			compareMaps(t, harness, "event", a.Events, unionEvents)
 			compareMaps(t, harness, "tool", a.Tools, unionTools)
+			own := maps.Clone(a.ToolInputs)
+			maps.DeleteFunc(own, func(name string, _ map[string][]string) bool { return a.Tools[name] == "" || a.Tools[name] == name })
+			if len(own)+len(unionInputs) > 0 && !reflect.DeepEqual(own, unionInputs) {
+				t.Errorf("DRIFT [%s]: the adapter's input keys of named tools are %v and the spec tables' are %v", harness, own, unionInputs)
+			}
 		})
 	}
 	if seen < 4 {

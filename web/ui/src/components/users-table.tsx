@@ -6,10 +6,11 @@ import { SortHead, plain, sortable } from "@/components/data-table";
 import { KIND_ICON, KindIcon, KindTile } from "@/components/kind-icon";
 import { MARKS, markOf } from "@/components/role-kind";
 import { NoRole } from "@/components/status-badge";
+import { NotGoverned } from "@/components/user-parts";
 import type { RoleRow, UserRow } from "@/lib/api";
 import { NO_SPONSOR_CHIP } from "@/lib/entra-words";
 import { ALSO_DISABLED, USER_LABELS } from "@/lib/user-list-words";
-import { NOT_YET, orderedRoles, sourceKind, sourceWord, tileStatus, userKind, userState } from "@/lib/user-look";
+import { NOT_YET, notGoverned, orderedRoles, sourceKind, sourceWord, tileStatus, userKind, userState } from "@/lib/user-look";
 import { NEVER_SEEN, NO_ROLE, sponsorShow, sponsoringWords } from "@/lib/user-words";
 import { absTime, agoWord } from "@/lib/words";
 
@@ -61,13 +62,15 @@ function Seen({ iso }: { iso: string | undefined }) {
 
 // USER_WIDTHS fixes the columns of the Users list and of a role's Holders
 // tab, so a row stays one line high and every cell of it fits a 1280 px
-// window with the rail open. The User column has no width and takes the rest.
-export const USER_WIDTHS: Record<string, string> = { kind: "44px", sponsor: "112px", roles: "232px", source: "152px", last_seen: "108px", status: "120px", created: "184px" };
+// window with the rail open. Status holds the active dot and the not
+// governed chip side by side. The User column has no width and takes the
+// rest.
+export const USER_WIDTHS: Record<string, string> = { kind: "44px", sponsor: "112px", roles: "208px", source: "152px", last_seen: "108px", status: "192px", created: "184px" };
 
 // userMinWidth is the table's floor for the columns that are shown: their
-// fixed widths plus 220 px for the User column. Below it the table scrolls
+// fixed widths plus 172 px for the User column. Below it the table scrolls
 // inside its box.
-export const userMinWidth = (shown: string[]) => shown.reduce((sum, id) => sum + parseInt(USER_WIDTHS[id] || "0", 10), 220) + "px";
+export const userMinWidth = (shown: string[]) => shown.reduce((sum, id) => sum + parseInt(USER_WIDTHS[id] || "0", 10), 172) + "px";
 
 // timeHead is the header of a time column: the newest first on the first
 // click, since that is the reading a dormant directory is walked for.
@@ -178,7 +181,11 @@ export function userColumns(onSponsor: (user: UserRow) => void, catalog?: RoleRo
     {
       id: "status",
       header: sortable(USER_LABELS.status),
-      cell: ({ row }) => <UserStatus user={row.original} />,
+      // The not governed chip drops under a locked chip, which leaves it no
+      // room beside it.
+      cell: ({ row }) => (notGoverned(row.original)
+        ? <span className="flex flex-wrap items-center gap-1"><UserStatus user={row.original} /><NotGoverned user={row.original} /></span>
+        : <UserStatus user={row.original} />),
     },
     {
       id: "created",

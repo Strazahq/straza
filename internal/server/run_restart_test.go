@@ -24,7 +24,7 @@ func TestRestartConsumer(t *testing.T) {
 	const audit = "The audit consumer stopped at an error and is started again. Records in the stream STRAZA_AUDIT wait there. " +
 		"If this line repeats, check that NATS is reachable and that the stream exists. " +
 		"strazad makes the stream only when it starts, so restart strazad when the stream is gone. " +
-		"Records that were in a deleted stream and not yet chained are lost to the chain. " +
+		"Records that were in a deleted stream and not yet chained are sent again once the stream is back. " +
 		"Where NATS runs inside strazad, restart strazad too."
 	tests := []struct {
 		name  string
@@ -85,7 +85,7 @@ func TestRestartConsumer(t *testing.T) {
 			}
 			done := make(chan struct{})
 			go func() {
-				restartConsumer(ctx, slog.New(slog.NewTextHandler(&log, nil)), tt.msg, time.Millisecond, func() time.Time { return clock }, run)
+				restartConsumer(ctx, slog.New(slog.NewTextHandler(&log, nil)), func(error) string { return tt.msg }, time.Millisecond, func() time.Time { return clock }, run)
 				close(done)
 			}()
 			select {
@@ -136,7 +136,7 @@ func TestRestartConsumerPauses(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() {
-		restartConsumer(ctx, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), auditConsumerStopped, time.Hour, time.Now, run)
+		restartConsumer(ctx, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)), consumerLine(auditConsumerStopped, auditConsumerUnreadable), time.Hour, time.Now, run)
 		close(done)
 	}()
 	<-started

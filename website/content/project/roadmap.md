@@ -1,6 +1,6 @@
 ---
 title: Roadmap
-description: Say what the latest Straza release added, what is confirmed for the next two months and what is planned after that.
+description: What the latest Straza release added, what is confirmed for the next two months and what is planned after that.
 pagetype: reference
 weight: 10
 draft: false
@@ -13,8 +13,8 @@ outline: false
 # tables. A feature no lane lists shows in a lane named Other.
 board:
   stages:
-    - heading: New in 2.5.0
-      label: "2.5.0"
+    - heading: New in 2.6.0
+      label: "2.6.0"
       note: this release
     - heading: January 2027
       label: January 2027
@@ -44,7 +44,7 @@ board:
     - id: gateway
       label: Gateway and MCP
       items:
-        - MCP server from an OpenAPI file
+        - Files through a REST API
         - MCP revision 2026-07-28
         - MCP prompts and resources
         - Signed app manifests
@@ -73,7 +73,6 @@ board:
     - id: fleet
       label: Fleet
       items:
-        - Safer upgrades
         - Cells
         - Kubernetes operator
         - Full lifecycle of autonomous agents
@@ -83,29 +82,28 @@ board:
 ---
 
 
-Only confirmed work carries a month, and only for the next two months. A month is an estimate, and each release dates the next two months again. Everything else is planned and has no month yet.
+Only work confirmed for the next two months has a month here. The month is an estimate, and each release sets the next two months again. Everything else stands under Planned, without a month.
 
 {{< roadmap-board >}}
 
-## New in 2.5.0
+## New in 2.6.0
 
 
 | Feature | What you get |
 |---|---|
-| MCP server from an OpenAPI file | You turn a REST API into an MCP server from its OpenAPI file and review its tools in one document. Straza makes each request itself, so no agent holds the API's key. [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md" >}}) shows how. |
-| Safer upgrades | strazad applies each database migration in one transaction and logs which one it is applying. After an interrupted upgrade, it tells you what to do. |
+| Files through a REST API | An agent sends a file through a REST API server, for example an app bundle to Google Play. When the tool needs approval, the approver sees its name, type, size and the start of its SHA-256. [Send a file]({{< relref "guides/serve-mcp-apps/send-a-file.md" >}}) shows how. |
+| Confirm a new device | Once you have paired a phone, a new phone or browser can approve only after you allow it in the Straza app on the paired phone. That phone needs build 39 or later of the app, and until the stores carry it, a new device approves at once. This narrows a [known limit]({{< relref "security/security-model.md#known-limits" >}}). |
+| Transcripts by conversation | The Transcripts page lists agents and people with their conversations, and the lists work in a fleet of 10,000 agents. You filter by sponsor, harness, machine and folder, and you read each conversation with its tool calls between the prompt and the reply. |
 
 ## January 2027
 
 
 | Feature | What you get | Status |
 |---|---|---|
-| Confirm a new device | Once you have paired a phone, a new phone or browser can approve only after you allow it in the Straza app on the paired phone. This narrows a [known limit]({{< relref "security/security-model.md#known-limits" >}}). | <span class="chip next">designing</span> |
-| Transcripts by conversation | The Transcripts screen is rebuilt, with clearer grouping of turns into conversations and filters by person, agent, machine and time. | <span class="chip idea">planned</span> |
-| Token usage | Each recorded turn gains the model and its token usage. | <span class="chip idea">planned</span> |
+| Token usage | Each recorded turn shows its model and its token usage. | <span class="chip idea">planned</span> |
 | MCP revision 2026-07-28 | The gateway speaks the current MCP revision to clients and servers. | <span class="chip next">designed</span> |
-| Pinned connections | A client pins the server's TLS key at enrollment and refuses any other, and a device-bound certificate adds to attestation. | <span class="chip next">designed</span> |
-| Linux package repositories | apt and dnf repositories with a signing key, so a machine updates the Straza client like any other package. | <span class="chip idea">planned</span> |
+| Pinned connections | At enrollment the client pins the server's TLS key, and it refuses any other. A certificate bound to the device adds to attestation. | <span class="chip next">designed</span> |
+| Linux package repositories | A machine updates the Straza client like any other package, from signed apt and dnf repositories. | <span class="chip idea">planned</span> |
 
 ## February 2027
 
@@ -119,22 +117,22 @@ Only confirmed work carries a month, and only for the next two months. A month i
 ## Planned
 
 
-These items are accepted and have no month yet. Each gets one when it is confirmed for the next two months.
+Each of these accepted items gets a month when it is confirmed for the next two months.
 
 | Feature | What you get | Status |
 |---|---|---|
 | Passkeys | A deployment that uses Straza as its own identity provider signs people in without passwords. | <span class="chip idea">planned</span> |
-| Approver certificate rotation | A rotated server certificate announces its successor, so enrolled phones keep working without a new enrollment. | <span class="chip next">designed</span> |
+| Approver certificate rotation | Straza announces the next server certificate to enrolled phones, so a rotation needs no new enrollment. | <span class="chip next">designed</span> |
 | Approver app on F-Droid | The Android approver app is also published on F-Droid. | <span class="chip idea">planned</span> |
 | Signed app manifests | A server manifest installs only when its publisher's signature verifies. | <span class="chip idea">planned</span> |
 | Egress allowlist per MCP server | Each governed MCP server reaches only the hosts you list. | <span class="chip idea">planned</span> |
 | Git for Codex CLI and Gemini CLI | Git through a Straza grant works in Codex CLI and Gemini CLI as it does in Claude Code, inside their sandboxes on Windows too. | <span class="chip idea">planned</span> |
-| Cells | Independent deployments, each with its own database and event spine, under one IGA tool, for residency, a regulated business unit or size. | <span class="chip next">designed</span> |
-| Kubernetes operator | Custom resources make a cell declarative, so access and policy come from configuration, as MCP servers already do. | <span class="chip idea">planned</span> |
+| Cells | You run independent deployments under one IGA tool, each with its own database and event bus, for data residency, a regulated business unit or size. | <span class="chip next">designed</span> |
+| Kubernetes operator | You describe a cell in custom resources, so its access and policy come from configuration, as MCP servers already do. | <span class="chip idea">planned</span> |
 | Full lifecycle of autonomous agents | An AI agent's identity is bound to its workload, with attestation of the image each session ran in. Creating and retiring an agent from your IGA tool already works. | <span class="chip idea">planned</span> |
 | Microsoft Teams approvals | A person decides a held call in Teams, as they can in Slack today. | <span class="chip idea">planned</span> |
 | Agents inside WSL2 | An agent a person starts inside WSL2 is governed by the Straza service on Windows, as an agent on Windows itself is. | <span class="chip idea">planned</span> |
-| Cursor | Cursor joins Claude Code, Codex CLI and Gemini CLI under the harness hooks. | <span class="chip idea">planned</span> |
+| Cursor | Straza governs Cursor through its hooks, as it governs Claude Code, Codex CLI and Gemini CLI. | <span class="chip idea">planned</span> |
 | Your own Claude Code managed settings | The managed settings your organisation sets for Claude Code are merged with the ones Straza writes, so adding your own keeps the machine governed. | <span class="chip idea">planned</span> |
 | MCP sign-in on the gateway | An MCP client connects to the gateway with its address and a sign-in in the browser, so a hosted chat or a machine without the Straza client can use governed MCP servers. It is off unless you turn it on, and the Straza client stays the default. | <span class="chip idea">planned</span> |
 | A2A | Straza decides and records calls between agents over the A2A protocol, as it does tool calls. | <span class="chip idea">planned</span> |
@@ -144,4 +142,4 @@ These items are accepted and have no month yet. Each gets one when it is confirm
 ## How to read this page
 
 
-Designed means a written design exists, and planned means the work is accepted and waits for its design. Every item gets a written design before code, and each lands whole with its tests and the pages that describe it. When an item ships, it moves to the [changelog]({{< relref "project/changelog.md" >}}) and leaves this page.
+Designed means a written design exists. Planned means the work is accepted and awaits its design. No code starts without one, and each item lands whole with its tests and docs pages. When an item ships, it moves to the [changelog]({{< relref "project/changelog.md" >}}), and the first table keeps it until the next release.

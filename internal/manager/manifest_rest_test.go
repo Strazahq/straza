@@ -194,7 +194,7 @@ func TestRestRules(t *testing.T) {
 		{"path two trailing slashes", restGet("/a//", ""), "the tool items_get has a request.path with an empty segment, two slashes in a row."},
 
 		// The encoding.
-		{"encoding xml", restSet("xml", "{type: object}"), `the tool items_set has the encoding "xml". Write json, form or form_brackets`},
+		{"encoding xml", restSet("xml", "{type: object}"), `the tool items_set has the encoding "xml". Write json, form, form_brackets, multipart, raw or related`},
 		{"encoding without a body", restTools(`{name: items_get, access: read, description: d, request: {method: GET, path: /items, encoding: json}}`), "the tool items_get has request.encoding and no body, and the encoding says how the body is sent. Remove request.encoding, or add the body"},
 		{"body without an encoding", restSet("", "{type: object}"), ""},
 
@@ -360,15 +360,15 @@ func TestRestRules(t *testing.T) {
 		// The service_token credential.
 		{"service token secret", restCred("{kind: service_token, serviceToken: " + restToken + "}"), ""},
 		{"service token assertion", restCred("{kind: service_token, serviceToken: {grant: assertion, tokenUrl: 'https://oauth2.googleapis.com/token', clientId: publisher@example-project.iam.gserviceaccount.com}}"), ""},
-		{"service token without its block", restCred("{kind: service_token}"), "credential.kind service_token needs credential.serviceToken, because Straza must know where to get the token and for which client. Add serviceToken with grant, tokenUrl and clientId"},
+		{"service token without its block", restCred("{kind: service_token}"), "credential.kind service_token needs credential.serviceToken, because Straza must know how to get the token. Add serviceToken with its grant: secret or assertion with tokenUrl and clientId, or self_signed with issuer or subject"},
 		{"service token on remote", restOnRuntime(remoteBlock, "{kind: service_token, serviceToken: "+restToken+"}"), "credential.kind service_token works on a rest runtime only, because Straza itself must make the call that carries the token. Use kind static on a remote runtime"},
 		{"service token on command", restOnRuntime(commandBlock, "{kind: service_token, serviceToken: "+restToken+"}"), "Use kind static on a command runtime"},
 		{"service token with inject", restCred("{kind: service_token, serviceToken: " + restToken + ", inject: {as: header, name: Authorization}}"), "credential.kind service_token takes no inject block, because the token always travels as Authorization: Bearer. Remove credential.inject"},
-		{"service token with oauth", restCred("{kind: service_token, serviceToken: " + restToken + ", oauth: {provider: p}}"), "credential.oauth does not go with kind service_token, because Straza gets the token itself at credential.serviceToken.tokenUrl. Remove credential.oauth"},
+		{"service token with oauth", restCred("{kind: service_token, serviceToken: " + restToken + ", oauth: {provider: p}}"), "credential.oauth does not go with kind service_token, because Straza gets or signs the token itself, as credential.serviceToken says. Remove credential.oauth"},
 		{"service token with agents", restCred("{kind: service_token, serviceToken: " + restToken + ", agents: sponsor}"), "credential.agents is only valid with kind oauth or token"},
 		{"service token block with static", restCred(`{kind: static, inject: {as: header, name: Authorization}, serviceToken: ` + restToken + `}`), "credential.serviceToken goes with kind service_token only, and the kind is static. Remove credential.serviceToken, or set credential.kind to service_token"},
 		{"service token block without a kind", restCred("{serviceToken: " + restToken + "}"), "credential.serviceToken goes with kind service_token only, and the kind is none."},
-		{"grant password", restCred("{kind: service_token, serviceToken: {grant: password, tokenUrl: 'https://login.example.com/token', clientId: c1}}"), `credential.serviceToken.grant is "password". Write secret when the identity provider takes the client secret, or assertion when it takes a JWT signed with a private key`},
+		{"grant password", restCred("{kind: service_token, serviceToken: {grant: password, tokenUrl: 'https://login.example.com/token', clientId: c1}}"), `credential.serviceToken.grant is "password". Write secret when the identity provider takes the client secret, assertion when it takes a JWT signed with a private key, or self_signed when the API takes a token that Straza signs itself`},
 		{"token url http", restCred("{kind: service_token, serviceToken: {grant: secret, tokenUrl: 'http://login.example.com/token', clientId: c1}}"), `credential.serviceToken.tokenUrl "http://login.example.com/token" uses http on login.example.com, which is not this machine, so the server's secret and the tokens it gets would cross the network unencrypted. Write an https URL, or keep http for a loopback host such as localhost or 127.0.0.1`},
 		{"token url empty", restCred("{kind: service_token, serviceToken: {grant: secret, clientId: c1}}"), "credential.serviceToken.tokenUrl is empty. Write the identity provider's token address, such as https://oauth2.googleapis.com/token"},
 		{"token url query", restCred("{kind: service_token, serviceToken: {grant: secret, tokenUrl: 'https://login.example.com/token?a=b', clientId: c1}}"), "credential.serviceToken.tokenUrl carries a query. Remove the part from the question mark on, because Straza posts the token request to this address and puts every parameter in the request body"},
@@ -522,7 +522,7 @@ func TestRestRulesWithSchema(t *testing.T) {
 		{name: "a long access", doc: restTools("{name: t, access: " + big + ", description: d, request: {method: GET, path: /items}}"), want: "the tool t has the access " + cut + ". Write read for a call that changes nothing"},
 		{name: "a long access aliased in 10 tools", doc: anchored(10, "access: &a "+long(40000)+", description: d, request: {method: GET, path: /items}", "access: *a, description: d, request: {method: GET, path: /items}"), want: "the tool t9 has the access " + cut + "."},
 		{name: "a long method", doc: restTools("{name: t, access: read, description: d, request: {method: " + big + ", path: /items}}"), want: "the tool t has the method " + cut + ". Write GET, POST, PUT, PATCH or DELETE in upper case"},
-		{name: "a long encoding", doc: restSet(big, "{type: object}"), want: "the tool items_set has the encoding " + cut + ". Write json, form or form_brackets"},
+		{name: "a long encoding", doc: restSet(big, "{type: object}"), want: "the tool items_set has the encoding " + cut + ". Write json, form, form_brackets, multipart, raw or related"},
 		{name: "a long in", doc: restQuery("in: " + big + ", type: string"), want: "the parameter q of the tool items_get has in " + cut + ". Write path, query or header"},
 		{name: "a long type", doc: restQuery("in: query, type: " + big), want: "the parameter q of the tool items_get has the type " + cut + ". Write string, integer, number or boolean"},
 		{name: "a long list", doc: restQuery("in: query, type: string, list: " + big), want: "the parameter q of the tool items_get has list " + cut + ". Write repeat to send the name once for each entry"},

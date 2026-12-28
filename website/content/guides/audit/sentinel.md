@@ -128,7 +128,7 @@ strazactl audit tail --type straza.audit.sentinel --limit 200
 ```
 {{< /details >}}
 
-`--limit` counts the newest records before the type filter, so a busy chain needs a larger number to reach older verdicts.
+`--limit` counts the newest verdicts, because strazad applies the type filter first. It takes up to 1000, and strazad answers a larger number with 100 records.
 {{< /cli >}}
 
 A burst reads like `5 denied actions within 1m0s. The agent is probing the policy edge`. The same verdicts reach every sink that keeps the default subjects, so your SIEM can page on `straza.audit.sentinel`, as [Sinks and SIEM]({{< relref "guides/audit/sinks-and-siem.md" >}}) sets up.

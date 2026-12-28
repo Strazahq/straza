@@ -293,7 +293,7 @@ func TestProxySession(t *testing.T) {
 		bridge := localapi.Harness{Name: "claude-code", Version: "mcp"}
 		_, received := r.checkins()
 		got, err := a.proxySession(context.Background(), alice, bridge)
-		if !errors.As(err, &refused) || refused.Status != http.StatusForbidden || refused.Sentence != revokedSentence("kill-switch push from the server") {
+		if !errors.As(err, &refused) || refused.Status != http.StatusForbidden || refused.Sentence != namelessRefusal {
 			t.Fatalf("the bridge lane got session %s and %v in place of the revoked %s's refusal", got.ID, err, first.ID)
 		}
 		if _, now := r.checkins(); now != received {
@@ -301,7 +301,7 @@ func TestProxySession(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		a.routes().ServeHTTP(w, asCaller(proxyReq(http.MethodPost, localapi.RouteMCP, "{}"), alice.UID))
-		if w.Code != http.StatusForbidden || refusalOf(t, w) != revokedSentence("kill-switch push from the server") ||
+		if w.Code != http.StatusForbidden || refusalOf(t, w) != namelessRefusal ||
 			w.Header().Get(localapi.HeaderNotSent) == "" {
 			t.Errorf("the MCP route answered %d %q with not-sent mark %q, want the marked revoked sentence",
 				w.Code, w.Body.String(), w.Header().Get(localapi.HeaderNotSent))

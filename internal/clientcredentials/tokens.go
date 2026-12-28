@@ -143,21 +143,10 @@ func New(opts Options) *Tokens {
 // the one fetch of its key, which other callers share and which survives a
 // caller that hangs up. Every failure is a refusal sentence and no token.
 func (t *Tokens) Token(ctx context.Context, r Request) (string, error) {
-	if r.Provider == "" || r.Server == "" || r.ServerID == "" || r.UserID == "" || r.ClientID == "" || r.Session == "" {
-		return "", refuse(r, "Straza could not tell which agent, server or session the call belongs to, so the call is refused. Check in again, then call again.")
+	p, k, err := t.resolve(r)
+	if err != nil {
+		return "", err
 	}
-	p, ok := t.providers[r.Provider]
-	if !ok {
-		return "", noSettings(r)
-	}
-	client := r.ClientID
-	if p.Blueprint != "" {
-		if r.EntraAgentID == "" {
-			return "", unmapped(r)
-		}
-		client = r.EntraAgentID
-	}
-	k := key{provider: r.Provider, server: r.ServerID, user: r.UserID, client: client}
 
 	t.mu.Lock()
 	now := t.now()

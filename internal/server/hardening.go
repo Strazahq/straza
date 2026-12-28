@@ -85,13 +85,14 @@ const maxHeaderBytes = 64 << 10
 // likes. An idle stream has nothing waiting, so it stays open.
 const http2WriteByteTimeout = 30 * time.Second
 
-// newHTTPServer answers a server for h with the timeouts and the header
-// limit that the main and the approver listener share. It sets no
+// newHTTPServer answers a server for h with the timeouts, the header limit
+// and the reading of unread bodies that the main and the approver listener
+// share. It sets no
 // WriteTimeout, because streams and long polls outlive any bound, and
 // bounds a stalled HTTP/2 connection with http2WriteByteTimeout.
 func (a *App) newHTTPServer(h http.Handler) *http.Server {
 	return &http.Server{
-		Handler:           h,
+		Handler:           readAway(h),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       bodyReadTimeout,
 		IdleTimeout:       120 * time.Second,

@@ -331,8 +331,9 @@ func (c *check) appWarnings(name string) []Finding {
 // A role's row counts only while the role's row in access names the
 // server, because no call there reads the row of a role that reaches no
 // tool of it, and the secret route refuses to store that row again. On a
-// caller kind only an agent that falls back to the row is refused,
-// because a person runs on their own credential.
+// server that signs its own token no role's row counts, because its calls
+// read the server's own alone. On a caller kind only an agent that falls
+// back to the row is refused, because a person runs on their own credential.
 func otherKindWarnings(name string, next App, access map[string]Access) []Finding {
 	reads, object := readsKind(next), "App/"+name
 	other := func(kind string) bool { return reads != "" && kind != "" && kind != reads }
@@ -346,6 +347,9 @@ func otherKindWarnings(name string, next App, access map[string]Access) []Findin
 	if other(next.SharedSecretKind) {
 		out = append(out, warning(codeSecretOtherKind, object, fmt.Sprintf(shared, name),
 			fmt.Sprintf("After publishing, run strazactl apps secret set %s.", name)))
+	}
+	if next.signsItself() {
+		return out
 	}
 	for _, r := range sortedKeys(next.RoleSecretKinds) {
 		if other(next.RoleSecretKinds[r]) && access[r].Server == name {

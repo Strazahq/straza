@@ -38,6 +38,7 @@ describe("reading the seed", () => {
     expect(set.priority).toBe(150);
     expect(set.roles).toEqual(["dev-demo-tools", "dev-midpoint"]);
     expect(set.matchOther).toBe(false);
+    expect([set.users, set.identity]).toEqual([[], []]);
     expect(set.capture).toBe("verbatim");
     expect(set.escape).toBe(false);
     expect(set.rules.map((r) => r.id)).toEqual([
@@ -108,6 +109,32 @@ describe("reading the seed", () => {
     expect(countTitle("hum", p, { mcp: { hold: 3, ticket: 1, allow: 4 }, shell: { ticket: 1, deny: 1 } })).toBe("3 holds · 2 tickets: 4 MCP tool, 1 shell command");
     expect(countTitle("deny", p, undefined)).toBe("2 policy rules deny");
     expect(countTitle("allow", posturesOf({}), undefined)).toBe("No policy rule allows a call. MCP tools run by role access.");
+  });
+});
+
+describe("reading a match beyond roles", () => {
+  const read = (match: string) => readSet(openDoc("apiVersion: straza.dev/v1beta1\nkind: PolicySet\nmetadata:\n  name: scoped\nspec:\n  match:\n" + match + "  rules: []\n"));
+
+  it("reads the users, and each identity list that holds a value in a fixed order", () => {
+    const set = read("    users: [juno, joe]\n    identity:\n      swarmId: [scan-fleet-1]\n      userType: [agent, service]\n      agencyMode: []\n");
+    expect(set.users).toEqual(["juno", "joe"]);
+    expect(set.identity).toEqual([{ key: "userType", values: ["agent", "service"] }, { key: "swarmId", values: ["scan-fleet-1"] }]);
+    expect(set.matchOther).toBe(true);
+  });
+
+  it.each([
+    ["an empty users list", "    users: []\n"],
+    ["an identity block whose lists are empty", "    identity:\n      userType: []\n"],
+  ])("reads %s as naming nobody beyond the roles", (_name, match) => {
+    const set = read(match);
+    expect([set.users, set.identity, set.matchOther]).toEqual([[], [], false]);
+  });
+
+  it.each([
+    ["a user", "    users: [juno]\n"],
+    ["an identity list", "    identity:\n      agencyMode: [supervised]\n"],
+  ])("reads a match that names %s as naming more than its roles", (_name, match) => {
+    expect(read(match).matchOther).toBe(true);
   });
 });
 

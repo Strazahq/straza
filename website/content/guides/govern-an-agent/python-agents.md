@@ -12,7 +12,7 @@ weight: 40
 draft: false
 tested:
   version: v1.1.0
-  platform: A Linux container against the demo stack, with the kit from the release source on PYTHONPATH and an identity that holds the seeded developer role. The standalone notes come from an earlier development build run against a standalone server. The paragraph on a fresh enterprise server was written from the code on 2026-11-01 and not run
+  platform: A Linux container against the demo stack, with the kit from the release source on PYTHONPATH and an identity that holds the seeded developer role. The standalone notes come from an earlier development build run against a standalone server. The paragraph on a fresh enterprise server was written from the code on 2026-11-01 and not run. On 2026-12-23 the script ran in an Alpine 3.20 container against a standalone server that held the demo stack's guardrails
   date: 2026-09-28
   except: the paragraph on a fresh enterprise server, written from the code and not run
 applies_to: both
@@ -20,7 +20,7 @@ keywords: python agentkit sdk tool call
 ---
 
 
-You build a Python agent with its own tool loop and no harness hooks, and want each tool call decided by your Straza policy before it runs. By the end of this page one script asks Straza about two shell commands, and you have seen the destructive one denied with a reason.
+You build a Python agent with its own tool loop and no harness hooks, and want each tool call decided by your Straza policy before it runs. By the end of this page one script asks Straza about two shell commands, and you have seen a sample one denied with a reason.
 
 
 The Straza agent kit is a small standard-library package with no policy logic inside it. Every decision spawns the local `straza` binary with a `python-sdk` payload, so your agent gets the same signed snapshot, the same fail-closed behavior, and the same audit trail as the harness hooks. You enroll the machine, install the kit, and put one `check` call in front of each tool, and a deny stops the call before it runs. The kit sits in the same tier as the harness hooks with the same caveat: it governs the tool calls your framework routes through it, never computation inside the process, so it is advisory on an open machine. The lanes that hold at a boundary are the MCP gateway and the sandbox image, as [the trust model]({{< relref "evaluate/security-model.md" >}}) explains.
@@ -29,7 +29,7 @@ The Straza agent kit is a small standard-library package with no policy logic in
 You need the `straza` binary on your PATH (or in `STRAZA_BIN`), with `straza service` running and the machine enrolled against your Straza server as [Enroll a machine]({{< relref "guides/govern-an-agent/enroll-a-machine.md" >}}) shows, and Python 3.9 or newer. When you started the service yourself with `STRAZA_HOME`, run the agent with the same value, because the `straza` the kit spawns finds that service through it. On a machine with a system service or a managed install, it ignores the variable and reaches the system service. The example ran on a machine enrolled against the [demo stack]({{< relref "evaluate/try-it-on-the-demo-stack.md" >}}) as an identity that holds the seeded `developer` role.
 
 
-A fresh enterprise server holds no PolicySet and denies every local tool that no rule allows, so the kit's `shell.exec` checks come back denied there. An admin first sets up the role and the PolicySet of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}) and gives the identity its `developer` role.
+A fresh enterprise server holds no PolicySet and denies every local tool that no rule allows, so the kit's `shell.exec` checks come back denied there. An admin first sets up the role and the PolicySet of [Give agents their local tools]({{< relref "guides/operate/enterprise-shape.md#give-agents-their-local-tools" >}}) and gives the identity its `developer` role. By default an enterprise server also refuses a session below the attestation level `managed`. The machine then needs a [managed install]({{< relref "guides/govern-an-agent/enroll-a-machine.md#attestation-levels" >}}), from `sudo straza install --managed --server <server-url> claude-code`. That managed configuration also serves agents without hooks, such as the kit. The kit's Claude Agent SDK integration checks in as `claude-code` and not as `python-sdk`, so it needs the managed Claude Code hooks as well, which the same command installs.
 
 
 On a standalone host, you enroll as a local user, such as the `admin` account the first boot creates, and you need no role, because the seeded `standalone-starter` PolicySet applies to every identity.
@@ -42,13 +42,13 @@ The kit is the `straza_agentkit` package under `kits/python` in the repository, 
 ## Write the smallest agent
 
 
-Save this as `kit-demo.py`. It starts a governed session, then asks Straza to decide a destructive command and a safe one before either runs.
+Save this as `kit-demo.py`. It starts a governed session, then asks Straza to decide a sample command that policy denies and one that it allows, before either runs.
 
 ```python
 import straza_agentkit as straza
 
 straza.start_session()
-for cmd in ("rm -rf /tmp/x", "git status"):
+for cmd in ("echo straza-should-block-this", "git status"):
     d = straza.check("shell.exec", command=cmd)
     print(cmd, "->", "allowed" if d.allowed else "denied", d.reason)
 ```
@@ -56,24 +56,24 @@ for cmd in ("rm -rf /tmp/x", "git status"):
 
 The `check` call takes the canonical tool name and the fields policy matches on. For a real tool loop you wrap the function with `@straza.guard(...)`, which raises `StrazaDenied` on a deny so your framework surfaces the reason to the model.
 
-A tool of your own that fits no canonical kind, such as `refund_order`, goes in as `other` with its name and its arguments: `straza.check("other", tool_name="refund_order", args={"order": "A-1"})`, or `@straza.guard("other", name="refund_order", args_from=lambda order: {"order": order})`, which takes them from each call. An empty mapping means a call with no arguments, and leaving `args` out means the arguments were not seen. The audit record keeps the arguments as sent, so a secret among them reaches the audit sinks too. An approval binds them, so other arguments need a new approval. For a classified kind the record keeps what the kit sent, which is the command, the paths or the url. The LangChain and OpenAI Agents glue sends every tool's name this way, and the arguments of a tool it sends as `other`. The enterprise profile denies such a tool until an admin allows, holds or denies it by name, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows, and a new tool needs no Straza release.
+A tool of your own that fits no canonical kind, such as `refund_order`, goes in as `other` with its name and its arguments: `straza.check("other", tool_name="refund_order", args={"order": "A-1"})`, or `@straza.guard("other", name="refund_order", args_from=lambda order: {"order": order})`, which takes them from each call. An empty mapping means a call with no arguments, and leaving `args` out means they were not seen. The audit record keeps the arguments, cut at 8 KiB, so a secret among them can reach the audit sinks. An approval binds them, so other arguments need a new approval. For a classified kind the record keeps what the kit sent: the command, the paths or the url. The LangChain and OpenAI Agents glue sends every tool's name this way, and the arguments of a tool it sends as `other`. The enterprise profile denies such a tool until an admin allows, holds or denies it by name, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows, and a new tool needs no Straza release.
 
 ## Run it against your server
 
 
-Run the script from the root of your Straza checkout, where you saved `kit-demo.py`. When `straza` is not on your PATH, set `STRAZA_BIN` to its full path as well. The kit spawns `straza`, which decides each call against the machine's snapshot: the destructive command comes back denied with the policy reason, and the safe one is allowed.
+Run the script from the root of your Straza checkout, where you saved `kit-demo.py`. When `straza` is not on your PATH, set `STRAZA_BIN` to its full path as well. The kit spawns `straza`, which decides each call against the machine's snapshot: the sample command comes back denied with the policy reason, and `git status` is allowed.
 
 ```sh
 PYTHONPATH=kits/python python3 kit-demo.py
 ```
 
 ```text
-rm -rf /tmp/x -> denied Straza: destructive command denied by the agent guardrails
+echo straza-should-block-this -> denied Straza: sample command denied by the agent guardrails
 git status -> allowed 
 ```
 
 
-Against a standalone server, the first line carries the reason of the seeded `standalone-starter` PolicySet, `Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.` The second line is unchanged, because the standalone default allows a local tool no rule matches.
+Against a standalone server, the first line carries the reason of the seeded `standalone-starter` PolicySet, `Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.` `git status` is allowed there as well, because the standalone default allows a local tool no rule matches. If your own policy allows the sample command, check one that it denies.
 
 The decisions ride the same audit trail as any harness session, under the `python-sdk` harness name. To take the kit back out, remove the `straza` calls from the loop; the enrollment on the machine stays until you revoke its device or delete its identity.
 

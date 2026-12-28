@@ -2,6 +2,7 @@ package entrasync
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -419,4 +420,85 @@ func TestSponsorFollowsARename(t *testing.T) {
 	if after, _ := r.st.Users().GetByID(ctx, agent.ID); after.Sponsor != "ada.lind" {
 		t.Errorf("the agent's sponsor after the rename = %q, want ada.lind", after.Sponsor)
 	}
+}
+
+// TestLeftoversOfAnInactiveAccount pins for whom a pass asks to remove what
+// an already inactive user still holds: a person or an agent that Entra
+// does not let act, once in each pass that reads the account, in however
+// many groups it is a member, and with the reason. A user whom this pass disables or enables, one that is active on both sides,
+// an account of the feed whose state did not come, and the break-glass
+// account are never asked about.
+func TestLeftoversOfAnInactiveAccount(t *testing.T) {
+	ctx := context.Background()
+	r, role, g := agentRig(t)
+	second := r.role("lab-echo-readers")
+	r.pass(time.Minute)
+	on, off := true, false
+	disabled := store.UserDisabled
+	disable := func(u store.User) {
+		t.Helper()
+		if _, err := r.st.Users().UpdateFields(ctx, u.ID, store.UserFields{Status: &disabled}, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	root := r.user("root", "oid-root")
+	r.sync.d.Protected = func(context.Context) string { return root.ID }
+	for _, u := range []store.User{root, r.user("ada", "oid-ada"), r.user("ben", "oid-ben"), r.user("eve", "oid-eve"), r.user("gus", "oid-gus")} {
+		disable(u)
+	}
+	r.user("cid", "oid-cid")
+	r.user("dan", "oid-dan")
+	g.members = []entragraph.Member{
+		member("oid-root", "root", "", "", false),
+		member("oid-ada", "ada", "", "", false),
+		member("oid-ben", "ben", "", "", true),
+		member("oid-cid", "cid", "", "", false),
+		member("oid-dan", "dan", "", "", true),
+	}
+	r.group(second).members = []entragraph.Member{member("oid-ada", "ada", "", "", false), member("oid-cid", "cid", "", "", false)}
+	r.graph.identities[g.id] = []entragraph.Member{identity(idLedger)}
+	r.graph.agents[idLedger] = entraAgent(idLedger, "ledger-agent", "oid-dan")
+	r.pass(time.Hour)
+	r.want("the persons the first pass disabled and enabled", strings.Join(changesOf(r.persons(), "able:"), ","),
+		"enable:ben,disable:"+reasonDisabled+":cid")
+	r.want("leftovers after the first pass", strings.Join(r.leftovers, ","), "ada:"+reasonDisabled)
+	r.want("holders", r.holders(role), "ada/entra,ben/entra,cid/entra,dan/entra,ledger-agent/entra")
+
+	// The next full read finds cid and the agent inactive as well.
+	disable(r.agentByID(idLedger))
+	gone := entraAgent(idLedger, "ledger-agent", "oid-dan")
+	gone.Enabled = &off
+	r.graph.agents[idLedger] = gone
+	r.leftovers = nil
+	r.pass(time.Hour)
+	got := append([]string(nil), r.leftovers...)
+	slices.Sort(got)
+	r.want("leftovers after the second pass", strings.Join(got, ","),
+		"ada:"+reasonDisabled+",cid:"+reasonDisabled+",ledger-agent:"+reasonIdentityDisabled)
+	r.want("the persons the second pass disabled and enabled", strings.Join(changesOf(r.persons(), "able:"), ","), "")
+
+	// The feed of changed users says the same for an account of no group. The
+	// agent identities are read in every pass, and this one is gone.
+	r.leftovers = nil
+	r.graph.identities[g.id], r.graph.agents = nil, nil
+	r.graph.users = []entragraph.UserChange{
+		{ID: "oid-eve", Removed: true},
+		{ID: "oid-gus"},
+		{ID: "oid-dan", Enabled: &on, UPN: "dan"},
+		{ID: "oid-nobody", Removed: true},
+	}
+	g.members = nil
+	r.pass(time.Minute)
+	r.want("leftovers after the feed", strings.Join(r.leftovers, ","), "eve:"+reasonDeleted+",ledger-agent:"+reasonIdentityDeleted)
+}
+
+// changesOf answers the notes of persons that hold kind, in order.
+func changesOf(persons, kind string) []string {
+	var out []string
+	for _, note := range strings.Split(persons, ",") {
+		if strings.Contains(note, kind) {
+			out = append(out, note)
+		}
+	}
+	return out
 }

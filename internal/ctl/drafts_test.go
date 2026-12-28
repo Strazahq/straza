@@ -320,6 +320,27 @@ func TestDraftVerdictReadsGroupsAndCoverage(t *testing.T) {
 	}
 }
 
+// TestDraftFindingReadsRules pins the rules of a folded line, in the
+// server's order, and none on a line of a server that sends none.
+func TestDraftFindingReadsRules(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw string
+		want      []string
+	}{
+		{"a folded line", `{"key":"k1","code":"policy.local-allow","class":"risk","sentence":"These rules of codex allow calls.","rules":["codex-time","codex-agent-control"]}`,
+			[]string{"codex-time", "codex-agent-control"}},
+		{"a line without rules", `{"key":"k1","code":"policy.local-allow","class":"risk","sentence":"Rule codex-time of codex allows shell commands."}`, nil},
+	} {
+		var f DraftFinding
+		if err := json.Unmarshal([]byte(tc.raw), &f); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(f.Rules, tc.want) {
+			t.Errorf("%s: rules = %q, want %q", tc.name, f.Rules, tc.want)
+		}
+	}
+}
+
 // dropConnection closes the connection without an answer, after the
 // request went out.
 func dropConnection(w http.ResponseWriter, _ *http.Request) {

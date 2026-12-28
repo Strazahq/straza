@@ -337,6 +337,24 @@ func (s *Server) userResourceCtx(ctx context.Context, u store.User) map[string]a
 	return res
 }
 
+// listNameVariants answers the filter userName eq name with every user who
+// has the name in another upper and lower case. An older strazad could store
+// several such users.
+func (s *Server) listNameVariants(w http.ResponseWriter, r *http.Request, name string) {
+	all, err := s.deps.Store.Users().List(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "", "lookup failed")
+		return
+	}
+	var found []map[string]any
+	for _, u := range all {
+		if strings.EqualFold(u.Username, name) && (s.deps.ProtectedUsername == "" || u.Username != s.deps.ProtectedUsername) {
+			found = append(found, s.userResourceCtx(r.Context(), u))
+		}
+	}
+	listResponse(w, found, len(found), 1)
+}
+
 func (s *Server) handleUsersList(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	if raw := r.URL.Query().Get("filter"); raw != "" {
@@ -347,7 +365,11 @@ func (s *Server) handleUsersList(w http.ResponseWriter, r *http.Request) {
 		}
 		var u store.User
 		if attr == "username" {
-			u, err = s.deps.Store.Users().GetByUsername(ctx, value)
+			u, err = s.deps.Store.Users().GetByUsernameAnyCase(ctx, value)
+			if errors.Is(err, store.ErrConflict) {
+				s.listNameVariants(w, r, value)
+				return
+			}
 		} else {
 			u, err = s.deps.Store.Users().GetByExternalID(ctx, value)
 		}
@@ -535,10 +557,13 @@ func strazaBornFactPath(p string) bool {
 
 // userPatch is what a PATCH's operations ask for beside the user's own
 // fields: the active state, and the manager and sponsor applyManager judges
-// once every operation is applied.
+// once every operation is applied. activeSet reports that an operation names
+// active, because a PATCH that does not name it asks for no deactivation of
+// an account that is already not active.
 type userPatch struct {
-	active  bool
-	manager managerWrite
+	active    bool
+	activeSet bool
+	manager   managerWrite
 	// own lists the attributes the PATCH has named outside the second name
 	// of the extension, bare or under Straza's own name, which an operation
 	// under the second name does not replace.
@@ -688,7 +713,7 @@ func applyUserOp(u *store.User, w *userPatch, op patchOp) error {
 		if err != nil {
 			return err
 		}
-		w.active = b
+		w.active, w.activeSet = b, true
 		return nil
 	case "username":
 		if op.op == "remove" {

@@ -7,9 +7,10 @@
 import { coversOf } from "./access-covers";
 import { coversText } from "./access-object-words";
 import type { CoversLine } from "./api";
-import { ACTOR_BY_ORIGIN, type parseCE, whyOf } from "./audit-words";
+import { ACTOR_BY_ORIGIN, LOSS_EVENTS, type parseCE, whyOf } from "./audit-words";
 import { CHANGE_WORD } from "./chip-words";
 import { ITEM_KIND } from "./drafts-words";
+import { recordedFiles } from "./file-words";
 import { kindWord } from "./user-words";
 import { absTime } from "./words";
 
@@ -17,8 +18,8 @@ type CE = NonNullable<ReturnType<typeof parseCE>>;
 type Data = Record<string, unknown>;
 
 // FactGroup is the group a record's facts come from: a decision of a call,
-// a call that decided nothing, such as a call's end, the loss record of a
-// straza client, a sign-in or a session's end, an approval, a sentinel
+// a call that decided nothing, such as a call's end, a record of lost audit
+// records, a sign-in or a session's end, an approval, a sentinel
 // verdict, and every admin, identity, revocation, server and policy record.
 export type FactGroup = "decision" | "call" | "loss" | "authn" | "approval" | "sentinel" | "admin";
 
@@ -62,6 +63,27 @@ const items = (v: unknown) => (Array.isArray(v) ? v : []).filter((it): it is Dat
   const kind = String(it.kind || ""), op = String(it.op || "");
   return [ITEM_WORD[kind] || kind, String(it.name || ""), OP_WORD[op] || op].filter(Boolean).join(" ");
 }).filter(Boolean);
+// TABLE_WORD is the console's word for the rows of a table. A table that is
+// not here reads by its name. The console has no word for some, and
+// conversations is one of those, because it holds a summary of each recorded
+// conversation and not the text.
+const TABLE_WORD: Record<string, string> = {
+  apps: "MCP servers", roles: "Roles", role_assignments: "Role assignments", role_implications: "Included roles",
+  tool_bindings: "Access rows", credentials: "Secrets and connections", objects: "Objects", object_lists: "Object lists",
+  devices: "Machines", approver_devices: "Approver phones and browsers",
+};
+// removed reads the rows a database step removed, one line for each table.
+const removed = (v: unknown) => (v && typeof v === "object" ? Object.entries(v).map(([table, n]) => (TABLE_WORD[table] || table) + ": " + String(n)) : []);
+const yes = (v: unknown) => (v === true ? ["yes"] : []);
+// persons names the people whose text a list handed out, and somebody who
+// has no name any more by their id. The first PERSONS_SHOWN stand in the
+// sheet, and all of them in the record's JSON.
+const PERSONS_SHOWN = 10;
+const persons = (v: unknown, d: Data) => {
+  const names = Array.isArray(d.usernames) ? d.usernames : [];
+  const all = (Array.isArray(v) ? v : []).map((id, i) => String(names[i] || id));
+  return all.length > PERSONS_SHOWN ? [...all.slice(0, PERSONS_SHOWN), "and " + (all.length - PERSONS_SHOWN) + " more"] : all;
+};
 
 const onEvent = (...events: string[]) => (d: Data) => events.includes(String(d.event || ""));
 // onAction matches an action by its name, or by its namespace when the
@@ -83,6 +105,7 @@ export const FACTS: Entry[] = [
   { group: "decision", key: "count", label: "Views", when: onEvent("resources.list") },
   { group: "decision", key: "uri", label: "View" },
   { group: "decision", key: "argumentsSize", label: "Arguments", read: bytes },
+  { group: "decision", key: "files", label: "Files", draw: "lines", read: recordedFiles },
 
   { group: "call", key: "role", label: "Role" },
 
@@ -93,6 +116,9 @@ export const FACTS: Entry[] = [
   { group: "loss", key: "unwrittenRecords", label: "Unwritten" },
   { group: "loss", key: "firstDrop", label: "First", read: time },
   { group: "loss", key: "lastDrop", label: "Last", read: time },
+  { group: "loss", key: "refusedRecords", label: "Refused" },
+  { group: "loss", key: "namedSession", label: "Named session" },
+  { group: "loss", key: "firstRecord", label: "First record" },
 
   { group: "authn", key: "outcome", label: "Outcome", draw: "tag" },
   { group: "authn", key: "via", label: "Sign-in", draw: "tag" },
@@ -127,6 +153,7 @@ export const FACTS: Entry[] = [
   { group: "admin", key: "status", label: "Status", draw: "tag" },
   { group: "admin", key: "runtime", label: "Runtime", draw: "tag" },
   { group: "admin", key: "adminRole", label: "Admin role" },
+  { group: "admin", key: "connectionsRemoved", label: "Connections removed", when: onAction("apps.remove") },
   { group: "admin", key: "tools", label: "Tools" },
   { group: "admin", key: "covers", label: "Covers", read: covers },
   { group: "admin", key: "scope", label: "Scope", draw: "tag" },
@@ -150,9 +177,15 @@ export const FACTS: Entry[] = [
   { group: "admin", key: "fingerprint", label: "Fingerprint" },
   { group: "admin", key: "channel", label: "Channel", draw: "tag" },
   { group: "admin", key: "platform", label: "Platform", draw: "tag" },
+  { group: "admin", key: "appBuild", label: "App build" },
+  { group: "admin", key: "previousAppBuild", label: "Previous build" },
+  { group: "admin", key: "state", label: "State", draw: "tag", when: onAction("approver.enroll") },
+  { group: "admin", key: "byName", label: "Answered on", when: onAction("approver.allow") },
+  { group: "admin", key: "decision", label: "Answer", draw: "tag", when: onAction("approver.allow") },
   { group: "admin", key: "custody", label: "Custody", draw: "tag" },
   { group: "admin", key: "signIn", label: "Sign-in", draw: "tag" },
   { group: "admin", key: "httpStatus", label: "HTTP status" },
+  { group: "admin", key: "code", label: "Code", draw: "tag" },
   { group: "admin", key: "scimType", label: "SCIM error", draw: "tag" },
   { group: "admin", key: "outcome", label: "Outcome", draw: "tag" },
   { group: "admin", key: "count", label: "Objects", when: onAction("apps.objects.list") },
@@ -164,6 +197,16 @@ export const FACTS: Entry[] = [
   { group: "admin", key: "sink", label: "Sink", when: onAction("sink.replay") },
   { group: "admin", key: "replayed", label: "Replayed", when: onAction("sink.replay") },
   { group: "admin", key: "remaining", label: "Remaining", when: onAction("sink.replay") },
+  { group: "admin", key: "rows", label: "Rows", when: onAction("transcripts.list") },
+  { group: "admin", key: "searched", label: "Search", when: onAction("transcripts.list"), read: yes },
+  // A read limited to one person leads with that person already.
+  { group: "admin", key: "users", label: "Persons", when: (d) => d.action === "transcripts.list" && !d.user, read: persons },
+  { group: "admin", key: "from", label: "From migration", when: onAction("database.step-down") },
+  { group: "admin", key: "to", label: "To migration", when: onAction("database.step-down") },
+  { group: "admin", key: "removed", label: "Rows removed", draw: "lines", when: onAction("database.step-down"), read: removed },
+  { group: "admin", key: "apps", label: "Servers", when: onAction("database.step-down") },
+  { group: "admin", key: "roles", label: "Roles", when: onAction("database.step-down") },
+  { group: "admin", key: "approvals", label: "Ended requests", when: onAction("database.step-down") },
   { group: "admin", key: "target", label: "Target" },
 ];
 
@@ -172,7 +215,7 @@ export const FACTS: Entry[] = [
 export function factGroup(ce: CE | null): FactGroup | null {
   if (!ce) return null;
   const t = ce.type || "";
-  if (t === "straza.audit.tool" || t === "straza.audit.mcp") return whyOf(ce) ? "decision" : ce.data?.event === "audit.dropped" ? "loss" : "call";
+  if (t === "straza.audit.tool" || t === "straza.audit.mcp") return whyOf(ce) ? "decision" : LOSS_EVENTS.includes(ce.data?.event) ? "loss" : "call";
   if (t === "straza.audit.prompt" || t === "straza.audit.reply") return null;
   return t === "straza.audit.authn" ? "authn" : t === "straza.audit.approval" ? "approval" : t === "straza.audit.sentinel" ? "sentinel" : "admin";
 }
@@ -185,7 +228,7 @@ const valueAt = (d: Data, key: string): unknown => key.split(".").reduce<unknown
 // about, and username, the Who. An admin record leads with that user,
 // because its Who is the actor: the name the server resolved, else the
 // record's username, else the Who when the actor acted on itself, else the
-// user id.
+// user id. On a read of recorded text that user is the person who said it.
 export function recordFacts(ce: CE | null, who: { about: string; username: string }): Fact[] {
   const group = factGroup(ce);
   if (!ce || !group) return [];
@@ -201,7 +244,8 @@ export function recordFacts(ce: CE | null, who: { about: string; username: strin
   if (ce.type !== "straza.audit.admin") return facts;
   const self = d.user && d.user === d.actorId ? who.username : "";
   const user = [who.about, d.username, self, d.user].find((v) => typeof v === "string" && v);
-  return user ? [{ label: "User", values: [String(user)], draw: "pill" }, ...facts] : facts;
+  const label = onAction("transcripts.")(d) ? "Person" : "User";
+  return user ? [{ label, values: [String(user)], draw: "pill" }, ...facts] : facts;
 }
 
 // recordDetail is the detail an admin record carries beside its reason,

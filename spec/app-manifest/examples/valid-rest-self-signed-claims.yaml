@@ -1,0 +1,36 @@
+# The App Store Server API (revision 17): the token names the app's bundle id
+# in the claim bid, which stands under claims because Straza writes only the
+# registered claims itself.
+# The form of the token is Apple's page "Generating JSON Web Tokens for API
+# requests", and the path is that of "Get Transaction Info", both below
+# https://developer.apple.com/documentation/appstoreserverapi and read on
+# 2026-12-24. The description is written for this example. Derived from the
+# published pages, not fired. The ids are made up.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: appstore-server
+server:
+  name: example/appstore-server
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.storekit.apple.com
+      tools:
+        - name: transaction_get
+          access: read
+          description: Gets one transaction of a customer.
+          request: {method: GET, path: '/inApps/v1/transactions/{transactionId}'}
+          params:
+            transactionId: {in: path, type: string, required: true, description: The id of the transaction.}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: self_signed
+      keyId: ABC123DEFG
+      issuer: 00000000-0000-0000-0000-000000000000
+      audience: appstoreconnect-v1
+      claims:
+        bid: com.example.app

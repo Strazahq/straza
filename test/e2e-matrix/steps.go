@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/url"
 	"strings"
 	"time"
@@ -179,8 +180,9 @@ func (s *scenarioRun) save(st *step, body any) error {
 	return nil
 }
 
-// httpStep sends an admin or scim request and checks status and body.
-func (s *scenarioRun) httpStep(ctx context.Context, args, want map[string]any, bearer string) (attempt, error) {
+// httpStep sends an admin or scim request, or an approver one with the
+// headers of extra, and checks status and body.
+func (s *scenarioRun) httpStep(ctx context.Context, args, want map[string]any, bearer string, extra ...http.Header) (attempt, error) {
 	method, _ := args["method"].(string)
 	path, _ := args["path"].(string)
 	contentType := "application/json"
@@ -203,7 +205,7 @@ func (s *scenarioRun) httpStep(ctx context.Context, args, want map[string]any, b
 	if err != nil {
 		return attempt{}, err
 	}
-	code, resp, err := httpCall(ctx, strings.ToUpper(method), target, bearer, contentType, raw)
+	code, resp, err := httpCall(ctx, strings.ToUpper(method), target, bearer, contentType, raw, extra...)
 	if err != nil {
 		return attempt{}, err
 	}

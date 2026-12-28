@@ -208,8 +208,8 @@ func TestRestExamplesEndToEnd(t *testing.T) {
 			waitStatus(t, mgr, name, StatusRunning)
 			secrets.set(app.ID, stored)
 			clock := newFakeClock()
-			if rt := restRuntimeOf(t, mgr, name); rt.tokens != nil {
-				rt.tokens.now = clock.now
+			if cache, ok := restRuntimeOf(t, mgr, name).tokens.(*restTokens); ok {
+				cache.now = clock.now
 			}
 			cred, err := mgr.Credential(ctx, name, kim)
 			if err != nil {

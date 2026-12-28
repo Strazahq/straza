@@ -69,11 +69,12 @@ func (a *App) fileAuditTypes(ctx context.Context) error {
 }
 
 // fileAuditTypesNoticing is fileAuditTypes with the wait before its notice,
-// which a long filing logs once so the silent minutes of a first start
-// after an upgrade have a reason in the log.
+// which a long filing logs once so the silent minutes of a start have a
+// reason in the log: many records to file, as after an upgrade, or a wait
+// for another process that holds the chain's lock.
 func (a *App) fileAuditTypesNoticing(ctx context.Context, noticeAfter time.Duration) error {
 	notice := time.AfterFunc(noticeAfter, func() {
-		a.log.Info("Filing the existing audit records under their type. This runs once after an upgrade, and strazad listens when it is done.")
+		a.log.Info("Filing the existing audit records under their type, or waiting for another strazad process that is writing the audit trail. strazad listens when this is done.")
 	})
 	defer notice.Stop()
 	start := time.Now()
@@ -105,4 +106,6 @@ type auditListRow struct {
 	audit.Record
 	DecidedByUsername string `json:"decidedByUsername,omitempty"`
 	About             string `json:"about,omitempty"`
+	// At is when the tool call was made, for the calls of a conversation.
+	At time.Time `json:"at,omitzero"`
 }

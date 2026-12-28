@@ -86,13 +86,13 @@ func TestSigningKeysRotate(t *testing.T) {
 			"Created a client assertion key k-ca. No other key signs client assertions.\n" +
 				"It is in the key document now and signs nothing until you promote it, which you can do in about 1 minute.\n" +
 				"The key document is https://straza.example/.well-known/straza/client-assertion-jwks.json. Register it as the JWKS URL of each agent's client at your identity provider.\n" +
-				"If an Entra agent blueprint uses this key, upload its certificate there first, from `strazactl signing-keys certificate client_assertion k-ca`.\n" +
+				"If an Entra agent blueprint or the service app of the Entra role groups uses this key, upload its certificate there first, from `strazactl signing-keys certificate client_assertion k-ca`.\n" +
 				"Then run `strazactl signing-keys promote client_assertion k-ca`.\n"},
 		{"the next client assertion key", "client_assertion",
 			`{"kid":"k-ca2","status":"staged","previous_kid":"k-ca","active_in_seconds":60,"previous_key_verifies_for_seconds":120,"jwks_uri":"https://straza.example/.well-known/straza/client-assertion-jwks.json"}`,
 			"Staged a new client assertion key k-ca2. The key k-ca keeps signing until you promote the new one.\n" +
 				"It is in the key document now, and you can promote it in about 1 minute.\n" +
-				"If an Entra agent blueprint uses these keys, upload the new key's certificate there first, from `strazactl signing-keys certificate client_assertion k-ca2`.\n" +
+				"If an Entra agent blueprint or the service app of the Entra role groups uses these keys, upload the new key's certificate there first, from `strazactl signing-keys certificate client_assertion k-ca2`.\n" +
 				"Then run `strazactl signing-keys promote client_assertion k-ca2`.\n"},
 	}
 	for _, tc := range tests {
@@ -132,7 +132,7 @@ func TestSigningKeysRotate(t *testing.T) {
 // certificate leaves the blueprint.
 func TestSigningKeysRetire(t *testing.T) {
 	const cache = "Your identity provider may keep the retired key in its cache. If the key was copied, clear that cache or remove the JWKS URL from the agents' clients there.\n" +
-		"If an Entra agent blueprint holds this key's certificate, remove it there now. Entra accepts the key until you do.\n"
+		"If an Entra agent blueprint or the service app of the Entra role groups holds this key's certificate, remove it there now. Entra accepts the key until you do.\n"
 	tests := []struct {
 		name, body, want string
 	}{
@@ -298,7 +298,7 @@ func TestSigningKeysCertificate(t *testing.T) {
 	if stdout != certPEM {
 		t.Errorf("stdout:\n%s\nwant the PEM alone:\n%s", stdout, certPEM)
 	}
-	if want := "The certificate of client assertion key k-ca is valid until 2028-09-20. Upload it to the Entra agent blueprint under Credentials, Certificates.\n"; stderr != want {
+	if want := "The certificate of client assertion key k-ca is valid until 2028-09-20. Upload it to each Entra agent blueprint that uses the key, and to the service app of the Entra role groups.\n"; stderr != want {
 		t.Errorf("stderr = %q, want %q", stderr, want)
 	}
 	s.mu.Lock()

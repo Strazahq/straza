@@ -98,17 +98,19 @@ func TestStartDeviceFlowWire(t *testing.T) {
 	}
 }
 
-// TestCheckinWhereWire pins the machine and the folder on an ID-token
-// check-in: host and folder at the body's top level, each left out when
-// empty, so the body without them is the body an older client sends.
+// TestCheckinWhereWire pins the machine, the folder and the conversation on
+// an ID-token check-in: host, folder and conversation at the body's top
+// level, each left out when empty, so the body without them is the body an
+// older client sends.
 func TestCheckinWhereWire(t *testing.T) {
 	cases := []struct {
-		name, host, folder string
+		name, host, folder, conversation string
 	}{
-		{"both", "kims-mac", "~/src/straza"},
-		{"no host", "", "~/src/straza"},
-		{"no folder", "kims-mac", ""},
-		{"neither", "", ""},
+		{"all three", "kims-mac", "~/src/straza", "c-1"},
+		{"no host", "", "~/src/straza", "c-1"},
+		{"no folder", "kims-mac", "", "c-1"},
+		{"no conversation", "kims-mac", "~/src/straza", ""},
+		{"none", "", "", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -118,10 +120,10 @@ func TestCheckinWhereWire(t *testing.T) {
 				_, _ = w.Write([]byte(`{"session_id":"s1","session_token":"tok","expires_in":300}`))
 			}))
 			defer srv.Close()
-			if _, err := NewClient(srv.URL).Checkin(context.Background(), "idt", "", "claude-code", "2.1.0", Attestation{}, tc.host, tc.folder); err != nil {
+			if _, err := NewClient(srv.URL).Checkin(context.Background(), "idt", "", "claude-code", "2.1.0", Attestation{}, tc.host, tc.folder, tc.conversation); err != nil {
 				t.Fatal(err)
 			}
-			for key, want := range map[string]string{"host": tc.host, "folder": tc.folder} {
+			for key, want := range map[string]string{"host": tc.host, "folder": tc.folder, "conversation": tc.conversation} {
 				v, sent := got[key]
 				if sent != (want != "") || (sent && v != want) {
 					t.Errorf("%s = %v (sent %v), want %q and left out when empty", key, v, sent, want)

@@ -35,6 +35,8 @@ type sqlStore struct {
 	// a run on Postgres waits for the advisory lock, and logs that it does,
 	// only when another process holds it.
 	migrating sync.Mutex
+	// stepDown makes the audit record of a step down, nil for none.
+	stepDown func(StepDown) (OutboxEvent, error)
 }
 
 var placeholderRe = regexp.MustCompile(`\$(\d+)`)
@@ -83,8 +85,9 @@ func (s *sqlStore) mapErr(err error) error {
 		return fmt.Errorf("%w: %s", ErrConflict, msg)
 	}
 	// pgx: SQLSTATE class 22 (data exception, e.g. 22021 invalid byte
-	// sequence). SQLite stores the same bytes silently, so it never maps.
-	if strings.Contains(msg, "SQLSTATE 22") {
+	// sequence) and 54000 (a value too long for its index entry). SQLite
+	// stores the same bytes silently, so it never maps.
+	if strings.Contains(msg, "SQLSTATE 22") || strings.Contains(msg, "SQLSTATE 54000") {
 		return fmt.Errorf("%w: %s", ErrInvalidData, msg)
 	}
 	return err
@@ -312,4 +315,6 @@ func (s *sqlStore) Revocations() RevocationRepo     { return revocationRepo{s} }
 func (s *sqlStore) SigningKeys() SigningKeyRepo     { return signingKeyRepo{s} }
 func (s *sqlStore) Settings() SettingsRepo          { return settingsRepo{s} }
 
-func (s *sqlStore) AttestationHashes() AttestationRepo { return attestationRepo{s} }
+func (s *sqlStore) AttestationHashes() AttestationRepo     { return attestationRepo{s} }
+func (s *sqlStore) ConversationList() ConversationListRepo { return conversationRepo{s} }
+func (s *sqlStore) SessionCalls() SessionCallRepo          { return sessionCallRepo{s} }

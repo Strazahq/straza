@@ -34,7 +34,7 @@ func TestFailedCommitEndsTheTransaction(t *testing.T) {
 		}
 	}
 	r := &migrationRun{s: &sqlStore{d: dialectSQLite}, conn: conn}
-	tx, err := r.beginWrite(ctx)
+	tx, err := r.beginWrite(ctx, sql.LevelDefault)
 	if err != nil {
 		t.Fatal(err)
 	}

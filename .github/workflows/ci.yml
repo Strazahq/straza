@@ -55,7 +55,7 @@ jobs:
     runs-on: ubuntu-latest
     # Billing guard: a hung suite must die in minutes, not the runner
     # default of six hours.
-    timeout-minutes: 35
+    timeout-minutes: 75
     services:
       postgres:
         # Docker Hub's official image through Google's mirror, without the
@@ -81,11 +81,11 @@ jobs:
       # File-length ratchet: the number lives in the Makefile.
       - run: make lengths
       # The race runtime needs cgo; release binaries stay CGO_ENABLED=0.
-      # internal/server under -race outgrows Go's default 10-minute package
-      # timeout on 2-core runners without any stuck test. 25m lets a
-      # slow-but-healthy suite finish; the job-level timeout still kills a
-      # genuine hang.
-      - run: go test -race -count=1 -timeout 25m ./...
+      # internal/server under -race takes more than 20 minutes without any
+      # stuck test, far past Go's default 10-minute package timeout, and a slow
+      # runner needs nearly twice as long. 60m leaves room for that, and the
+      # job-level timeout still kills a genuine hang.
+      - run: go test -race -count=1 -timeout 60m ./...
         env:
           CGO_ENABLED: "1"
           STRAZA_TEST_POSTGRES_DSN: postgres://straza:straza@localhost:5432/straza?sslmode=disable
@@ -121,7 +121,8 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
-      - run: go test -count=1 -coverprofile=cover.out -coverpkg=./internal/... ./...
+      # internal/server can need more than Go's default 10 minutes here too.
+      - run: go test -count=1 -timeout 25m -coverprofile=cover.out -coverpkg=./internal/... ./...
       - name: coverage gate (75% floor)
         run: |
           total=$(go tool cover -func=cover.out | tail -1 | awk '{gsub(/%/,"",$3); print $3}')

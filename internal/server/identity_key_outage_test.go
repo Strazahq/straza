@@ -136,8 +136,8 @@ func TestKeyCheckinRowChangedBeforeTheWrite(t *testing.T) {
 			before := len(deviceKeyFailures(t, app))
 
 			code, out := h.checkin()
-			if code != http.StatusForbidden || out["error"] != keyNotEnrolledMsg {
-				t.Fatalf("checkin = %d %v, want 403 %q", code, out, keyNotEnrolledMsg)
+			if code != http.StatusForbidden || out["error"] != unknownKeyText(app) {
+				t.Fatalf("checkin = %d %v, want 403 %q", code, out, unknownKeyText(app))
 			}
 			if n := len(deviceKeyFailures(t, app)); n != before+1 {
 				t.Errorf("device-key login failures = %d, want exactly one more than %d", n, before)

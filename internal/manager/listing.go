@@ -8,6 +8,8 @@ import (
 	"slices"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/strazahq/straza/internal/mcphold"
 )
 
 // ListingNeedsSecret reports whether the call that lists the objects of a
@@ -24,7 +26,8 @@ func ListingNeedsSecret(m Manifest) bool {
 // listing credential gets exactly secret and is refused the call when
 // secret is nil, so the listing never falls back to another credential.
 // Every other server is called with no per-call credential, whatever
-// secret holds.
+// secret holds. An answer that asks for input is a
+// mcphold.InputRequiredError.
 func (m *Manager) CallListing(ctx context.Context, appName, tool string, args json.RawMessage, secret *Secret) (*mcp.CallToolResult, error) {
 	m.mu.RLock()
 	inst, ok := m.byName[appName]
@@ -39,7 +42,10 @@ func (m *Manager) CallListing(ctx context.Context, appName, tool string, args js
 			appName, tool, appName)
 	}
 	res, err := inst.runtime.Call(ctx, CallInput{Tool: tool, Args: args, Secret: secret})
-	return res, shownErr(err)
+	if err != nil {
+		return nil, shownErr(err)
+	}
+	return mcphold.FinishedCall(appName, res)
 }
 
 // ErrToolsUnread is returned by LiveInventory for a server that has a

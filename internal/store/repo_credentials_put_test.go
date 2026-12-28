@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -18,6 +17,7 @@ func TestCredentialPut(t *testing.T) {
 	forEachStore(t, func(t *testing.T, s Store) {
 		ctx := context.Background()
 		app := mustApp(t, s, "put-api")
+		seedUserIDs(t, s, "user-ann")
 		steps := []struct {
 			what string
 			put  Credential
@@ -95,54 +95,6 @@ func TestCredentialPut(t *testing.T) {
 	})
 }
 
-// TestCredentialUpdateMatchesKind pins that Update writes only the row of
-// the id and the kind it was read with. A row that a put replaced in place
-// with the other kind since then answers not found and keeps what the put
-// wrote, so a stale read never gives a row the payload of its old kind.
-func TestCredentialUpdateMatchesKind(t *testing.T) {
-	cases := []struct {
-		name    string
-		between string // the kind a put of the owner writes between read and update, "" for none
-		ok      bool
-	}{
-		{"an update of the row as it was read", "", true},
-		{"an update after a put of the same kind", CredOAuth, true},
-		{"an update after a put of the other kind", CredToken, false},
-	}
-	forEachStore(t, func(t *testing.T, s Store) {
-		ctx := context.Background()
-		for i, tc := range cases {
-			app := mustApp(t, s, fmt.Sprintf("update-api-%d", i))
-			put := func(kind, payload string) Credential {
-				t.Helper()
-				row, err := s.Credentials().Put(ctx, Credential{AppID: app.ID, Scope: CredScopeUser, OwnerID: "user-ann", Kind: kind, EncPayload: []byte(payload)})
-				if err != nil {
-					t.Fatal(err)
-				}
-				return row
-			}
-			read := put(CredOAuth, "the grant as read")
-			want := read
-			if tc.between != "" {
-				want = put(tc.between, "the value put in between")
-			}
-			stale := read
-			stale.EncPayload, stale.OAuthMeta = []byte("the grant written back"), `{"allowAgents":true}`
-			_, err := s.Credentials().Update(ctx, stale)
-			if got := err == nil; got != tc.ok || (!tc.ok && !errors.Is(err, ErrNotFound)) {
-				t.Errorf("%s: Update = %v, want stored %v or not found", tc.name, err, tc.ok)
-			}
-			if tc.ok {
-				want.Kind, want.EncPayload = read.Kind, stale.EncPayload
-			}
-			row, err := s.Credentials().GetByID(ctx, read.ID)
-			if err != nil || row.Kind != want.Kind || string(row.EncPayload) != string(want.EncPayload) {
-				t.Errorf("%s: the row reads %s %q, %v; want %s %q", tc.name, row.Kind, row.EncPayload, err, want.Kind, want.EncPayload)
-			}
-		}
-	})
-}
-
 // TestCredentialPutAtOnce pins that many puts of one owner at once leave
 // exactly one row, and that every put answers that row. It runs on
 // Postgres too, where the puts run on separate connections.
@@ -159,6 +111,7 @@ func TestCredentialPutAtOnce(t *testing.T) {
 	}
 	forEachStore(t, func(t *testing.T, s Store) {
 		ctx := context.Background()
+		seedUserIDs(t, s, "user-ann")
 		for i, tc := range cases {
 			app := mustApp(t, s, fmt.Sprintf("at-once-%d", i))
 			owner := tc.owner

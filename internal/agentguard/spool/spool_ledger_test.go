@@ -60,14 +60,15 @@ const (
 
 // TestLossReasonByKind pins the reason of a loss record for the records
 // the spool refused at its cap and the captures refused in a revoked
-// window, alone and beside the other kinds. Each gets its own sentence, and
+// window, and for the records EnforceCap dropped, which takes no failed
+// upload, alone and beside the other kinds. Each gets its own sentence, and
 // the refused and unwritten sentences count only the others. A loss with a
 // failed write or a file discarded after failed uploads closes by pointing
 // at the failed uploads in the service log. Without those, one with
 // records refused at the cap closes by pointing at the spool's line in the
-// service log, and one with captures refused in a revoked window closes
-// with no log to look at. A loss with neither of these two kinds keeps the
-// sentences of the other kinds.
+// service log, and one with captures refused in a revoked window or with
+// records EnforceCap dropped closes with no log to look at. A
+// loss with none of these kinds keeps the sentences of the others.
 func TestLossReasonByKind(t *testing.T) {
 	head := func(lost string) string {
 		return "The Straza background service on this machine lost " + lost + " of this user before they reached strazad."
@@ -121,6 +122,21 @@ func TestLossReasonByKind(t *testing.T) {
 			DroppedStats{Events: 17, Records: 1, Files: 1, FileRecords: 4, Refused: 5, RevokedCaptures: 2, Unwritten: 7, Full: 3},
 			head("17 audit records") + oversize + files + bound("3 decide or capture calls") + strings.Replace(revokedFmt, "%s", "2 prompts or replies", 1) +
 				failed("4 records") + strings.Replace(fullFmt, "%s", "3 tool calls", 1) + closingToday},
+		{"one record dropped at the cap with no failed upload",
+			DroppedStats{Events: 1, Files: 1, FileRecords: 1, WaitedFiles: 1, WaitedRecords: 1},
+			head("1 audit record") + waitedSentence(1) + closingRevoked},
+		{"records dropped at the cap with no failed upload",
+			DroppedStats{Events: 2, Files: 2, FileRecords: 40, WaitedFiles: 2, WaitedRecords: 40},
+			head("40 audit records") + waitedSentence(40) + closingRevoked},
+		{"records dropped at the cap before and after an upload failed",
+			DroppedStats{Events: 3, Files: 3, FileRecords: 44, WaitedFiles: 2, WaitedRecords: 40},
+			head("44 audit records") + files + waitedSentence(40) + closingToday},
+		{"records dropped at the cap with no failed upload beside a failed write",
+			DroppedStats{Events: 3, Files: 2, FileRecords: 40, WaitedFiles: 2, WaitedRecords: 40, Unwritten: 1},
+			head("41 audit records") + waitedSentence(40) + failed("1 record") + closingToday},
+		{"records dropped at the cap with no failed upload beside records refused at the cap",
+			DroppedStats{Events: 5, Files: 2, FileRecords: 40, WaitedFiles: 2, WaitedRecords: 40, Unwritten: 3, Full: 3},
+			head("43 audit records") + waitedSentence(40) + strings.Replace(fullFmt, "%s", "3 tool calls", 1) + closingFull},
 		{"neither new kind reads as before",
 			DroppedStats{Events: 7, Refused: 3, Unwritten: 4},
 			head("7 audit records") + bound("3 decide or capture calls") + failed("4 records") + closingToday},

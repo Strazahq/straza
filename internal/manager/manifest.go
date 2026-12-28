@@ -35,8 +35,8 @@ const (
 // Credential kinds and injection modes. The two caller kinds, oauth
 // and token, give each caller their own credential and are valid on remote
 // and rest runtimes only: a command or oci server is one process and one
-// identity. A service_token server gets its own token at a token address,
-// on a rest runtime only.
+// identity. A service_token server gets its own token at a token address or
+// signs it itself, on a rest runtime only.
 const (
 	CredentialNone         = "none"
 	CredentialStatic       = "static"

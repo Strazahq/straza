@@ -132,9 +132,11 @@ type Governance struct {
 	// Zero means the default (168h); negative fails boot.
 	SignInMaxAge time.Duration `yaml:"signInMaxAge"`
 	// CaptureRetention bounds the conversation-turns read model: the janitor
-	// purges turns older than this. Deliberately SHORTER than anything
-	// governing the audit chain: transcripts are bulkier and more sensitive.
-	// Zero means the default (720h / 30 days); negative fails boot.
+	// purges turns older than this, and with them the copies of recorded text
+	// on the audit stream, in events_outbox and in the dead-letter lane.
+	// Deliberately SHORTER than anything governing the audit chain:
+	// transcripts are bulkier and more sensitive. Zero means the default
+	// (720h / 30 days); negative fails boot.
 	CaptureRetention time.Duration `yaml:"captureRetention"`
 	// TranscriptBytesWatermark is the transcript-store size in bytes above
 	// which the retention janitor logs a loud warning each pass: match-all
@@ -143,11 +145,11 @@ type Governance struct {
 	// means the default (10 GiB); negative fails boot.
 	TranscriptBytesWatermark int64 `yaml:"transcriptBytesWatermark"`
 	// AuditIngestBacklogLimit refuses client audit batches (429 +
-	// Retry-After) while the outbox holds at least this many unpublished
-	// rows: the client spool keeps the records and retries, so
-	// nothing is lost; the server just stops absorbing faster than the
-	// relay drains. Zero disables the gate (the profile defaults set 50000);
-	// negative fails boot.
+	// Retry-After) while the outbox holds at least this many rows the relay
+	// still tries to publish, so none it set aside: the client spool keeps
+	// the records and retries, so nothing is lost; the server just stops
+	// absorbing faster than the relay drains. Zero disables the gate (the
+	// profile defaults set 50000); negative fails boot.
 	AuditIngestBacklogLimit int `yaml:"auditIngestBacklogLimit"`
 	// AuditIngestPerSessionRPS bounds one session's audit-batch request
 	// rate (per-pod token bucket). Zero or negative disables; the
@@ -156,10 +158,11 @@ type Governance struct {
 	AuditIngestPerSessionRPS float64 `yaml:"auditIngestPerSessionRPS"`
 	// OutboxBulkRetention bounds how long PUBLISHED bulk rows (subjects
 	// under straza.audit.>) stay in events_outbox: published
-	// audit/capture rows are dead weight (the chain and the read models
-	// hold the records) while control rows are kept forever (they ARE the
-	// liveSync change feed). Zero means the default (48h); negative fails
-	// boot.
+	// audit/capture rows are dead weight once the comparison with audit_log
+	// found their records there, and none is deleted before, while control
+	// rows are kept forever (they ARE the liveSync change feed). A shorter
+	// CaptureRetention applies instead. Zero means the default (48h);
+	// negative fails boot.
 	OutboxBulkRetention time.Duration `yaml:"outboxBulkRetention"`
 	// Sentinel configures the asynchronous audit sentinel; see sentinel.go.
 	Sentinel Sentinel `yaml:"sentinel"`

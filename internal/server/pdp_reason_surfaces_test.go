@@ -38,10 +38,10 @@ func TestPendingReasonsNameApprovalsPage(t *testing.T) {
 	app, base := testApp(t)
 	requester := seedIdentity(t, app)
 	ctx := context.Background()
-	surfaces := "the self-service page (" + base + "/self-service/), the console, or an enrolled phone"
+	surfaces := "the self-service page (" + base + "/self-service/approvals), the console, or an enrolled phone"
 	// A confirm record is the requester's own, so only a device that signs
 	// decides it and the console is left out.
-	confirmSurfaces := "the requester's enrolled phone, or Requests on the self-service page (" + base + "/self-service/) in a browser set up to approve"
+	confirmSurfaces := "the requester's enrolled phone, or Approvals on the self-service page (" + base + "/self-service/approvals) in a browser set up to approve"
 
 	holdDecision := func(rule string, confirm bool) policy.Decision {
 		return policy.Decision{

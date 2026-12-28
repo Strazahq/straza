@@ -50,17 +50,19 @@ beforeEach(() => { record.value = undefined; patched.length = 0; });
 afterEach(() => vi.unstubAllGlobals());
 
 describe("the self-service worker", () => {
-  it("shows the call and who asked for a decide push, and pings every open page", async () => {
+  it.each([
+    ["decide", "Approval needed"],
+    ["status", "Your request was decided"],
+  ])("says only that something waits for a %s push, reads nothing from Straza, and pings every open page", async (kind, title) => {
     const s = scope();
     record.value = { deviceToken: "tok" };
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([{ id: "apr_1", summary: { tool: "mcp.call", app: "demo-tools", tool_name: "get_sum" }, requester: { username: "joe" } }]), { status: 200 })));
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
     await load();
-    await s.handlers.push(push({ v: 1, ref: "apr_1", kind: "decide" }));
-    expect(s.shown).toEqual([{ title: "Approval needed", opts: { body: "get sum in demo-tools, asked by joe", tag: "apr_1", data: { ref: "apr_1" } } }]);
-    expect(s.messages).toEqual([{ type: "straza-approvals", kind: "decide" }]);
-    const call = (fetch as unknown as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
-    expect(call[0]).toBe("/v1/approver/pending?scope=decidable");
-    expect((call[1].headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    await s.handlers.push(push({ v: 1, ref: "apr_1", kind }));
+    expect(s.shown).toEqual([{ title, opts: { body: "Open Straza to see it.", tag: "apr_1", data: { ref: "apr_1" } } }]);
+    expect(s.messages).toEqual([{ type: "straza-approvals", kind }]);
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("still notifies on an undecodable payload, in its own words, and fetches nothing", async () => {
@@ -77,22 +79,12 @@ describe("the self-service worker", () => {
     expect(s.messages).toEqual([{ type: "straza-approvals", kind: "" }, { type: "straza-approvals", kind: "" }]);
   });
 
-  it("words a status push from the requester's own records, generically when the read fails", async () => {
-    const s = scope();
-    record.value = { deviceToken: "tok" };
-    vi.stubGlobal("fetch", vi.fn(async () => new Response("no", { status: 500 })));
-    await load();
-    await s.handlers.push(push({ v: 1, ref: "apr_2", kind: "status" }));
-    expect(s.shown[0].title).toBe("Your request was decided");
-    expect(s.shown[0].opts.body).toBe("Open the self-service page to see the outcome.");
-  });
-
   it("focuses an open page on either address and opens the new one otherwise", async () => {
     const s = scope();
     await load();
     const click = { notification: { close: vi.fn() }, waitUntil: wait };
     await s.handlers.notificationclick(click);
-    expect(s.opened).toEqual(["/self-service/"]);
+    expect(s.opened).toEqual(["/self-service/approvals"]);
     s.clients.push({ url: "http://localhost:8420/approvals/", focus: async () => { s.focused.push("old"); }, postMessage: () => undefined });
     await s.handlers.notificationclick(click);
     expect(s.focused).toEqual(["old"]);

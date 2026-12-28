@@ -51,7 +51,8 @@ func (c *check) policyRisks() []Finding {
 				"The policy %s carries a Rego module, which runs on every decision in strazad and on every managed machine.", name), before, sha256Hex(a.Spec.Escape.Rego)))
 		}
 		if hadB {
-			out = append(out, requireLooser(name, b, a, hasA)...)
+			binds := slices.ContainsFunc(subjs, func(subj [2]policy.Subject) bool { return c.binds(name, subj) })
+			out = append(out, requireLooser(name, b, a, hasA, binds)...)
 		}
 		if hasA && c.w.LocalToolDefault == policy.EffectDeny {
 			out = append(out, localAllow(name, b, hadB, a)...)
@@ -86,8 +87,9 @@ func (c *check) binds(name string, subj [2]policy.Subject) bool {
 
 // requireLooser answers policy.require-looser for each require predicate
 // of a live set's rule that the draft drops or loosens while it keeps the
-// rule. A rule or a set the draft removes is a loosening of its own.
-func requireLooser(name string, b, a policy.Document, hasA bool) []Finding {
+// rule, typed by the set's name when the set binds the proposer. A rule or a
+// set the draft removes is a loosening of its own.
+func requireLooser(name string, b, a policy.Document, hasA, binds bool) []Finding {
 	var out []Finding
 	for _, rb := range b.Spec.Rules {
 		i := ruleIndex(a, rb.ID)
@@ -95,8 +97,12 @@ func requireLooser(name string, b, a policy.Document, hasA bool) []Finding {
 			continue
 		}
 		for _, d := range droppedPredicates(rb.Require, a.Spec.Rules[i].Require) {
-			out = append(out, risk(codeRequireLooser, "PolicySet/"+name, "", fmt.Sprintf("Rule %s of %s will no longer require %s.", rb.ID, name, d[0]),
-				rb.ID+": "+d[0], rb.ID+": "+d[1]))
+			f := risk(codeRequireLooser, "PolicySet/"+name, "", fmt.Sprintf("Rule %s of %s will no longer require %s.", rb.ID, name, d[0]),
+				rb.ID+": "+d[0], rb.ID+": "+d[1])
+			if binds {
+				f.Ack, f.Typed = AckTyped, name
+			}
+			out = append(out, f)
 		}
 	}
 	return out
@@ -150,8 +156,9 @@ func localAllow(name string, b policy.Document, hadB bool, a policy.Document) []
 			continue
 		}
 		what := localWhat(ra, kinds, "every tool kind")
-		out = append(out, ruleNamed(risk(codeLocalAllow, "PolicySet/"+name, "", fmt.Sprintf("Rule %s of %s allows %s on managed machines. This deployment denies those calls by default.", ra.ID, name, what),
-			"", ra.ID+": "+strings.Join(kinds, ", ")), ra, ""))
+		f := ruleNamed(risk(codeLocalAllow, "PolicySet/"+name, "", fmt.Sprintf("Rule %s of %s allows %s on managed machines. This deployment denies those calls by default.", ra.ID, name, what),
+			"", ra.ID+": "+strings.Join(kinds, ", ")), ra, "")
+		out = append(out, inGroup(f, fmt.Sprintf("These rules of %s allow calls on managed machines that this deployment denies by default.", name), ra.ID))
 	}
 	return out
 }
@@ -285,7 +292,11 @@ func (c *check) guardFinding(name, clause, them string) (f Finding, refused bool
 	}
 	// The clause is the after words, so the key a publisher's typed name is
 	// held against changes when the draft comes to change the set another way.
-	return risk(codeAgentGuardrail, object, name, fmt.Sprintf("%s binds the agent that wrote this draft, and this draft %s.", name, them), "", them), false
+	f = risk(codeAgentGuardrail, object, name, fmt.Sprintf("%s binds the agent that wrote this draft, and this draft %s.", name, them), "", them)
+	if rule, ok := strings.CutPrefix(clause, widensRule); ok {
+		f = inGroup(f, fmt.Sprintf("%s binds the agent that wrote this draft, and this draft adds or widens these rules in it.", name), rule)
+	}
+	return f, false
 }
 
 // changedWhileBinding calls add for each change of a set that applies to
@@ -294,14 +305,13 @@ func (c *check) guardFinding(name, clause, them string) (f Finding, refused bool
 // text. A set the draft creates counts as changed, so an allow rule
 // in it is added too. A gate kept by its id widens when it comes to let
 // through calls it held or refused: it allows where it could not, fires
-// on more calls or stops gating, unless it can only tighten the set.
+// on more calls or stops gating, unless it can only tighten the set. A
+// priority or a gate kept by its id comes with no risk of its own, because
+// an edit can tighten it: loosenings, requireLooser and addedGateRisks name
+// what it loosens.
 func changedWhileBinding(name string, b policy.Document, hadB bool, a policy.Document, localDefault string, apps map[string]App, add func(string, ...Finding)) {
 	if hadB && !sameMatch(b, a) {
-		var parts []Finding
-		if matchNarrows(b.Spec.Match, a.Spec.Match) || b.Spec.Priority != a.Spec.Priority {
-			parts = gateRisks(name, gatesOf(b), "changes its match or priority", "")
-		}
-		add("changes its match or priority", parts...)
+		add("changes its match or priority")
 	}
 	for _, rb := range b.Spec.Rules {
 		i := ruleIndex(a, rb.ID)
@@ -316,7 +326,7 @@ func changedWhileBinding(name string, b policy.Document, hadB bool, a policy.Doc
 			if !tightens(ra, localDefault, apps) && (!canAllow(rb) || firesMore(rb, ra) || (gateMode(rb) && !gateMode(ra))) {
 				clause = widensRule + rb.ID
 			}
-			add(clause, gateRisk(name, rb, "changes the rule", ruleRef(ra)))
+			add(clause)
 		case tightens(a.Spec.Rules[i], localDefault, apps):
 			add("changes rule " + rb.ID)
 		default:
@@ -336,7 +346,8 @@ var onceWords = map[string]string{policy.ModeApprove: "a person approves it", po
 	policy.ModeClassify: "a classifier allows it", policy.ModeServerCheck: "the server allows it"}
 
 // addedGateRisks answers policy.guardrail-changed, with a tick, for each
-// gate any set gains that turns a local call the deployment denies by
+// gate any set gains, and each rule it keeps as a gate that comes to allow
+// or to fire on more calls, that turns a local call the deployment denies by
 // default into a held or checked one, so a call refused today can run.
 func (c *check) addedGateRisks() []Finding {
 	var out []Finding
@@ -346,16 +357,26 @@ func (c *check) addedGateRisks() []Finding {
 			continue
 		}
 		for _, r := range a.Spec.Rules {
-			if ruleIndex(c.docsW[name], r.ID) >= 0 || !opensDefault(r, c.w.LocalToolDefault, c.registered()) {
+			before := ""
+			if i := ruleIndex(c.docsW[name], r.ID); i >= 0 {
+				rb := c.docsW[name].Spec.Rules[i]
+				if canAllow(rb) && !firesMore(rb, r) {
+					continue
+				}
+				before = ruleRef(rb)
+			}
+			if !opensDefault(r, c.w.LocalToolDefault, c.registered()) {
 				continue
 			}
 			if kinds := deniedKinds(r, c.w.LocalToolDefault); len(kinds) > 0 {
-				out = append(out, risk(codeGuardrail, "PolicySet/"+name, "", fmt.Sprintf(
+				f := risk(codeGuardrail, "PolicySet/"+name, "", fmt.Sprintf(
 					"Rule %s of %s lets %s run on managed machines once %s, where this deployment denies it by default.",
-					r.ID, name, localWhat(r, kinds, "every local tool kind"), onceWords[r.Mode]), "", ruleRef(r)))
+					r.ID, name, localWhat(r, kinds, "every local tool kind"), onceWords[r.Mode]), before, ruleRef(r))
+				out = append(out, inGroup(f, fmt.Sprintf("These rules of %s let calls run on managed machines once %s, where this deployment denies them by default.", name, onceWords[r.Mode]), r.ID))
 			}
 			for _, s := range gateServers(r, c.registered()) {
-				out = append(out, risk(codeGuardrail, "PolicySet/"+name, "", unregisteredWords(name, r, s, onceWords[r.Mode]), "", ruleRef(r)+" on "+cmp.Or(s, "every MCP server")))
+				sentence, group := unregisteredWords(name, r, s, onceWords[r.Mode])
+				out = append(out, inGroup(risk(codeGuardrail, "PolicySet/"+name, "", sentence, before, ruleRef(r)+" on "+cmp.Or(s, "every MCP server")), group, r.ID))
 			}
 		}
 	}
@@ -368,11 +389,11 @@ func gateProbe(r policy.Rule) probe {
 }
 
 // gateRisks answers gateRisk for each of gates, each with after as its
-// after words, or its own reference when after is empty.
+// after words.
 func gateRisks(set string, gates []policy.Rule, cause, after string) []Finding {
 	out := make([]Finding, 0, len(gates))
 	for _, g := range gates {
-		out = append(out, gateRisk(set, g, cause, cmp.Or(after, ruleRef(g))))
+		out = append(out, gateRisk(set, g, cause, after))
 	}
 	return out
 }

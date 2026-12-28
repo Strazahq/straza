@@ -10,13 +10,13 @@ import { WRITE_RULE_FOR_CALL } from "@/lib/harness-words";
 import { notify } from "@/lib/notify";
 import { ENGINE_FIELDS } from "@/lib/policy-words";
 import { navigate } from "@/lib/router";
-import { snapshot } from "@/lib/session";
+import { mayWrite } from "@/lib/session";
 
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 // The session answers no grant unless a suite names one, so the sheet
 // offers no rule to write.
-vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), snapshot: vi.fn() }));
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayWrite: vi.fn() }));
 // The Test a call sheet is its own suite; here only the call it is handed
 // matters, so the seam stands in for it.
 vi.mock("@/components/policy-test", () => ({
@@ -364,6 +364,16 @@ describe("a record that decided no call", () => {
       data: { session: SESSION, user: USER_ID, event: "audit.dropped", reason: "The Straza background service on this machine lost 2 audit records of this user.", droppedRecords: 2, oversizeRecords: 0, evictedFiles: 0, evictedRecords: 0, refusedCalls: 0, dropEvents: 2, unwrittenRecords: 2, firstDrop: "2026-11-26T21:16:50Z", lastDrop: "2026-11-26T21:18:05Z" },
       facts: [["Dropped", ["2"]], ["Oversize", ["0"]], ["Evicted", ["0"]], ["Refused calls", ["0"]], ["Unwritten", ["2"]], ["First", ["2026-11-26 21:16:50 UTC"]], ["Last", ["2026-11-26 21:18:05 UTC"]]], reason: "The Straza background service on this machine lost 2 audit records of this user.",
     },
+    {
+      name: "a request that a changed rule closed", type: "straza.audit.approval",
+      data: { phase: "resolution", approvalId: "ap-2", session: SESSION, user: USER_ID, rule: "ticket-close-hold", set: "ticket-guard", lane: "gateway", summary: "mcp.call ticketdesk:close_ticket", state: "expired", reason: "the rule or its deciders changed" },
+      facts: [["Policy", ["ticket-guard"]], ["Request", ["ap-2"]]], reason: "the rule or its deciders changed",
+    },
+    {
+      name: "uploaded records that strazad refused", type: "straza.audit.tool",
+      data: { session: SESSION, user: USER_ID, harness: "claude-code", event: "audit.refused", namedSession: "s-0", refusedRecords: 2, firstRecord: "rec-1", reason: "strazad refused these records because the session they name belongs to another user. The client has deleted them, so this record is their only trace." },
+      facts: [["Refused", ["2"]], ["Named session", ["s-0"]], ["First record", ["rec-1"]]], reason: "strazad refused these records because the session they name belongs to another user. The client has deleted them, so this record is their only trace.",
+    },
   ])("lists the facts of $name on its card, with its reason", ({ type, data, facts: want, reason }) => {
     show(row(data, type, "dan@example.com"));
     expect(blocks()).toEqual(["record", "Chain", "The record as stored"]);
@@ -423,7 +433,7 @@ describe("a gateway record of how a call ended", () => {
   });
 
   it("shows nothing of a decision: no verdict, no why, no call to test and no rule to write", () => {
-    vi.mocked(snapshot).mockReturnValue({ user: "alice", roles: [], grants: "policy:read,policy:write", expiresIn: 300, sessionID: "s1" });
+    vi.mocked(mayWrite).mockImplementation((area) => area === "policy");
     try {
       show(row({ ...ENDED, outcome: "error", durationMs: 48, errorClass: "refused" }, "straza.audit.mcp"));
       expect(document.querySelector("[data-why]")).toBeNull();
@@ -432,7 +442,7 @@ describe("a gateway record of how a call ended", () => {
       expect(document.querySelector("[data-section=\"What ran\"]")).toBeNull();
       expect(foot()).toEqual(["Copy as JSON", "Close"]);
     } finally {
-      vi.mocked(snapshot).mockReset();
+      vi.mocked(mayWrite).mockReset();
     }
   });
 
@@ -514,7 +524,7 @@ describe("a call no rule decided", () => {
   const writeRule = () => document.querySelector("[data-write-rule]") as HTMLElement | null;
 
   beforeEach(() => {
-    vi.mocked(snapshot).mockReturnValue({ user: "alice", roles: [], grants: "policy:read,policy:write", expiresIn: 300, sessionID: "s1" });
+    vi.mocked(mayWrite).mockImplementation((area) => area === "policy");
     vi.mocked(navigate).mockClear();
     take("policies-new");
   });
@@ -541,7 +551,7 @@ describe("a call no rule decided", () => {
   });
 
   it("offers no rule to a session that may not write policy", () => {
-    vi.mocked(snapshot).mockReturnValue({ user: "joe", roles: [], grants: "policy:read", expiresIn: 300, sessionID: "s2" });
+    vi.mocked(mayWrite).mockReturnValue(false);
     show(row(MACHINE));
     expect(writeRule()).toBeNull();
   });

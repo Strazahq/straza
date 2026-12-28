@@ -31,7 +31,7 @@ vi.mock("@/lib/drafts-api", async (orig) => ({
 vi.mock("@/components/draft-publish", () => ({
   DraftPublish: (p: DraftPublishProps & { title?: string }) => (p.open ? <div role="dialog" data-stub-publish={p.draft.id} /> : null),
 }));
-vi.mock("@/lib/session", () => ({ snapshot: () => ({ user: "alice", roles: [], grants: "full", expiresIn: 300, sessionID: "s1" }) }));
+vi.mock("@/lib/session", () => ({ mayWrite: () => true, mayChange: () => true, snapshot: () => ({ user: "alice", roles: [], grants: "full", expiresIn: 300, sessionID: "s1" }) }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn(), undo: vi.fn() } }));
 
 const role: RoleRow = { id: "r-1", name: "ghapp-write", kind: "application", server: "ghapp" };

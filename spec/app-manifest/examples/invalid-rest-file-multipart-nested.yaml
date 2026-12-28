@@ -1,0 +1,36 @@
+# INVALID: the encoding multipart sends each property as one form field, and
+# the property details is an object (revision 16). The API and its texts are
+# made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: file_add
+          access: write
+          description: Adds a file to a ticket.
+          request: {method: POST, path: /v1/files, encoding: multipart}
+          body:
+            type: object
+            properties:
+              details:
+                type: object
+                properties:
+                  note: {type: string}
+              file:
+                type: string
+                x-straza-file: {types: [image/png], maxBytes: 1048576}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

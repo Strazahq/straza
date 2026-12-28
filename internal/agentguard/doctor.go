@@ -136,6 +136,8 @@ func enrollmentCheck(e localapi.Enrollment, now time.Time) Check {
 			hint = AgentChangedSteps(e)
 		}
 		return Check{"enrollment", checkFail, detail + ": this machine's identity changed since it was enrolled, so Straza stopped using its key", hint}
+	case e.KeyRefused != "":
+		return Check{"enrollment", checkFail, detail + ": the server refused this machine at the last start", e.KeyRefused}
 	case now.Before(e.WaitUntil):
 		return Check{"enrollment", checkWarn,
 			detail + ": Straza is waiting for the server to confirm this machine's last check-in until " + e.WaitUntil.Local().Format(time.RFC3339),
@@ -482,7 +484,7 @@ func droppedAuditCheck(sp localapi.SpoolStatus) *Check {
 	}
 	return &Check{"audit-dropped", checkFail,
 		fmt.Sprintf("audit evidence DROPPED, unrecoverable: %d record(s) never reached the server", sp.Dropped),
-		"uploads failed long enough for the spool cap to evict the oldest unsent records, single records outgrew the upload chunk, " +
+		"the audit spool on this machine was at its limit of 32 MiB while records could not be uploaded, single records outgrew the upload chunk, " +
 			"the service refused calls because this account had too many running at once, or the service could not write to its spool. " +
 			"Investigate the gap with your Straza administrator (a failing server check above is the usual cause). " +
 			"The Straza background service reports this loss to strazad with its next upload, and this check clears once strazad took it"}

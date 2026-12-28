@@ -12,7 +12,7 @@ import (
 // is its code, so a publisher confirms the risks of one code together,
 // except a server's removal, an agent.guardrail line and an
 // agent.own-reach line, each confirmed on its own by its name. On an
-// agent's draft the policy.guardrail-changed
+// agent's draft the policy.guardrail-changed and policy.require-looser
 // lines of a set that binds the agent carry no group either, because they
 // are typed by the set's name beside the agent.guardrail line of that set,
 // so the name is typed once.
@@ -29,7 +29,7 @@ func (c *check) grouped(fs []Finding) []Finding {
 		fs[i].BindsProposer = f.Code == codeGuardrail && bound[f.Object]
 		switch {
 		case f.Code == codeRemoval, f.Code == codeAgentGuardrail, f.Code == codeAgentOwnReach:
-		case agent && fs[i].BindsProposer:
+		case agent && bound[f.Object] && (f.Code == codeGuardrail || f.Code == codeRequireLooser):
 		default:
 			fs[i].Group = f.Code
 		}

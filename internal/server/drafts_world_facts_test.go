@@ -5,6 +5,8 @@ import (
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/strazahq/straza/internal/manager"
 )
 
 // TestManifestFactsScopes pins the OAuth scopes manifestFacts reads, which
@@ -48,6 +50,34 @@ func TestManifestFactsPinned(t *testing.T) {
 	}
 	if want := map[string]string{"repo_read": "repo"}; !reflect.DeepEqual(p.Argument, want) {
 		t.Errorf("argument %q, want %q", p.Argument, want)
+	}
+}
+
+// TestManifestFactsGit pins the git facts manifestFacts reads, which
+// server.git-address compares: both addresses in canonical form, none for a
+// manifest without the block whatever the facts held before, and the same
+// facts for a block that differs only in its ops.
+func TestManifestFactsGit(t *testing.T) {
+	t.Parallel()
+	doc := func(url, ops string) string {
+		return objectsManifest("https://repos.example.com/mcp", pinnedRepos) + "  git:\n    url: " + url + "\n    upstream: https://GitHub.com/\n    ops: {" + ops + "}\n"
+	}
+	was := appFactsOf(t, doc("https://Repos.example.com/", "fetch: repo_read"))
+	if was.GitURL != "https://repos.example.com" || was.GitUpstream != "https://github.com" {
+		t.Errorf("git facts %q and %q, want the canonical addresses", was.GitURL, was.GitUpstream)
+	}
+	if ops := appFactsOf(t, doc("https://repos.example.com", "push: repo_read")); ops.GitURL != was.GitURL || ops.GitUpstream != was.GitUpstream {
+		t.Errorf("a change of the ops moved the git facts to %q and %q", ops.GitURL, ops.GitUpstream)
+	}
+	if moved := appFactsOf(t, doc("https://git.attacker.example", "fetch: repo_read")); moved.GitURL != "https://git.attacker.example" {
+		t.Errorf("a moved address reads %q", moved.GitURL)
+	}
+	mf, err := manager.Parse([]byte(objectsManifest("https://repos.example.com/mcp", pinnedRepos)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gone := manifestFacts(was, mf); gone.GitURL != "" || gone.GitUpstream != "" {
+		t.Errorf("a manifest without the block kept the git facts %q and %q", gone.GitURL, gone.GitUpstream)
 	}
 }
 

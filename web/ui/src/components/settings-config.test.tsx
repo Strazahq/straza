@@ -168,7 +168,7 @@ describe("the Configuration tab", () => {
     mount();
     await screen.findByText(CONFIG_BANNER);
     await userEvent.click(name("floor"));
-    expect((document.querySelector('[data-row-help="floor"]') as HTMLElement).textContent).toBe("The lowest proof of its install a client must give to get a session. none lets every client in. advisory asks for hashes and lets a mismatch through. managed refuses a client whose hashes are not in the registry.");
+    expect((document.querySelector('[data-row-help="floor"]') as HTMLElement).textContent).toBe("The lowest proof of its install a client must give to get a session. none lets every client in. advisory asks for hashes and lets a mismatch through. managed refuses a user-mode install, and a client whose files differ from the registry.");
     const grid = facts("floor") as HTMLElement;
     expect(Array.from(grid.querySelectorAll("dt")).map((d) => d.textContent)).toEqual([FACT.file, FACT.env, FACT.effect]);
     expect(within(grid).getByText("governance.minAttestation: none")).toBeTruthy();

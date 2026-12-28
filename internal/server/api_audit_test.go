@@ -18,6 +18,7 @@ import (
 
 	"github.com/strazahq/straza/internal/audit"
 	"github.com/strazahq/straza/internal/authn"
+	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -342,14 +343,14 @@ type spoolRig struct {
 	logs  *syncBuffer
 }
 
-func newSpoolRig(t *testing.T) spoolRig {
+func newSpoolRig(t *testing.T, mutators ...func(*config.Config)) spoolRig {
 	t.Helper()
 	log, logs := captureLogger()
 	reads := &sessionReads{count: map[string]int{}, fail: map[string]bool{}}
 	app, base := testAppPreRun(t, []func(*App){func(a *App) {
 		a.log = log
 		reads.Store, a.store = a.store, reads
-	}})
+	}}, mutators...)
 	return spoolRig{app: app, base: base, reads: reads, logs: logs}
 }
 
@@ -379,7 +380,7 @@ func (r spoolRig) session(t *testing.T, userID, deviceID string) store.Session {
 // check-in of the uploader's session hands its client.
 func (r spoolRig) upload(t *testing.T, uploader store.Session, recs ...spooled) (int, map[string]any) {
 	t.Helper()
-	tok, _, err := r.app.tokens.Mint(authn.Claims{Subject: uploader.UserID, Session: uploader.ID, Device: uploader.DeviceID})
+	tok, _, err := r.app.tokens.Mint(authn.Claims{Subject: uploader.UserID, Session: uploader.ID, Device: uploader.DeviceID, Harness: uploader.HarnessName})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +448,7 @@ const (
 	whyOtherUser   = "belongs to another user"
 	whyNoDevice    = "was opened without a device"
 	whyOtherDevice = "was opened on another device of the same user"
-	onlyTrace      = "so this line is their only trace"
+	onlyTrace      = "and the audit log has one record with their count"
 )
 
 // batchOutcome is what a spooled record should come to: the session its chain

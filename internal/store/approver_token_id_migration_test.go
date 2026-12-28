@@ -87,8 +87,9 @@ func TestApproverTokenIDMigration(t *testing.T) {
 		}
 
 		down()
-		if n, err := s.Approvers().CountDevices(ctx); err != nil || n != len(rows) {
-			t.Errorf("CountDevices after the move down = %d, %v; want %d", n, err, len(rows))
+		var n int
+		if err := sq.queryRow(ctx, `SELECT COUNT(*) FROM approver_devices`).Scan(&n); err != nil || n != len(rows) {
+			t.Errorf("the devices after the move down = %d, %v; want %d", n, err, len(rows))
 		}
 		for i, row := range rows {
 			var name string

@@ -11,7 +11,8 @@ import (
 	"github.com/strazahq/straza/internal/store"
 )
 
-// loginOutageBody is the one sentence every login-lane outage answers with.
+// loginOutageBody is the one sentence every login-lane outage answers with,
+// except that of an identity provider (providerOutageBody).
 // Generic by design: the cause (which store, which SQLSTATE, which host) is
 // an operator concern and goes to the log, never to the person holding the
 // credential. Clients print it verbatim (straza enroll, the console login,
@@ -21,6 +22,17 @@ const loginOutageBody = "Straza is temporarily unavailable. Try again in a momen
 // loginOutageRetryAfter is advisory: the daemon and the console retry on
 // their own clocks; a human reads it as "a moment".
 const loginOutageRetryAfter = "5"
+
+// providerOutageBody answers a sign-in that only the external identity
+// provider's keys can judge while strazad cannot reach the provider. It takes
+// the issuer, which every client reads from strazad anyway, so the person can
+// say which server is down. The cause goes to the log.
+const providerOutageBody = "Straza cannot check this sign-in right now, because its connection to the identity provider %s is not working. " +
+	"Try again in a minute. If it keeps failing, ask your Straza administrator. The strazad log names the address and the cause."
+
+// providerOutageRetryAfter is longer than loginOutageRetryAfter, because
+// strazad asks a provider that is down again only up to a minute later.
+const providerOutageRetryAfter = "30"
 
 // loginOutage reports whether a failed identity step on enroll/checkin is an
 // infrastructure outage (store or issuer unreachable, timeouts) rather than a
@@ -33,7 +45,7 @@ func (a *App) loginOutage(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if store.IsUnavailable(err) {
+	if store.IsUnavailable(err) || errors.As(err, new(*authn.ProviderUnavailableError)) {
 		return true
 	}
 	// Data-level outcomes the lanes produce themselves are never an outage,
@@ -50,13 +62,18 @@ func (a *App) loginOutage(ctx context.Context, err error) bool {
 // answerOutage writes the 503 when err is an outage and reports whether it
 // did; callers fall through to their own refusal otherwise. The cause lands
 // in the log at Error (operator-actionable, one record carrying the
-// correlation id), the body stays generic plus the id.
+// correlation id), the body stays generic plus the id. An identity provider
+// that strazad cannot reach has its own sentence.
 func (a *App) answerOutage(w http.ResponseWriter, r *http.Request, lane string, err error) bool {
 	if !a.loginOutage(r.Context(), err) {
 		return false
 	}
-	w.Header().Set("Retry-After", loginOutageRetryAfter)
-	a.fail(w, r, http.StatusServiceUnavailable, loginOutageBody, fmt.Errorf("%s: %w", lane, err))
+	body, retryAfter := loginOutageBody, loginOutageRetryAfter
+	if errors.As(err, new(*authn.ProviderUnavailableError)) {
+		body, retryAfter = fmt.Sprintf(providerOutageBody, a.cfg.OIDC.Issuer), providerOutageRetryAfter
+	}
+	w.Header().Set("Retry-After", retryAfter)
+	a.fail(w, r, http.StatusServiceUnavailable, body, fmt.Errorf("%s: %w", lane, err))
 	return true
 }
 

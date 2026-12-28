@@ -34,13 +34,13 @@ To let people administer one MCP server and nothing else, give them that server'
 ## Pick the areas
 
 
-A scope is an area and a verb, written `area:read` or `area:write`, and the verb follows the HTTP method of the request: a GET or a HEAD is a read and everything else is a write. The twelve areas are the same ones that admin API tokens use, so a scope list reads the same wherever you meet it. Every admin route belongs to exactly one area, and a route that no area covers is refused, never let through.
+A scope is an area and a verb, written `area:read` or `area:write`, and the verb follows the HTTP method of the request: a GET or a HEAD is a read and everything else is a write. The twelve areas are the same ones that admin API tokens use, so a scope list reads the same wherever you meet it. Every admin route belongs to exactly one area, and a route that no area covers is refused.
 
 | Area | What it covers |
 |---|---|
 | `identity` | users, roles, assignments, devices and locks |
-| `sessions` | listing sessions and revoking them, one or all, which is the kill switch |
-| `transcripts` | recorded conversation content, kept apart from every other area on purpose |
+| `sessions` | sessions, their revocation, which is the kill switch, and the signing keys |
+| `transcripts` | recorded conversations. `audit` adds tool calls, `sessions` adds machine and folder, `identity` adds sponsor and swarm |
 | `audit` | the decision and admin event history, which holds each tool's input and no conversation text |
 | `policy` | PolicySets: read, write, validate, simulate and activate, and the list of tools that were denied because no rule covers them |
 | `apps` | MCP servers, access rows, secrets, health and the tool catalog |
@@ -48,22 +48,22 @@ A scope is an area and a verb, written `area:read` or `area:write`, and the verb
 | `approvals` | pending approval requests, approval channels and enrolled approver phones |
 | `config` | posture reads, the overview, sinks and their replay, the attestation hash registry |
 | `changes` | the change feed a pull connector reads |
-| `scim` | the SCIM plane at `/scim/v2`, where an identity manager writes users and role membership; `scim:read` opens the reads and the discovery documents, `scim:write` the writes |
+| `scim` | the SCIM plane at `/scim/v2`, where an identity manager writes users and role membership with an admin API token; a role gains nothing from it |
 | `tokens` | admin API tokens, included in no other scope |
 
 
 Three scopes deserve a second look before you hand them out:
 
 - `tokens:write` mints admin credentials, and a holder can mint a token with full scope. It is equal to root, and the server logs a warning at boot for every role that receives it.
-- `sessions:write` revokes sessions, which stops agents mid-work.
-- `scim:write` writes role membership, `straza-admin` included, so it sits at the same tier as `identity:write`.
+- `sessions:write` stops agents mid-work by revoking sessions, and rotates the session signing key.
+- `scim:write` on an admin API token writes role membership, `straza-admin` included, so it ranks with `identity:write`.
 
 The word `full` is not a scope you can write in this map. An entry for `straza-admin`, `straza-global-mcp-admin` or `straza-draft-config` refuses to boot, because each would blur a meaning the product fixes.
 
 ## Map the role
 
 
-The map goes in `straza.yaml` on the server. It has no environment variable, because a map does not fit one, so on both profiles you edit the file. The enterprise demo stack ships this entry, which gives anyone holding the role `auditor` a read-only slice of the server:
+On both profiles the map goes in `straza.yaml` on the server. It has no environment variable, because a map does not fit one. The enterprise demo stack ships this entry, which gives anyone holding the role `auditor` a read-only slice of the server:
 
 ```yaml
 admin:
@@ -72,7 +72,7 @@ admin:
 ```
 
 
-Restart strazad after the edit. The server validates every entry when it starts and refuses to run on a bad one, naming the role and the scope in the error, so a typo cannot leave a delegation silently inert. In the Helm chart the file is the `configYaml` value, rendered into a ConfigMap, and a change to it rolls the pods for you.
+Restart strazad after the edit. At start the server checks every entry's scopes and refuses to run on a bad one, naming the role and the scope. A misspelt role name or key raises no error, and the role's **Areas** tab then reads `No console area is mapped to this role in Straza's config.` In the Helm chart the file is the `configYaml` value, and a change to it rolls the pods for you.
 
 ## Give someone the role
 
@@ -128,12 +128,12 @@ strazactl does not carry a person's roles. It runs on an admin API token, whose 
 : None of the person's roles is in the map, so the delegation itself is missing, not one scope of it. Check the map entry, and that the person holds the role.
 {{< /fails >}}
 
-Every change a delegated admin makes lands on the audit chain under that person's own name, exactly as a root admin's would, so delegation never makes an admin action anonymous.
+Every change a delegated admin makes lands on the audit chain under that person's own name, exactly as a root admin's would.
 
 ## What the console shows a delegated admin {.nostep}
 
 
-The console sign-in page says `Admin roles only. Others land on the self-service page.` After sign-in the sidebar shows only the areas the person's scopes cover, and an address outside them is answered by a locked panel that says `Your role does not include <area>. Ask an administrator for a role that does.` and offers a button into the first area it can open. All of that is display only, because the server checks the authority again on every request, so a hand-edited console cannot reach a route that the map does not open.
+A person with no admin role lands on the self-service page after the sign-in. For an admin the sidebar shows only the areas the person's scopes cover, and an address outside them is answered by a locked panel that says `Your role does not include <area>. Ask an administrator for a role that does.` and offers a button into the first area it can open. All of that is display only, because the server checks the authority again on every request, so a hand-edited console cannot reach a route that the map does not open.
 
 ## Undo it {.nostep}
 

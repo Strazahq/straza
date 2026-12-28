@@ -1,7 +1,9 @@
 import * as React from "react";
 import { ChevronRightIcon, ClockIcon, PowerIcon, ServerIcon, TicketIcon, UserRoundIcon } from "lucide-react";
 import { ChangeChip, OutcomeChip, Pill, ToolChip } from "@/components/chip";
-import { Facts, FiveMore, ObjectTag } from "@/components/draft-parts";
+import { FiveMore, ObjectTag } from "@/components/draft-parts";
+import { FactTable } from "@/components/draft-table";
+import { MatchTags } from "@/components/policy-facts";
 import { Calls } from "@/components/policy-rules";
 import { Button } from "@/components/ui/button";
 import type { DraftGate } from "@/lib/api";
@@ -10,21 +12,23 @@ import type { ChangeWhat } from "@/lib/drafts-model";
 import { type Aspect, type Marked, type SetReading, gateOf, hasPatterns, namesMove, outcomeOf, ruleAspects } from "@/lib/drafts-rules";
 import { CARD, EVERYONE_PILL, NOT_READABLE_DOC, OFF_PILL, REMOVED_PILL, SEE_YAML, SET_CHANGE_COLUMN, SET_COLUMN, STAYS_STORED, rulesUnchanged, showPattern } from "@/lib/drafts-words";
 import { machineServers } from "@/lib/machine-servers";
-import type { RuleView } from "@/lib/policy-model";
+import { type RuleView, namesNobody } from "@/lib/policy-model";
 import {
-  ALSO_OUTSIDE, ALSO_OUTSIDE_TITLE, ANY_ARGUMENTS, CHECKED_FIRST, EVERY_SERVER, EVERY_WORD, NO_RECORDING, REQUESTER_CONFIRMS, REQUESTER_PILL, SPONSOR_WORDS, TICKET_PILL, WHERE_WORD,
+  ANY_ARGUMENTS, CHECKED_FIRST, EVERY_SERVER, EVERY_WORD, REQUESTER_CONFIRMS, REQUESTER_PILL, SPONSOR_WORDS, TICKET_PILL, WHERE_WORD,
   durationWords, eventsWords, recWord, withinWords,
 } from "@/lib/policy-words";
 import { cn } from "@/lib/utils";
 
 // The body of a policy set's card on a draft's page: who the set applies
-// to and whether it records, then its policy rules. A new set lists every
-// policy rule, a changed set only the ones the draft adds, edits or
-// removes, one line per field that changes, and folds the rest. A set
-// turned off or removed says so in one row.
+// to and how it records where it does, then its policy rules. A new set
+// lists every policy rule, a changed set only the ones the draft adds,
+// edits or removes, one line per field that changes, and folds the rest. A
+// set turned off or removed says so in one row.
 
 const TH = "px-3 py-2 text-left text-caption font-semibold text-muted-foreground";
 const TD = "px-3 py-2 align-top";
+// UNDER holds the policy rules of a card under the lines of its facts.
+const UNDER = "flex flex-col gap-3 border-t border-border p-4";
 const NAME = "font-mono text-caption font-semibold break-all text-foreground";
 
 type Ctx = {
@@ -156,12 +160,17 @@ function ChangedRows({ m, registered }: { m: Marked; registered: string[] | null
   );
 }
 
-// Table is a rule table that scrolls inside its own box and keeps a floor
-// width.
+// OUTCOME_WIDTH fits the widest outcome chip, needs approval, which takes
+// 144 px, and the 12 px on each side of its cell.
+const OUTCOME_WIDTH = "172px";
+
+// Table is a rule table that scrolls inside its own box. Its floor width
+// leaves the Now and the After column of a changed set, 28 percent each,
+// that room too.
 function Table({ cols, head, children }: { cols: string[]; head: string[]; children: React.ReactNode }) {
   return (
     <div className="overflow-x-auto rounded-md border border-border">
-      <table className="w-full table-fixed border-collapse text-dense" style={{ minWidth: 560 }}>
+      <table className="w-full table-fixed border-collapse text-dense" style={{ minWidth: 616 }}>
         <colgroup>{cols.map((w, i) => <col key={i} style={w ? { width: w } : undefined} />)}</colgroup>
         <thead className="border-b border-border bg-secondary/40"><tr>{head.map((h) => <th key={h} className={TH}>{h}</th>)}</tr></thead>
         <tbody>{children}</tbody>
@@ -191,32 +200,36 @@ function Unchanged({ rules }: { rules: RuleView[] }) {
 export function SetBody({ what, reading: s, past, ctx }: { what: ChangeWhat; reading: SetReading | null; past: boolean; ctx: Ctx }) {
   if (what === "off" || what === "removed") {
     const value = what === "off" ? <><Pill icon={PowerIcon}>{OFF_PILL}</Pill><Pill>{STAYS_STORED}</Pill></> : <Pill>{REMOVED_PILL}</Pill>;
-    return <Facts rows={[{ label: past ? CARD.afterPast : CARD.after, value }]} />;
+    return <FactTable rows={[{ label: past ? CARD.afterPast : CARD.after, value }]} />;
   }
-  if (!s) return <p className="m-0 text-dense text-text-2">{NOT_READABLE_DOC}</p>;
+  if (!s) return <p className="m-0 p-4 text-dense text-text-2">{NOT_READABLE_DOC}</p>;
   const set = s.set;
   const applies = (
     <>
       {set.roles.map((r) => <ObjectTag key={r} kind={ctx.roleKind(r)} name={r} />)}
-      {!set.roles.length && !set.matchOther && <Pill>{EVERYONE_PILL}</Pill>}
-      {set.matchOther && <Pill title={ALSO_OUTSIDE_TITLE}>{ALSO_OUTSIDE}</Pill>}
+      <MatchTags set={set} />
+      {namesNobody(set) && <Pill>{EVERYONE_PILL}</Pill>}
     </>
   );
-  const facts = <Facts rows={[{ label: CARD.applies, value: applies }, { label: CARD.recording, value: <Pill>{set.capture ? recWord(set.capture) : NO_RECORDING}</Pill> }]} />;
+  const rows = [{ label: CARD.applies, value: applies }];
+  if (set.capture) rows.push({ label: CARD.recording, value: <Pill>{recWord(set.capture)}</Pill> });
+  const facts = <FactTable rows={rows} />;
   if (what === "new") {
     return (
       <>
         {facts}
         {set.rules.length > 0 && (
-          <Table cols={["32%", "", "150px"]} head={[SET_COLUMN.rule, SET_COLUMN.calls, SET_COLUMN.outcome]}>
-            {set.rules.map((r) => (
-              <tr key={r.id} className="border-b border-border last:border-b-0" data-rule={r.id}>
-                <td className={TD}><span className={NAME}>{r.id}</span></td>
-                <td className={TD}><CallsCell rule={r} registered={ctx.registered} /></td>
-                <td className={TD}><OutcomeChip outcome={outcomeOf(r)} /></td>
-              </tr>
-            ))}
-          </Table>
+          <div className={UNDER}>
+            <Table cols={["32%", "", OUTCOME_WIDTH]} head={[SET_COLUMN.rule, SET_COLUMN.calls, SET_COLUMN.outcome]}>
+              {set.rules.map((r) => (
+                <tr key={r.id} className="border-b border-border last:border-b-0" data-rule={r.id}>
+                  <td className={TD}><span className={NAME}>{r.id}</span></td>
+                  <td className={TD}><CallsCell rule={r} registered={ctx.registered} /></td>
+                  <td className={TD}><OutcomeChip outcome={outcomeOf(r)} /></td>
+                </tr>
+              ))}
+            </Table>
+          </div>
         )}
       </>
     );
@@ -226,12 +239,16 @@ export function SetBody({ what, reading: s, past, ctx }: { what: ChangeWhat; rea
   return (
     <>
       {facts}
-      {changed.length > 0 && (
-        <Table cols={["26%", "18%", "", ""]} head={[col.rule, col.what, col.now, col.after]}>
-          {changed.map((m) => <ChangedRows key={m.rule.id + m.mark} m={m} registered={ctx.registered} />)}
-        </Table>
+      {s.marks.length > 0 && (
+        <div className={UNDER}>
+          {changed.length > 0 && (
+            <Table cols={["26%", "18%", "", ""]} head={[col.rule, col.what, col.now, col.after]}>
+              {changed.map((m) => <ChangedRows key={m.rule.id + m.mark} m={m} registered={ctx.registered} />)}
+            </Table>
+          )}
+          <Unchanged rules={s.marks.filter((m) => m.mark === "same").map((m) => m.rule)} />
+        </div>
       )}
-      <Unchanged rules={s.marks.filter((m) => m.mark === "same").map((m) => m.rule)} />
     </>
   );
 }

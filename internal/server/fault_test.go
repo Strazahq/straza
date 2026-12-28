@@ -11,6 +11,7 @@ import (
 	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 // Fault injection: outages mid-traffic must degrade exactly as the
@@ -56,7 +57,7 @@ func freePort(t *testing.T) int {
 // catches up: zero loss end to end.
 func TestNATSOutageMidTraffic(t *testing.T) {
 	// Serial: it restarts NATS on a port it picked and closed, which a parallel boot could take.
-	port, storeDir := freePort(t), t.TempDir()
+	port, storeDir := freePort(t), eventstest.Dir(t)
 	ns := startFaultNATS(t, port, storeDir)
 
 	app, base := testApp(t, func(cfg *config.Config) {

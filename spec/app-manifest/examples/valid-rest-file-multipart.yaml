@@ -1,0 +1,40 @@
+# A file that is one field of a form beside other fields, in the encoding
+# multipart (revision 16). The property file is not required, so a call may
+# leave the file out. The API and its texts are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: attachment_add
+          access: write
+          description: Adds a comment to a ticket, with a file when one is given.
+          request: {method: POST, path: '/v1/tickets/{ticket}/attachments', encoding: multipart}
+          params:
+            ticket: {in: path, type: integer, required: true, description: The number of the ticket.}
+          body:
+            type: object
+            properties:
+              comment: {type: string, maxLength: 2000, description: The text of the comment.}
+              internal: {type: boolean, description: True hides the comment from the customer.}
+              file:
+                type: string
+                title: Attachment
+                description: A picture or a PDF document.
+                x-straza-file: {types: [image/*, application/pdf], maxBytes: 20971520}
+            required: [comment]
+            additionalProperties: false
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

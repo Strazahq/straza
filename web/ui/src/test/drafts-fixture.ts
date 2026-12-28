@@ -431,11 +431,59 @@ export const DRAFT_87: DraftDetail = {
   may_publish: true,
 };
 
+// Draft 22 is the agent juno's: it adds juno-codex-builtins, which
+// matches juno by username and records nothing. Its two lines each fold
+// one part per policy rule into one sentence and name those rules, and the
+// local allow names codex-gone, a rule the set does not hold.
+export const CODEX_SET = `apiVersion: straza.dev/v1beta1
+kind: PolicySet
+metadata:
+  name: juno-codex-builtins
+spec:
+  match:
+    users: [juno]
+  rules:
+    - id: codex-agent-discovery
+      tools: [other]
+      toolNames:
+        allow: [list_agents, list_agent_models]
+      effect: allow
+    - id: codex-time
+      tools: [other]
+      toolNames:
+        allow: [curr_time, sleep]
+      effect: allow
+    - id: codex-web
+      tools: [other]
+      effect: allow
+`;
+const JUNO = { user_id: "u-juno", username: "juno", agent: true, via: "session" as const, client: "codex", sponsor_id: "u-alice", sponsor: "alice" };
+export const GUARD_22: DraftFinding = {
+  code: "agent.guardrail", class: "risk", ack: "typed", typed: "juno-codex-builtins", object: "PolicySet/juno-codex-builtins", key: "k22-guard",
+  sentence: "juno-codex-builtins binds the agent that wrote this draft, and this draft adds or widens these rules in it.",
+  rules: ["codex-agent-discovery", "codex-time", "codex-web"],
+};
+export const LOCAL_22: DraftFinding = {
+  code: "policy.local-allow", class: "risk", ack: "tick", group: "policy.local-allow", object: "PolicySet/juno-codex-builtins", key: "k22-local",
+  sentence: "These rules of juno-codex-builtins allow calls on managed machines that this deployment denies by default.",
+  after: "codex-agent-discovery: harness; codex-time: harness",
+  rules: ["codex-agent-discovery", "codex-time", "codex-gone"],
+};
+// CODEX_CALLS is each rule's tag and its hover, in the order of GUARD_22.
+export const CODEX_CALLS = [["codex-agent-discovery", "list_agents, list_agent_models"], ["codex-time", "curr_time, sleep"], ["codex-web", "every harness tool"]];
+export const DRAFT_22: DraftDetail = {
+  draft: { ...draftOf("22", "Add policy juno-codex-builtins", [{ kind: "PolicySet", name: "juno-codex-builtins", op: "put", doc: CODEX_SET, existed: false }]), authors: [JUNO] },
+  verdict: verdictOf("22", { risks: [GUARD_22, LOCAL_22] }),
+  revisions: [],
+  live: {},
+  may_publish: true,
+};
+
 // oldServer is a draft as a server too old to send the gates, the rows,
-// the rule, server and tools, and binds_proposer: the same lines and rows
-// with none of those fields.
+// the rule, server and tools, binds_proposer and the rules of a folded
+// line: the same lines and rows with none of those fields.
 export function oldServer(d: DraftDetail): DraftDetail {
-  const line = ({ rows: _rows, rule: _rule, server: _server, tools: _tools, binds_proposer: _binds, ...rest }: DraftFinding): DraftFinding => rest;
+  const line = ({ rows: _rows, rule: _rule, server: _server, tools: _tools, binds_proposer: _binds, rules: _rules, ...rest }: DraftFinding): DraftFinding => rest;
   const gain = ({ before_gate: _b, after_gate: _a, ...rest }: DraftGain): DraftGain => rest;
   const v = d.verdict;
   return {

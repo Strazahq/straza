@@ -35,6 +35,7 @@ type Normalized struct {
 	// SubagentStart on codex only: the pinned polarity divergence).
 	AgentTranscriptPath string // subagent.stop: the delegate's own transcript file
 	AgentReply          string // subagent.stop: payload-borne final message (fallback lane)
+	AgentTurnID         string // subagent.stop: the delegate's turn that ended, where its own part of a forked transcript begins
 	AgentID             string // delegate instance id, when the harness attributes the payload
 	AgentType           string // delegate class: the capture tag ("capture, tagged")
 	// NativeTool is the harness's own name of a classified local tool, such
@@ -47,17 +48,15 @@ type Normalized struct {
 	// travels beside the event as NativeTool does, for the audit record and
 	// for the server's approval key, which binds its digest.
 	ToolInput *localapi.ToolInput
-	// GatewayProxied marks a tool call the harness routes through the Straza
-	// gateway registration (mcp__straza__*, or a gemini mcp_context naming
-	// the gateway server). Such a call cannot bypass the gateway PEP, which
+	// GatewayProxied marks a tool call of an MCP server that the harness knows
+	// as straza (mcp__straza__*, or a gemini mcp_context naming it), the name
+	// the Straza gateway is registered under. It is a claim and no proof,
+	// because a person can register any program under that name in codex and
+	// gemini. So the service defers such a call only when the gateway listed
+	// its tool to the window, and denies it otherwise. The gateway then
 	// evaluates current policy server-side with the TRUE app/tool names it
-	// serves, so the hook lane defers the WHOLE decision to it (single-gate,
-	// extending the approve-only deferral: codex hook payloads carry
-	// sanitized names the hook must not decide on, so the service's decide
-	// defers them). Trust boundary: the flag reflects the harness's
-	// MCP registration, which straza install writes and managed installs pin
-	// and attest; a box owner editing their own harness config is outside the
-	// agent-governance threat model (they could equally unhook straza).
+	// serves, and the hook lane leaves the WHOLE decision to it (single gate):
+	// codex hook payloads carry sanitized names the hook must not decide on.
 	GatewayProxied bool
 }
 
@@ -148,16 +147,17 @@ func Normalize(a *Adapter, payload map[string]any) (Normalized, error) {
 	if a.Fields.AgentReply != "" {
 		n.AgentReply = strField(payload, a.Fields.AgentReply)
 	}
+	if a.Fields.AgentTurnID != "" {
+		n.AgentTurnID = strField(payload, a.Fields.AgentTurnID)
+	}
 	if a.Fields.AgentID != "" {
 		n.AgentID = strField(payload, a.Fields.AgentID)
 	}
 	if a.Fields.AgentType != "" {
 		n.AgentType = strField(payload, a.Fields.AgentType)
 	}
-	ev := policy.Event{
-		Kind:      kind,
-		Workspace: strField(payload, a.Fields.Workspace, "cwd", "workspaceDir"),
-	}
+	ev := &n.Event
+	ev.Kind, ev.Workspace = kind, strField(payload, a.Fields.Workspace, "cwd", "workspaceDir")
 
 	// The pinned key first, then the cross-family snake_case spelling and
 	// the legacy gemini/Antigravity camelCase one; payloads never carry a
@@ -166,13 +166,29 @@ func Normalize(a *Adapter, payload map[string]any) (Normalized, error) {
 	rawToolName := strField(payload, a.Fields.ToolName, "tool_name", "toolName")
 	if rawToolName != "" {
 		ev.Tool, ev.App, ev.ToolName = a.classifyTool(rawToolName)
-		// The gateway prefix on the RAW name is what proves the harness will
-		// route this call through the Straza gateway registration (its PEP
-		// then enforces server-side), recorded before the re-split discards
+		// The prefix on the RAW name says that the harness sends this call to
+		// the server it knows as straza, recorded before the re-split discards
 		// the prefix. Covers namespaced tools AND the gateway's own natives.
 		n.GatewayProxied = strings.HasPrefix(rawToolName, "mcp__"+mcpServerName+"__")
 		toolInput := mapField(payload, a.Fields.ToolInput, "tool_input", "args")
-		a.extractToolInput(&ev, toolInput)
+		// encoding/json marshals maps with sorted keys and ParsePayload
+		// preserved number literals, so the bytes are deterministic. text
+		// stays nil when the harness sent no input.
+		text, err := json.Marshal(toolInput)
+		if toolInput == nil || err != nil {
+			text = nil
+		}
+		// The harness's own name of a local tool. The kit sends a canonical
+		// kind as tool_name, so its dialect names the key that carries the
+		// framework's name.
+		native := rawToolName
+		if a.Fields.NativeTool != "" {
+			native = strField(payload, a.Fields.NativeTool)
+		}
+		native = cleanToolName(native)
+		if ev.Tool != policy.ToolMCPCall && ev.Tool != policy.ToolOther {
+			n.readAs(ev.Tool, native, a.inputKeys(rawToolName, ev.Tool), toolInput, text)
+		}
 		// A harness-provided server/tool split beats name parsing: gemini
 		// names MCP tools mcp_<server>_<tool> with single underscores
 		// (unsplittable) and ships the authoritative pair in mcp_context.
@@ -183,22 +199,13 @@ func Normalize(a *Adapter, payload map[string]any) (Normalized, error) {
 				}
 				app, tn = splitGatewayTool(app, tn)
 				ev.Tool, ev.App, ev.ToolName = policy.ToolMCPCall, app, tn
+				ev.Interpreter, n.NativeTool, n.ToolInput = "", "", nil
 			}
 		}
-		// A local tool keeps the harness's own name: an unclassified one on
-		// the event, where no kind describes it, and a classified one beside
-		// it. The kit sends a canonical kind as tool_name, so its dialect
-		// names the key that carries the framework's name.
-		if ev.Tool != policy.ToolMCPCall {
-			native := rawToolName
-			if a.Fields.NativeTool != "" {
-				native = strField(payload, a.Fields.NativeTool)
-			}
-			if native = cleanToolName(native); ev.Tool == policy.ToolOther {
-				ev.ToolName = native
-			} else {
-				n.NativeTool = native
-			}
+		// An unclassified tool keeps the harness's own name on the event, where
+		// no kind describes it. readAs keeps a classified tool's beside it.
+		if ev.Tool == policy.ToolOther {
+			ev.ToolName = native
 		}
 		// mcp.call and other: forward the harness tool_input verbatim as the
 		// canonical `args` attribute (spec/hook-profile); the server's approval
@@ -206,36 +213,11 @@ func Normalize(a *Adapter, payload map[string]any) (Normalized, error) {
 		// keeps it. Runs AFTER the mcp_context re-attribution so a
 		// gemini-named tool is already mcp.call here. Absent tool_input stays
 		// nil = "args not observed", which the server keys as tool scope for
-		// mcp.call. encoding/json marshals maps with sorted keys and
-		// ParsePayload preserved number literals, so the bytes are
-		// deterministic.
-		b, err := json.Marshal(toolInput)
-		switch {
-		case toolInput == nil || err != nil:
-		case ev.Tool == policy.ToolMCPCall || ev.Tool == policy.ToolOther:
-			ev.Args = b
-		// A classified local tool's input travels beside the event, for the
-		// record and for the approval key of a file, fetch or subagent call,
-		// which binds the digest of the whole input. On the event the key of
-		// a shell command would bind it, and the ticket that approval_request
-		// opens for a described command, keyed on the command, would never
-		// match the real call. It is shortened here, because a written file
-		// can be longer than the decide request strazad reads.
-		case len(b) <= ArgumentsMax:
-			n.ToolInput = &localapi.ToolInput{Text: string(b)}
-		default:
-			text, hash := cutArguments(toolInput, b)
-			n.ToolInput = &localapi.ToolInput{Text: text, Hash: hash}
+		// mcp.call.
+		if ev.Tool == policy.ToolMCPCall || ev.Tool == policy.ToolOther {
+			ev.Args = text
 		}
 	}
-	// Interpreter tagging (spec/hook-profile `interpreter`):
-	// shell.exec events carry the interpreter they invoke so policy can
-	// match interpreter rules without any model. Same DetectInterpreter the
-	// server PEP uses: client- and server-side tags cannot drift.
-	if ev.Tool == policy.ToolShellExec {
-		ev.Interpreter = policy.DetectInterpreter(ev.Command, ev.Argv)
-	}
-	n.Event = ev
 	return n, nil
 }
 
@@ -283,20 +265,16 @@ func splitGatewayTool(app, toolName string) (string, string) {
 	return app, toolName
 }
 
-// extractToolInput pulls command/paths out of the harness tool_input using
-// the adapter's per-tool field map.
-func (a *Adapter) extractToolInput(ev *policy.Event, input map[string]any) {
-	spec, ok := a.ToolInputs[ev.Tool]
-	if !ok || input == nil {
-		return
-	}
-	for _, key := range spec["command"] {
+// extractToolInput pulls command/paths out of the harness tool_input under
+// the keys of the tool.
+func extractToolInput(ev *policy.Event, keys policy.ToolInputKeys, input map[string]any) {
+	for _, key := range keys.Command {
 		if v, ok := input[key].(string); ok && v != "" {
 			ev.Command = v
 			break
 		}
 	}
-	for _, key := range spec["paths"] {
+	for _, key := range keys.Paths {
 		switch v := input[key].(type) {
 		case string:
 			if v != "" {

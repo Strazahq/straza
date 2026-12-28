@@ -8,7 +8,7 @@ import { ERROR, Field } from "@/components/wizard/parts";
 import type { ApiError } from "@/lib/api";
 import { importOpenAPI } from "@/lib/rest-api";
 import {
-  type HeaderRow, type OpenAPIImport, type RestRows, type RestToolDoc, type Selection, baseProblem, headerProblems, newerRows, tickedTools, ticksProblem, toolsReady, withUpdate,
+  type HeaderRow, type OpenAPIImport, type RestHeader, type RestRows, type RestToolDoc, type Selection, baseProblem, headerProblems, newerRows, tickedTools, ticksProblem, toolsReady, withUpdate,
 } from "@/lib/rest-model";
 import { BASE_HINT, BASE_LABEL, NEWER_FILE, NO_ANSWER, PICK_ONE } from "@/lib/rest-words";
 import { cn } from "@/lib/utils";
@@ -77,6 +77,8 @@ type Read = { name: string; answer: OpenAPIImport };
 type ToolsProps = {
   name: string;
   stored: RestToolDoc[];
+  // headers are the fixed headers of the server's document.
+  headers: RestHeader[] | undefined;
   rows: RestRows;
   setRows: (update: (rows: RestRows) => RestRows) => void;
   misses: Miss[];
@@ -92,7 +94,7 @@ type ToolsProps = {
 // route under the server's name. Its answer adds the operations no stored
 // tool has and offers each stored tool it holds otherwise its update
 // (newerRows), and a refusal or no answer leaves the rows as they were.
-export function RestToolsFields({ name, stored, rows, setRows, misses, tries }: ToolsProps) {
+export function RestToolsFields({ name, stored, headers, rows, setRows, misses, tries }: ToolsProps) {
   const [show, setShow] = React.useState(false);
   const [read, setRead] = React.useState<Read | null>(null);
   const [pending, setPending] = React.useState("");
@@ -148,6 +150,7 @@ export function RestToolsFields({ name, stored, rows, setRows, misses, tries }: 
           updates={rows.updates}
           updated={rows.updated}
           onUpdate={onUpdate}
+          headers={headers}
           hideTickLine
           narrow
         />

@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -188,14 +190,83 @@ func testAuditListFilteredOverANULRecord(t *testing.T, s Store) {
 	}
 }
 
+// TestAuditListFilteredOverAnOldNULRecord pins that the user and effect
+// filters read past a record that holds a NUL escape on the chain itself, as
+// a server that did not yet spell the escape as text wrote it. The record is
+// found like any other, the text that only looks like the escape changes
+// nothing, and every record comes back byte for byte, because the chain
+// hash covers its bytes.
+func TestAuditListFilteredOverAnOldNULRecord(t *testing.T) {
+	forEachStore(t, testAuditListFilteredOverAnOldNULRecord)
+}
+
+func testAuditListFilteredOverAnOldNULRecord(t *testing.T, s Store) {
+	ctx := context.Background()
+	seed := []struct{ id, ce string }{
+		{"one", `{"id":"one","type":"straza.audit.tool","data":{"user":"u-joe","command":"ls\u0000-la","effect":"deny"}}`},
+		{"in-a-key", `{"id":"in-a-key","type":"straza.audit.tool","data":{"user":"u-joe","k\u0000ey":"v","effect":"allow"}}`},
+		{"run", `{"id":"run","type":"straza.audit.tool","data":{"user":"u-joe","command":"\u0000\u0000\u0000","effect":"deny"}}`},
+		{"after-backslashes", `{"id":"after-backslashes","type":"straza.audit.tool","data":{"user":"u-joe","command":"C:\\\u0000 \\\\\u0000","effect":"allow"}}`},
+		{"text", `{"id":"text","type":"straza.audit.tool","data":{"user":"u-joe","command":"\\u0000 \\\\u0000","effect":"deny"}}`},
+		{"listed", `{"id":"listed","type":"straza.audit.admin","data":{"action":"transcripts.list","actor":"dana\u0000","actorId":"u-dana","users":["u-\u0000","u-joe"]}}`},
+		{"plain", `{"id":"plain","type":"straza.audit.tool","data":{"user":"u-kim","command":"ls","effect":"allow"}}`},
+	}
+	events, text := make([]ChainEvent, len(seed)), map[string]string{}
+	for i, row := range seed {
+		if !json.Valid([]byte(row.ce)) {
+			t.Fatalf("seed %s is no JSON", row.id)
+		}
+		events[i], text[row.id] = ChainEvent{CEID: row.id, CE: row.ce}, row.ce
+	}
+	if n, err := s.Audit().AppendChained(ctx, events, audit.Genesis, audit.Link); err != nil || n != len(seed) {
+		t.Fatalf("chained %d of %d records: %v", n, len(seed), err)
+	}
+	for _, tc := range []struct {
+		name   string
+		filter AuditFilter
+		want   string
+	}{
+		{"by user", AuditFilter{UserID: "u-joe", Username: "joe"}, "one,in-a-key,run,after-backslashes,text,listed"},
+		{"by another user", AuditFilter{UserID: "u-kim", Username: "kim"}, "plain"},
+		{"by effect deny", AuditFilter{Effect: "deny"}, "one,run,text"},
+		{"by effect allow", AuditFilter{Effect: "allow"}, "in-a-key,after-backslashes,plain"},
+		{"by user and effect", AuditFilter{UserID: "u-joe", Username: "joe", Effect: "deny"}, "one,run,text"},
+	} {
+		for _, recent := range []bool{false, true} {
+			got, err := s.Audit().ListFiltered(ctx, tc.filter, 0, 10)
+			if recent {
+				got, err = s.Audit().ListRecentFiltered(ctx, tc.filter, 10)
+				slices.Reverse(got)
+			}
+			if err != nil {
+				t.Errorf("%s, newest first %v: the filtered list failed over a chained NUL: %v", tc.name, recent, err)
+				continue
+			}
+			var ids []string
+			for _, rec := range got {
+				var head struct{ ID string }
+				_ = json.Unmarshal([]byte(rec.CE), &head)
+				if ids = append(ids, head.ID); rec.CE != text[head.ID] {
+					t.Errorf("%s: record %s reads %s, want its chained bytes %s", tc.name, head.ID, rec.CE, text[head.ID])
+				}
+			}
+			if g := strings.Join(ids, ","); g != tc.want {
+				t.Errorf("%s, newest first %v: found %q, want %q", tc.name, recent, g, tc.want)
+			}
+		}
+	}
+}
+
 // TestAuditListFilteredByUser pins the user narrowing behind audit tail
 // --user: a principal's rows match on data.user and data.userId, and on
 // data.actorId and data.actor of a straza.audit.admin record only, so an
 // older uploaded record that carries a forged actor is not found under that
-// name. An admin record made about the principal matches too. The filter
-// lands before the limit so a quiet user's records are not pushed out of the
-// newest window by busier users, and the unresolved spelling still matches
-// the actor column.
+// name. An admin record made about the principal matches too, and so do a lock,
+// an unlock and a bulk end of sessions, which name the principal by id or by
+// name as data.target alone. The target of any other record names no person.
+// The filter lands before the limit so a quiet user's records are not pushed
+// out of the newest window by busier users, and the unresolved spelling still
+// matches the actor and the target of a bulk end of sessions.
 func TestAuditListFilteredByUser(t *testing.T) {
 	forEachStore(t, testAuditListFilteredByUser)
 }
@@ -212,6 +283,12 @@ func testAuditListFilteredByUser(t *testing.T, s Store) {
 		{"ce-u-7", `{"id":"ce-u-7","type":"straza.audit.authn","data":{"action":"session.end","outcome":"lifetime-closed","userId":"u-joe"}}`},
 		{"ce-u-8", `{"id":"ce-u-8","type":"straza.audit.tool","data":{"user":"u-kim","actor":"joe","actorId":"u-joe","command":"ls","effect":"allow"}}`},
 		{"ce-u-9", `{"id":"ce-u-9","type":"straza.audit.admin","data":{"user":"u-joe","actor":"midpoint","actorId":"tok-mp","action":"roles.assign"}}`},
+		{"ce-u-10", `{"id":"ce-u-10","type":"straza.audit.admin","data":{"actor":"alice","actorId":"u-alice","action":"user.lock","target":"u-joe","reason":"left"}}`},
+		{"ce-u-11", `{"id":"ce-u-11","type":"straza.audit.admin","data":{"actor":"alice","actorId":"u-alice","action":"user.unlock","target":"u-joe"}}`},
+		{"ce-u-12", `{"id":"ce-u-12","type":"straza.audit.admin","data":{"actor":"alice","actorId":"u-alice","action":"sessions.bulk-revoke","target":"joe","count":2}}`},
+		{"ce-u-13", `{"id":"ce-u-13","type":"straza.audit.admin","data":{"actor":"alice","actorId":"u-alice","action":"policy.activate","target":"joe"}}`},
+		{"ce-u-14", `{"id":"ce-u-14","type":"straza.audit.tool","data":{"user":"u-kim","action":"user.lock","target":"u-joe","effect":"allow"}}`},
+		{"ce-u-15", `{"id":"ce-u-15","type":"straza.audit.admin","data":{"actor":"alice","actorId":"u-alice","action":"sessions.bulk-revoke","target":"","count":3}}`},
 	}
 	prev := audit.Genesis
 	seqs := map[int64]string{}
@@ -237,13 +314,14 @@ func testAuditListFilteredByUser(t *testing.T, s Store) {
 		recent bool
 		want   []string
 	}{
-		{"resolved pair matches user, userId, actorId and actor", AuditFilter{UserID: "u-joe", Username: "joe"}, 10, false, []string{"ce-u-1", "ce-u-2", "ce-u-3", "ce-u-7", "ce-u-9"}},
-		{"id alone matches user, userId and actorId", AuditFilter{UserID: "u-joe"}, 10, false, []string{"ce-u-1", "ce-u-2", "ce-u-3", "ce-u-7", "ce-u-9"}},
-		{"unresolved spelling matches the actor column", AuditFilter{UserID: "joe", Username: "joe"}, 10, false, []string{"ce-u-3"}},
-		{"an actor's name finds the admin record it made about someone else", AuditFilter{UserID: "midpoint", Username: "midpoint"}, 10, false, []string{"ce-u-9"}},
-		{"newest window holds the quiet user's rows", AuditFilter{UserID: "u-joe", Username: "joe"}, 2, true, []string{"ce-u-9", "ce-u-7"}},
-		{"composes with effect", AuditFilter{UserID: "u-joe", Username: "joe", Effect: "allow"}, 10, false, []string{"ce-u-1"}},
-		{"unknown principal matches nothing", AuditFilter{UserID: "u-nobody", Username: "nobody"}, 10, false, []string{}},
+		{"resolved pair matches user, userId, actorId, actor and the target of the three", AuditFilter{UserID: "u-joe", Username: "joe"}, 20, false, []string{"ce-u-1", "ce-u-2", "ce-u-3", "ce-u-7", "ce-u-9", "ce-u-10", "ce-u-11", "ce-u-12"}},
+		{"id alone matches user, userId, actorId and the target", AuditFilter{UserID: "u-joe"}, 20, false, []string{"ce-u-1", "ce-u-2", "ce-u-3", "ce-u-7", "ce-u-9", "ce-u-10", "ce-u-11"}},
+		{"unresolved spelling matches the actor and the target", AuditFilter{UserID: "joe", Username: "joe"}, 20, false, []string{"ce-u-3", "ce-u-12"}},
+		{"an actor's name finds the admin record it made about someone else", AuditFilter{UserID: "midpoint", Username: "midpoint"}, 20, false, []string{"ce-u-9"}},
+		{"the administrator finds every change they made", AuditFilter{UserID: "u-alice", Username: "alice"}, 20, false, []string{"ce-u-10", "ce-u-11", "ce-u-12", "ce-u-13", "ce-u-15"}},
+		{"newest window holds the quiet user's rows", AuditFilter{UserID: "u-joe", Username: "joe"}, 2, true, []string{"ce-u-12", "ce-u-11"}},
+		{"composes with effect", AuditFilter{UserID: "u-joe", Username: "joe", Effect: "allow"}, 20, false, []string{"ce-u-1"}},
+		{"unknown principal matches nothing", AuditFilter{UserID: "u-nobody", Username: "nobody"}, 20, false, []string{}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -261,5 +339,86 @@ func testAuditListFilteredByUser(t *testing.T, s Store) {
 				t.Fatalf("got %v, want %v", g, tt.want)
 			}
 		})
+	}
+}
+
+// TestAuditListFilteredByAListedPerson pins that the user filter finds the
+// admin record of a list by each of the people whose recorded text it handed
+// out, by the id in data.users and at any place of it. A part of an id is
+// nobody's id, a list without the person is not found, and neither is a
+// record of another type that carries such a list, because a client can
+// upload one.
+func TestAuditListFilteredByAListedPerson(t *testing.T) {
+	forEachStore(t, testAuditListFilteredByAListedPerson)
+}
+
+func testAuditListFilteredByAListedPerson(t *testing.T, s Store) {
+	ctx := context.Background()
+	people := make([]string, 1000)
+	for i := range people {
+		people[i] = fmt.Sprintf("u-%04d", i)
+	}
+	row := func(typ string, data map[string]any) string {
+		raw, err := json.Marshal(map[string]any{"type": typ, "data": data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
+	list := func(actor string, users any) string {
+		return row("straza.audit.admin", map[string]any{"action": "transcripts.list", "actor": actor, "actorId": "id-of-" + actor, "users": users})
+	}
+	seed := []struct{ id, ce string }{
+		{"all", list("dana", people)},
+		{"one", list("dana", people[500:501])},
+		{"quoted", list("dana", []string{`o'brien "u-0001" \ 50%`})},
+		{"none", list("dana", []string{})},
+		{"absent", row("straza.audit.admin", map[string]any{"action": "roles.assign", "actor": "dana", "actorId": "id-of-dana", "user": "u-kim"})},
+		{"count", list("dana", 1000)},
+		{"uploaded", row("straza.audit.tool", map[string]any{"user": "u-kim", "users": people, "effect": "allow"})},
+		{"own", list("u-0500", []string{"u-kim"})},
+	}
+	prev := audit.Genesis
+	names := map[int64]string{}
+	for _, r := range seed {
+		rec, err := s.Audit().Append(ctx, "ce-"+r.id, r.ce, prev, "h-"+r.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev, names[rec.Seq] = "h-"+r.id, r.id
+	}
+	for _, tc := range []struct {
+		name     string
+		id, user string
+		want     string
+	}{
+		{"the first person of a list of 1,000", "u-0000", "first", "all"},
+		{"a person in the middle, who is alone on another list", "u-0500", "middle", "all,one"},
+		{"the last person", "u-0999", "last", "all"},
+		{"a person whose id is a part of others", "u-000", "part", ""},
+		{"an id that starts with one of the list", "u-00001", "longer", ""},
+		{"an id with quotes, a backslash and a percent sign", `o'brien "u-0001" \ 50%`, "obrien", "quoted"},
+		{"a person on another list alone", "u-kim", "kim", "absent,uploaded,own"},
+		{"a name that is an id of the list", "typed", "u-0999", ""},
+		{"the reader, by the actor as before", "id-of-dana", "dana", "all,one,quoted,none,absent,count"},
+	} {
+		for _, recent := range []bool{false, true} {
+			f := AuditFilter{UserID: tc.id, Username: tc.user}
+			got, err := s.Audit().ListFiltered(ctx, f, 0, 100)
+			if recent {
+				got, err = s.Audit().ListRecentFiltered(ctx, f, 100)
+				slices.Reverse(got)
+			}
+			if err != nil {
+				t.Fatalf("%s: %v", tc.name, err)
+			}
+			var found []string
+			for _, rec := range got {
+				found = append(found, names[rec.Seq])
+			}
+			if g := strings.Join(found, ","); g != tc.want {
+				t.Errorf("%s, newest first %v: found %q, want %q", tc.name, recent, g, tc.want)
+			}
+		}
 	}
 }

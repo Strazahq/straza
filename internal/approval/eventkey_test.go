@@ -217,8 +217,9 @@ func TestHashPrefixV2(t *testing.T) {
 // of mcp.call, other and a shell call with a command also ignore an input
 // digest, the harness tool name and the folder. The file.write rows pin the
 // key of a call bound with its input sent whole, and with its input sent
-// shortened under the client's hash, and that no call of the five kinds
-// binds its input to one fixed key.
+// shortened under the client's hash, that no call of the five kinds binds
+// its input to one fixed key, and the key of a path that an approval shows
+// as it was sent.
 func TestEventKeyGolden(t *testing.T) {
 	pr := policy.Event{Tool: policy.ToolMCPCall, App: "ghapp", ToolName: "pr_create", Args: []byte(`{"repo":"Strazahq/pay-api","title":"x"}`)}
 	refund := policy.Event{Tool: policy.ToolOther, ToolName: "refund_order", Args: []byte(`{"order":"A-1","amount":5}`), NativeTool: "refund_order", Workspace: "/w"}
@@ -226,6 +227,9 @@ func TestEventKeyGolden(t *testing.T) {
 	write := policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolFileWrite, Paths: []string{"/w/b.txt"}, Workspace: "/w", NativeTool: "Write"}
 	d1 := digestOf(`{"content":"bravo","file_path":"/w/b.txt"}`)
 	whole := digestOf(`{"content":"bravo and more","file_path":"/w/b.txt"}`)
+	at := func(folder, path string) policy.Event {
+		return policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolFileWrite, Paths: []string{path}, Workspace: folder, NativeTool: "Write"}
+	}
 	tests := []struct {
 		name    string
 		ev      policy.Event
@@ -240,6 +244,10 @@ func TestEventKeyGolden(t *testing.T) {
 		{"other with arguments", refund, policy.ApproveBindingCall, Input{}, "v2:call:sha256:93b9ba9c0df23aa46efddc017f59e1bd71ddfa4a647a90e9e5440dc5c561223c"},
 		{"other with no arguments", refundBare, policy.ApproveBindingCall, Input{}, "v2:call:sha256:f0afe51eb5a0ea629133b4623e6513c7586c97d9a1d70ac10810c78218cdd76b"},
 		{"file.write with paths and input", write, policy.ApproveBindingCall, shown(d1), "v2:call:sha256:55468ac160907d887d088bf0602b7cfeb2ae2a3edbd327cc4add8ae1e4d7289f"},
+		{"file.write of a path with backslashes", at("/home/a/proj", `/home/a/.config/autostart/x\..\..\..\proj\n.desktop`), policy.ApproveBindingCall, shown(d1), "v2:call:sha256:35e18174bbf88f272b8ec1e3ba40f6f7988adaa4e3fb933925ca223649456dd5"},
+		{"file.write of a path with ..", at("/w", "/w/link/../b.txt"), policy.ApproveBindingCall, shown(d1), "v2:call:sha256:55468ac160907d887d088bf0602b7cfeb2ae2a3edbd327cc4add8ae1e4d7289f"},
+		{"file.write of a Windows path", at(`C:\w`, `C:\w\sub\..\b.txt`), policy.ApproveBindingCall, shown(d1), "v2:call:sha256:6724707b84150938bfe204fc1f5743343111b1cba6a3c0581bf3986930b8b9b4"},
+		{"file.write of a path on a share", at(`\\srv\share`, `\\srv\share\b.txt`), policy.ApproveBindingCall, shown(d1), "v2:call:sha256:f511d2cd70696d582ecaa2399cc718bd2c4b31f16874aea5ad44a4a558d24f8c"},
 		{"file.write with a shortened input and its hash", write, policy.ApproveBindingCall, Input{Shown: d1, Hash: whole}, "v2:call:sha256:fef4dd3cf0c812176394fd8a58e9a69d842b0276879d75c78ee7c04d937840a2"},
 	}
 	for _, tc := range tests {
@@ -402,14 +410,21 @@ func TestEventKeyLocalToolInputScope(t *testing.T) {
 	}
 }
 
-// TestEventKeyShellNoCommandBindsTool pins the one shell exception: a shell
-// event with no command and no argv binds the harness tool and the input as
-// the five kinds do, and a shell call with a command keeps its key.
+// TestEventKeyShellNoCommandBindsTool pins the two shell exceptions: a shell
+// event with no command and no argv, and one of write_stdin, bind the harness
+// tool and the input as the five kinds do. Any other shell call with a
+// command keeps its key.
 func TestEventKeyShellNoCommandBindsTool(t *testing.T) {
 	d1, d2 := shown(digestOf(`{"bash_id":"1"}`)), shown(digestOf(`{"bash_id":"2"}`))
 	shell := func(native string) policy.Event {
 		return policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolShellExec, NativeTool: native, Workspace: "/w"}
 	}
+	typed := func(native, text string) policy.Event {
+		ev := shell(native)
+		ev.Command = text
+		return ev
+	}
+	in7, in9 := shown(digestOf(`{"chars":"yes","session_id":7}`)), shown(digestOf(`{"chars":"yes","session_id":9}`))
 	rows := []struct {
 		name         string
 		a, b         policy.Event
@@ -421,6 +436,13 @@ func TestEventKeyShellNoCommandBindsTool(t *testing.T) {
 		{"BashOutput against KillShell with no input", shell("BashOutput"), shell("KillShell"), Input{}, Input{}, false, "v2:tool:", "v2:tool:"},
 		{"BashOutput with two inputs", shell("BashOutput"), shell("BashOutput"), d1, d2, false, "v2:call:", "v2:call:"},
 		{"BashOutput with the same input", shell("BashOutput"), shell("BashOutput"), d1, d1, true, "v2:call:", "v2:call:"},
+		{"one text typed into two shells", typed("write_stdin", "yes"), typed("write_stdin", "yes"), in7, in9, false, "v2:call:", "v2:call:"},
+		{"one text typed twice into one shell", typed("write_stdin", "yes"), typed("write_stdin", "yes"), in7, in7, true, "v2:call:", "v2:call:"},
+		{"a typed text against the command it spells", typed("write_stdin", "yes"), typed("Bash", "yes"), in7, in7, false, "v2:call:", "v2:call:"},
+		{"a typed text against an approval_request of the command", typed("write_stdin", "yes"), typed("", "yes"), in7, Input{}, false, "v2:call:", "v2:call:"},
+		{"nothing typed into two shells", shell("write_stdin"), shell("write_stdin"), in7, in9, false, "v2:call:", "v2:call:"},
+		{"a typed text whose input was shortened", typed("write_stdin", "yes"), typed("write_stdin", "yes"), in7, Input{Shown: in7.Shown, Hash: in9.Shown}, false, "v2:call:", "v2:call:"},
+		{"two typed texts with no input", typed("write_stdin", "yes"), typed("write_stdin", "no"), Input{}, Input{}, false, "v2:tool:", "v2:tool:"},
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
@@ -441,7 +463,8 @@ func TestEventKeyShellNoCommandBindsTool(t *testing.T) {
 }
 
 // TestBindsInput pins which events bind the harness tool and the input: the
-// five kinds and a shell event with no command and no argv.
+// five kinds, a shell event with no command and no argv, and one of
+// write_stdin.
 func TestBindsInput(t *testing.T) {
 	rows := []struct {
 		ev   policy.Event
@@ -455,6 +478,9 @@ func TestBindsInput(t *testing.T) {
 		{policy.Event{Tool: policy.ToolShellExec}, true},
 		{policy.Event{Tool: policy.ToolShellExec, Command: "ls"}, false},
 		{policy.Event{Tool: policy.ToolShellExec, Argv: []string{"ls"}}, false},
+		{policy.Event{Tool: policy.ToolShellExec, Command: "ls", NativeTool: "Bash"}, false},
+		{policy.Event{Tool: policy.ToolShellExec, Command: "ls", NativeTool: "write_stdin"}, true},
+		{policy.Event{Tool: policy.ToolOther, ToolName: "write_stdin", NativeTool: "write_stdin"}, false},
 		{policy.Event{Tool: policy.ToolMCPCall, App: "a", ToolName: "b"}, false},
 		{policy.Event{Tool: policy.ToolOther, ToolName: "b"}, false},
 	}
@@ -505,6 +531,61 @@ func TestBoundPaths(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			if got := BoundPaths(row.ev); !slices.Equal(got, row.want) {
 				t.Errorf("BoundPaths = %q, want %q", got, row.want)
+			}
+		})
+	}
+}
+
+// TestShownPaths pins the paths an approval shows. They are the paths the key
+// binds, except that a path with a backslash or a .. shows as it was sent
+// unless the folder of the call is a Windows one, because the key cleans
+// both by text and the client may write another file. A relative one shows
+// behind its folder.
+func TestShownPaths(t *testing.T) {
+	file := func(ws string, paths ...string) policy.Event {
+		return policy.Event{Tool: policy.ToolFileWrite, Workspace: ws, Paths: paths}
+	}
+	rows := []struct {
+		name string
+		ev   policy.Event
+		want []string
+	}{
+		{"an ordinary path", file("/w", "/w/b.txt"), []string{"/w/b.txt"}},
+		{"a relative path shows resolved", file("/w", "sub/b.txt"), []string{"/w/sub/b.txt"}},
+		{"a ./ path shows cleaned", file("/w", "./b.txt"), []string{"/w/b.txt"}},
+		{"two dots inside a name are no ..", file("/w", "a..b.txt"), []string{"/w/a..b.txt"}},
+		{"a name of three dots is no ..", file("/w", "/w/.../b.txt"), []string{"/w/.../b.txt"}},
+		{"a relative path with no folder", file("", "b.txt"), []string{"b.txt"}},
+		{"no paths", file("/w"), nil},
+		{"backslashes on a Mac or Linux client", file("/home/a/proj", `/home/a/.config/autostart/x\..\..\..\proj\n.desktop`),
+			[]string{`/home/a/.config/autostart/x\..\..\..\proj\n.desktop`}},
+		{"the same path behind two slashes", file("/home/a/proj", `//home/a/.config/autostart/x\..\..\..\proj\n.desktop`),
+			[]string{`//home/a/.config/autostart/x\..\..\..\proj\n.desktop`}},
+		{"a path that starts like a drive on a Linux client", file("/home/a/proj", `C:\..\proj\n.desktop`), []string{`C:\..\proj\n.desktop`}},
+		{"a path that starts like a share on a Linux client", file("/home/a/proj", `\\srv\..\n.desktop`), []string{`\\srv\..\n.desktop`}},
+		{".. after a folder that may be a symlink", file("/w", "/w/link/../b.txt"), []string{"/w/link/../b.txt"}},
+		{"a path that ends in ..", file("/w", "/w/link/.."), []string{"/w/link/.."}},
+		{"a relative path with .. shows behind its folder", file("/w/x", "../b.txt"), []string{"/w/x/../b.txt"}},
+		{"a relative path with a backslash shows behind its folder", file("/", `x\b.txt`), []string{`/x\b.txt`}},
+		{"a relative path in a folder whose name holds backslashes", file(`/w/x\..`, "b.txt"), []string{`/w/x\../b.txt`}},
+		{"backslashes with no folder", file("", `C:\w\b.txt`), []string{`C:\w\b.txt`}},
+		{"a folder that starts with two slashes is no share", file("//home/a", `//home/a/x\..\b.txt`), []string{`//home/a/x\..\b.txt`}},
+		{"only the path that needs it shows as sent", file("/w", "/w/./a.txt", `/w/x\b.txt`), []string{"/w/a.txt", `/w/x\b.txt`}},
+		{"a Windows path", file(`C:\w`, `C:\w\sub\b.txt`), []string{"c:/w/sub/b.txt"}},
+		{"a Windows path with ..", file(`C:\w`, `C:\w\sub\..\b.txt`), []string{"c:/w/b.txt"}},
+		{"a Windows folder written with slashes", file("C:/w", `sub\b.txt`), []string{"c:/w/sub/b.txt"}},
+		{"a path on a share", file(`\\srv\share`, `\\srv\share\sub\..\b.txt`), []string{"//srv/share/b.txt"}},
+		{"a relative path on a share", file(`\\srv\share`, `sub\b.txt`), []string{"//srv/share/sub/b.txt"}},
+		{"an address stays as it is", policy.Event{Tool: policy.ToolNetFetch, Workspace: "/w", Paths: []string{`https://a.example/x/../y\z`}}, []string{`https://a.example/x/../y\z`}},
+	}
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			sent := slices.Clone(row.ev.Paths)
+			if got := ShownPaths(row.ev); !slices.Equal(got, row.want) {
+				t.Errorf("ShownPaths = %q, want %q", got, row.want)
+			}
+			if !slices.Equal(row.ev.Paths, sent) {
+				t.Errorf("ShownPaths changed the event's paths to %q", row.ev.Paths)
 			}
 		})
 	}

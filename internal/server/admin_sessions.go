@@ -144,12 +144,17 @@ type sessionPayload struct {
 	// Host is the machine the session runs on and Folder the folder it
 	// started in, as the client named them at check-in. Each is blank for
 	// a client or a session older than the fields.
-	Host        string    `json:"host,omitempty"`
-	Folder      string    `json:"folder,omitempty"`
-	Attestation string    `json:"attestation"`
-	Status      string    `json:"status"`
-	StartedAt   time.Time `json:"started_at"`
-	LastSeen    time.Time `json:"last_seen"`
+	Host   string `json:"host,omitempty"`
+	Folder string `json:"folder,omitempty"`
+	// Conversation is the coding tool's own id of the conversation, as the
+	// client claimed it at check-in, never verified. Sessions of one person,
+	// harness and host that carry one id are one conversation. Blank when
+	// the client sent none that strazad keeps.
+	Conversation string    `json:"conversation,omitempty"`
+	Attestation  string    `json:"attestation"`
+	Status       string    `json:"status"`
+	StartedAt    time.Time `json:"started_at"`
+	LastSeen     time.Time `json:"last_seen"`
 	// WiringStatus/WiringHash: the session's managed-wiring hash classified
 	// against the published render + registry (0.55.0):
 	// current | allowed | mismatch | unmeasured; blank for admin harnesses

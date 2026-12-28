@@ -4,11 +4,12 @@ import userEvent from "@testing-library/user-event";
 import { parse } from "yaml";
 import { ChangeSheet } from "./server-change-sheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import type { CredentialEdit } from "@/lib/manifest-edit";
 import type { DraftSaveOptions } from "@/components/use-draft-save";
 import { type AppRow, type ManifestDoc, dryRunApp, listApps, listProviders, listSecrets } from "@/lib/api";
 import { NOTHING_YET } from "@/lib/change-words";
 import type { SaveItem } from "@/lib/draft-save";
-import { CLIENT_ID, GRANTS, GRANT_LABEL, TOKEN_SCOPES, TOKEN_URL, scopeTwice } from "@/lib/rest-wizard-words";
+import { AUDIENCE, CLIENT_ID, GRANTS, GRANT_LABEL, ISSUER, KEY_ID, SUBJECT, TOKEN_SCOPES, TOKEN_URL, scopeTwice } from "@/lib/rest-wizard-words";
 import { ONLY_GLOBAL_CHANGES_TOKEN, ONLY_GLOBAL_SETS_TOKEN, credentialMore } from "@/lib/runtime-words";
 import { HOW_THIS_WORKS, NOT_AVAILABLE, credentialSay } from "@/lib/words";
 
@@ -24,14 +25,14 @@ const save = vi.hoisted(() => ({
 }));
 vi.mock("@/components/use-draft-save", async (orig) => ({
   ...(await orig<typeof import("@/components/use-draft-save")>()),
-  useDraftSave: (o: DraftSaveOptions) => { save.opts = o; return { busy: null, note: null, saveDraft: save.draft, saveAndPublish: save.publish, dialog: null }; },
+  useDraftSave: (o: DraftSaveOptions) => { save.opts = o; return { busy: null, note: null, saveDraft: save.draft, saveAndPublish: save.publish, dialog: null, edited: () => {} }; },
   useWorkingDraft: () => null,
 }));
 vi.mock("@/lib/public", () => ({ version: vi.fn(() => Promise.resolve(null)) }));
 // The session's standing: root by default, and a server's own admin, who
 // holds no apps grant, where a case says so.
 const sess = vi.hoisted(() => ({ areas: null as Record<string, true> | null }));
-vi.mock("@/lib/session", () => ({ adminAreas: () => sess.areas, adminServers: () => 1 }));
+vi.mock("@/lib/session", () => ({ adminAreas: () => sess.areas, adminServers: () => 1, mayWrite: (area: string) => sess.areas === null || !!sess.areas[area] }));
 vi.mock("@/lib/notify", () => ({ notify: { ok: vi.fn(), warn: vi.fn(), failed: vi.fn() } }));
 
 const TOKEN_ADDRESS = "https://oauth2.googleapis.com/token";
@@ -53,13 +54,18 @@ const STORED = JSON.stringify(PLAY);
 // doc answers the stored document with its credential block replaced.
 const doc = (credential: unknown) => ({ ...JSON.parse(STORED), straza: { ...JSON.parse(STORED).straza, credential } }) as ManifestDoc;
 const HIDDEN = doc({ kind: "service_token", serviceToken: { grant: "assertion", tokenUrl: TOKEN_ADDRESS, clientId: "[REDACTED]" } });
+// APPLE signs its own tokens and holds claims, which the form does not
+// show. FUTURE holds a grant this console does not know.
+const APPLE_TOKEN = { grant: "self_signed", keyId: "2X9R4HXF34", subject: "user", audience: "appstoreconnect-v1", claims: { bid: "com.example.app" } };
+const APPLE = doc({ kind: "service_token", serviceToken: APPLE_TOKEN });
+const FUTURE = doc({ kind: "service_token", serviceToken: { grant: "mtls_bound", certificate: "client-7" } });
 const STATIC = doc({ kind: "static", inject: { as: "header", name: "Authorization", template: "Bearer {{secret}}" } });
 const ROWS = ["None", "One shared secret", "Server's own token", "Each person's own token", "Each person's own sign-in"];
 
 const row = (manifest: ManifestDoc): AppRow => ({ id: "a-play", name: "play", runtime: "rest", status: "running", reached_by: [], manifest });
-async function open(manifest: ManifestDoc = PLAY) {
+async function open(manifest: ManifestDoc = PLAY, fill?: Partial<CredentialEdit>) {
   vi.mocked(listApps).mockResolvedValue([row(manifest)]);
-  render(<TooltipProvider><ChangeSheet app={row(manifest)} which="credential" tools={["reviews_list"]} upstreamTimeout={30} remoteRps={20} onClose={vi.fn()} onSaved={vi.fn()} /></TooltipProvider>);
+  render(<TooltipProvider><ChangeSheet app={row(manifest)} which="credential" tools={["reviews_list"]} upstreamTimeout={30} remoteRps={20} fill={fill} onClose={vi.fn()} onSaved={vi.fn()} /></TooltipProvider>);
   await waitFor(() => expect(document.querySelector("[data-change-say]")).toBeNull());
 }
 const radio = (label: string) => screen.getByRole("radio", { name: label });
@@ -122,6 +128,18 @@ describe("the Change server authentication sheet of a server's own token", () =>
     nothingYet();
     await userEvent.click(screen.getByRole("button", { name: HOW_THIS_WORKS }));
     expect(screen.getByText(credentialMore("service_token", "rest"))).toBeTruthy();
+  });
+
+  // The account of a pasted key comes filled in, as a change to publish.
+  it("opens with a value filled in, and publishes it with the rest of the block as stored", async () => {
+    await open(PLAY, { clientId: "publisher@example-project.iam.gserviceaccount.com" });
+    expect(field(CLIENT_ID.label).value).toBe("publisher@example-project.iam.gserviceaccount.com");
+    expect(changeRows()).toEqual([["Client id", SA, "publisher@example-project.iam.gserviceaccount.com"]]);
+    await waitFor(() => expect(document.querySelector("[data-dry-chip=ok]")).not.toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+    const want = JSON.parse(STORED);
+    want.straza.credential.serviceToken.clientId = "publisher@example-project.iam.gserviceaccount.com";
+    expect(published()).toEqual(want);
   });
 
   it("publishes a change of the scopes with every other member of the block and the document as stored", async () => {
@@ -206,12 +224,68 @@ describe("the Change server authentication sheet of a server's own token", () =>
     expect(dryRunApp).not.toHaveBeenCalled();
   });
 
+  it("reads a token the server signs itself into its own fields, and publishes a change with the claims as stored", async () => {
+    await open(APPLE);
+    expect(grant().textContent).toBe("A token Straza signs");
+    expect([KEY_ID, ISSUER, SUBJECT, AUDIENCE].map((w) => field(w.label).value)).toEqual(["2X9R4HXF34", "", "user", "appstoreconnect-v1"]);
+    for (const other of [TOKEN_URL, CLIENT_ID, TOKEN_SCOPES]) expect(screen.queryByRole("textbox", { name: other.label })).toBeNull();
+    nothingYet();
+    fireEvent.change(field(AUDIENCE.label), { target: { value: "appstoreconnect-v2" } });
+    expect(changeRows()).toEqual([["Audience", "appstoreconnect-v1", "appstoreconnect-v2"]]);
+    await waitFor(() => expect(document.querySelector("[data-dry-chip=ok]")).not.toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+    expect(published()).toEqual(doc({ kind: "service_token", serviceToken: { ...APPLE_TOKEN, audience: "appstoreconnect-v2" } }));
+  });
+
+  it("asks for an issuer or a subject under the issuer, and takes either", async () => {
+    await open(APPLE);
+    fireEvent.change(field(SUBJECT.label), { target: { value: "" } });
+    expect(say("cs-issuer-say")).toBe("Type an issuer, a subject or both.");
+    await userEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+    expect(document.activeElement).toBe(field(ISSUER.label));
+    expect(save.publish).not.toHaveBeenCalled();
+    fireEvent.change(field(ISSUER.label), { target: { value: "57246542" } });
+    expect(say("cs-issuer-say")).toBeUndefined();
+    expect(changeRows()).toEqual([["Issuer", "none", "57246542"], ["Subject", "user", "none"]]);
+  });
+
+  it("switches from a private key to a token the server signs itself with that grant's fields alone, and back with nothing changed", async () => {
+    await open();
+    await userEvent.click(grant());
+    await userEvent.click(await screen.findByRole("option", { name: "A token Straza signs" }));
+    fireEvent.change(field(ISSUER.label), { target: { value: "57246542" } });
+    expect(changeRows()).toEqual([
+      ["Proves itself with", "a private key", "a token Straza signs"], ["Token address", TOKEN_ADDRESS, "none"], ["Client id", SA, "none"], ["Scopes", SCOPES.join(" "), "none"], ["Issuer", "none", "57246542"],
+    ]);
+    await waitFor(() => expect(document.querySelector("[data-dry-chip=ok]")).not.toBeNull());
+    await userEvent.click(screen.getByRole("button", { name: "Save and publish" }));
+    expect(published()).toEqual(doc({ kind: "service_token", serviceToken: { grant: "self_signed", issuer: "57246542" } }));
+    await userEvent.click(grant());
+    await userEvent.click(await screen.findByRole("option", { name: "A private key" }));
+    expect(field(TOKEN_URL.label).value).toBe(TOKEN_ADDRESS);
+    nothingYet();
+  });
+
+  it("shows a grant it does not know as written, and offers it again after another was picked", async () => {
+    await open(FUTURE);
+    expect(grant().textContent).toBe("mtls_bound");
+    expect(document.body.textContent).not.toMatch(/client secret/i);
+    nothingYet();
+    await userEvent.click(grant());
+    expect((await screen.findAllByRole("option")).map((o) => o.textContent)).toEqual(["A client secret", "A private key", "A token Straza signs", "mtls_bound"]);
+    await userEvent.click(screen.getByRole("option", { name: "A client secret" }));
+    await userEvent.click(grant());
+    await userEvent.click(await screen.findByRole("option", { name: "mtls_bound" }));
+    nothingYet();
+  });
+
   // Each case is a stored credential and the id of the field the sheet
   // gives the first focus to, "" where the sheet keeps it itself. The help
   // icons never take it.
   const BEARER = { as: "header", name: "Authorization", template: "Bearer {{secret}}" };
   const FIRST: [string, ManifestDoc, string][] = [
     ["a server's own token", PLAY, "cs-token-url"],
+    ["a token the server signs itself", APPLE, "cs-key-id"],
     ["no credential", doc(undefined), ""],
     ["one shared secret", STATIC, ""],
     ["each person's own token", doc({ kind: "token", agents: "own", inject: BEARER }), ""],
@@ -246,11 +320,16 @@ describe("the Change server authentication sheet of a server's own token", () =>
     ], ["Refused until a sponsor pastes a token for the agent."]],
     ["each person's own sign-in", doc({ kind: "oauth", agents: "sponsor", oauth: { provider: "keycloak", scopes: ["openid"] }, inject: BEARER }), [
       ["Identity provider", [], ["http://localhost:8420/v1/connect/callback"], ""], ["Scopes", [], [], "The provider's default, editable. Space-separated."], ["Agents with no sign-in of their own", [], [], ""],
-    ], ["Register http://localhost:8420/v1/connect/callback at keycloak.", "Once the sponsor allows it on the Credentials tab of their self-service page."]],
+    ], ["Register http://localhost:8420/v1/connect/callback at keycloak.", "Once the sponsor allows it under MCP servers on their self-service page."]],
     ["a server's own token", PLAY, [
-      [TOKEN_URL.label, [], [], TOKEN_URL.hint], [GRANT_LABEL, [], [], GRANTS.assertion.hint], [CLIENT_ID.label, [], [], CLIENT_ID.hint], [TOKEN_SCOPES.label, ["optional"], [], TOKEN_SCOPES.hint],
+      [GRANT_LABEL, [], [], GRANTS.assertion.hint], [TOKEN_URL.label, [], [], TOKEN_URL.hint], [CLIENT_ID.label, [], [], CLIENT_ID.hint], [TOKEN_SCOPES.label, ["optional"], [], TOKEN_SCOPES.hint],
       ["Sent as", [], ["Authorization: Bearer <token>"], ""],
     ], []],
+    ["a token the server signs itself", APPLE, [
+      [GRANT_LABEL, [], [], GRANTS.self_signed.hint], [KEY_ID.label, ["optional"], [], KEY_ID.hint], [ISSUER.label, ["this or a subject"], [], ISSUER.hint], [SUBJECT.label, ["this or an issuer"], [], SUBJECT.hint],
+      [AUDIENCE.label, ["optional"], [], AUDIENCE.hint], ["Sent as", [], ["Authorization: Bearer <token>"], ""],
+    ], []],
+    ["a grant the console does not know", FUTURE, [[GRANT_LABEL, [], [], ""], ["Sent as", [], ["Authorization: Bearer <token>"], ""]], []],
   ];
   it.each(FORMS)("draws the sheet of %s as one ruled form with each hint behind a help icon beside its label", async (_case, manifest, want, lines) => {
     vi.mocked(listProviders).mockResolvedValue(KEYCLOAK);
@@ -308,5 +387,12 @@ describe("the sheet of a server's own admin, whom strazad refuses a change to or
     nothingYet();
     await userEvent.click(screen.getByRole("button", { name: "Save and publish" }));
     expect(save.publish).not.toHaveBeenCalled();
+  });
+
+  it("shows a stored token the server signs itself read-only", async () => {
+    await open(APPLE);
+    for (const w of [KEY_ID, ISSUER, SUBJECT, AUDIENCE]) expect(field(w.label).readOnly).toBe(true);
+    expect(grant().hasAttribute("disabled")).toBe(true);
+    nothingYet();
   });
 });

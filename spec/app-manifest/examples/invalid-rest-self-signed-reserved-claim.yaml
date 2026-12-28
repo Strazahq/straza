@@ -1,0 +1,30 @@
+# INVALID: claims names exp, one of the claims Straza writes itself, so a
+# document cannot stretch the life of a token (revision 17). The rest is
+# valid-rest-self-signed-individual-key.yaml with one tool. Derived from
+# Apple's published pages, not fired. The key id is made up.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: appstore
+server:
+  name: example/appstore
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.appstoreconnect.apple.com
+      tools:
+        - name: apps_list
+          access: read
+          description: Lists the apps that the key can see.
+          request: {method: GET, path: /v1/apps}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: self_signed
+      keyId: ABC123DEFG
+      subject: user
+      audience: appstoreconnect-v1
+      claims:
+        exp: "4102444800"

@@ -378,7 +378,7 @@ func TestCountRecords(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if got := countRecords(p); got != row.want {
+			if got := countRecords(p, 0); got != row.want {
 				t.Fatalf("countRecords = %d, want %d", got, row.want)
 			}
 		})

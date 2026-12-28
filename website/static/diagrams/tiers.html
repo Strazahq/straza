@@ -241,7 +241,7 @@ text{fill:var(--text);font-family:var(--font-ui);user-select:none}
   <rect class="box" x="770" y="308" width="196" height="76" rx="6"/>
   <rect class="chipwarn" x="782" y="320" width="150" height="20" rx="10"/>
   <text class="chiptwarn" x="792" y="334">advisory: in-process</text>
-  <text class="d" x="782" y="362">attestation=advisory at best;</text>
+  <text class="d" x="782" y="362">attested on managed installs;</text>
   <text class="d" x="782" y="376">weaker than user-mode hooks</text>
 </g>
 
@@ -292,9 +292,10 @@ text{fill:var(--text);font-family:var(--font-ui);user-select:none}
   on an open machine, boundary-grade only inside the documented sandbox profile. The Python
   agentkit plugs into official framework seams (LangChain, OpenAI Agents SDK, Claude
   Agent SDK, CrewAI, ADK, Pydantic AI) and delegates every decision to the Go kit; being
-  in-process it is advisory, strictly weaker than user-mode hooks, and its sessions carry
-  attestation=advisory at best, which enterprise policy can simply refuse for sensitive
-  roles. Green and amber here are trust semantics only.</p>
+  in-process it is advisory, strictly weaker than user-mode hooks. Its sessions carry
+  attestation=managed on a managed install and attestation=advisory everywhere else, which
+  enterprise policy can simply refuse for sensitive roles. Green and amber here are trust
+  semantics only.</p>
 </details>
 
 <script>
@@ -322,7 +323,7 @@ var FACTS={
  t1:'<strong>Tier 1 trust</strong>: the managed install is root-owned and attestation-verified against the expected-hash registry; a tampered hook config means attestation none, and the enterprise default refuses the token. User-mode installs are advisory.',
  t2:'<strong>Tier 2 trust</strong>: boundary-grade by construction; the PEP is server-side, bypassing client machinery yields nothing without a valid session token, and upstream credentials never reach the agent.',
  t3:'<strong>Tier 3 trust, stated honestly</strong>: advisory on an open machine (an agent that can run anything can skip the shim); boundary-grade only where the environment makes the shim exclusive: the documented sandbox/container profile, or the managed layout.',
- t4:'<strong>Agentkit trust, stated honestly</strong>: advisory and strictly weaker than user-mode hooks: the shim shares the agent&#8217;s address space (it can be monkeypatched), but it cannot corrupt the engine&#8217;s evaluation or forge audit records, which live in the spawned Go binary. Sessions carry attestation=advisory at best.',
+ t4:'<strong>Agentkit trust, stated honestly</strong>: advisory and strictly weaker than user-mode hooks: the shim shares the agent&#8217;s address space (it can be monkeypatched), but it cannot corrupt the engine&#8217;s evaluation or forge audit records, which live in the spawned Go binary. Sessions carry attestation=managed on a managed install and attestation=advisory everywhere else.',
  i1:'<strong>Tier 1 identity</strong>: a person enrolls the machine once through a browser sign-in with PKCE, and <code>straza service</code> keeps the machine&#8217;s Ed25519 key. Each check-in carries a DPoP proof from that key, and strazad reads the attestation level there. Each 300 s session token binds user + device + harness + session and works only with a fresh proof from the key.',
  i2:'<strong>Tier 2 identity</strong>: the session token is the whole story at the gateway, and minAttestation is re-enforced from token claims. A client reaches the gateway through the straza mcp proxy, which keeps the session token current.',
  i3:'<strong>Tier 3 identity</strong>: sessions ensure themselves lazily under harness <code>exec-wrapper/&lt;version&gt;</code> (a distinct identity), so PolicySets can gate what a Tier-3 session may ever be allowed.',

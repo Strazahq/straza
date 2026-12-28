@@ -18,6 +18,9 @@ export type PushRegistration = { kind: "webpush"; token_or_endpoint: string; p25
 
 // Enrollment is the stored record: the device the server knows, its
 // credential, the key pair, and the push registration when one exists.
+// pendingUntil is set while this browser waits to be allowed on the
+// person's phone, and is when strazad stops waiting. Without it the browser
+// can approve.
 export type Enrollment = {
   deviceId: string;
   deviceToken: string;
@@ -29,6 +32,7 @@ export type Enrollment = {
   deviceName: string;
   enrolledAt: string;
   push?: PushRegistration | null;
+  pendingUntil?: string;
 };
 
 function idb(): IDBFactory | null {
@@ -79,6 +83,19 @@ export function withStore<T>(mode: IDBTransactionMode, fn: (s: IDBObjectStore) =
 // token and the VAPID advert.
 export function readRecord(): Promise<Partial<Enrollment> | undefined> {
   return withStore<Partial<Enrollment>>("readonly", (s) => s.get(RECORD_KEY) as IDBRequest<Partial<Enrollment>>);
+}
+
+// addRecord stores rec when no record stands, and answers whether it did.
+// The browser decides it inside the write, so of two tabs that store at the
+// same moment one is refused and none is overwritten.
+export function addRecord(rec: Enrollment): Promise<boolean> {
+  return withStore("readwrite", (s) => s.add(rec, RECORD_KEY)).then(
+    () => true,
+    (e: { name?: string } | null) => {
+      if (e?.name === "ConstraintError") return false;
+      throw e;
+    },
+  );
 }
 
 export function writeRecord(rec: Enrollment): Promise<unknown> {

@@ -21,9 +21,10 @@ type Events struct {
 	URL string `yaml:"url"`
 	// AuditStreamMaxAge bounds how long the STRAZA_AUDIT JetStream stream
 	// retains messages. The stream is a transport buffer, not the
-	// record: the hash chain and events_outbox hold the durable copies, so
-	// aged-out messages cost nothing once consumed. Zero means the default
-	// (2x the effective governance.captureRetention); negative fails boot.
+	// record: the hash chain holds the durable copy, so an aged-out message
+	// costs nothing once the chain has taken it, and is missing from the
+	// chain otherwise. Zero means the default (60 days, or 2x the effective
+	// governance.captureRetention when that is longer); negative fails boot.
 	AuditStreamMaxAge time.Duration `yaml:"auditStreamMaxAge"`
 	// AuditStreamMaxBytes bounds the STRAZA_AUDIT stream's on-disk size.
 	// Unbounded, a full disk stops ALL event publication through the

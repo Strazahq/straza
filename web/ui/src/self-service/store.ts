@@ -1,9 +1,9 @@
 // The page's side of the enrolment record: load, save, patch and wipe over
 // the IndexedDB primitives, plus the two reads that say whether this
 // browser will keep what it stores. The login session is not here: it is
-// the console's session module, shared per tab, so Open the console
+// the console's session module, shared per tab, so the Console door
 // resumes the same sign-in.
-import { type Enrollment, type PushRegistration, clearRecord, patchRecord, readRecord, storageAvailable as idbAvailable, writeRecord } from "./idb";
+import { type Enrollment, type PushRegistration, addRecord, clearRecord, patchRecord, readRecord, storageAvailable as idbAvailable } from "./idb";
 
 export type { Enrollment, PushRegistration } from "./idb";
 
@@ -23,8 +23,10 @@ export async function loadEnrollment(): Promise<Enrollment | null> {
   return rec as Enrollment;
 }
 
-export function saveEnrollment(rec: Enrollment): Promise<unknown> {
-  return writeRecord(rec);
+// saveEnrollment stores the record of a finished setup and answers false,
+// with nothing written, when another tab stored one first.
+export function saveEnrollment(rec: Enrollment): Promise<boolean> {
+  return addRecord(rec);
 }
 
 // patchEnrollment merges fields into the stored record, the token refresh

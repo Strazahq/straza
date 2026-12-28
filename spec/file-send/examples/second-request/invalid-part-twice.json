@@ -1,0 +1,25 @@
+{
+  "provenance": "doc spec/file-send/SPEC.md 2026-12-23 (written from the text of revision 1, not captured from strazad)",
+  "description": "The part of f1 comes twice.",
+  "headers": {
+    "Content-Type": "multipart/related; boundary=straza-example-7Q2M; type=\"application/json\"",
+    "Content-Length": "598",
+    "Expect": "100-continue",
+    "Straza-Files": "1",
+    "Straza-File-Session": "0199f3a2-6c8d-7e21-9f30-4b5c6d7e8f02"
+  },
+  "files": [
+    {
+      "id": "f1",
+      "name": "app.aab",
+      "mimeType": "application/zip",
+      "size": 26,
+      "digest": {
+        "algorithm": "sha-256",
+        "value": "Z_QTjThqQ0bFEhzOqY6V5CRLIcVKIqyhv_00hccPFnc"
+      }
+    }
+  ],
+  "body": "--straza-example-7Q2M\r\nContent-Type: application/json\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"play__bundle_upload\",\"arguments\":{\"body\":{\"id\":\"f1\",\"name\":\"app.aab\",\"mimeType\":\"application/zip\",\"size\":26,\"digest\":{\"algorithm\":\"sha-256\",\"value\":\"Z_QTjThqQ0bFEhzOqY6V5CRLIcVKIqyhv_00hccPFnc\"}},\"editId\":\"0815\",\"packageName\":\"com.example.app\"}}}\r\n--straza-example-7Q2M\r\nContent-ID: <f1>\r\nContent-Type: application/zip\r\n\r\nPK\u0003\u0004 the bytes of a bundle\r\n--straza-example-7Q2M\r\nContent-ID: <f1>\r\nContent-Type: application/zip\r\n\r\nPK\u0003\u0004 the bytes of a bundle\r\n--straza-example-7Q2M--\r\n",
+  "reason": "A part follows the last file."
+}

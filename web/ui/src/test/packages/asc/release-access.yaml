@@ -1,0 +1,296 @@
+apiVersion: straza.dev/v1beta1
+kind: PolicySet
+metadata:
+    description: Gates for the role asc-alpha-release
+    name: asc-alpha-release-access
+spec:
+    match:
+        roles:
+            - asc-alpha-release
+    priority: 100
+    rules:
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-promotional-text-update-approve
+          mode: approve
+          reason: 'Straza: changing the promotional text of app.alpha, which a live version shows at once, needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - promotional_text_update
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-privacy-urls-update-approve
+          mode: approve
+          reason: 'Straza: changing the privacy URLs of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - privacy_urls_update
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-export-compliance-set-approve
+          mode: approve
+          reason: 'Straza: the export compliance answer for a build of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - export_compliance_set
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-review-submit-approve
+          mode: approve
+          reason: 'Straza: sending app.alpha to App Review needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - review_submit
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-review-cancel-approve
+          mode: approve
+          reason: 'Straza: withdrawing app.alpha from App Review needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - review_cancel
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-release-now-approve
+          mode: approve
+          reason: 'Straza: releasing app.alpha to the App Store, which cannot be undone, needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - release_now
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-phased-release-set-approve
+          mode: approve
+          reason: 'Straza: changing the phased release of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - phased_release_set
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-phased-release-delete-approve
+          mode: approve
+          reason: 'Straza: removing the phased release of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - phased_release_delete
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-beta-group-add-build-approve
+          mode: approve
+          reason: 'Straza: giving TestFlight testers of app.alpha a build needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - beta_group_add_build
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-beta-tester-invite-approve
+          mode: approve
+          reason: 'Straza: inviting a TestFlight tester to app.alpha by email needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - beta_tester_invite
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-beta-review-submit-approve
+          mode: approve
+          reason: 'Straza: sending a build of app.alpha to TestFlight beta review needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - beta_review_submit
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-asset-image-delete-approve
+          mode: approve
+          reason: 'Straza: deleting a screenshot image of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - asset_image_delete
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-placement-delete-approve
+          mode: approve
+          reason: 'Straza: removing a screenshot from app.alpha''s listing needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - placement_delete
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-version-localization-delete-approve
+          mode: approve
+          reason: 'Straza: removing a language from a version of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - version_localization_delete
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - asc-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: asc-alpha-territory-availability-set-approve
+          mode: approve
+          reason: 'Straza: changing where app.alpha can be downloaded needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - territory_availability_set
+          tools:
+            - mcp.call

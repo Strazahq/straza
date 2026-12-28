@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/strazahq/straza/internal/secrets"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -20,10 +21,99 @@ func (a *App) scimDeactivate(ctx context.Context, userID, reason string) (store.
 	u, err := a.deactivateUser(ctx, userID, reason, store.RevocationOriginSCIM)
 	if err == nil {
 		// The status committed, so the answer is a success. A removal that
-		// failed runs again at the revive, and stops it if it fails again.
+		// failed runs again at the next deactivation and at the revive, and
+		// stops the revive if it fails again.
 		_ = a.deprovisionLeaver(ctx, u, reason)
 	}
 	return u, err
+}
+
+// scimDeprovision is the SCIM Deprovision seam. From the user u who was
+// already not active it removes what scimDeactivate removes, the password,
+// the grants, the key and the devices, each with its record and only when u
+// still holds it, and it answers what deprovisionLeaver answers.
+func (a *App) scimDeprovision(ctx context.Context, u store.User, reason string) (store.User, error) {
+	u, cleared := a.deprovisionInactive(ctx, u, reason)
+	if cleared {
+		a.auditUserUpdate(ctx, u, []string{"password"})
+	}
+	return u, a.deprovisionLeaver(ctx, u, reason)
+}
+
+// deprovisionGrants removes every own row of a user who is leaving, OAuth
+// grants and pasted tokens, and writes one straza.audit.admin record and one
+// event per row, the row's kind on the record. It serves a deactivation by
+// an identity source, because that is deprovisioning and a later revive or
+// enable must not return with the old grants attached, and the admin API
+// user delete, which ends the identity. An admin disable and a lock are
+// reversible and leave the rows alone. The change it follows has committed,
+// so the request's end stops nothing of it: the delete is one statement
+// under afterCommit's bound, and the one load after it has the broker's own.
+// A failed delete is logged, never returned, because the kill switch already
+// ran and the caller must see success for it, and it may have landed, so the
+// credentials are loaded again. A delete that landed and was not loaded is
+// recorded like any other.
+func (a *App) deprovisionGrants(ctx context.Context, userID, reason string) {
+	wctx, cancel := afterCommit(ctx)
+	rows, err := a.broker.DeleteUserRows(wctx, userID)
+	cancel()
+	switch {
+	case errors.Is(err, secrets.ErrNotLoaded):
+		a.log.Warn(credentialNotLoaded, "user", userID, "reason", reason, "err", err)
+		a.retryCredentialLoad()
+	case err != nil:
+		a.log.Error("deprovision: grant delete failed", "user", userID, "reason", reason, "err", err)
+		a.retryCredentialLoad()
+		return
+	}
+	names := make([]string, len(rows))
+	nctx, cancel := afterCommit(ctx)
+	for i, row := range rows {
+		names[i] = row.AppID
+		if ap, err := a.store.Apps().GetByID(nctx, row.AppID); err == nil {
+			names[i] = ap.Name
+		}
+	}
+	cancel()
+	for i, row := range rows {
+		a.emitEventCtx(ctx, "straza.audit.admin", map[string]any{
+			"action": "apps.grant.remove", "app": names[i], "user": userID,
+			"credentialId": row.ID, "kind": row.Kind, "reason": reason,
+		})
+		a.grantChanged(ctx, names[i])
+	}
+}
+
+// deprovisionInactive removes what the deactivation of every identity source
+// removes, the local password and the own rows, from the user u who was
+// already not active when it came, for example because an admin disabled u
+// first. It answers the row as stored and whether it cleared a password,
+// which the caller records. It revokes nothing and writes no status, because
+// whatever made u inactive did that. An identity source sends the same
+// deactivation again and again, so with nothing left to remove it costs one
+// read and writes nothing. A step that fails is logged, and the next
+// deactivation finds what is left.
+func (a *App) deprovisionInactive(ctx context.Context, u store.User, reason string) (store.User, bool) {
+	cleared := false
+	if u.PasswordHash != "" {
+		noPassword := ""
+		wctx, cancel := afterCommit(ctx)
+		written, err := a.store.Users().UpdateFields(wctx, u.ID, store.UserFields{PasswordHash: &noPassword}, nil)
+		cancel()
+		if err != nil {
+			a.log.Error("deprovision: password clear failed", "user", u.ID, "reason", reason, "err", err)
+		} else {
+			u, cleared = written, true
+		}
+	}
+	rows, err := a.store.Credentials().ListByOwner(ctx, store.CredScopeUser, u.ID)
+	if err != nil {
+		a.log.Error("deprovision: grant list failed", "user", u.ID, "reason", reason, "err", err)
+	}
+	if len(rows) > 0 {
+		a.deprovisionGrants(ctx, u.ID, reason)
+	}
+	return u, cleared
 }
 
 // deprovisionLeaver removes what the user u, whom an identity manager
@@ -32,9 +122,9 @@ func (a *App) scimDeactivate(ctx context.Context, userID, reason string) (store.
 // functions the admin user delete uses, and the machine devices, through
 // the admin device revoke. Each removal writes the record its admin lane
 // writes, with reason. It runs on afterCommit's context, so the request's
-// end does not stop it. It is also the SCIM Deprovision seam: it answers,
-// and logs, an error when u still holds any of them afterwards or a read
-// cannot tell, which stops a revive.
+// end does not stop it. It answers, and logs, an error when u still holds
+// any of them or one of the grants removed before it, or a read cannot tell,
+// which stops a revive.
 func (a *App) deprovisionLeaver(ctx context.Context, u store.User, reason string) error {
 	ctx, cancel := afterCommit(ctx)
 	defer cancel()
@@ -42,17 +132,24 @@ func (a *App) deprovisionLeaver(ctx context.Context, u store.User, reason string
 	a.deprovisionApproverDevices(ctx, u.ID, u.Username, reason)
 	a.deprovisionMachineDevices(ctx, u.ID, reason)
 	if err := a.leaverHolds(ctx, u.ID); err != nil {
-		a.reqlog(ctx).Error("deprovision: the user still holds a key or a device after the removal, so a SCIM revive of the user is refused until a removal succeeds",
+		a.reqlog(ctx).Error("deprovision: the user still holds a stored sign-in, a key or a device after the removal, so a SCIM revive of the user is refused until a removal succeeds",
 			"user", u.ID, "reason", reason, "err", err)
 		return err
 	}
 	return nil
 }
 
-// leaverHolds answers what the user userID still holds of an agent key, an
-// approver device and a machine device, or the error of a read that could
-// not tell, and nil when the user holds none.
+// leaverHolds answers what the user userID still holds of the own rows, an
+// agent key, an approver device and a machine device, or the error of a read
+// that could not tell, and nil when the user holds none.
 func (a *App) leaverHolds(ctx context.Context, userID string) error {
+	rows, err := a.store.Credentials().ListByOwner(ctx, store.CredScopeUser, userID)
+	if err == nil && len(rows) > 0 {
+		err = fmt.Errorf("%d stored sign-ins are still there", len(rows))
+	}
+	if err != nil {
+		return err
+	}
 	switch _, err := a.store.Settings().Get(ctx, nhiKeyPrefix+userID); {
 	case err == nil:
 		return errors.New("the agent key is still registered")

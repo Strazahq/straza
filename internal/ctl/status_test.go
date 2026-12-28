@@ -81,7 +81,7 @@ func TestStatusDegradedSentence(t *testing.T) {
 			`strazad is degraded, because its store does not answer. strazad's log names the cause on a line that starts with "readiness:". Fix that and run strazactl status again`,
 			"relay      ok\n"},
 		{"the chain", `{"status":"degraded","components":{"store":"ok","bus":"ok","relay":"ok","chain":"unavailable"}}`,
-			`strazad is degraded, because its audit consumer has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "audit: append batch" or "The audit consumer stopped". Fix that and run strazactl status again`,
+			`strazad is degraded, because its audit consumer has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "audit: append batch", "The audit consumer stopped" or "The audit consumer cannot start". Fix that and run strazactl status again`,
 			"chain      unavailable\n"},
 		{"the chain and the relay", `{"status":"degraded","components":{"store":"ok","bus":"ok","relay":"unavailable","chain":"unavailable"}}`,
 			`strazad is degraded, because its chain and relay do not answer. strazad's log names the cause on lines that start with "readiness:". Fix that and run strazactl status again`,

@@ -3,6 +3,7 @@ package scim
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -58,7 +59,7 @@ func deactivateIn(st store.Store) func(context.Context, string, string) (store.U
 
 // deprovisionNothing is a Deps.Deprovision for a user that holds no key
 // and no device, so a revive goes on.
-func deprovisionNothing(context.Context, store.User, string) error { return nil }
+func deprovisionNothing(_ context.Context, u store.User, _ string) (store.User, error) { return u, nil }
 
 // seedSCIMUser stores a SCIM-born user with every writable field set.
 func seedSCIMUser(t *testing.T, st store.Store, username string) store.User {
@@ -225,5 +226,75 @@ func TestUserWriteReportsTheWrittenRowNotTheReadBack(t *testing.T) {
 		if len(*writes) != 1 || (*writes)[0].action != UserUpdated || (*writes)[0].id != u.ID || !slices.Equal((*writes)[0].changed, []string{"title"}) {
 			t.Errorf("%s: reported %v, want one %s of %s with changed [title] and never the other writer's sponsor", w.method, *writes, UserUpdated, u.ID)
 		}
+	}
+}
+
+// TestDeprovisionOfAnInactiveUser pins which SCIM writes ask for the removal
+// of what an already inactive user still holds: each write that asks for a
+// deactivation, once and with the reason, and answers the row that removal
+// answered, also when something is left. A write that says nothing about active, one that enables the
+// user, and a deactivation of an active user do not ask for it.
+func TestDeprovisionOfAnInactiveUser(t *testing.T) {
+	const patch = `{"schemas":["urn:ietf:params:scim:api:messages:2.0:PatchOp"],"Operations":[%s]}`
+	off := fmt.Sprintf(patch, `{"op":"replace","path":"active","value":false}`)
+	for _, tc := range []struct {
+		name, method, body string
+		active             bool // the user is active before the write
+		asked              bool
+		status             string // afterwards
+	}{
+		{"PATCH active false", http.MethodPatch, off, false, true, store.UserDisabled},
+		{"PATCH active False with no path", http.MethodPatch, fmt.Sprintf(patch, `{"op":"replace","value":{"active":"False"}}`), false, true, store.UserDisabled},
+		{"PATCH active false and a title", http.MethodPatch, fmt.Sprintf(patch, `{"op":"replace","path":"title","value":"Lead"},{"op":"replace","path":"active","value":false}`), false, true, store.UserDisabled},
+		{"PATCH active true and then false", http.MethodPatch, fmt.Sprintf(patch, `{"op":"replace","path":"active","value":true},{"op":"replace","path":"active","value":false}`), false, true, store.UserDisabled},
+		{"PUT active false", http.MethodPut, `{"userName":"USERNAME","active":false}`, false, true, store.UserDisabled},
+		{"DELETE", http.MethodDelete, "", false, true, store.UserDisabled},
+		{"PATCH of a title", http.MethodPatch, fmt.Sprintf(patch, `{"op":"replace","path":"title","value":"Lead"}`), false, false, store.UserDisabled},
+		{"PATCH active true", http.MethodPatch, fmt.Sprintf(patch, `{"op":"replace","path":"active","value":true}`), false, false, store.UserActive},
+		{"PUT with no active", http.MethodPut, `{"userName":"USERNAME"}`, false, false, store.UserActive},
+		{"PATCH active false of an active user", http.MethodPatch, off, true, false, store.UserDisabled},
+		{"PATCH of a title of an active user", http.MethodPatch, fmt.Sprintf(patch, `{"op":"replace","path":"title","value":"Lead"}`), true, false, store.UserActive},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newPlanesTestStore(t)
+			var asked []string
+			s := New(Deps{
+				Store:        st,
+				Authenticate: func(r *http.Request, _ string) (context.Context, int, string) { return r.Context(), 0, "" },
+				Deactivate:   deactivateIn(st),
+				Deprovision: func(_ context.Context, u store.User, reason string) (store.User, error) {
+					asked = append(asked, u.ID+" "+reason)
+					u.Display = "as stored"
+					return u, errors.New("a device is left")
+				},
+				Reactivate:      func(context.Context, string) {},
+				IdentityChanged: func(context.Context, string, string) {},
+			})
+			mux := http.NewServeMux()
+			s.Routes(mux)
+			u := seedSCIMUser(t, st, "leaver")
+			if !tc.active {
+				if _, err := deactivateIn(st)(context.Background(), u.ID, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := scimReq(t, mux, tc.method, "/scim/v2/Users/"+u.ID, strings.ReplaceAll(tc.body, "USERNAME", u.Username))
+			if rec.Code != http.StatusOK && rec.Code != http.StatusNoContent {
+				t.Fatalf("%s = %d %s", tc.method, rec.Code, rec.Body)
+			}
+			var want []string
+			if tc.asked {
+				want = []string{u.ID + " deactivated via SCIM"}
+			}
+			if !slices.Equal(asked, want) {
+				t.Errorf("the removal was asked for %v, want %v", asked, want)
+			}
+			if tc.asked && tc.method != http.MethodDelete && !strings.Contains(rec.Body.String(), "as stored") {
+				t.Errorf("the answer %s does not carry the row the removal answered", rec.Body)
+			}
+			if after, err := st.Users().GetByID(context.Background(), u.ID); err != nil || after.Status != tc.status {
+				t.Errorf("the user reads %q, %v; want %s", after.Status, err, tc.status)
+			}
+		})
 	}
 }

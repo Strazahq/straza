@@ -68,6 +68,8 @@ type ApproverDeviceInfo struct {
 	PushRoutes       int    `json:"push_routes"`
 	AppVersion       string `json:"app_version"` // "" when the app reported none
 	AppBuild         int    `json:"app_build"`   // 0 when the app reported none
+	State            string `json:"state"`       // allowed, pending or ended; "" from a strazad older than 0.211.0
+	CanConfirm       bool   `json:"can_confirm"` // whether it can confirm a new device of its owner; false from an older strazad too
 }
 
 // ApproverDevices lists enrolled mobile approver devices; user (username or

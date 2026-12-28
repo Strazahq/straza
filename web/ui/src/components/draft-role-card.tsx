@@ -3,7 +3,8 @@ import { MinusIcon, WrenchIcon } from "lucide-react";
 import { Chip, OutcomeChip, Pill, ToolChip } from "@/components/chip";
 import { ChipDiff } from "@/components/draft-chips";
 import { NameChips } from "@/components/draft-checks";
-import { Arrow, Facts, FiveMore, HoldersPill, Muted, ObjectTag } from "@/components/draft-parts";
+import { FiveMore, HoldersPill, Muted, ObjectTag } from "@/components/draft-parts";
+import { FactTable, Moved } from "@/components/draft-table";
 import { coversKey } from "@/lib/access-covers";
 import { coversOn, coversText } from "@/lib/access-object-words";
 import type { DraftCoverage, DraftGain } from "@/lib/api";
@@ -33,7 +34,7 @@ const toolTitle = (tool: string, o: Outcome) => tool + ": " + OUTCOME_WORD[o];
 // ToolLines are a role's tools on one server. Where the gain rows tell a
 // tool's outcome after publishing, the tools sit under their outcome, one
 // line each, needs approval first, and the tools no row names follow
-// plain.
+// plain. A single line stands beside the server's name where it fits.
 function ToolLines({ tools, gains }: { tools: string[]; gains: DraftGain[] }) {
   const outcome = new Map<string, Outcome>();
   for (const g of gains) {
@@ -43,16 +44,17 @@ function ToolLines({ tools, gains }: { tools: string[]; gains: DraftGain[] }) {
   const names = [...new Set([...tools.filter((t) => t !== "*"), ...outcome.keys()])];
   const known = [...new Set(names.map((t) => outcome.get(t)).filter((o) => o !== undefined))].sort((a, b) => OUTCOME_RANK[a] - OUTCOME_RANK[b]);
   const plain = names.filter((t) => !outcome.has(t));
+  const line = "flex flex-wrap items-center gap-1.5 " + (known.length + (plain.length ? 1 : 0) > 1 ? "w-full" : "min-w-0 flex-1 basis-80");
   return (
     <>
       {known.map((o) => (
-        <div key={o} className="flex w-full flex-wrap items-center gap-1.5" data-tool-line={o}>
+        <div key={o} className={line} data-tool-line={o}>
           <OutcomeChip outcome={o} />
           <FiveMore items={names.filter((t) => outcome.get(t) === o).map((t) => <ToolChip key={t} outcome={o} title={toolTitle(t, o)}>{t}</ToolChip>)} />
         </div>
       ))}
       {plain.length > 0 && (
-        <div className="flex w-full flex-wrap items-center gap-1.5" data-tool-line="plain">
+        <div className={line} data-tool-line="plain">
           <FiveMore items={plain.map((t) => <ToolChip key={t}>{t}</ToolChip>)} />
         </div>
       )}
@@ -83,7 +85,7 @@ function Behind({ reach, gains }: { reach: Reach; gains: DraftGain[] }) {
   return (
     <>
       {reach.map((b) => (
-        <div key={b.app} className="flex w-full flex-col gap-1.5" data-behind={b.app}>
+        <div key={b.app} className="flex w-full flex-wrap items-center gap-x-2 gap-y-1.5" data-behind={b.app}>
           <span className="flex flex-wrap items-center gap-2">
             <ObjectTag kind="server" name={b.app} />
             <Pill icon={WrenchIcon}>{b.tools.includes("*") ? EVERY_TOOL_PILL : toolCount(b.tools.length)}</Pill>
@@ -116,12 +118,6 @@ function ObjectsDiff({ c }: { c: DraftCoverage }) {
   return <ChipDiff added={[...added]} removed={values(m.dropped)} same={values(c.after).filter((v) => !added.has(v))} />;
 }
 
-// Changed is a field a changed role's draft writes differently: the value
-// now, the arrow, and the value after publishing.
-const Changed = ({ was, now }: { was: string; now: string }) => (
-  <><span className="text-muted-foreground" data-was>{was}</span><Arrow /><span data-now>{now}</span></>
-);
-
 type Props = {
   name: string;
   after: RoleView | null;
@@ -139,10 +135,10 @@ type Props = {
 };
 
 export function RoleBody({ name, after, before, tools, coverOf, holders, gains, sets, registered }: Props) {
-  if (!after) return <p className="m-0 text-dense text-text-2">{NOT_READABLE_DOC}</p>;
+  if (!after) return <p className="m-0 p-4 text-dense text-text-2">{NOT_READABLE_DOC}</p>;
   const rows: Row[] = [];
   const one = new Set([...after.bindings, ...(before?.bindings || [])].map((b) => b.app)).size <= 1;
-  if (before && before.description !== after.description) rows.push({ label: DESCRIPTION, value: <Changed was={before.description || NOTHING} now={after.description || NOTHING} /> });
+  if (before && before.description !== after.description) rows.push({ label: DESCRIPTION, value: <Moved was={before.description || NOTHING} now={after.description || NOTHING} /> });
   else if (after.description) rows.push({ label: DESCRIPTION, value: <span className="max-w-[75ch]">{after.description}</span> });
   if (holders !== null) rows.push({ label: CARD.holders, value: <HoldersPill n={holders} /> });
   if (!before) {
@@ -158,7 +154,7 @@ export function RoleBody({ name, after, before, tools, coverOf, holders, gains, 
     }
     if (after.implies.length) rows.push({ label: IMPLIES, value: list(after.implies) });
   } else {
-    if (list(before.implies) !== list(after.implies)) rows.push({ label: IMPLIES, value: <Changed was={list(before.implies) || NOTHING} now={list(after.implies) || NOTHING} /> });
+    if (list(before.implies) !== list(after.implies)) rows.push({ label: IMPLIES, value: <Moved was={list(before.implies) || NOTHING} now={list(after.implies) || NOTHING} /> });
     if (!tools.length && !after.implies.length) rows.push({ label: CARD.behind, value: <Pill icon={MinusIcon}>{NO_SERVER}</Pill> });
     // Each server reads as one row of tool chips, then its objects. Where
     // the server sent a coverage entry, the objects are compared by id, so
@@ -174,7 +170,7 @@ export function RoleBody({ name, after, before, tools, coverOf, holders, gains, 
       }
       const was = before.bindings.find((b) => b.app === m.server)?.covers;
       const now = after.bindings.find((b) => b.app === m.server)?.covers;
-      if (coversKey(was) !== coversKey(now)) rows.push({ key: "covers/" + m.server, label: coversOn(m.server), value: <Changed was={coversText(was)} now={coversText(now)} /> });
+      if (coversKey(was) !== coversKey(now)) rows.push({ key: "covers/" + m.server, label: coversOn(m.server), value: <Moved was={coversText(was)} now={coversText(now)} /> });
     }
   }
   const machine = registered ? machineRows(sets, name, registered) : [];
@@ -211,5 +207,5 @@ export function RoleBody({ name, after, before, tools, coverOf, holders, gains, 
       )),
     });
   }
-  return <Facts rows={rows} />;
+  return <FactTable rows={rows} />;
 }

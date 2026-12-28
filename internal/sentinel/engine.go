@@ -2,6 +2,7 @@ package sentinel
 
 import (
 	"container/list"
+	"crypto/sha256"
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
@@ -14,6 +15,7 @@ import (
 const (
 	maxSessions      = 10_000           // tracked sessions, LRU-evicted at cap
 	maxUsers         = 10_000           // tool-mix baselines, LRU-evicted at cap
+	maxSeen          = 100_000          // records seen, LRU-evicted at cap
 	sessionTTL       = time.Hour        // idle sessions evict after this
 	sweepEvery       = time.Minute      // idle-eviction cadence (lazy, on observe)
 	maxDenies        = 128              // per-session deny-burst refs kept
@@ -137,24 +139,41 @@ type engine struct {
 
 	maxSessions int
 	maxUsers    int
+	maxSeen     int
 
 	sessions  *lru[*session]
 	users     *lru[*baseline]
+	seen      *lru[struct{}]
 	lastSweep time.Time
 }
 
 func newEngine(cfg config.Sentinel, now func() time.Time) *engine {
 	return &engine{
 		cfg: cfg, now: now,
-		maxSessions: maxSessions, maxUsers: maxUsers,
-		sessions: newLRU[*session](), users: newLRU[*baseline](),
+		maxSessions: maxSessions, maxUsers: maxUsers, maxSeen: maxSeen,
+		sessions: newLRU[*session](), users: newLRU[*baseline](), seen: newLRU[struct{}](),
 	}
 }
 
+// fresh reports whether ev is the first event of its session and id, and
+// remembers it. The feed carries a record again when a client uploads it
+// again or the relay publishes it again, and the chain drops that copy by its
+// id. The session is part of the key, because a client chooses its ids, and
+// the key is a hash, because an id has no bound on its length. An event
+// without an id is always fresh.
+func (e *engine) fresh(ev event) bool {
+	if ev.ID == "" {
+		return true
+	}
+	key, first := sha256.Sum256([]byte(ev.Session+"\x00"+ev.ID)), false
+	e.seen.getOrPut(string(key[:]), e.maxSeen, func() struct{} { first = true; return struct{}{} })
+	return first
+}
+
 // observe feeds one event through every applicable detector and returns the
-// verdicts it produced (usually none).
+// verdicts it produced (usually none). A repeated event reaches none.
 func (e *engine) observe(ev event) []Verdict {
-	if ev.Session == "" {
+	if ev.Session == "" || !e.fresh(ev) {
 		return nil
 	}
 	now := e.now()

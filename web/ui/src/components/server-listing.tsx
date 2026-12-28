@@ -8,11 +8,12 @@ import type { Fact } from "@/components/server-overview";
 import { type ApiError, type AppRow, type ObjectsAnswer, type ObjectsBlock, appObjects, removeListingCredential, setListingCredential } from "@/lib/api";
 import { notify } from "@/lib/notify";
 import { type Nouns, nounsOf } from "@/lib/object-words";
-import { refused } from "@/lib/say";
+import { refused, storedNotLoaded } from "@/lib/say";
 import {
   CANCEL, COPIED, COPY, COPY_REFUSED, GENERATE, LISTING_LABEL, LISTING_NOT_SET, OR_PASTE, PASTE_MISSING, REMOVE, REMOVE_CONFIRM, SET_AGAIN, SET_ONE, STORE, STORED, VALUE_LABEL,
   beforePin, fieldFoot, generatedLine, listingRowHelp, removeBody, removeTitle, removedToast, storedToast,
 } from "@/lib/server-setup-words";
+import { mayChange } from "@/lib/session";
 
 // The objects answer the server page reads once, and the listing
 // credential row under the server's own secret that it feeds. The row sits
@@ -82,24 +83,32 @@ type RowProps = { app: AppRow; w: Nouns; lister: string; pinned: boolean; set: b
 // a value shown in clear with Copy, and Store sends it as it sends a pasted
 // one, because storing starts a listing that fails until the server holds
 // the value. A value lives in state only until the store answers, and is
-// never logged.
+// never logged. A session that may not change the server reads the state
+// alone.
 function ListingRow({ app, w, lister, pinned, set, read }: RowProps) {
   const [value, setValue] = React.useState("");
   const [made, setMade] = React.useState(false);
   const [fingerprint, setFingerprint] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [problem, setProblem] = React.useState<string | null>(null);
+  // note is Straza's sentence about a change that is stored and not loaded
+  // yet, which stands in the row until the next Store or Remove.
+  const [note, setNote] = React.useState<string | null>(null);
   const [ask, setAsk] = React.useState(false);
   const [copyRefused, setCopyRefused] = React.useState(false);
   const input = React.useRef<HTMLInputElement>(null);
+  const canChange = mayChange(app);
   const help = <HelpTip label={LISTING_LABEL} text={listingRowHelp(app.name, lister, w)} className="ml-1" />;
 
   const close = () => { setValue(""); setMade(false); setCopyRefused(false); setProblem(null); read.setOpen(false); };
+
+  const landed = (err: ApiError) => { setFingerprint(""); setNote(err.message); read.reload(); };
 
   const store = async () => {
     if (!value) { setProblem(PASTE_MISSING); input.current?.focus(); return; }
     setBusy(true);
     setProblem(null);
+    setNote(null);
     try {
       const answer = await setListingCredential(app.id, value);
       setFingerprint(answer?.fingerprint || "");
@@ -108,7 +117,10 @@ function ListingRow({ app, w, lister, pinned, set, read }: RowProps) {
       read.reload();
     } catch (e) {
       const err = e as ApiError;
-      if (err.status !== 401) setProblem(refused(err));
+      if (storedNotLoaded(err)) {
+        close();
+        landed(err);
+      } else if (err.status !== 401) setProblem(refused(err));
     } finally {
       setBusy(false);
     }
@@ -130,6 +142,7 @@ function ListingRow({ app, w, lister, pinned, set, read }: RowProps) {
   const remove = async () => {
     setBusy(true);
     setProblem(null);
+    setNote(null);
     try {
       await removeListingCredential(app.id);
       setFingerprint("");
@@ -137,7 +150,8 @@ function ListingRow({ app, w, lister, pinned, set, read }: RowProps) {
       read.reload();
     } catch (e) {
       const err = e as ApiError;
-      if (err.status !== 401) setProblem(refused(err));
+      if (storedNotLoaded(err)) landed(err);
+      else if (err.status !== 401) setProblem(refused(err));
     } finally {
       setBusy(false);
       setAsk(false);
@@ -145,6 +159,7 @@ function ListingRow({ app, w, lister, pinned, set, read }: RowProps) {
   };
 
   const problemLine = problem && <p className="m-0 text-caption text-danger" role="alert">{problem}</p>;
+  const noteLine = note && <p className="m-0 text-caption text-warn" role="status">{note}</p>;
 
   if (!pinned) return <span className="text-muted-foreground" data-listing-before>{beforePin(w)}{help}</span>;
   if (read.open) {
@@ -179,8 +194,9 @@ function ListingRow({ app, w, lister, pinned, set, read }: RowProps) {
     return (
       <span data-listing-state="missing">
         {LISTING_NOT_SET + " "}
-        <Button size="sm" variant="ghost" className="h-7" onClick={() => read.setOpen(true)}>{SET_ONE}</Button>
+        {canChange && <Button size="sm" variant="ghost" className="h-7" onClick={() => read.setOpen(true)}>{SET_ONE}</Button>}
         {help}
+        {noteLine}
       </span>
     );
   }
@@ -189,10 +205,15 @@ function ListingRow({ app, w, lister, pinned, set, read }: RowProps) {
       {STORED}
       {fingerprint && <>{" "}<code className={CODE}>{fingerprint + "…"}</code></>}
       {" "}
-      <Button size="sm" variant="ghost" className="h-7" onClick={() => read.setOpen(true)}>{SET_AGAIN}</Button>
-      <Button size="sm" variant="ghost" className="h-7" onClick={() => setAsk(true)} disabled={busy}>{REMOVE}</Button>
+      {canChange && (
+        <>
+          <Button size="sm" variant="ghost" className="h-7" onClick={() => read.setOpen(true)}>{SET_AGAIN}</Button>
+          <Button size="sm" variant="ghost" className="h-7" onClick={() => setAsk(true)} disabled={busy}>{REMOVE}</Button>
+        </>
+      )}
       {help}
       {problemLine}
+      {noteLine}
       <AlertDialog open={ask} onOpenChange={(o) => { if (!o) setAsk(false); }}>
         <AlertDialogContent className="sm:max-w-[560px]">
           <AlertDialogHeader>

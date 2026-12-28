@@ -5,15 +5,15 @@
 
 # the screen at /console/overview
 signin:
-  alt: "The console's sign-in card with the button Sign in"
+  alt: "The signed-out page of the console, a card with the button Sign in"
   dark: shots/signin-dark.png
   light: shots/signin-light.png
   full_dark: shots/full/signin-dark.png
   full_light: shots/full/signin-light.png
-  ring: {left: 13.41, top: 49.0, width: 73.18, height: 11.0}
+  ring: {left: 15.68, top: 52.0, width: 68.64, height: 12.0}
   width: 440
   height: 400
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Overview
 overview:
@@ -22,10 +22,10 @@ overview:
   light: shots/overview-light.png
   full_dark: shots/full/overview-dark.png
   full_light: shots/full/overview-light.png
-  ring: {left: 40.79, top: 31.54, width: 37.89, height: 10.0}
-  width: 760
-  height: 520
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 26.13, top: 36.67, width: 31.6, height: 6.03}
+  width: 1190
+  height: 630
+  build: strazad v1.0.0-2487-g66b0fc341, standalone
 
 # Users > alice
 alice-assign:
@@ -53,15 +53,15 @@ user-devices:
 
 # Policies > standalone-starter
 starter-rules:
-  alt: "The standalone-starter policy page, Policy rules tab, with the shell patterns it denies"
+  alt: "The standalone-starter policy page, Policy rules tab, with its two rules and the shell commands each one denies"
   dark: shots/starter-rules-dark.png
   light: shots/starter-rules-light.png
   full_dark: shots/full/starter-rules-dark.png
   full_light: shots/full/starter-rules-light.png
-  ring: {left: 1.15, top: 46.79, width: 98.85, height: 17.86}
-  width: 960
-  height: 560
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 0.42, top: 60.28, width: 98.99, height: 37.22}
+  width: 1190
+  height: 360
+  build: strazad v1.0.0-2493-g489d0fbbf-dirty, standalone
 
 # Test a call > Who: alice > Shell command > #pt-command: rm -rf /tmp/x
 test-filled:
@@ -70,10 +70,10 @@ test-filled:
   light: shots/test-filled-light.png
   full_dark: shots/full/test-filled-dark.png
   full_light: shots/full/test-filled-light.png
-  ring: {left: 1.81, top: 79.29, width: 63.33, height: 10.48}
+  ring: {left: 1.81, top: 72.62, width: 63.33, height: 10.48}
   width: 720
   height: 420
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2493-g489d0fbbf-dirty, standalone
 
 # Test
 test-answer:
@@ -82,10 +82,10 @@ test-answer:
   light: shots/test-answer-light.png
   full_dark: shots/full/test-answer-dark.png
   full_light: shots/full/test-answer-light.png
-  ring: {left: 1.81, top: 30.43, width: 96.53, height: 30.73}
+  ring: {left: 1.81, top: 26.3, width: 96.53, height: 27.52}
   width: 720
   height: 654
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2493-g489d0fbbf-dirty, standalone
 
 # Audit
 audit-list:
@@ -382,58 +382,58 @@ policy-publish:
   light: shots/policy-publish-light.png
   full_dark: shots/full/policy-publish-dark.png
   full_light: shots/full/policy-publish-light.png
-  ring: {left: 82.55, top: 80.0, width: 11.59, height: 9.89}
+  ring: {left: 82.55, top: 78.72, width: 11.59, height: 10.4}
   width: 768
-  height: 445
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  height: 423
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Approvals
 approvals-waiting:
-  alt: "Approvals, Requests, with dana's kubectl apply waiting for a decision"
+  alt: "Approvals, Requests, with dana's kubectl apply waiting, its agent blocked, and the button Review"
   dark: shots/approvals-waiting-dark.png
   light: shots/approvals-waiting-light.png
   full_dark: shots/full/approvals-waiting-dark.png
   full_light: shots/full/approvals-waiting-light.png
-  ring: {left: 0.5, top: 47.67, width: 99.5, height: 31.67}
-  width: 1000
-  height: 300
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 0.75, top: 48.62, width: 98.17, height: 43.45}
+  width: 1200
+  height: 290
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # the request
 approval-request:
-  alt: "The approval request sheet, with the call's parameters and who decides"
+  alt: "The window of dana's kubectl apply request, with the agent that is blocked, the time left, the command and what a yes covers"
   dark: shots/approval-request-dark.png
   light: shots/approval-request-light.png
   full_dark: shots/full/approval-request-dark.png
   full_light: shots/full/approval-request-light.png
-  ring: {left: 1.05, top: 1.36, width: 97.91, height: 97.28}
-  width: 764
-  height: 588
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 1.08, top: 2.08, width: 97.85, height: 95.84}
+  width: 744
+  height: 385
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
-# Approve > Reason, optional: The change window is open until 18:00
+# Reason, optional: The change window is open until 18:00
 approval-approve:
-  alt: "The Approve dialog with an optional reason and the button Approve request"
+  alt: "dana's kubectl apply request with a reason typed beside the buttons Deny and Approve"
   dark: shots/approval-approve-dark.png
   light: shots/approval-approve-light.png
-  full_dark: shots/full/approval-approve-dark.png
-  full_light: shots/full/approval-approve-light.png
-  ring: {left: 4.49, top: 8.05, width: 91.03, height: 83.91}
-  width: 624
-  height: 348
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  full_dark: shots/full/approval-request-dark.png
+  full_light: shots/full/approval-request-light.png
+  ring: {left: 3.9, top: 82.34, width: 92.2, height: 11.43}
+  width: 744
+  height: 385
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
-# Overview > Approvals > the request > Deny > Reason, optional: No second apply in this window
+# Overview > Approvals > the request > Reason, optional: No second apply in this window
 approval-deny:
-  alt: "The Deny dialog for a second kubectl apply, with the button Deny request"
+  alt: "The request of a second kubectl apply, with a reason and the button Deny"
   dark: shots/approval-deny-dark.png
   light: shots/approval-deny-light.png
-  full_dark: shots/full/approval-approve-dark.png
-  full_light: shots/full/approval-approve-light.png
-  ring: {left: 4.49, top: 8.05, width: 91.03, height: 83.91}
-  width: 624
-  height: 348
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  full_dark: shots/full/approval-request-dark.png
+  full_light: shots/full/approval-request-light.png
+  ring: {left: 72.85, top: 82.34, width: 10.22, height: 11.43}
+  width: 744
+  height: 385
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Approvals > Decided
 approvals-decided:
@@ -442,10 +442,10 @@ approvals-decided:
   light: shots/approvals-decided-light.png
   full_dark: shots/full/approvals-decided-dark.png
   full_light: shots/full/approvals-decided-light.png
-  ring: {left: 85.62, top: 31.74, width: 7.29, height: 7.17}
-  width: 960
-  height: 460
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 68.33, top: 38.21, width: 5.92, height: 8.21}
+  width: 1200
+  height: 390
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Audit > Kind of record: Approvals
 audit-approvals:
@@ -459,29 +459,29 @@ audit-approvals:
   height: 520
   build: strazad v1.0.0-1753-ga27c516c, standalone
 
-# Policies > New policy > Needs approval > Next: Applies to > A role > local-tools > Next: Which calls > Shell command > Command patterns: terraform apply* > Add > Next: Who decides > An approver role > An approver role: release-approvers > A ticket a person grants within > #policy-reason: Straza: terraform apply needs an approval ticket
+# Policies > New policy > Needs approval > Next: Applies to > A role > local-tools > Next: Which calls > Shell command > Command patterns: terraform apply* > Add > Next: Who decides > An approver role > An approver role: release-approvers > A ticket, granted within > #policy-reason: Straza: terraform apply needs an approval ticket
 policy-new-ticket:
-  alt: "New policy, step How, with A ticket a person grants within 1 day picked"
+  alt: "New policy, step Who decides, with A ticket, granted within 1 day picked"
   dark: shots/policy-new-ticket-dark.png
   light: shots/policy-new-ticket-light.png
   full_dark: shots/full/policy-new-ticket-dark.png
   full_light: shots/full/policy-new-ticket-light.png
-  ring: {left: 41.88, top: 31.43, width: 53.75, height: 42.38}
+  ring: {left: 41.88, top: 35.56, width: 53.75, height: 39.56}
   width: 960
-  height: 420
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  height: 450
+  build: strazad v1.0.0-2487-g66b0fc341, standalone
 
 # Approvals
 approvals-ticket:
-  alt: "Approvals, Requests, with dana's terraform apply waiting as a ticket"
+  alt: "Approvals, Requests, with dana's terraform apply waiting while its agent carries on"
   dark: shots/approvals-ticket-dark.png
   light: shots/approvals-ticket-light.png
   full_dark: shots/full/approvals-ticket-dark.png
   full_light: shots/full/approvals-ticket-light.png
-  ring: {left: 0.5, top: 47.67, width: 99.5, height: 22.67}
-  width: 1000
-  height: 300
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 0.75, top: 48.62, width: 98.17, height: 33.79}
+  width: 1200
+  height: 290
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Policies > kubectl-apply-hold > More > Turn off
 policy-turn-off:
@@ -521,63 +521,63 @@ channels-push-test:
 
 # the screen at /self-service/
 selfservice-signin:
-  alt: "The self-service page before sign-in, with the button Sign in"
+  alt: "The signed-out self-service page, a card with the button Sign in"
   dark: shots/selfservice-signin-dark.png
   light: shots/selfservice-signin-light.png
   full_dark: shots/full/selfservice-signin-dark.png
   full_light: shots/full/selfservice-signin-light.png
-  ring: {left: 89.69, top: 0.91, width: 8.23, height: 11.82}
-  width: 960
-  height: 440
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 15.68, top: 52.0, width: 68.64, height: 12.0}
+  width: 440
+  height: 400
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
-# Sign in > This browser
+# Sign in > Home
 selfservice-browser:
-  alt: "lena's self-service page, tab This browser, with Enable this browser"
+  alt: "lena's self-service page, Home, with the row No device to approve with and its button Use this browser"
   dark: shots/selfservice-browser-dark.png
   light: shots/selfservice-browser-light.png
   full_dark: shots/full/selfservice-browser-dark.png
   full_light: shots/full/selfservice-browser-light.png
-  ring: {left: 78.33, top: 18.65, width: 19.58, height: 10.0}
-  width: 960
-  height: 520
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 75.71, top: 71.39, width: 12.18, height: 11.11}
+  width: 1190
+  height: 360
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
-# Enable this browser > #device-name: lena-laptop browser
+# Use this browser > #device-name: lena-laptop browser
 selfservice-enable:
-  alt: "The Enable this browser sheet with the name this browser will carry"
+  alt: "The Set up this browser dialog with the name this browser will carry"
   dark: shots/selfservice-enable-dark.png
   light: shots/selfservice-enable-light.png
   full_dark: shots/full/selfservice-enable-dark.png
   full_light: shots/full/selfservice-enable-light.png
-  ring: {left: 86.53, top: 92.89, width: 11.81, height: 5.78}
-  width: 720
-  height: 900
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 78.17, top: 80.26, width: 14.61, height: 11.43}
+  width: 568
+  height: 385
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
-# Requests
+# Approvals
 selfservice-requests:
-  alt: "lena's self-service Requests after enabling the browser, with dana's terraform apply ticket to decide"
+  alt: "lena's self-service page, Approvals, with dana's terraform apply waiting and the button Review"
   dark: shots/selfservice-requests-dark.png
   light: shots/selfservice-requests-light.png
   full_dark: shots/full/selfservice-requests-dark.png
   full_light: shots/full/selfservice-requests-light.png
-  ring: {left: 89.55, top: 56.67, width: 7.86, height: 17.33}
-  width: 1120
-  height: 300
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 90.92, top: 44.77, width: 6.64, height: 9.09}
+  width: 1190
+  height: 440
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
-# This browser
+# Devices
 selfservice-browser-enrolled:
-  alt: "lena's self-service page, This browser, with the browser enrolled as her approval device"
+  alt: "lena's self-service page, Devices, with this browser marked Can approve"
   dark: shots/selfservice-browser-enrolled-dark.png
   light: shots/selfservice-browser-enrolled-light.png
   full_dark: shots/full/selfservice-browser-enrolled-dark.png
   full_light: shots/full/selfservice-browser-enrolled-light.png
-  ring: {left: 2.19, top: 64.23, width: 97.81, height: 18.46}
-  width: 960
-  height: 520
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 1.09, top: 40.5, width: 97.65, height: 34.0}
+  width: 1190
+  height: 200
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Add a phone > Create the QR code
 enroll-qr:
@@ -598,10 +598,10 @@ approver-devices:
   light: shots/approver-devices-light.png
   full_dark: shots/full/approver-devices-dark.png
   full_light: shots/full/approver-devices-light.png
-  ring: {left: 1.15, top: 64.57, width: 98.85, height: 20.87}
-  width: 960
+  ring: {left: 0.75, top: 61.96, width: 98.17, height: 19.78}
+  width: 1200
   height: 460
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Revoke
 approver-revoke:
@@ -613,7 +613,7 @@ approver-revoke:
   ring: {left: 4.49, top: 10.69, width: 91.03, height: 78.63}
   width: 624
   height: 262
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # MCP servers > Add MCP server > #mw-name: scout-tools > #mw-desc: Copy of the demo MCP server, with a header credential > #mw-url: http://demo-tools:3001/mcp
 server-add-server:
@@ -663,17 +663,17 @@ server-add-review:
   height: 408
   build: strazad v1.0.0-2387-ge5fdf726c, standalone
 
-# Save and publish > confirm each block
+# Save and publish > confirm each line
 draft-publish-typed:
-  alt: "The publish dialog of scout-tools, with the line that widens access confirmed by typing the host it names"
+  alt: "The publish dialog of scout-tools, with its new address typed to confirm it"
   dark: shots/draft-publish-typed-dark.png
   light: shots/draft-publish-typed-light.png
   full_dark: shots/full/draft-publish-typed-dark.png
   full_light: shots/full/draft-publish-typed-light.png
-  ring: {left: 8.68, top: 60.71, width: 82.63, height: 7.86}
-  width: 668
-  height: 509
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 5.2, top: 59.86, width: 89.6, height: 14.42}
+  width: 808
+  height: 416
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # the screen at /console/servers/new
 server-add-check:
@@ -755,6 +755,30 @@ role-new-2:
   height: 560
   build: strazad v1.0.0-1753-ga27c516c, standalone
 
+# Next: Review
+role-new-3:
+  alt: "New role, step Review, with the tools scout-tools-readers reaches, what will happen and the fold The same role as strazactl commands"
+  dark: shots/role-new-3-dark.png
+  light: shots/role-new-3-light.png
+  full_dark: shots/full/role-new-3-dark.png
+  full_light: shots/full/role-new-3-light.png
+  ring: {left: 0.42, top: 90.0, width: 98.99, height: 8.0}
+  width: 1190
+  height: 500
+  build: strazad v1.0.0-2487-g66b0fc341, standalone
+
+# Roles > scout-tools-readers
+role-access:
+  alt: "The scout-tools-readers role page, Access tab, with the server, the tools and the policy column"
+  dark: shots/role-access-dark.png
+  light: shots/role-access-light.png
+  full_dark: shots/full/role-access-dark.png
+  full_light: shots/full/role-access-light.png
+  ring: {left: 0.42, top: 83.61, width: 98.99, height: 13.61}
+  width: 1190
+  height: 360
+  build: strazad v1.0.0-2487-g66b0fc341, standalone
+
 # Edit access > Choose per tool > get-sum: require approval
 role-edit-access:
   alt: "Edit access on scout-tools-readers, On a call set to Choose per tool, with get-sum requiring approval"
@@ -810,10 +834,10 @@ drafts-waiting:
   light: shots/drafts-waiting-light.png
   full_dark: shots/full/drafts-waiting-dark.png
   full_light: shots/full/drafts-waiting-light.png
-  ring: {left: 1.15, top: 56.74, width: 98.85, height: 13.48}
-  width: 960
-  height: 460
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 0.75, top: 65.25, width: 98.17, height: 15.75}
+  width: 1200
+  height: 400
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # the draft
 draft-review:
@@ -822,22 +846,22 @@ draft-review:
   light: shots/draft-review-light.png
   full_dark: shots/full/draft-review-dark.png
   full_light: shots/full/draft-review-light.png
-  ring: {left: 89.75, top: 20.31, width: 8.49, height: 6.88}
+  ring: {left: 89.83, top: 24.57, width: 8.4, height: 6.29}
   width: 1190
-  height: 640
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  height: 700
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Publish…
 draft-publish:
-  alt: "The Publish dialog of the draft, which records who publishes it"
+  alt: "The Publish dialog of the draft"
   dark: shots/draft-publish-dark.png
   light: shots/draft-publish-light.png
   full_dark: shots/full/draft-publish-dark.png
   full_light: shots/full/draft-publish-light.png
-  ring: {left: 79.94, top: 64.68, width: 13.32, height: 17.46}
-  width: 668
-  height: 252
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 83.91, top: 68.15, width: 11.01, height: 17.74}
+  width: 808
+  height: 248
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Drafts > the gitops-tools draft
 draft-gitops:
@@ -846,10 +870,10 @@ draft-gitops:
   light: shots/draft-gitops-light.png
   full_dark: shots/full/draft-gitops-dark.png
   full_light: shots/full/draft-gitops-light.png
-  ring: {left: 5.31, top: 79.46, width: 13.65, height: 7.14}
-  width: 960
-  height: 560
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 4.08, top: 90.26, width: 10.83, height: 6.39}
+  width: 1200
+  height: 626
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # MCP servers > demo-tools
 server-admin-card:
@@ -973,27 +997,27 @@ test-unpublished:
 
 # Transcripts > Reload
 transcripts:
-  alt: "The Transcripts page with dana's recorded session"
+  alt: "The Transcripts page on Agents and people, with the row of dana"
   dark: shots/transcripts-dark.png
   light: shots/transcripts-light.png
   full_dark: shots/full/transcripts-dark.png
   full_light: shots/full/transcripts-light.png
-  ring: {left: 1.15, top: 78.04, width: 98.85, height: 9.78}
-  width: 960
-  height: 460
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 1.64, top: 58.75, width: 96.72, height: 15.62}
+  width: 1220
+  height: 320
+  build: strazad v1.0.0-2451-g65cd2b656-dirty, standalone
 
-# Search transcripts: billing > Search
-transcript-search:
-  alt: "Transcripts searched for billing, with the matching turn"
-  dark: shots/transcript-search-dark.png
-  light: shots/transcript-search-light.png
-  full_dark: shots/full/transcript-search-dark.png
-  full_light: shots/full/transcript-search-light.png
-  ring: {left: 1.04, top: 32.88, width: 40.83, height: 8.46}
-  width: 960
-  height: 520
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+# Transcripts > dana > the conversation
+transcript-open:
+  alt: "An opened conversation of dana's with the prompt, the line of its tool calls and the reply"
+  dark: shots/transcript-open-dark.png
+  light: shots/transcript-open-light.png
+  full_dark: shots/full/transcript-open-dark.png
+  full_light: shots/full/transcript-open-light.png
+  ring: {left: 11.63, top: 46.42, width: 20.35, height: 7.55}
+  width: 860
+  height: 530
+  build: strazad v1.0.0-2451-g65cd2b656-dirty, standalone
 
 # Audit > Kind of record: Recording
 audit-recording:
@@ -1014,10 +1038,10 @@ policies-by-role:
   light: shots/policies-by-role-light.png
   full_dark: shots/full/policies-by-role-dark.png
   full_light: shots/full/policies-by-role-light.png
-  ring: {left: 73.02, top: 85.0, width: 17.92, height: 9.62}
-  width: 960
-  height: 520
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 58.4, top: 73.85, width: 14.45, height: 15.85}
+  width: 1190
+  height: 650
+  build: strazad v1.0.0-2493-g489d0fbbf-dirty, standalone
 
 # Overview > System details
 overview-system:
@@ -1079,17 +1103,17 @@ settings-new-token:
   height: 900
   build: strazad v1.0.0-1753-ga27c516c, standalone
 
-# Sign in > Credentials
+# Sign in > MCP servers
 selfservice-credentials:
-  alt: "dana's self-service page, Credentials, with the github server and Paste a token"
+  alt: "dana's self-service page, MCP servers, with the github server, No token and the button Paste a token"
   dark: shots/selfservice-credentials-dark.png
   light: shots/selfservice-credentials-light.png
   full_dark: shots/full/selfservice-credentials-dark.png
   full_light: shots/full/selfservice-credentials-light.png
-  ring: {left: 86.13, top: 39.38, width: 11.26, height: 16.25}
-  width: 1110
-  height: 320
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  ring: {left: 87.06, top: 48.85, width: 10.34, height: 15.38}
+  width: 1190
+  height: 260
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # Paste a token
 selfservice-paste-token:
@@ -1098,10 +1122,10 @@ selfservice-paste-token:
   light: shots/selfservice-paste-token-light.png
   full_dark: shots/full/selfservice-paste-token-dark.png
   full_light: shots/full/selfservice-paste-token-light.png
-  ring: {left: 83.55, top: 92.89, width: 14.87, height: 5.78}
+  ring: {left: 83.68, top: 93.78, width: 14.74, height: 4.89}
   width: 760
   height: 900
-  build: strazad v1.0.0-1753-ga27c516c, standalone
+  build: strazad v1.0.0-2539-gbcb43a0d1, standalone
 
 # New role > Application role > demo-tools > role name suffix: docs-example > #nr-description: Reads the demo tools for the docs walk.
 new-role-1:

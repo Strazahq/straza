@@ -18,6 +18,8 @@ func TestRedact(t *testing.T) {
 	}{
 		{"aws key", "creds: AKIAIOSFODNN7EXAMPLE ok", "AKIAIOSFODNN7EXAMPLE", "creds:"},
 		{"github pat", "use ghp_abcdefghijklmnopqrstuvwxyz0123456789 here", "ghp_abcdef", "use"},
+		{"github fine-grained pat", "use github_pat_" + strings.Repeat("Ab0_", 20) + " here", "github_pat_", "use"},
+		{"the name of the shape alone", "a token that starts with github_pat_", "", "github_pat_"},
 		{"bearer header", "Authorization: Bearer eyJhbGciOiJFUzI1NiJ9.payload.sig", "eyJhbGci", "Authorization:"},
 		{"pem block", "key:\n-----BEGIN PRIVATE KEY-----\nMIIEvg==\n-----END PRIVATE KEY-----\ndone", "MIIEvg", "done"},
 		{"straza api token", "token wat_0123456789abcdefghijklmnopqrstuvwxyzABCDEF used", "wat_0123", "used"},
@@ -305,9 +307,8 @@ func TestPreviewsMaskAsShown(t *testing.T) {
 
 // TestNeutralizeHiddenCharacters pins the escape of the characters that
 // draw nothing or only a blank, so two keys or two commands cannot look the
-// same. A variation selector is escaped after an ASCII character, after an
-// escape and at the start of the text, and kept after any other character,
-// so an emoji keeps its form.
+// same. A variation selector is escaped where it chooses no form, so also
+// after another one, and an emoji and an ideograph keep theirs.
 func TestNeutralizeHiddenCharacters(t *testing.T) {
 	rows := []struct {
 		name, in, want string
@@ -336,6 +337,13 @@ func TestNeutralizeHiddenCharacters(t *testing.T) {
 		{"an emoji with its variation selector", "\U00002764\U0000FE0F ok", "\U00002764\U0000FE0F ok"},
 		{"a text style selector after a symbol", "\U0000263A\U0000FE0E", "\U0000263A\U0000FE0E"},
 		{"a letter with a variation selector after it", "caf\U000000E9\U0000FE0F", "caf\U000000E9\U0000FE0F"},
+		{"a text hidden in selectors after an emoji", "\U0001F600\U0000FE0F\U0000FE03\U0000FE04 ok", "\U0001F600\U0000FE0F\\uFE03\\uFE04 ok"},
+		{"a second selector after a symbol", "\U00002764\U0000FE0F\U0000FE0F", "\U00002764\U0000FE0F\\uFE0F"},
+		{"an ideograph with its variation selector", "\U00008FBB\U000E0100x", "\U00008FBB\U000E0100x"},
+		{"a second one of the ideographs", "\U00008FBB\U000E0100\U000E0101", "\U00008FBB\U000E0100\\uDB40\\uDD01"},
+		{"a selector of the ideographs after an emoji", "\U0001F600\U000E0158ok", "\U0001F600\\uDB40\\uDD58ok"},
+		{"a selector of the ideographs after a letter", "a\U000E01EFb", "a\\uDB40\\uDDEFb"},
+		{"the character after the last selector, which is reserved", "\U00008FBB\U000E01F0", "\U00008FBB\\uDB40\\uDDF0"},
 		{"a blank that draws a space stays", "a\U000000A0b", "a\U000000A0b"},
 	}
 	for _, row := range rows {

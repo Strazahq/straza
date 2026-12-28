@@ -120,8 +120,8 @@ func TestTestChannelSlack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TestChannel: %v", err)
 	}
-	if len(report.Targets) != 1 || !report.Targets[0].OK || fake.posted != 1 {
-		t.Fatalf("slack test = %+v (posted %d), want one ok target and one post", report, fake.posted)
+	if len(report.Targets) != 1 || !report.Targets[0].OK || fake.posted.Load() != 1 {
+		t.Fatalf("slack test = %+v (posted %d), want one ok target and one post", report, fake.posted.Load())
 	}
 	if rec, ok := h.svc.lastDeliveryFor("slack"); !ok || !rec.OK || rec.Note != "test message" {
 		t.Errorf("lastDelivery = %+v, %v; want ok test-message record", rec, ok)

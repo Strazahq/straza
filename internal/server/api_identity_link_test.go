@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/store"
+	"github.com/strazahq/straza/internal/store/storetest"
 )
 
 // TestLinkMismatchLoginRefused pins the refusal of an external ID token whose
@@ -97,5 +99,56 @@ func TestLinkMismatchLoginRefused(t *testing.T) {
 	}
 	if after.ExternalID != "elsewhere" {
 		t.Errorf("externalId after the refusals = %q, want elsewhere", after.ExternalID)
+	}
+}
+
+// TestNameOfSeveralUsersLoginRefused pins the refusal of an external ID token
+// whose username several users have in different upper and lower case and
+// none has exactly: a 401 that says what to do, one login failure record
+// that names the username and the reason, and no user linked or created.
+func TestNameOfSeveralUsersLoginRefused(t *testing.T) {
+	t.Parallel()
+	idpApp, idpBase := testApp(t)
+	seedIdentity(t, idpApp) // kim at the identity provider
+	platform, base := testApp(t, func(cfg *config.Config) {
+		cfg.OIDC.Issuer = idpBase
+		cfg.OIDC.ClientID = "straza"
+		cfg.OIDC.JITProvision = true
+	})
+	ctx := context.Background()
+	for _, name := range []string{"Kim", "KIM"} {
+		u, err := platform.store.Users().Create(ctx, store.User{Username: "old-" + strings.Repeat("x", len(name)) + name[1:]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		storetest.StoreUsername(t, platform.cfg.SQLitePath(), u.ID, name)
+	}
+	before, err := platform.store.Users().List(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out map[string]any
+	code := adminReq(t, "GET", base+"/v1/admin/apps", loginDeviceFlow(t, idpBase, "kim", "hunter2!"), nil, &out)
+	want := "several accounts in Straza have the name kim, written with different capital letters, so Straza cannot tell which one is yours " +
+		"and refuses this sign-in. Ask your administrator to delete the ones you do not use."
+	if code != http.StatusUnauthorized || out["error"] != want {
+		t.Errorf("answer = %d %v, want 401 %q", code, out["error"], want)
+	}
+	refused := func(d map[string]any) bool {
+		return d["action"] == "login" && d["outcome"] == "failure" && d["user"] == "kim" && d["via"] == "id-token" &&
+			d["reason"] == "several users have this username in different upper and lower case"
+	}
+	waitAuthn(t, platform, "the refusal of a name several users have", refused)
+	if n := countAuthn(t, platform, refused); n != 1 {
+		t.Errorf("records of the refusal = %d, want 1", n)
+	}
+	after, err := platform.store.Users().List(ctx)
+	if err != nil || len(after) != len(before) {
+		t.Fatalf("%d users after the refusal, %d before, %v", len(after), len(before), err)
+	}
+	for _, u := range after {
+		if u.ExternalID != "" {
+			t.Errorf("user %s was linked to %s", u.Username, u.ExternalID)
+		}
 	}
 }

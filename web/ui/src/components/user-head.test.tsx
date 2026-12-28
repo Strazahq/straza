@@ -3,7 +3,9 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Sentence, UserHead } from "./user-head";
 import type { UserDetail } from "@/lib/api";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { opensAccount } from "@/lib/entra-words";
+import { NOT_GOVERNED_WHY } from "@/lib/user-words";
 
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 
@@ -74,7 +76,7 @@ describe("the sentence under a user's title", () => {
 describe("the head of a user's page", () => {
   const draw = (u: UserDetail, canTest = true) => {
     const onTest = vi.fn();
-    render(<UserHead user={u} sponsorID={null} canTest={canTest} sessions entraOwned={u.origin === "entra"} onTest={onTest} onStop={vi.fn()} />);
+    render(<TooltipProvider><UserHead user={u} sponsorID={null} canTest={canTest} sessions entraOwned={u.origin === "entra"} onTest={onTest} onStop={vi.fn()} /></TooltipProvider>);
     return { onTest };
   };
 
@@ -115,6 +117,21 @@ describe("the head of a user's page", () => {
   ])("offers Test a call to a reader with the policy area on %s only while its calls reach policy", (_name, extra, shown) => {
     draw(user(extra));
     expect(screen.queryByRole("button", { name: "Test a call" }) !== null).toBe(shown);
+  });
+
+  it.each<[string, Partial<UserDetail>, boolean]>([
+    ["an agent that cannot start a session", { can_start_session: false }, true],
+    ["an agent that can", { can_start_session: true }, false],
+    ["an agent of a server that does not send the field", {}, false],
+    ["a disabled agent", { can_start_session: false, status: "disabled" }, false],
+  ])("marks %s with not governed and explains it behind the help icon, or shows neither", async (_name, extra, marked) => {
+    draw(user(extra));
+    expect(document.querySelector("[data-not-governed]") !== null).toBe(marked);
+    const help = screen.queryByRole("button", { name: "Help: not governed" });
+    expect(help !== null).toBe(marked);
+    if (!help) return;
+    await userEvent.click(help);
+    expect((await screen.findByRole("tooltip")).textContent).toBe(NOT_GOVERNED_WHY);
   });
 
   it("offers Disable in Entra in place of Disable for a person Entra owns", async () => {

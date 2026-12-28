@@ -8,6 +8,71 @@ snake_case), and `python-sdk`, the shape straza-agentkit itself emits
 from Python agents.
 Conformance fixtures: `spec/conformance/hooks/<harness>/<version>/`.
 
+Revision (2026-12-22): **a client reads tool names from the policy
+snapshot**, and the codex mapping table gains five names. The table that
+turns a harness's tool names into canonical kinds is compiled into each
+client, so a tool that a harness renamed or added fell to `other` until
+every client was upgraded. The policy snapshot now carries the server's
+table in `toolNames` (spec/snapshot), and a client applies it to a
+`tool.pre` or `permission.request` event of kind `other` whose harness and
+`toolName` that table holds.
+
+- The client's own table wins. A client MUST NOT read a name its own table
+  knows another way, and it MUST leave an `mcp.call`, a gateway-proxied call
+  and an event with no `toolName` as they are.
+- The client MUST build the event of the served kind as it builds one for a
+  name in its own table: the kind, the command and the paths under the
+  input keys of the name or, without an entry of its own, of the kind, the
+  `interpreter`, the native name in `nativeTool` and the shortened input in
+  `toolInput`, with no `toolName` and no `args`. The approval fingerprint
+  is then the one a client with the name in its own table gives the call. An
+  input that is not a JSON object is not read a second way.
+- The client MUST evaluate both readings, as `other` and as the served kind.
+  A deny from a rule in either reading denies. Otherwise an approval or a
+  confirmation from a rule in either reading asks. Otherwise an allow from
+  a rule in either reading allows. Otherwise the default of the served kind
+  applies.
+- A deny of a Rego module counts as a rule's deny. No module runs on a
+  reading that ends in the default deny. When a rule allows the other
+  reading or asks about it, the client MUST ask the modules about the denied
+  reading too, with the decision of that rule as `input.decision`. When no
+  rule allows either reading or asks about it, the call is denied and no
+  module is asked.
+- Between two readings of the same strength the one as `other` decides,
+  because a rule names the tool there. Of two allows the one with a
+  serverCheck flag decides over the one without, because the server judges
+  the event it is asked about, and otherwise the one with a classify flag
+  over the one without.
+- An allow, an approval or a confirmation that decides MUST carry the
+  classify and serverCheck flags of both readings, so no check that a rule
+  asks for is skipped. The classifier judges the event of the served kind.
+- The audit record, the decide request to the server and the client's
+  journal MUST carry the event of the reading that decided.
+
+So a rule that denies `other`, or denies the tool by name, still denies after
+the table learned the name, and an allow by name still allows unless a rule
+on the kind denies or asks. The python-sdk dialect has no entry in the
+served table, because its `tool_name` carries a canonical kind.
+
+The codex table gains `collaborationspawn_agent` as `task.spawn`, `webrun` as
+`net.fetch` with no input keys, so a rule with path patterns does not match
+it, and `write_stdin` as `shell.exec`, whose command is the typed text in
+`chars`. Codex 0.178 alpha sends these three. It also gains
+`list_mcp_resources` and `read_mcp_resource` as `file.read`, as in the gemini
+tables, and no codex payload with either was captured. A mapping table may now
+carry `toolInputs`, the input keys of a tool whose keys differ from its
+kind's, under the tool's own name.
+
+The approval fingerprint of a `shell.exec` event whose `nativeTool` is
+`write_stdin` binds the harness tool name and the `toolInput` as revision
+2026-11-25 binds them for a `file.write`, beside the typed text in
+`command`. Only the `session_id` of the input says which running shell gets
+the text, so an approval of the text for one shell does not run it in
+another shell or as a command, and a ticket for the command does not cover
+it. Every other event keeps its fingerprint. Additive: no schema change, existing
+fixtures unchanged. A client that reads no `toolNames` keeps such a tool as
+`other`.
+
 Revision (2026-11-25): **the approval of a file, fetch or subagent call
 binds the call**. The approval fingerprint of a `file.read`,
 `file.write`, `file.edit`, `net.fetch` or `task.spawn` event binds the

@@ -23,6 +23,7 @@ import { RoleHolders } from "@/components/role-holders";
 import { MARKS, RoleKindBadge, markOf } from "@/components/role-kind";
 import { RolePolicies } from "@/components/role-policies";
 import { type Built, RoleSaves, liveExport } from "@/components/role-saves";
+import { mayEditAccess } from "@/lib/access-read";
 import {
   type ApiError, type AppRow, type AssignmentRow, type BindingRow, type EntraConfig, type EntraStatus, type ImplicationRow, type PoliciesAnswer, type PolicySetRow, type RoleRow, type ToolRow,
   deleteRole, entraStatus, exportRole, getConfig, listAllAssignments, listApps, listBindings, listImplications, listPolicies, listRoles, listTools, query,
@@ -35,7 +36,7 @@ import { routeByKey } from "@/lib/routes";
 import { AREAS, CANCEL, CHANGE_DESCRIPTION, DELETE_HELP, DELETE_ROLE, DESCRIPTION_LABEL, EDIT_ACCESS, EXPORT_YAML, KIND_HELP, KIND_WORD, MISSING_TITLE, NOTHING_CHANGED, NO_DESCRIPTION, OPEN_ROLES, PRIMARY, PRODUCT_ROLE, READING_ROLE, RELOAD, SUBJECT_COMPOSES, SUBJECT_POLICIES, SUBJECT_ROLE, TAB, deleteBody, deleteTitle, deletedToast, exportFailed, isProductRole, kindOf, list, mintedRole, missingRole, roleFileName } from "@/lib/role-words";
 import { needsArea, readFailed, refused } from "@/lib/say";
 import { ownedChip, ownedChipTitle } from "@/lib/server-roles-words";
-import { adminAreas } from "@/lib/session";
+import { mayChange, mayWrite } from "@/lib/session";
 import { roleItem } from "@/lib/role-draft";
 import { downloadText } from "@/lib/utils";
 
@@ -215,12 +216,17 @@ export function RolePage({ id, tab }: Props) {
   const mine = bindings.filter((b) => b.role === role.name);
   // An application role reaches one server, so its primary edits that row,
   // or the access of the server that owns it. A role that belongs to no
-  // server and has no row has no server to edit access to, so it has none.
-  const primaryWord = kind === "application" ? (role.server || mine.length > 0 ? EDIT_ACCESS : "") : PRIMARY[kind];
-  // A session with the apps grant is the global admin of every server, the
-  // standing the server page reads the same way.
-  const standing = adminAreas();
-  const globalAdmin = standing === null || !!standing.apps;
+  // server and has no row has no server to edit access to, so it has none,
+  // and neither does a session whose edit strazad would refuse.
+  const reaches = mine.length > 0 ? mine[0].app : role.server;
+  const canEdit = !!reaches && mayEditAccess(apps.find((a) => a.name === reaches), mine.length > 0);
+  const primaryWord = kind === "application" ? (canEdit ? EDIT_ACCESS : "") : PRIMARY[kind];
+  // A role is described and deleted on the identity area, or by whoever may
+  // change the server that owns it.
+  const mayAlter = mayWrite("identity") || (!!role.server && mayChange(apps.find((a) => a.name === role.server)));
+  // A session that may write the apps area is the global admin of every
+  // server, the standing the server page reads the same way.
+  const globalAdmin = mayWrite("apps");
   // The servers this role administers are the servers that name it, so a
   // role Straza minted with a server is known here without reading its name.
   const administers = apps.filter((a) => a.admin_role_id === role.id);
@@ -317,7 +323,7 @@ export function RolePage({ id, tab }: Props) {
   // role, so the page offers no delete of its own.
   const actions = (
     <>
-      {!product && administers.length === 0 && (
+      {mayAlter && !product && administers.length === 0 && (
         <Button variant="outline" className="border-danger text-danger hover:bg-danger-bg" onClick={() => { setRefusal(null); setAsk(true); }}>{DELETE_ROLE}</Button>
       )}
       <Button variant="outline" onClick={() => void exportYAML()}><DownloadIcon /> {EXPORT_YAML}</Button>
@@ -334,7 +340,7 @@ export function RolePage({ id, tab }: Props) {
           tile={<KindTile kind={MARKS[markOf(role, administers.map((a) => a.name))]} size="lg" />}
           titleExtra={<><RoleKindBadge role={role} administers={administers.map((a) => a.name)} /><HelpTip label={KIND_WORD[kind]} text={kindHelp} />{owner}</>}
           description={role.description || NO_DESCRIPTION}
-          descriptionExtra={<Button variant="ghost" size="icon-xs" aria-label={CHANGE_DESCRIPTION} onClick={() => { setSame(false); setEdit(role.description || ""); }}><PencilIcon /></Button>}
+          descriptionExtra={mayAlter ? <Button variant="ghost" size="icon-xs" aria-label={CHANGE_DESCRIPTION} onClick={() => { setSame(false); setEdit(role.description || ""); }}><PencilIcon /></Button> : undefined}
           actions={actions}
         />
       </div>

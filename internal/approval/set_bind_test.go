@@ -59,9 +59,9 @@ func TestApprovalBindsPolicySet(t *testing.T) {
 			}
 			use := func(set string) (Record, bool, error) {
 				if row.class == policy.ClassTicket {
-					return h.svc.ConsumeGrant(ctx, nova.ID, set, "r-1", key, "s-2")
+					return h.svc.ConsumeGrant(ctx, nova.ID, set, "r-1", key, "s-2", in(set).Spec, false)
 				}
-				return h.svc.ConsumeHold(ctx, nova.ID, "s-1", set, "r-1", key)
+				return h.svc.ConsumeHold(ctx, nova.ID, "s-1", set, "r-1", key, in(set).Spec, false)
 			}
 			deniedFinal := func(set string) (Record, bool, error) {
 				if row.class == policy.ClassTicket {

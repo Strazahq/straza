@@ -41,7 +41,7 @@ Under the enterprise profile, a session from a machine whose install is not mana
 ## Write the document
 
 
-Save this as `local-tools-guardrails.yaml`. `match.roles` names an application role, the kind that carries the access rows, so every path to the role's tools is governed. The first rule opens the shell and file tools, because the enterprise profile denies a local tool that no rule allows. The second rule denies any command that matches the glob `rm -rf *`. Patterns are anchored and run against the raw command string, the argv joined again with single spaces, and against every single argv token, so `sh -c 'rm -rf build'` is denied too. The deny always carries its reason, and the session banner tells the agent to tell the user that reason and not to retry the call or work around it.
+Save this as `local-tools-guardrails.yaml`. `match.roles` names an application role, the kind that carries the access rows, so every path to the role's tools is governed. The first rule opens the shell and file tools, because the enterprise profile denies a local tool that no rule allows. The second rule denies any command that matches the glob `rm -rf *`. Patterns are anchored and run against the raw command string, the argv joined again with single spaces, and against every single argv token, so `sh -c 'rm -rf build'` is denied too. The deny always carries its reason, and the sentence the agent reads at session start tells it to tell the user, follow the reason and not work around it.
 
 ```yaml
 apiVersion: straza.dev/v1beta1
@@ -137,7 +137,7 @@ A session that is already running picks up the new snapshot as soon as the serve
 
 {{< only form="cli" >}}The hook runs on dana's enrolled machine, where the decision is made.{{< /only >}}
 
-Run the hook by hand with the same JSON Claude Code sends. The session start checks the machine in and prints a governance banner that names the identity and tells the agent how to treat a deny.
+Run the hook by hand with the same JSON Claude Code sends. The session start checks the machine in and prints the one sentence the agent reads at the start, which says how to treat a deny.
 
 {{< command terminal="dana's machine" purpose="client" >}}
 ```sh
@@ -146,10 +146,10 @@ printf %s '{"hook_event_name":"SessionStart","session_id":"7d1c2f7e-4b1a-4c3e-9e
 {{< /command >}}
 
 ```text
-{"hookSpecificOutput":{"additionalContext":"Straza governs this session as \"dana\". Every tool call is checked against policy and recorded in the audit log. When a call is denied, tell the user what the reason says, then do what it says next: wait for a person's approval, change the call, or try once more later. A denial that says none of these is a policy decision, and the same call will be denied again. Do not try to reach the denied result another way.","hookEventName":"SessionStart"}}
+{"hookSpecificOutput":{"additionalContext":"When Straza denies a tool call, tell the user, follow the reason it gives, and do not work around it.","hookEventName":"SessionStart"}}
 ```
 
-The output is trimmed to the context document, and the same run also prints a one-line `systemMessage` for the person that names the roles and the snapshot in force.
+The output is trimmed to the context document, and the same run also prints a one-line `systemMessage` for the person that names the user and the server.
 
 
 A matching command comes back as a deny with your reason, on stdout as the harness reads it and on stderr for you, and the process exits with code 2.
@@ -235,7 +235,7 @@ Two things trip new authors. A deny in any live set overrides an allow in every 
 ## Deny a tool of an MCP server {.nostep}
 
 
-A tool of an MCP server is the event `mcp.call`. Rules name the server in `apps` and the tool in `toolNames`. Access to a server's tool comes from a role's access row, so an MCP rule never needs an allow. A deny rule matters when the row reaches more than the role should run, such as a row stored as every tool, including tools added later. This set keeps `get-env` of the `scout-tools` server from [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md" >}}) away from `scout-tools-readers`, because that tool prints the server's environment:
+A tool of an MCP server is the event `mcp.call`. Rules name the server in `apps` and the tool in `toolNames`. Access to a server's tool comes from a role's access row, so an MCP rule never needs an allow. A deny rule matters when the row reaches more than the role should run, such as a row stored as every tool, including tools added later. This set keeps `get-env` of the `scout-tools` server from [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md" >}}) away from `scout-tools-readers`, even with such a row, because that tool prints the server's environment:
 
 ```yaml
 apiVersion: straza.dev/v1beta1
@@ -277,7 +277,7 @@ strazactl policy activate scout-tools-no-env
 The validate step prints `scout-tools-no-env.yaml: PolicySet "scout-tools-no-env" OK (1 rules, priority 0)` and the same note as above.
 {{< /cli >}}
 
-The gateway hides a tool that policy denies from the session's tools list, so the agent never sees `get-env`, and a call to it answers `unknown tool`, the same answer a misspelled name gets. With `apps.catalog.policyFilter` set to false in the strazad config, the tool stays listed and its call is denied with your reason. `strazactl catalog preview --role scout-tools-readers` shows the tool as `hidden_policy` with the reason, as [Access per role]({{< relref "guides/serve-mcp-apps/catalogs-per-role.md" >}}) explains.
+The gateway hides a tool that policy denies from the session's tools list, so the agent never sees `get-env`, and a call to it answers `unknown tool`, the same answer a misspelled name gets. With `apps.catalog.policyFilter` set to false in the strazad config, a tool the row reaches stays listed and its call is denied with your reason. For such a row, `strazactl catalog preview --role scout-tools-readers` shows the tool as `hidden_policy` with the reason. A row of only `echo` and `get-sum` shows it as `matcher_miss`, as [Access per role]({{< relref "guides/serve-mcp-apps/catalogs-per-role.md" >}}) explains.
 
 ## Next {.nostep}
 

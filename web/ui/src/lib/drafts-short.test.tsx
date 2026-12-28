@@ -198,6 +198,12 @@ describe("who is affected", () => {
     expect(row(shortRows(unknown, CTX), "Affects")).toBeUndefined();
   });
 
+  it("adds everyone for a set whose users list is empty, and not for one that names a user", () => {
+    const scoped = (users: string) => draftOf("open", { kind: "PolicySet", name: "github-writers-access", op: "put", existed: false, doc: WRITERS_SET.replace("roles: [github-writers]", "users: " + users), live: "", tag: "set" });
+    expect(values(row(shortRows(scoped("[]"), CTX), "Affects"))).toEqual(["pill:everyone"]);
+    expect(row(shortRows(scoped("[juno]"), CTX), "Affects")).toBeUndefined();
+  });
+
   const roles = (n: number): RoleRow[] => [{ id: "r-9", name: "audio-gen", kind: "application", holder_count: n }];
   it("reads the live role list of a published draft, and offers to assign a role it added that nobody holds", () => {
     expect(values(row(shortRows(audio("published"), { ...CTX, roles: roles(0) }), "Holders now"))).toEqual(["pill:nobody yet", "assign:audio-gen:r-9"]);

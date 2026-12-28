@@ -13,12 +13,9 @@ const maxHeaderLines = 10
 
 // restRisks answers the risks of a live server the draft changes that read
 // a rest server's fixed headers and its credential: the headers it sends on
-// every request, a stored secret sent itself where it did not go before,
-// and wider scopes of the service token.
+// every request, and wider scopes of the service token.
 func restRisks(name string, live, next App) []Finding {
-	out := headerRisks(name, live, next)
-	out = append(out, secretSentRisks(name, live, next)...)
-	return append(out, tokenScopesRisk(name, live, next)...)
+	return append(headerRisks(name, live, next), tokenScopesRisk(name, live, next)...)
 }
 
 // headerRisks answers server.headers-changed when the fixed headers of the
@@ -76,52 +73,6 @@ func headerNames(hs map[string]string) string {
 		return cmp.Or(strings.Compare(strings.ToLower(a), strings.ToLower(b)), strings.Compare(a, b))
 	})
 	return strings.Join(names, ", ")
-}
-
-// secretSentRisks answers server.secret-sent when the draft makes Straza
-// send a stored secret itself where it did not go before. On a live rest
-// server it is sent in a header to the server's address when the new state
-// sends it there and the live state does not (sendsSecret): one for the
-// server's own row and one for each role's row, by name, stored for kind
-// static, since a call that role lets through carries its row. A row
-// stored for kind service_token is never sent, since a call refuses it. A
-// service_token server whose grant turns from an assertion to the secret
-// sends it to the token address. Its typed text is the host the secret
-// goes to.
-func secretSentRisks(name string, live, next App) []Finding {
-	object := "App/" + name
-	if live.Credential == credentialServiceToken && next.Credential == credentialServiceToken && live.TokenGrant == grantAssertion && next.TokenGrant == grantSecret {
-		host := normHost(next.TokenURL)
-		return []Finding{risk(codeSecretSent, object, host,
-			fmt.Sprintf("Straza will send the client secret of %s itself to %s, the token address, where it sent only an assertion signed with a private key. A stored private key is not sent, and calls fail until the client secret is stored.", name, host),
-			grantAssertion+" "+normHost(live.TokenURL), grantSecret+" "+host)}
-	}
-	if live.Runtime != runtimeRest || !hasAddress(next) || !sendsSecret(next) || sendsSecret(live) {
-		return nil
-	}
-	host := normHost(next.URL)
-	var out []Finding
-	if live.SharedSecret && live.SharedSecretKind == credentialStatic {
-		out = append(out, risk(codeSecretSent, object, host,
-			fmt.Sprintf("Straza will send %s's stored secret to %s in a header, which it does not send there today.", name, host),
-			live.Credential, next.Credential+" "+host))
-	}
-	for _, role := range sortedKeys(live.RoleSecretKinds) {
-		if live.RoleSecretKinds[role] == credentialStatic {
-			out = append(out, risk(codeSecretSent, object, host,
-				fmt.Sprintf("Straza will send the secret stored for the role %s of %s to %s in a header, which it does not send there today.", role, name, host),
-				live.Credential, next.Credential+" "+host))
-		}
-	}
-	return out
-}
-
-// sendsSecret reports whether calls to app carry its stored secret itself
-// in a header: a static credential, or a caller kind whose agents use the
-// shared account.
-func sendsSecret(app App) bool {
-	caller := app.Credential == CredentialOAuth || app.Credential == CredentialToken
-	return app.Credential == credentialStatic || (caller && app.Agents == AgentsShared)
 }
 
 // tokenScopesRisk answers server.scopes-wider when a service_token server

@@ -1,0 +1,41 @@
+apiVersion: straza.dev/v1beta1
+kind: Role
+metadata:
+    name: asc-alpha-read
+spec:
+    bindings:
+        - app: asc-alpha
+          tools:
+            - accessibility_declarations_list
+            - age_rating_get
+            - app_get
+            - app_info_localizations_list
+            - app_infos_list
+            - asset_image_get
+            - asset_library_get
+            - asset_ref_data_list
+            - availability_get
+            - beta_app_localizations_list
+            - beta_build_localizations_list
+            - beta_groups_list
+            - beta_testers_list
+            - builds_list
+            - categories_list
+            - encryption_declarations_list
+            - iaps_list
+            - phased_release_get
+            - placements_list
+            - price_schedule_get
+            - review_detail_get
+            - review_submission_items_list
+            - review_submissions_list
+            - screenshot_sets_list
+            - screenshots_list
+            - territory_availabilities_list
+            - version_build_get
+            - version_get
+            - version_localizations_list
+            - versions_list
+    description: Reads app.alpha in App Store Connect; changes nothing
+    kind: application
+    server: asc-alpha

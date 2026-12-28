@@ -64,8 +64,8 @@ func (a *App) issueApproverToken(ctx context.Context, userID, deviceID, heldID s
 }
 
 // approverRefusal is the value of App.approverRefused, which is keyed by the
-// device: the id of the approver token whose refusal is on the chain, and
-// the reason of that refusal.
+// device: the id of the approver token whose refusal is on the chain, empty
+// for a device that waits to be allowed, and the reason of that refusal.
 type approverRefusal struct{ jti, reason string }
 
 // auditApproverInactive writes the straza.audit.authn login failure of
@@ -87,6 +87,8 @@ func (a *App) auditApproverInactive(r *http.Request, u store.User, c authn.Appro
 // replica marks, per device, the token and reason it last recorded, and
 // marks before the write, so refusals that arrive together write one
 // record, and a token refused again for the same reason writes none. A
+// device that waits to be allowed is marked without its token, because it
+// may renew as often as it likes and its wait is one refusal. A
 // failed write puts the previous mark back unless another refusal moved it
 // since, so the next refusal writes the record. A request that the gate
 // accepts removes the device's mark, so the next refusal writes again. The
@@ -97,12 +99,26 @@ func (a *App) auditApproverInactive(r *http.Request, u store.User, c authn.Appro
 // it.
 func (a *App) auditApproverRefusal(r *http.Request, c authn.ApproverClaims, code string, f authnFields) {
 	mark := approverRefusal{jti: c.JTI, reason: f.Reason}
+	if code == codeDevicePending {
+		mark.jti = ""
+	}
 	prev, seen := a.approverRefused.Swap(c.Device, mark)
 	if seen && prev == mark {
 		return
 	}
-	// emitEventCtx reports no failure, and the mark needs one, so this
-	// write derives the same context itself.
+	if !a.writeApproverRefusal(r, c, code, f) {
+		if seen {
+			a.approverRefused.CompareAndSwap(c.Device, mark, prev)
+		} else {
+			a.approverRefused.CompareAndDelete(c.Device, mark)
+		}
+	}
+}
+
+// writeApproverRefusal writes the login failure f of a refusal named by its
+// code and reports whether it is in the outbox, which the caller's mark
+// needs to know and emitEventCtx does not say. A failure is logged.
+func (a *App) writeApproverRefusal(r *http.Request, c authn.ApproverClaims, code string, f authnFields) bool {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), auditInsertTimeout)
 	defer cancel()
 	ev, err := a.cloudEvent(ctx, "straza.audit.authn", authnPayload("login", "failure", f, r))
@@ -110,14 +126,10 @@ func (a *App) auditApproverRefusal(r *http.Request, c authn.ApproverClaims, code
 		err = a.insertRecord(ctx, ev)
 	}
 	if err != nil {
-		if seen {
-			a.approverRefused.CompareAndSwap(c.Device, mark, prev)
-		} else {
-			a.approverRefused.CompareAndDelete(c.Device, mark)
-		}
 		a.log.Error("approver auth: the "+code+" refusal record could not be written; the next refused request writes it",
 			"user", c.Subject, "device", c.Device, "err", err)
 	}
+	return err == nil
 }
 
 // auditApproverSuperseded writes the straza.audit.authn login failure of

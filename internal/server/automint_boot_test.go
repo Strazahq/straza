@@ -20,6 +20,7 @@ import (
 
 	"github.com/strazahq/straza/internal/automint"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 )
 
@@ -146,7 +147,7 @@ func TestApproverAutoMintPortBusy(t *testing.T) {
 	}
 	defer blocker.Close() //nolint:errcheck
 
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,

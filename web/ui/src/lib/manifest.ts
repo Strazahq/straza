@@ -6,13 +6,14 @@
 // server speaks the same words.
 import type { ManifestDoc } from "./api";
 import type { RestRuntime } from "./rest-model";
+import { tokenBlock } from "./rest-wizard-words";
 import { foldName } from "./server-roles-words";
 
 // Form is every answer the wizard can hold. mode is the way that is open,
 // or import while a registry record is pasted. runtime is what the
-// manifest writes. base is the base address of a REST API server. grant,
-// tokenUrl, clientId and tokenScopes are the block of a server's own
-// token.
+// manifest writes. base is the base address of a REST API server. grant
+// and the seven fields after it are the block of a server's own token,
+// each kept while another grant is picked.
 export type Form = {
   name: string;
   desc: string;
@@ -36,9 +37,13 @@ export type Form = {
   tokenUrl: string;
   clientId: string;
   tokenScopes: string;
+  keyId: string;
+  issuer: string;
+  subject: string;
+  audience: string;
 };
 
-export const EMPTY_FORM: Form = { name: "", desc: "", mode: "remote", runtime: "remote", url: "", base: "", exec: "", args: "", image: "", imported: null, cred: "none", agents: "own", secret: "", sentAs: "header", headerName: "", envName: "", provider: "", scopes: "", grant: "secret", tokenUrl: "", clientId: "", tokenScopes: "" };
+export const EMPTY_FORM: Form = { name: "", desc: "", mode: "remote", runtime: "remote", url: "", base: "", exec: "", args: "", image: "", imported: null, cred: "none", agents: "own", secret: "", sentAs: "header", headerName: "", envName: "", provider: "", scopes: "", grant: "secret", tokenUrl: "", clientId: "", tokenScopes: "", keyId: "", issuer: "", subject: "", audience: "" };
 
 // The manifest's own name rule (internal/manager/manifest.go nameRe).
 export const NAME_RE = /^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$/;
@@ -77,10 +82,6 @@ export function appNameCheck(raw: string, apps: { id: string; name: string }[] |
 }
 
 const splitWords = (s: string) => String(s || "").split(/[\s,]+/).map((x) => x.trim()).filter(Boolean);
-
-// scopeList reads the scopes of a server's own token, split on spaces
-// only, because a comma may stand inside a scope.
-export const scopeList = (s: string) => s.split(/\s+/).filter(Boolean);
 
 // The three ways a static secret travels, keyed by the picker value. HTTP
 // runtimes send a header; a command or container reads an environment
@@ -162,11 +163,7 @@ export function buildManifest(f: Form, rest?: RestRuntime): ManifestDoc {
   }
   // A server's own token travels as Authorization: Bearer by strazad's
   // rule, so its block is all the credential writes.
-  if (f.cred === "service_token") {
-    const scopes = scopeList(f.tokenScopes);
-    const serviceToken = { grant: f.grant, tokenUrl: f.tokenUrl.trim(), clientId: f.clientId.trim() };
-    doc.straza.credential = { kind: "service_token", serviceToken: scopes.length ? { ...serviceToken, scopes } : serviceToken };
-  }
+  if (f.cred === "service_token") doc.straza.credential = { kind: "service_token", serviceToken: tokenBlock(f) };
   if (!doc.straza.exposure) doc.straza.exposure = { tools: ["*"] };
   return doc;
 }

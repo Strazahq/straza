@@ -6,9 +6,10 @@
 import { type Covers, coversOf } from "./access-covers";
 import type { Draft, DraftConflict, DraftDetail, DraftFinding, DraftGain, DraftItem, DraftKind, DraftOp, DraftPublishBody, DraftVerdict, FindingClass, ManifestDoc } from "./api";
 import type { Kind } from "./chip-words";
-import { callerKind, changeRows, narrowed } from "./manifest-edit";
+import { type ChangeRow, callerKind, changeRows, narrowed } from "./manifest-edit";
 import { nounsOf } from "./object-words";
 import { type Bucket, type RuleView, bucketOf, openDoc, rulesOf } from "./policy-model";
+import { TOKEN_URL, secretWords, tokenFacts } from "./rest-wizard-words";
 import { KIND_NAME, exposeWords, rpsWords, sentWords, timeoutWords, transportWords } from "./server-words";
 import { agentsLine } from "./words";
 
@@ -46,22 +47,21 @@ export function firstMissing(blocks: ConfirmBlock[], a: Acks): string | null {
 }
 
 // publishBody is the body of a publish: the revision and the risk digest
-// the person reviewed, and for every confirmed block the key of each of
-// its lines, with each typed line's own typed text. A count block thus
-// sends the name of each line its count stands for, the body the server
-// checks line by line, and every key is the server's, echoed, never
-// computed.
-export function publishBody(revision: number, v: DraftVerdict, a: Acks): DraftPublishBody {
-  const risks = v.risks || [];
-  const done = new Set(confirmBlocks(risks).filter((b) => acknowledged(b, a)).flatMap((b) => b.lines.map((f) => f.key)));
-  const ticked: string[] = [];
+// the person reviewed, and for every confirmed act the key of each of its
+// lines, with each typed line's own typed text. A row that says several
+// lines and a count that stands for several thus send every line on its
+// own, the body the server checks line by line, and every key is the
+// server's, echoed, never computed.
+export function publishBody(revision: number, v: DraftVerdict, acts: ConfirmBlock[], a: Acks): DraftPublishBody {
+  const done = new Set(acts.filter((b) => acknowledged(b, a)).flatMap((b) => b.lines.map((f) => f.key)));
+  return bodyOf(revision, v, (v.risks || []).filter((f) => done.has(f.key)));
+}
+
+// bodyOf is the body of a publish that confirms the lines given.
+export function bodyOf(revision: number, v: DraftVerdict, lines: DraftFinding[]): DraftPublishBody {
   const typed: Record<string, string> = {};
-  for (const f of risks) {
-    if (!done.has(f.key)) continue;
-    ticked.push(f.key);
-    if (f.ack === "typed" && f.typed) typed[f.key] = f.typed;
-  }
-  return { revision, risk_digest: v.risk_digest || "", ticked, typed };
+  for (const f of lines) if (f.ack === "typed" && f.typed) typed[f.key] = f.typed;
+  return { revision, risk_digest: v.risk_digest || "", ticked: lines.map((f) => f.key), typed };
 }
 
 // pickKey is the key of one pick in a rebase body: the object and the field.
@@ -105,11 +105,12 @@ export const SECRET_MISSING_CODE = "ready.secret-missing";
 export const LISTING_MISSING_CODE = "ready.objects-listing";
 
 // SecretAsk is a server the publish dialog asks values of: its name, the
-// address its check's words name, whether its secret is asked, the fix of
-// that warning, which is the line of the publish's Next list a stored
+// address its check's words name, whether its secret is asked, takes, the
+// label and the hint of that secret by the server's credential, the fix of
+// the warning, which is the line of the publish's Next list a stored
 // secret answers, and the nouns and the lister of its pinned type when its
 // listing credential is asked.
-export type SecretAsk = { name: string; url: string; secret: boolean; fix: string; listing: { type: string; plural: string; tool: string } | null };
+export type SecretAsk = { name: string; url: string; secret: boolean; takes: { label: string; hint: string }; fix: string; listing: { type: string; plural: string; tool: string } | null };
 
 // secretAsks are the servers the verdict's secret and listing warnings
 // name, in the verdict's order. A listing warning is asked only where the
@@ -124,7 +125,7 @@ export function secretAsks(d: Draft, v: DraftVerdict): SecretAsk[] {
     if (f.code === LISTING_MISSING_CODE && !pin) continue;
     let ask = out.find((a) => a.name === name);
     if (!ask) {
-      ask = { name, url: m?.straza?.runtime?.remote?.url || "", secret: false, fix: "", listing: null };
+      ask = { name, url: m?.straza?.runtime?.remote?.url || "", secret: false, takes: secretWords(m?.straza?.credential), fix: "", listing: null };
       out.push(ask);
     }
     if (f.code === SECRET_MISSING_CODE) {
@@ -276,14 +277,24 @@ export function hostOf(u: string, fallback: string): string {
   }
 }
 
+// READ holds the last documents plainOf parsed. A page reads the same few on
+// every render, a dialog on every key typed into it, and the document of a
+// server with many tools takes a while to parse.
+const READ = new Map<string, Record<string, unknown> | null>();
+const READ_MOST = 32;
+
 // plainOf parses one YAML document into plain values, or null when it does
-// not parse into a mapping.
+// not parse into a mapping. The answer is shared, so nobody writes to it.
 function plainOf(text: string | undefined): Record<string, unknown> | null {
   if (!text) return null;
+  const had = READ.get(text);
+  if (had !== undefined) return had;
   const doc = openDoc(text);
-  if (doc.errors.length) return null;
-  const v = doc.toJS() as unknown;
-  return v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  const v = doc.errors.length ? null : (doc.toJS() as unknown);
+  const plain = v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  if (READ.size >= READ_MOST) READ.delete(READ.keys().next().value as string);
+  READ.set(text, plain);
+  return plain;
 }
 
 // manifestOf reads an App document as the manifest the server cards read.
@@ -296,15 +307,15 @@ export function remoteApp(text: string | undefined): boolean {
   return !!m && (m.straza?.runtime?.kind || "remote") === "remote";
 }
 
-// punyBase is punyURL for a REST API server's base address, without the
-// slash a URL gains after a bare host, so the row shows the address the
+// punyBase is punyURL for a REST API server's base address and the token
+// address of its credential, without the slash a URL gains after a bare host, so the row shows the address the
 // document holds.
 export function punyBase(u: string): string {
   const p = punyURL(u);
   return p.endsWith("/") && !u.endsWith("/") ? p.slice(0, -1) : p;
 }
 
-const withPuny = (label: string, words: string) => (label === "Address" ? punyURL(words) : label === "Base address" ? punyBase(words) : words);
+const withPuny = (label: string, words: string) => (label === "Address" ? punyURL(words) : label === "Base address" || label === TOKEN_URL.label ? punyBase(words) : words);
 
 // appFacts reads a server's document in the server page's own words, for a
 // server the draft adds. remoteRps is the rate limit a remote server without
@@ -315,16 +326,16 @@ export function appFacts(doc: ManifestDoc, remoteRps: number | null): [string, s
   const cred = doc.straza?.credential;
   const ck = cred?.kind || "none";
   const lim = doc.straza?.limits || {};
-  const rows: [string, string][] = [["Transport", transportWords(kind)]];
+  const rows: [string, string][] = [["Description", doc.metadata?.description || ""], ["Transport", transportWords(kind)]];
   if (kind === "remote") rows.push(["Address", punyURL(rt.remote?.url || "")]);
   if (kind === "rest") rows.push(["Base address", punyBase(rt.rest?.baseUrl || "")]);
   if (kind === "command") rows.push(["Executable", rt.command?.exec || ""], ["Arguments", (rt.command?.args || []).join(" ")]);
   if (kind === "oci") rows.push(["Image", rt.oci?.image || ""]);
   rows.push(["Type", KIND_NAME[ck] || ck]);
+  if (ck === "service_token") rows.push(...tokenFacts(cred?.serviceToken).map((t): [string, string] => [t.label, withPuny(t.label, t.values.join(", "))]));
   if (ck !== "none") rows.push(["Sent as", sentWords(cred)]);
   if (callerKind(ck)) rows.push(["Agents with nothing of their own", agentsLine(cred)]);
   if (ck === "oauth") rows.push(["Provider", cred?.oauth?.provider || ""], ["Scopes", (cred?.oauth?.scopes || []).join(" ")]);
-  if (doc.metadata?.description) rows.push(["Description", doc.metadata.description]);
   // A REST API server has an exposure fact only when its document narrows it.
   if (kind !== "rest" || narrowed(doc)) rows.push(["Tools exposed", exposeWords(doc.straza?.exposure?.tools)]);
   rows.push(["Rate limit", rpsWords(lim.rps, kind, remoteRps)]);
@@ -335,8 +346,8 @@ export function appFacts(doc: ManifestDoc, remoteRps: number | null): [string, s
 // appRows are the Now and After rows of a server the draft changes, the
 // rows the Change sheets show, with remoteRps as appFacts takes it. A
 // caller that reads only the labels leaves it out.
-export function appRows(before: ManifestDoc, after: ManifestDoc, remoteRps: number | null = null): [string, string, string][] {
-  return changeRows(before, after, null, remoteRps).map(([label, was, now]) => [label, withPuny(label, was), withPuny(label, now)]);
+export function appRows(before: ManifestDoc, after: ManifestDoc, remoteRps: number | null = null): ChangeRow[] {
+  return changeRows(before, after, null, remoteRps).map(([label, was, now, ...changed]) => [label, withPuny(label, was), withPuny(label, now), ...changed]);
 }
 
 // RoleView is a Role document as the draft views read it. A row's covers

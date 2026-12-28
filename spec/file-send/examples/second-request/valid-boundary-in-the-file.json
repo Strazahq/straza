@@ -1,0 +1,24 @@
+{
+  "provenance": "doc spec/file-send/SPEC.md 2026-12-23 (written from the text of revision 1, not captured from strazad)",
+  "description": "The file holds a line that equals the closing boundary. The size of the file object says where the file ends, so the line is part of the file.",
+  "headers": {
+    "Content-Type": "multipart/related; boundary=straza-example-7Q2M; type=\"application/json\"",
+    "Content-Length": "464",
+    "Expect": "100-continue",
+    "Straza-Files": "1",
+    "Straza-File-Session": "0199f3a2-6c8d-7e21-9f30-4b5c6d7e8f02"
+  },
+  "files": [
+    {
+      "id": "f1",
+      "name": "mail.eml.txt",
+      "mimeType": "text/plain",
+      "size": 40,
+      "digest": {
+        "algorithm": "sha-256",
+        "value": "2ikgXfF3VlTSkZNh0Q_WgVwnvNCD2pkoLG1fWn84KRU"
+      }
+    }
+  ],
+  "body": "--straza-example-7Q2M\r\nContent-Type: application/json\r\n\r\n{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"tickets__file_add\",\"arguments\":{\"body\":{\"data\":{\"id\":\"f1\",\"name\":\"mail.eml.txt\",\"mimeType\":\"text/plain\",\"size\":40,\"digest\":{\"algorithm\":\"sha-256\",\"value\":\"2ikgXfF3VlTSkZNh0Q_WgVwnvNCD2pkoLG1fWn84KRU\"}}}}}}\r\n--straza-example-7Q2M\r\nContent-ID: <f1>\r\nContent-Type: text/plain\r\n\r\ntext\r\n--straza-example-7Q2M--\r\nmore text\r\n--straza-example-7Q2M--\r\n"
+}

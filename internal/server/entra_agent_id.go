@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"slices"
 
 	"github.com/strazahq/straza/internal/store"
 )
@@ -56,21 +57,27 @@ func userTypePhrase(userType string) string {
 	return "an unclassified identity with no user_type"
 }
 
-// entraAgentIDChanged drops the cached subject of each of the user's
-// sessions after a write changed the user's Entra agent id, so the next
-// call on this server checks in again and reads the new id. Another server
-// stops serving the old id once the agent holds a token from a check-in
-// that began after the change, because forToken compares the token's eai
-// claim, and serves a token from before it until it expires. The user's
-// client tokens stay, because an Entra provider keys them by the id and no
-// other provider's token depends on it. When the sessions cannot be listed,
-// every cached subject is dropped, so no session on this server keeps the
-// old id.
-func (a *App) entraAgentIDChanged(ctx context.Context, userID string) {
+// userFieldsChanged drops the cached subject of each of the user's sessions
+// after a write changed the user's fields named in changed, as userChanges
+// names them, when one of them is the sponsor or the Entra agent id. The
+// next call on this server then reads the user again, so none runs on the
+// connection of an old sponsor or as an old agent identity.
+//
+// Another server drops the subjects when it hears the user's identity
+// event. Until then it stops serving an old Entra agent id once the agent
+// holds a token from a check-in that began after the change, because
+// forToken compares the token's eai claim. The user's client tokens stay,
+// because an Entra provider keys them by the id and no other provider's
+// token depends on it. When the sessions cannot be listed, every cached
+// subject is dropped, so no session on this server keeps the old value.
+func (a *App) userFieldsChanged(ctx context.Context, userID string, changed []string) {
+	if !slices.Contains(changed, "sponsor") && !slices.Contains(changed, "entra_agent_id") {
+		return
+	}
 	sessions, err := a.store.Sessions().ListByUser(ctx, userID)
 	if err != nil {
 		n := a.subjects.dropAll()
-		a.reqlog(ctx).Warn("the Entra agent id of a user changed and the user's sessions could not be listed, so every cached subject was dropped and each session checks in again at its next call",
+		a.reqlog(ctx).Warn("the sponsor or the Entra agent id of a user changed and the user's sessions could not be listed, so every cached subject was dropped and each session checks in again at its next call",
 			"user", userID, "dropped", n, "err", err)
 		return
 	}

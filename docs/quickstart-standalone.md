@@ -39,16 +39,21 @@ In an empty directory:
 strazad serve --profile standalone
 ```
 
-The first boot prints the password of the `admin` account once, as a JSON log
-line:
+The first boot prints the passwords of the accounts `admin` and `break-glass`
+once. In a terminal, a block below the last line of the log shows them:
 
 ```text
-{"time":"…","level":"WARN","msg":"bootstrap admin created. Store this password now, it will not be shown again","username":"admin","password":"…"}
+First start. Straza shows these passwords only now, so save them:
+  admin         …
+  break-glass   …
+Sign in at http://127.0.0.1:8420/console/ as admin.
 ```
 
-A second line prints the password of the `break-glass` account, the emergency
-account that signs in at the server's own page when your identity provider is
-down. Store that one in your vault too. An administrator rotates it with
+Each password also stands in a JSON log line of its own. When the output goes to
+a file, a pipe or a service manager, those log lines are the only place. The
+`break-glass` account is the emergency account that signs in at the server's own
+page when your identity provider is down. Store its password in your vault too.
+An administrator rotates it with
 `strazactl users set-password break-glass --password '<new passphrase>'`. The
 identity manager cannot see or change the account.
 
@@ -93,10 +98,12 @@ revoke it under Settings, API tokens when you are done.
 ## 3. Apply a policy
 
 A fresh standalone store already carries the starter policy
-`standalone-starter`, which denies six spellings of `rm -rf` for
-everyone. The set below adds a deny for the role dev with its own reason. Both
-sets sit at priority 0, so the reason you see is block-rm's, because ties go to
-the set name that sorts first.
+`standalone-starter`, which denies six spellings of `rm -rf` and the sample
+command `echo straza-should-block-this` for everyone. The sample command only
+prints its own words, so you can try a deny that harms nothing. The set below
+adds a deny for the role dev with its own reason. Both sets sit at priority 0,
+so the reason you see is block-rm's, because ties go to the set name that sorts
+first.
 
 Save this as `block-rm.yaml`:
 

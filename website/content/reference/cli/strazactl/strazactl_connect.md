@@ -29,8 +29,8 @@ fingerprint. A server that uses sign-in needs the user's own browser, so nobody
 connects on their behalf. With no server named, the command lists the user's
 connections.
 
-A person connects their own account with straza connect, or on the Credentials tab
-of the self-service page at /self-service/credentials. strazactl disconnect takes
+A person connects their own account with straza connect, or under MCP servers
+on the self-service page at /self-service/servers. strazactl disconnect takes
 a connection away.
 
 --expires records the date the token stops working, as the provider shows it.

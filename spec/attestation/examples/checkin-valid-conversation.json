@@ -1,0 +1,9 @@
+{
+  "id_token": "${ID_TOKEN}",
+  "harness": { "name": "claude-code", "version": "2.1.0" },
+  "attestation": { "managed": false, "hashes": {} },
+  "client": { "version": "v2.5.0", "commit": "90c5228d" },
+  "host": "build-box-7",
+  "folder": "~/src/billing",
+  "conversation": "5f0c2e7a-91b4-4d3e-8a6f-2c7d1b9e0f45"
+}

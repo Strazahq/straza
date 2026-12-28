@@ -16,6 +16,58 @@ one JSON Schema cannot express. Registry-import fixtures live in
 `spec/conformance/registry/` (real registry `server.json` captures + golden
 imported manifests).
 
+Revision 19 (2026-12-27): an answer in UTF-16 is text (§9.6). Some APIs
+serve their reports as CSV in UTF-16 behind a byte order mark, and a
+platform that judges every answer as UTF-8 drops them. Only the text
+changes. The grammar and the schema stay as they are, and every earlier
+valid example parses unchanged. A platform of an earlier revision still
+drops such an answer and says that it is no text.
+
+Revision 18 (2026-12-24): a tool of the `rest` kind can send a file to an
+address that the API handed out in an earlier answer (§9.8). `request` gains
+`address`, which names the hosts and the tools that hand out the address,
+and stands in place of `path`. Additive: every earlier valid example parses
+unchanged. A platform of an earlier revision finds no path in such a tool,
+so it refuses the manifest, and it does not start a server whose stored
+manifest holds one. Every replica of a deployment runs this revision before
+the first such manifest is published. JSON Schema cannot hold a host against
+`baseUrl` or a tool that `from` names against the other tools, so the parser
+alone refuses those. Examples `valid-rest-address-*.yaml` and
+`invalid-rest-address-*.yaml` (derived from this revision's text, not fired:
+[doc]).
+
+Revision 17 (2026-12-24): the kind `service_token` gains the grant
+`self_signed`, for an API that has no token address and takes a short token
+its caller signs (§3). The block `serviceToken` gains `keyId`, `issuer`,
+`subject`, `audience` and `claims`. With `grant: assertion` a manifest may
+name `subject` and `audience` too, so the platform can ask for a token that
+acts for a person or whose audience is not the token address. Additive:
+every earlier valid example parses unchanged. A platform of an earlier
+revision refuses a manifest with the new grant when it is published. It
+starts a server whose stored manifest holds it, and every call of that
+server fails closed. With `grant: assertion` such a platform asks for the
+token without `subject` and `audience`, so the token acts for the client
+itself. Every replica of a deployment runs this revision before
+the first such manifest is published. Examples `valid-rest-self-signed-*.yaml`,
+`valid-rest-assertion-subject.yaml`, `invalid-rest-self-signed-*.yaml` and
+`invalid-rest-assertion-key-id.yaml` (derived from this revision's text and
+from Apple's and Google's published pages, not fired: [doc]).
+
+Revision 16 (2026-12-23): a tool of the `rest` kind can send a file. A body
+schema marks a string as a file with the keyword `x-straza-file`, and
+`request.encoding` gains `multipart`, `raw` and `related` (§9.7). With `raw`
+the body is one marked string, so its top `type` is `string`. How the file
+gets from the agent's machine to the platform is spec/file-send. Additive:
+every earlier valid example parses unchanged. The mark sits inside `body`
+and nowhere else, so a platform of an earlier revision refuses a manifest
+that carries it, and does not start a server whose stored manifest does,
+because it takes no keyword it does not know in a body. After a step back to
+such a platform the server is missing and never half working. Every replica
+of a deployment runs this revision before the first such manifest is
+published. Examples `valid-rest-file-*.yaml` and `invalid-rest-file-*.yaml`
+(derived from this revision's text and from published API descriptions, not
+fired against an API or a live platform: [doc]).
+
 Revision 15 (2026-12-13): section 9.6 says that the 401 the platform
 answers with an error of its own is a 401 to a request that carried a
 credential, the server's or a caller's, and that a redirect would carry
@@ -225,7 +277,8 @@ provider; a platform without a connect flow MUST validate and MUST fail
 calls closed while no grant exists), `token`
 (each caller's own pasted token, sealed under the caller's id, revision 4),
 or `service_token` (the server's own token, which the platform gets at a
-token address with the server's secret, revision 12).
+token address with the server's secret, revision 12, or signs itself with
+it, revision 17).
 `oauth` and `token` are the caller kinds.
 
 - A caller kind is valid on the `remote` and `rest` runtimes only. A
@@ -235,10 +288,12 @@ token address with the server's secret, revision 12).
   such a runtime even when a stored manifest says otherwise.
 - `service_token` (revision 12) is valid on the `rest` runtime only,
   because the platform itself makes the call that carries the token. It
-  requires the block `serviceToken: {grant, tokenUrl, clientId, scopes}`,
-  which no other kind may carry, and it MUST NOT carry `inject`, `oauth` or
-  `agents`. The token always travels as `Authorization: Bearer`. `grant` is
-  `secret` or `assertion`. `tokenUrl` follows the rules of `baseUrl` (§9.1).
+  requires the block `serviceToken: {grant, ...}`, which no other kind may
+  carry, and it MUST NOT carry `inject`, `oauth` or `agents`. The token
+  always travels as `Authorization: Bearer`. `grant` is `secret`,
+  `assertion` or `self_signed` (revision 17). `tokenUrl`, `clientId` and
+  `scopes` belong to `secret` and `assertion`: both need `tokenUrl` and
+  `clientId`. `tokenUrl` follows the rules of `baseUrl` (§9.1).
   Only its scheme, host and port are stored in the same canonical form,
   and its path is kept as written, a trailing slash included. That path
   holds only what `request.path` allows outside its places (§9.2):
@@ -247,7 +302,9 @@ token address with the server's secret, revision 12).
   rule of §9.5, without a line break or a tab.
   `scopes` holds at most 32 distinct entries, each 1 to 256 printable ASCII
   characters without a space, `"` or `\`. The token address comes from the
-  manifest and never from the stored secret.
+  manifest and never from the stored secret. `subject` and `audience` are
+  refused with `grant: secret`, and `keyId`, `issuer` and `claims` with any
+  grant but `self_signed`.
   - With `grant: secret` the platform runs the OAuth client credentials
     grant of RFC 6749 section 4.4 at `tokenUrl`. It authenticates the
     client with HTTP Basic from `clientId` and the stored secret, each
@@ -258,15 +315,40 @@ token address with the server's secret, revision 12).
   - With `grant: assertion` the platform runs the JWT bearer grant of RFC
     7523 section 2.1 at `tokenUrl`. The assertion is a JWT the platform
     signs with the stored private key using RS256. Its `iss` is `clientId`,
-    its `aud` is `tokenUrl`, its `scope` claim holds the scopes joined by
+    its `aud` is `audience` when the manifest names one and `tokenUrl`
+    otherwise, and its `sub` is `subject` when the manifest names one
+    (revision 17). Its `scope` claim holds the scopes joined by
     spaces and is left out when `scopes` is empty (revision 14), and it
     carries `iat` and `exp`.
+  - With `grant: self_signed` (revision 17) the platform asks nobody. It
+    signs a JWT with the stored private key and sends that as the token. The
+    block then holds `keyId`, `issuer`, `subject`, `audience` and `claims`,
+    each optional, but `issuer` or `subject` MUST be there, and `tokenUrl`,
+    `clientId` and `scopes` are refused.
+    - `keyId` is the `kid` of the header, `issuer` the claim `iss`,
+      `subject` the claim `sub` and `audience` the claim `aud`, written as
+      one string. Each holds 1 to 256 characters under the text rule of
+      §9.5, without a line break or a tab. An absent one leaves its member
+      out.
+    - `claims` holds at most 8 more claims, each a text of the same form. A
+      name holds 1 to 128 printable ASCII characters without a space, `"`
+      or `\`, and is none of `iss`, `sub`, `aud`, `iat`, `exp`, `nbf` and
+      `jti`.
+    - The key decides the algorithm: `ES256` for a P-256 key and `RS256` for
+      an RSA key of 2048 bits or more. The platform MUST refuse to store any
+      other value for such a server.
+    - The reference platform dates `iat` 60 seconds back, so that a clock
+      that runs a little fast does no harm, and sets `exp` 540 seconds after
+      `iat`. The manifest cannot change that. It signs a new token before
+      the old one ends and after a 401 of the API.
+    - The stored key belongs to the server. A role MUST NOT have one of its
+      own, because the manifest names one key id.
 
   `grant: secret` was fired against Keycloak 26.8.2 on 2026-12-12, which
   took the pair encoded as above and refused the raw pair: [live].
   `grant: assertion` was fired that day against a scratch token address
-  that checks the claims and the signature. Against Google it is derived
-  from RFC 7523 and from Google's published description, not fired: [doc].
+  that checks the claims and the signature. Against Google it was fired on a
+  production server, as read on 2026-12-23: [live].
 - `agents` (`own` default, `sponsor`, `shared`; caller kinds only, revision
   4) says what an agent with no row of its own runs on: nothing (`own`), its
   sponsor's own row when the sponsor allowed agents on it (`sponsor`), or
@@ -619,7 +701,9 @@ straza:
 `straza.runtime.rest` (revision 12) describes an HTTP API that the platform
 calls itself. Each tool of the block is one MCP tool of the server, and each
 call of it is one HTTP request below the base URL, made with the server's
-credential, so an agent never holds that credential.
+credential, so an agent never holds that credential. A tool that sends a
+file to an address the API handed out is the one exception (§9.8): its
+request goes to that address, and without the credential.
 
 ```yaml
 straza:
@@ -687,7 +771,8 @@ blocks MUST NOT appear.
   searches and the other methods change data. The platform announces
   `read` as the tool's read-only hint and `destructive` as its destructive
   hint. Policy does not read `access`.
-- `request` (required) holds the `method`, the `path` and the `encoding`.
+- `request` (required) holds the `method`, the `path` or the `address`
+  (§9.8), and the `encoding`.
   - `method` is `GET`, `POST`, `PUT`, `PATCH` or `DELETE`, in upper case.
   - `path` holds 1 to 1,024 characters and starts with `/`. Outside its
     places it holds only the characters RFC 3986 allows in a path: letters,
@@ -700,13 +785,14 @@ blocks MUST NOT appear.
     empty segment, except that one trailing slash is kept. A segment that
     holds a place holds no `%2e` or `%2E`, because an argument could turn
     it into `.` or `..`.
-  - `encoding` is `json`, `form` or `form_brackets`, and appears only with
-    a body. A tool with a body and no encoding uses `json`, and the
-    platform stores it so. `json` sends the body as JSON. `form` sends
-    each top-level property as one form field, and a list as one field
-    for each entry under the same name. `form_brackets` sends a member of
-    an object as `a[b]=v` and an entry of a list as `a[0]=v`, to any
-    depth.
+  - `encoding` is `json`, `form`, `form_brackets`, `multipart`, `raw` or
+    `related`, and appears only with a body. A tool with a body and no
+    encoding uses `json`, and the platform stores it so. `json` sends the
+    body as JSON. `form` sends each top-level property as one form field,
+    and a list as one field for each entry under the same name.
+    `form_brackets` sends a member of an object as `a[b]=v` and an entry of
+    a list as `a[0]=v`, to any depth. `multipart`, `raw` and `related`
+    (revision 16) send a file (§9.7).
 - `params` holds the tool's arguments (§9.3).
 - `body` is the JSON Schema of the request body (§9.4).
 - `responseHeaders` holds at most 8 HTTP tokens of 1 to 64 characters,
@@ -789,7 +875,8 @@ parameter that carries `fixed`.
 ### 9.4 The body
 
 `body` is allowed with `POST`, `PUT`, `PATCH` and `DELETE`. It is a JSON
-Schema whose top `type` is `object` or `array`. With `form` and
+Schema whose top `type` is `object` or `array`, and with the encoding `raw`
+`string` (§9.7). With `form` and
 `form_brackets` the top type is `object`. With `form`, every top-level
 property is a scalar, whose `type` names only `string`, `integer`,
 `number`, `boolean` or `null`, or a list of scalars, whose `type` is
@@ -800,8 +887,9 @@ A body schema holds only these keywords: `type`, `title`, `description`,
 `properties`, `required`, `additionalProperties`, `items`, `enum`, `const`,
 `default`, `format`, `minimum`, `maximum`, `exclusiveMinimum`,
 `exclusiveMaximum`, `multipleOf`, `minLength`, `maxLength`, `minItems`,
-`maxItems`, `minProperties`, `maxProperties` and `uniqueItems`. Any other
-keyword is refused, with the tool and the place in the body named.
+`maxItems`, `minProperties`, `maxProperties`, `uniqueItems` and
+`x-straza-file` (§9.7). Any other keyword is refused, with the tool and the
+place in the body named.
 Composition, references and `pattern` are the common ones.
 
 - `type` is one name or a list of distinct names out of `object`, `array`,
@@ -832,9 +920,9 @@ Composition, references and `pattern` are the common ones.
   schema that does not set `additionalProperties` to false lets a caller
   add properties, so before it sends a request the platform MUST also
   refuse a call whose body holds a top-level property of that name
-  (revision 13). With the encodings `form` and `form_brackets` it MUST
-  refuse as well a top-level property whose name reads as `_method` the way
-  PHP reads a form name: the name ends at its first NUL character, its
+  (revision 13). With the encodings `form`, `form_brackets` and `multipart`
+  it MUST refuse as well a top-level property whose name reads as `_method`
+  the way PHP reads a form name: the name ends at its first NUL character, its
   leading spaces are dropped, and then each space, each `.` and each `[`
   is read as `_`.
 - A value under `enum`, `const` or `default` that YAML reads as a date is
@@ -894,6 +982,12 @@ for each call, after the checks of §9.2 to §9.4.
   headers `responseHeaders` names. It MUST NOT cut a longer answer and
   hand on the part, because cut JSON misleads. It refuses the answer and
   says to ask for less.
+- A body is text when it is valid UTF-8, or, since revision 19, when it
+  starts with a UTF-16 byte order mark and at least one character of
+  well-formed UTF-16 without a NUL follows. The platform hands on UTF-16 as
+  UTF-8 without the mark, and `maxResponseBytes` bounds both the bytes
+  received and that UTF-8. Only the mark decides, so a `charset` in
+  `Content-Type` changes nothing.
 - An answer with a status that is not 2xx is the API's answer to the call,
   and the platform does not send the call again. The reference platform
   hands the status and, on a 4xx or 5xx answer, the body's text to the
@@ -901,3 +995,145 @@ for each call, after the checks of §9.2 to §9.4.
   its own and without the body: a 401 to a request that carried a
   credential, the server's or a caller's, and a 429. The events specification, revision 87,
   says how each answer ends in the audit record.
+
+### 9.7 A file
+
+Revision 16. The keyword `x-straza-file` marks a string of a body as a file.
+The agent gives the path of a file on its machine in that place, and the
+platform sends the file's bytes in the place of the string. spec/file-send
+says how the file gets from the agent's machine to the platform, and its
+section 3.3 says how both read a file's type from its first bytes.
+
+```yaml
+request: {method: POST, path: '/upload/{package}/bundles', encoding: raw}
+body:
+  type: string
+  description: The app bundle.
+  x-straza-file:
+    types: [application/zip]
+    maxBytes: 200000000
+    sendAs: application/octet-stream
+```
+
+- `types` (required) lists 1 to 32 types the file may have, so that a person
+  who reviews the manifest can read them all. An entry is a type in lower
+  case without parameters, such as `application/pdf`, a wildcard for one
+  kind, such as `image/*`, or `*/*` for a file of every type.
+  `application/octet-stream` is refused, because every file would fit it.
+- `maxBytes` (required) is the largest file in bytes, from 1 to
+  5,368,709,120.
+- `as` is the spelling of the file as text, with the encoding `json` only:
+  `base64` with padding, `base64url` without padding, or `dataUrl`, which is
+  `data:<type>;base64,` followed by the base64 text. An absent `as` reads as
+  `base64`.
+- `sendAs` is the type the API is told in place of the file's own, for an API
+  that takes one type for every file. It does not change what `types` lets
+  through.
+
+The keyword stands on a schema whose `type` is `string` and that holds no
+other keyword but `title` and `description`, because the agent gives a path
+there and not the text that the API gets. It stands below `properties` or
+`items`, or on the body itself with the encoding `raw`. It stands nowhere
+below `additionalProperties`, because the document would not name the
+argument.
+
+The encoding says where the file goes:
+
+| `encoding` | The body schema | The request |
+|---|---|---|
+| `json` | Marked strings at any depth and in lists. | The file as text in the place of the string. |
+| `multipart` | An object. Each property is a scalar or a marked string, and `additionalProperties` is a boolean or a scalar. | `multipart/form-data`. Each property is one field under its name, and a marked one is the file, with its name and its type. |
+| `raw` | One marked string. | The file is the whole body, and `Content-Type` is its type. |
+| `related` | An object with exactly two properties, one of type `object` with no mark in it and one marked string. `additionalProperties` is absent or false. | `multipart/related`. The object comes first as `application/json`, then the file with its type. |
+
+A scalar is the one of §9.4. The type the API is told is `sendAs` when the
+mark holds one, and the file's own otherwise.
+
+- A tool with a mark is not `read`, and its method is `POST`, `PUT` or
+  `PATCH`. The encodings `form` and `form_brackets` carry no mark.
+- With `raw` and `related` a call always needs its file, whatever `required`
+  says. With `json` and `multipart` the schema's `required` says it.
+- A call holds at most 10 files.
+- The platform MUST refuse a call in which a marked string holds anything but
+  the file object of spec/file-send, and it MUST do so before it asks a
+  person to approve the call.
+- The platform MUST NOT send the bytes of a file that does not fit `types`,
+  is larger than `maxBytes` or differs from its file object as a whole
+  request. It breaks the request off instead.
+- The bytes of a file do not count against the bound of §9.6 on the request.
+
+In the tool that a platform announces, the marked string keeps the keyword,
+so that the program on the agent's machine finds it. The reference platform
+adds these sentences to the string's own description: "Give the path of a
+file in the folder you work in. Straza sends the file itself. Allowed:
+<types>, at most <size>."
+
+### 9.8 An address the API hands out
+
+Revision 18. Some APIs take a file in three steps: a request reserves the
+upload and its answer holds an address, the bytes go to that address, and a
+last request says that the upload is done. The first and the last step are
+tools like any other. For the step between them `request` names `address` in
+place of `path`:
+
+```yaml
+- name: upload_send
+  access: write
+  description: Sends the file to the address that a reserve tool answered.
+  request:
+    method: PUT
+    encoding: raw
+    address:
+      hosts: ['*.blobstore.apple.com']
+      from:
+        asset_image_reserve: data.attributes.uploadOperations[].url
+        review_attachment_reserve: data.attributes.uploadOperations[].url
+  body: {type: string, description: The file., x-straza-file: {types: [image/png, application/pdf], maxBytes: 20000000}}
+```
+
+- The tool takes one more argument, the required string `address`. The agent
+  passes the address on from the answer of another tool.
+- `hosts` (required) lists 1 to 8 hosts, each a host name in lower case with
+  two or more labels, or `*.` in front of one for every host below it. The
+  last label holds a letter. A host MUST NOT cover the host of `baseUrl`: a
+  request to the API itself needs a path, so that a person sees which one it
+  is.
+- `from` (required) holds 1 to 16 members. The name of each is a tool of this
+  manifest with a `path`, and its value is the place of the address in the
+  JSON answer of that tool: the names from the outside in, with dots between
+  them and `[]` after a list, such as `data.items[].url`. A place holds 1 to
+  256 bytes and at most 10 names, and `[]` stands alone in front when the
+  answer itself is a list. Such a tool has a `maxResponseBytes` of at most
+  1,048,576.
+- `method` is `PUT` or `POST`, `encoding` is `raw` or `multipart`, and the
+  body marks a file (§9.7). Parameters stand in a header only. A parameter
+  named `address` is refused.
+- The platform MUST refuse an address that is not `https`, that carries a
+  user or a port other than 443, that is longer than 8,192 bytes or whose
+  host is not one of `hosts`.
+- The platform MUST refuse an address that no tool in a `from` of this
+  manifest answered to a call of the same caller through this platform,
+  because a storage host often serves every customer of its vendor, and
+  anybody can make an upload address there. The reference platform marks an
+  address when it hands on the answer: it appends a fragment, `#straza-` and
+  22 characters, which only the platform can compute, and it changes nothing
+  else in the answer. The mark stands for this server, this caller and this
+  address. It marks at most 100 addresses of one answer. An HTTP client does
+  not send a fragment, so the address still works for one.
+- It MUST make these checks before it asks a person to approve the call.
+- The platform MUST send the path and the query of the address byte for
+  byte, because a signature covers them. It MUST NOT follow a redirect.
+- The request MUST NOT carry the server's credential, a caller's credential
+  or a header of `headers`.
+- The query of such an address lets its holder write one object at the
+  vendor, so the platform leaves it out of the records of the call and of
+  what an approver reads of it. An approval still counts for that one
+  address. An address that a caller copies into another argument, or into a
+  call of another tool, stays there as it is, because a platform that hides
+  it there would let a caller hide any text behind such an address.
+- The reference platform adds the MD5 and the SHA-256 of each file to the
+  answer, both in hex, because the last step of some APIs asks for one.
+
+Everything else of §9.6 and §9.7 holds: one call is one request, the file's
+type, size and SHA-256 are checked while it passes, and the API never gets
+the end of a file that does not fit.

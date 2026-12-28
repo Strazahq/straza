@@ -79,6 +79,16 @@ type adminStanding struct {
 	// instead of a minted role: it spans every server's own objects, and
 	// this is the sentence for anything that belongs to no server.
 	AreaRefusal string
+	// ReaderRoles is set when Full comes from a grant that lacks apps:write,
+	// which opens a read of every server and a change of none: the ids of
+	// the roles the caller holds, empty for an admin API token. The servers
+	// list alone reads it, for may_change and what follows from it, and no
+	// refusal does.
+	ReaderRoles map[string]bool
+	// CoversEvery is set when a grant lets the caller give a role of any
+	// server every object: apps:write, or identity:write, which makes such
+	// a role. The servers list alone reads it, for may_cover_every.
+	CoversEvery bool
 }
 
 type standingCtxKey struct{}
@@ -94,6 +104,24 @@ func standingFrom(ctx context.Context) adminStanding {
 		return st
 	}
 	return adminStanding{Full: true}
+}
+
+// readRights is what the caller of an authorized admin request may read. A
+// handler whose answer holds parts of other areas than its route's leaves
+// out each part whose area mayRead refuses.
+type readRights struct {
+	grants map[string]bool // "area:verb"
+	root   bool
+	token  bool // an admin API token, and not a person
+}
+
+type readRightsCtxKey struct{}
+
+// mayRead reports whether the caller of the request may read area. A
+// request that did not come through requireAdmin may read none.
+func mayRead(ctx context.Context, area string) bool {
+	rr, _ := ctx.Value(readRightsCtxKey{}).(readRights)
+	return rr.root || rr.grants[area+":read"]
 }
 
 // adminPrincipal is an authenticated admin request: the audit actor, the
@@ -160,6 +188,16 @@ func scopeRefusal(token bool, needed string) string {
 	return fmt.Sprintf("your admin roles lack the scope %s, which this route needs. Ask an administrator for a role that grants it.", needed)
 }
 
+// partRefusal is the sentence that refuses the caller of ctx one part of a
+// route they may read otherwise, whose scope needed their grants lack. part
+// opens the sentence, such as "The filter host needs".
+func partRefusal(ctx context.Context, part, needed string) string {
+	if rr, _ := ctx.Value(readRightsCtxKey{}).(readRights); rr.token {
+		return fmt.Sprintf("%s the scope %s, which this admin API token lacks. A token's scopes cannot be changed, so mint one that holds it.", part, needed)
+	}
+	return fmt.Sprintf("%s the scope %s, which your admin roles lack. Ask an administrator for a role that grants it.", part, needed)
+}
+
 // codingHarnessRefusal is the sentence a session that a coding harness
 // checked in reads on every admin route.
 const codingHarnessRefusal = "this session belongs to the coding harness %q, and a coding harness cannot use the admin API. " +
@@ -203,7 +241,8 @@ func (a *App) refuseCodingHarness(w http.ResponseWriter, r *http.Request, p admi
 // every straza.audit.admin event emitted downstream names it (emitEventCtx),
 // so admin mutations are never anonymous in the chain. A change refused
 // with 403 after the caller is authenticated, here or in the handler, writes
-// one admin.refused record (watchRefusals).
+// one admin.refused record (watchRefusals). The context also says what the
+// caller may read in other areas (mayRead).
 func (a *App) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		p, ok := a.authenticateAdmin(w, r)
@@ -219,7 +258,9 @@ func (a *App) requireAdmin(next http.HandlerFunc) http.HandlerFunc {
 			apiError(w, http.StatusForbidden, refusal)
 			return
 		}
-		a.serveAdmin(w, r.WithContext(withActor(r.Context(), p.actor)), next)
+		ctx := context.WithValue(withActor(r.Context(), p.actor), readRightsCtxKey{},
+			readRights{grants: p.scope.Grants, root: p.root, token: p.roles == nil})
+		a.serveAdmin(w, r.WithContext(ctx), next)
 	}
 }
 
@@ -271,7 +312,7 @@ func (a *App) requireServerAdmin(next http.HandlerFunc) http.HandlerFunc {
 		ctx := withActor(r.Context(), p.actor)
 		allowed, refusal := a.areaAllows(p, r)
 		if allowed {
-			a.serveAdmin(w, r.WithContext(withStanding(ctx, adminStanding{Full: true})), next)
+			a.serveAdmin(w, r.WithContext(withStanding(ctx, adminStanding{Full: true, ReaderRoles: readerRoles(p), CoversEvery: coversEvery(p)})), next)
 			return
 		}
 		if p.roles == nil {
@@ -282,6 +323,7 @@ func (a *App) requireServerAdmin(next http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		st.CoversEvery = coversEvery(p)
 		if r.PathValue("id") != "" {
 			row, ok := a.serverAdminTarget(w, r, st)
 			if !ok {

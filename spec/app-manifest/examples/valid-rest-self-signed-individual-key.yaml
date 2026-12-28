@@ -1,0 +1,41 @@
+# App Store Connect with an individual key (revision 17): Straza signs a short
+# token with the stored private key and sends it with every call. The header
+# holds the key id, and the claims are sub, which is user for every individual
+# key, and aud, beside the two times.
+# The form of the token is Apple's page "Generating Tokens for API Requests",
+# and the paths are those of "List Apps" and "Read App Information", all below
+# https://developer.apple.com/documentation/appstoreconnectapi and read on
+# 2026-12-24. The descriptions are written for this example. Derived from the
+# published pages, not fired. The key id is made up.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: appstore
+server:
+  name: example/appstore
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.appstoreconnect.apple.com
+      tools:
+        - name: apps_list
+          access: read
+          description: Lists the apps that the key can see.
+          request: {method: GET, path: /v1/apps}
+          params:
+            limit: {in: query, type: integer, description: How many apps to answer at most.}
+        - name: apps_get
+          access: read
+          description: Gets one app.
+          request: {method: GET, path: '/v1/apps/{id}'}
+          params:
+            id: {in: path, type: string, required: true, description: The id of the app as apps_list answers it.}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: self_signed
+      keyId: ABC123DEFG
+      subject: user
+      audience: appstoreconnect-v1

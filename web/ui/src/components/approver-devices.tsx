@@ -12,10 +12,11 @@ import { EmptyState } from "@/components/empty-state";
 import { FetchError, RefusedError } from "@/components/error-state";
 import { HelpTip } from "@/components/help-tip";
 import { Chip, Pill } from "@/components/chip";
+import { DeviceState } from "@/components/device-state";
 import { KIND_ICON, KindTile } from "@/components/kind-icon";
 import { Segmented } from "@/components/segmented";
 import { type ApiError, type ApproverDeviceRow, listApproverDevices, revokeApproverDevice } from "@/lib/api";
-import { DEVICE_FILTERS, type DeviceFilter, deviceMatches, deviceNeedsLook, devicePasses, deviceSeenAt, shortID } from "@/lib/approval-model";
+import { DEVICE_FILTERS, type DeviceFilter, canApprove, canConfirm, deviceMatches, deviceNeedsLook, devicePasses, deviceSeenAt, shortID } from "@/lib/approval-model";
 import {
   BY_PUSH,
   CANCEL,
@@ -54,12 +55,18 @@ import {
   isHardware,
   isPhone,
   kindBadge,
+  lastConfirmingLine,
+  lastPhoneLine,
   matchWords,
   peopleWords,
   revokeBody,
+  revokeEndedBody,
   revokeName,
   revokeTitle,
+  revokeWaitingBody,
+  revokedEndedToast,
   revokedToast,
+  revokedWaitingToast,
   showDevices,
   shownWords,
 } from "@/lib/approval-words";
@@ -80,11 +87,12 @@ import { absTime, agoWord } from "@/lib/words";
 const DANGER_BUTTON = "border-danger text-danger hover:bg-danger-bg hover:text-danger";
 const SMALL = "text-caption leading-snug text-muted-foreground";
 const POLL_MS = 15000;
+// The Device column holds the chip of a device that waits to be allowed.
 // The widths leave the Notified column the rest of a 1280 px page, which
 // would be nothing at all with wider siblings. FLOOR keeps about 140 px for
 // it in a narrow window, where the table scrolls inside its box.
-const WIDTHS: Record<string, string> = { device: "210px", person: "200px", key: "150px", enrolled: "96px", seen: "96px", revoke: "88px" };
-const FLOOR = "984px";
+const WIDTHS: Record<string, string> = { device: "232px", person: "200px", key: "150px", enrolled: "96px", seen: "96px", revoke: "88px" };
+const FLOOR = "1006px";
 // DEVICES_TAB is the tab's own label, which names its help icon.
 const DEVICES_TAB = TABS.find((t) => t.key === "devices")?.label || "";
 const LABELS: Record<string, string> = {
@@ -112,6 +120,24 @@ type State =
 // personOf names whose device a row is, falling back to the identifier
 // when the server answered no username.
 const personOf = (d: ApproverDeviceRow) => d.username || shortID(d.user_id);
+
+// revokeWords is what the revoke of a device does, as the dialog says it
+// before and the toast after. Only a device that is allowed ever approved.
+const revokeWords = (d: ApproverDeviceRow): { body: string; toast: string } => {
+  const person = personOf(d);
+  if (d.state === "pending") return { body: revokeWaitingBody(person), toast: revokedWaitingToast(deviceName(d)) };
+  if (d.state === "ended") return { body: revokeEndedBody(person), toast: revokedEndedToast(person) };
+  return { body: revokeBody(person), toast: revokedToast(person, deviceName(d)) };
+};
+
+// unconfirmedNext is the line under the revoke of a phone that leaves its
+// person with no phone to allow a new device on, and "" for any other revoke.
+// A phone that waits to be allowed is none yet.
+const unconfirmedNext = (d: ApproverDeviceRow, all: ApproverDeviceRow[]) => {
+  const others = all.filter((x) => x.id !== d.id && x.user_id === d.user_id && isPhone(x) && canApprove(x));
+  if (!isPhone(d) || !canApprove(d) || others.some(canConfirm)) return "";
+  return (others.length ? lastConfirmingLine : lastPhoneLine)(personOf(d));
+};
 
 export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
   const [state, setState] = React.useState<State>({ kind: "loading" });
@@ -161,7 +187,7 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
     setRefusal(null);
     try {
       await revokeApproverDevice(row.id);
-      notify.ok(revokedToast(personOf(row), deviceName(row)));
+      notify.ok(revokeWords(row).toast);
       setAsk(null);
       load();
       onChanged();
@@ -182,6 +208,8 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
           <KindTile kind={isPhone(row.original) ? "phone" : "browser"} />
           <span className="flex min-w-0 flex-col gap-0.5">
             <b className="whitespace-normal break-words font-semibold text-foreground" data-device-name>{deviceName(row.original)}</b>
+            {/* A device that can approve is the normal row, and only the other two states get a chip. */}
+            {!canApprove(row.original) && <DeviceState state={row.original.state} until={row.original.pending_until} />}
             <span className="flex flex-wrap items-center gap-1.5">
               <Pill data-device-kind={kindBadge(row.original)}>{kindBadge(row.original)}</Pill>
               {isPhone(row.original) && <Pill data-device-app={appWords(row.original)}>{appWords(row.original)}</Pill>}
@@ -225,7 +253,7 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
       header: plain<ApproverDeviceRow>(DEVICE_COLUMN.notified, NOTIFIED_HELP),
       cell: ({ row }) => (row.original.push_routes > 0
         ? <span className="text-text-2" data-notified={BY_PUSH}>{BY_PUSH}</span>
-        : (
+        : canApprove(row.original) && (
           <span className="flex flex-col items-start gap-0.5 whitespace-normal">
             <Chip tone="warn" data-notified={MUST_CHECK}>{MUST_CHECK}</Chip>
             <span className={SMALL}>{MUST_CHECK_LINE}</span>
@@ -256,7 +284,10 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
   // so a code minted while a read was failing survives the recovery.
   const sheet = <EnrollSheet open={adding} onOpenChange={setAdding} onMinted={load} />;
   const all = state.kind === "ready" ? state.rows : [];
-  const person = ask ? personOf(ask) : "";
+  // asked is the row the dialog is about as the list last read it, because a
+  // device that waits can be allowed or denied while the dialog is open.
+  const asked = ask && (all.find((d) => d.id === ask.id) || ask);
+  const unconfirmed = asked ? unconfirmedNext(asked, all) : "";
   const now = Date.now();
   const counts = Object.fromEntries(DEVICE_FILTERS.map((f) => [f, all.filter((d) => devicePasses(d, f, now)).length])) as Record<DeviceFilter, number>;
   // The list is held whole, so the chips and the search narrow it here and
@@ -353,10 +384,11 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
             <AlertDialogTitle>{revokeTitle(ask ? deviceName(ask) : "")}</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <span className="flex flex-wrap items-center gap-1 text-dense text-muted-foreground">
-                {revokeBody(person)}
+                {asked && revokeWords(asked).body}
                 <HelpTip label={REVOKE_DEVICE} text={REVOKE_HELP} />
               </span>
             </AlertDialogDescription>
+            {unconfirmed && <p className="m-0 text-dense leading-relaxed text-foreground" data-last-phone>{unconfirmed}</p>}
           </AlertDialogHeader>
           {refusal && <RefusedError subject={REVOKE_DEVICE} message={refusal} />}
           <AlertDialogFooter>
@@ -364,7 +396,7 @@ export function DevicesTab({ addRequest, onChanged }: DevicesProps) {
             <AlertDialogAction
               className={DANGER_FILL}
               aria-busy={busy || undefined}
-              onClick={(e) => { e.preventDefault(); if (ask && !busy) void revoke(ask); }}
+              onClick={(e) => { e.preventDefault(); if (asked && !busy) void revoke(asked); }}
             >
               {busy && <Loader2Icon className="animate-spin" />} {REVOKE_DEVICE}
             </AlertDialogAction>

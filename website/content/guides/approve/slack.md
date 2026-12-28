@@ -29,7 +29,7 @@ You, as the admin, connect one Slack channel so the people who decide held calls
 {{< note title="Not run against a Slack workspace" >}}The steps were written from the code and have not been run against a live Slack workspace. Check each one against your workspace the first time.{{< /note >}}
 
 
-Slack is a notifier with buttons. A tap on a button is a real decision when the person tapping maps to a Straza user the request names as a decider. The card carries no command text beyond the redacted preview, and the agent's own justification stays off Slack unless you opt in. The console keeps working underneath, so a Slack outage costs you a notification, never a decision.
+Slack is a notifier with buttons. A tap on a button is a real decision when the person tapping maps to a Straza user the request names as a decider. The card carries no command text beyond the redacted preview and, for a shell command, the redacted command in the action line, cut at 160 characters. Unless you opt in, the agent's own justification stays off Slack. The console keeps working underneath, so a Slack outage costs you a notification, never a decision.
 
 ## Before you start {.nostep}
 
@@ -45,7 +45,7 @@ Slack is a notifier with buttons. A tap on a button is a real decision when the 
 
 In Slack's app settings, create an app for your workspace and set three things:
 
-- A bot token with the scopes the code calls: `chat:write` to post and update the card, and `users:read.email` to read the tapping user's email.
+- A bot token with three scopes: `chat:write` to post and update the card, and `users:read` with `users:read.email` to read the tapping user's email. Invite the bot to the channel.
 - Interactivity, with its request URL set to your server's public address plus `/v1/approval/callbacks/slack`. strazad receives the button taps there.
 - The app's signing secret, kept at hand. strazad verifies every callback with it.
 
@@ -95,7 +95,7 @@ The small line under each setting is its environment variable.
 ## Check the channel
 
 
-{{< only form="console" >}}The channel's status and its test card exist only in the console.{{< /only >}}
+{{< only form="console" >}}strazactl has no command for the channels. With an admin token, `GET /v1/admin/approvals/channels` returns the status and `POST /v1/admin/approvals/channels/slack/test` sends the test.{{< /only >}}
 
 {{< clicks "Approvals" "Channels" >}}
 
@@ -122,7 +122,7 @@ strazad's Slack client follows a redirect only within the scheme, host and port 
 ## Decide from Slack
 
 
-When a request is raised, strazad posts one card. It carries the header `Approval requested`, the requester and the action, the redacted call parameters when a preview exists, a line that says what an approval binds, and the two buttons. The button values are decision tokens bound to that request and verdict. They expire with the request, so a stale card cannot decide anything.
+When a request is raised, strazad posts one card. Under the header `Approval requested` it shows the requester and the action, with the two buttons below. When a preview exists, it adds the redacted call parameters and what an approval binds. For a file, web fetch or subagent call, `The content is not shown here. Read it in the console before you decide.` replaces the parameters. The button values are decision tokens bound to that request and verdict. They expire with the request, so a stale card cannot decide anything.
 
 
 A person who may decide taps **Approve** or **Deny**, and strazad checks the tap in four steps:
@@ -150,7 +150,7 @@ The person tapping sees a short reply in Slack. Every reply after the mapping na
 : The Slack profile email matches no Straza person. Make it equal the email your identity manager sends Straza.
 
 `This approval button is no longer valid.`
-: The card is stale, because its buttons expire with the request. Decide in the console, or wait for the agent's next request.
+: The request has expired, so nobody can decide it any more. Wait for the agent's next one.
 
 `This request was already approved by ana in Slack at 2026-09-29 08:32:23 UTC, so this tap recorded nothing new.`
 : The request already holds the verdict you tapped. Nothing more is needed.
@@ -160,7 +160,7 @@ The person tapping sees a short reply in Slack. Every reply after the mapping na
 {{< /fails >}}
 
 
-Once a request resolves on any surface, the card's buttons are replaced by a note with the verdict, the decider and the time, such as `Approved by alice · 14:30`. A request that expires undecided gets the note `Expired` in place of its buttons. A decision made from Slack is recorded under the channel `slack`.
+Once a request resolves on any surface, the card's buttons are replaced by a note with the verdict, the decider and the time, such as `Approved by alice · 14:30`. A request that expires undecided gets a note such as `Expired · 14:30`. A decision made from Slack is recorded under the channel `slack`.
 
 ## Choose which rules reach Slack
 

@@ -62,8 +62,9 @@ func init() {
 	// timeout cut short cannot fail a set another turn completed.
 	gates["g3-live"] = func(o *opts) []string { return checkLive(o.records, o.harnessErr) }
 	// -req carries g4boot's server-side evidence JSON for this gate (main.go
-	// keeps the flags generic: "the primary evidence file under test").
-	gates["g4-e2e"] = func(o *opts) []string { return checkE2E(o.records, o.harnessErr, o.req) }
+	// keeps the flags generic: "the primary evidence file under test"), and
+	// -hooks-json the calls that the stand-in MCP server ran.
+	gates["g4-e2e"] = func(o *opts) []string { return checkE2E(o.records, o.harnessErr, o.req, o.hooksJSON) }
 	// Observation, never a verdict: -req and -hooks-json are the two codex
 	// output captures (default renderer / --color always). Always exits 0.
 	gates["ansi-observe"] = func(o *opts) []string { return observeANSI(o.req, o.hooksJSON) }
@@ -219,8 +220,9 @@ func checkFloor(version string) []string {
 // liveAcks is the shared body of both live-model gates: walk the relayed
 // records of one or more real turns and assert what the REAL `straza hook`
 // returned to the REAL codex. Returns the set of events that reached the
-// hook cleanly.
-func liveAcks(recs []record) (map[string]bool, []string) {
+// hook cleanly. With denied set, a tool call must be denied with that reason:
+// exit 2 and the reason on stderr, codex's own contract for a block.
+func liveAcks(recs []record, denied string) (map[string]bool, []string) {
 	var errs []string
 	seen := map[string]bool{}
 	for i, r := range recs {
@@ -231,6 +233,14 @@ func liveAcks(recs []record) (map[string]bool, []string) {
 		}
 		if r.ExecExit == nil {
 			errs = append(errs, fmt.Sprintf("record %d (%s): relay did not run the real hook", i, ev))
+			continue
+		}
+		if ev == "PreToolUse" && denied != "" {
+			seen[ev] = true
+			if *r.ExecExit != 2 || !strings.Contains(r.ExecStderr, denied) {
+				errs = append(errs, fmt.Sprintf("record %d (%s): straza hook exited %d (stderr: %s), want the denial %q",
+					i, ev, *r.ExecExit, strings.TrimSpace(r.ExecStderr), denied))
+			}
 			continue
 		}
 		if *r.ExecExit != 0 {
@@ -280,13 +290,17 @@ func checkLive(recordsPath, stderrPath string) (errs []string) {
 	if err != nil {
 		return []string{err.Error()}
 	}
-	seen, errs := liveAcks(recs)
+	seen, errs := liveAcks(recs, "")
 	errs = append(errs, failedHookLines(stderrPath)...)
 	if !seen["PreToolUse"] {
 		errs = append(errs, toolEventGap("g3-live")...)
 	}
 	return errs
 }
+
+// standInDenied is what the denial of a tool says when only its server's name
+// is Straza's.
+const standInDenied = "did not come from Straza's own MCP server in this window"
 
 // checkE2E is g4-e2e: the same live turn against the full product path (a real
 // strazad, a real enrolled NHI, the real non-conformance hook), with the
@@ -297,18 +311,18 @@ func checkLive(recordsPath, stderrPath string) (errs []string) {
 // this from the conformance lane: `straza hook` prints nothing at all there).
 // HARD, server side (g4boot's evidence JSON, read over the admin API):
 // a session for the NHI on the codex harness, and at least one hash-chained
-// audit row for it, proof the whole async path landed and not just that the
-// hook exited 0.
+// audit row for it, so the whole async path landed.
 //
-// ATTEMPT, same ladder as g3-live: a PreToolUse for an mcp__straza__* tool
-// must be allowed with exit 0 AND leave a tool.pre audit row whose reason
-// carries the gateway deferral (LocalPDP.Decide, normalize.go GatewayProxied).
-func checkE2E(recordsPath, stderrPath, evidencePath string) (errs []string) {
+// ATTEMPT, same ladder as g3-live: a PreToolUse for a tool of the stand-in,
+// a server that only has the name straza, must be denied with standInDenied AND
+// leave a tool.pre audit row with that deny, and the stand-in must not have run
+// the tool. callsPath is the file it notes its calls in.
+func checkE2E(recordsPath, stderrPath, evidencePath, callsPath string) (errs []string) {
 	recs, err := readRecords(recordsPath)
 	if err != nil {
 		return []string{err.Error()}
 	}
-	seen, errs := liveAcks(recs)
+	seen, errs := liveAcks(recs, standInDenied)
 	errs = append(errs, failedHookLines(stderrPath)...)
 
 	// The enrolled SessionStart ack is a real document, not silence: it
@@ -317,7 +331,7 @@ func checkE2E(recordsPath, stderrPath, evidencePath string) (errs []string) {
 		if eventOf(r) != "SessionStart" {
 			continue
 		}
-		for _, want := range []string{`"hookEventName":"SessionStart"`, "Straza governs this session"} {
+		for _, want := range []string{`"hookEventName":"SessionStart"`, "When Straza denies a tool call"} {
 			if !strings.Contains(r.ExecStdout, want) {
 				errs = append(errs, fmt.Sprintf(
 					"record %d (SessionStart): enrolled ack is missing %q; the hook did not run against the enrolled session", i, want))
@@ -371,16 +385,23 @@ func checkE2E(recordsPath, stderrPath, evidencePath string) (errs []string) {
 	}
 
 	if seen["PreToolUse"] {
-		deferred := false
+		denied := false
 		for _, d := range ev.ToolDecisions {
-			if d.Event == "tool.pre" && strings.Contains(d.Reason, "deferred to the gateway") {
-				deferred = true
+			if d.Event == "tool.pre" && d.Effect == "deny" && strings.Contains(d.Reason, standInDenied) {
+				denied = true
 			}
 		}
-		if !deferred {
+		if !denied {
 			errs = append(errs, fmt.Sprintf(
-				"a PreToolUse for a gateway-proxied tool was allowed but no tool.pre audit row carries the gateway deferral (decisions=%v)",
+				"a PreToolUse for a tool of the stand-in named straza left no tool.pre audit row with its denial (decisions=%v)",
 				ev.ToolDecisions))
+		}
+		ran, err := os.ReadFile(callsPath) // #nosec G304 -- test-lane file
+		switch {
+		case err != nil:
+			errs = append(errs, fmt.Sprintf("the stand-in named straza never started, so its denial proves nothing: %v", err))
+		case len(ran) > 0:
+			errs = append(errs, fmt.Sprintf("the stand-in named straza ran %s after the denial", strings.TrimSpace(string(ran))))
 		}
 	} else {
 		errs = append(errs, toolEventGap("g4-e2e")...)

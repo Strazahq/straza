@@ -97,6 +97,11 @@ fields:
   # tool.pre, tool.post and prompt.submit payloads, where they are optional.
   agentTranscriptPath: agent_transcript_path
   agentReply: last_assistant_message
+  # turn_id on SubagentStop names the child's own turn. A child that forks its
+  # parent's history has that history at the front of its own rollout, and its
+  # own part begins at the event_msg record task_started with this id
+  # (verified live against codex 0.147.0 and 0.179.0).
+  agentTurnId: turn_id
   agentId: agent_id
   agentType: agent_type
 # Canonical hook payload tool_name values VERIFIED against the Codex source
@@ -130,6 +135,15 @@ fields:
 # names at 64 bytes, with a sha1 suffix past that. `mcp__straza__` spends 13,
 # so gateway `<app>__<tool>` names have a 51-byte budget before they hash and
 # stop parsing.
+
+# Codex 0.178 alpha, the one in the ChatGPT app, sends prefixed names for some
+# of its own tools. A hook payload of that release showed
+# `collaborationspawn_agent` for spawn_agent, `webrun` for its web tool, and
+# `write_stdin`, which types into a shell session that is already running.
+# Codex's WriteStdinArgs names the typed text `chars`. `webrun` has no input
+# key, so a rule with path patterns does not match it. `list_mcp_resources`
+# and `read_mcp_resource` have the kind that gemini.yaml gives the same names.
+# No Codex payload with either was captured, so no version is known for them.
 tools:
   Bash: shell.exec
   Shell: shell.exec
@@ -142,12 +156,20 @@ tools:
   WebFetch: net.fetch
   Task: task.spawn
   spawn_agent: task.spawn
+  collaborationspawn_agent: task.spawn
+  webrun: net.fetch
+  write_stdin: shell.exec
+  list_mcp_resources: file.read
+  read_mcp_resource: file.read
+# An entry under a tool's own name replaces the entry of its kind.
 toolInputs:
   shell.exec: { command: [command] }
   file.write: { paths: [file_path, path] }
   file.edit: { paths: [file_path, path] }
   file.read: { paths: [file_path, path] }
   net.fetch: { paths: [url] }
+  webrun: {}
+  write_stdin: { command: [chars] }
 
 # Managed/system settings layer. Codex reads no managed-settings.json on any
 # platform, and there is no /Library/Application Support/Codex: codex reads

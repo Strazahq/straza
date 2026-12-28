@@ -57,9 +57,9 @@ func TestDecideRouteHidesResolvedRecordsFromOutsiders(t *testing.T) {
 	}
 
 	const (
-		notApprover  = "approval: decider is not an authorized approver"
-		notRequester = "approval: only the requester may confirm this request"
-		selfApproval = "approval: requester may not approve their own request"
+		notApprover  = "You are not one of the people who may decide this request. An administrator can see in the console who can."
+		notRequester = "Only the person who made this request can confirm it, on their enrolled phone or browser."
+		selfApproval = "You made this request, so you cannot approve it yourself. Another approver has to decide it."
 		conflict     = "approval: already resolved with a different verdict"
 		gone         = "approval: request has expired"
 	)

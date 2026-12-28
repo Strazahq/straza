@@ -14,7 +14,7 @@ import (
 // wantReviveRefused is the SCIM detail of a revive whose removal failed,
 // pinned verbatim.
 const wantReviveRefused = "Straza did not revive the deactivated user with this userName, because it could not remove " +
-	"every approver device, machine key and agent key that the user still held. The user stays deactivated. " +
+	"every stored sign-in, approver device, machine key and agent key that the user still held. The user stays deactivated. " +
 	"Send the create again, and if it fails again, the strazad log names the cause."
 
 // beforeApproverDelete is the point where a leavingStore runs an armed hook
@@ -30,11 +30,11 @@ type leavingApprovers struct {
 	s *leavingStore
 }
 
-func (r leavingApprovers) DeleteDevice(ctx context.Context, id string) error {
+func (r leavingApprovers) DeleteDevice(ctx context.Context, id string, events ...store.OutboxEvent) error {
 	if err := r.s.run(ctx, beforeApproverDelete); err != nil {
 		return err
 	}
-	return r.ApproverRepo.DeleteDevice(ctx, id)
+	return r.ApproverRepo.DeleteDevice(ctx, id, events...)
 }
 
 // refuseDeletes answers a hook that refuses the first n calls, every call
@@ -78,7 +78,8 @@ func TestSCIMReviveRemovesWhatTheLeaverStillHolds(t *testing.T) {
 		// leave deactivates the leaver uid as the case needs.
 		leave func(t *testing.T, uid string)
 		// refusals is how many approver device deletes the store refuses
-		// from the leave on, -1 for every one until the case lifts it.
+		// from the leave on, -1 for every one until the case lifts it. A
+		// removal deletes a device twice before it gives up.
 		refusals int
 		// phoneReason and keyReason are the reasons of the one record that
 		// the removal of the phone and of the machine key writes.
@@ -91,7 +92,7 @@ func TestSCIMReviveRemovesWhatTheLeaverStillHolds(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, 0, "revived via SCIM", "revived via SCIM"},
-		{"a removal that failed at the deactivation", "halfway@x.io", patchInactive, 1,
+		{"a removal that failed at the deactivation", "halfway@x.io", patchInactive, 2,
 			"revived via SCIM", "deactivated via SCIM"},
 		{"a revive whose removal fails", "stuck@x.io", patchInactive, -1,
 			"revived via SCIM", "deactivated via SCIM"},
@@ -139,8 +140,8 @@ func TestSCIMReviveRemovesWhatTheLeaverStillHolds(t *testing.T) {
 			if code, _, out := callJSON(t, http.MethodGet, base+"/v1/approver/pending", phoneTok, nil); code != http.StatusUnauthorized || out["code"] != codeDeviceRevoked {
 				t.Errorf("the old phone after the revive = %d %v, want 401 %s", code, out, codeDeviceRevoked)
 			}
-			if code, out := h.checkin(); code != http.StatusForbidden || out["error"] != keyNotEnrolledMsg {
-				t.Errorf("the old machine key after the revive = %d %v, want 403 %q", code, out, keyNotEnrolledMsg)
+			if code, out := h.checkin(); code != http.StatusForbidden || out["error"] != unknownKeyText(app) {
+				t.Errorf("the old machine key after the revive = %d %v, want 403 %q", code, out, unknownKeyText(app))
 			}
 			for _, rec := range []struct{ action, device, reason string }{
 				{actionApproverRevoke, phone, tc.phoneReason},

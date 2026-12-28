@@ -24,7 +24,7 @@ keywords: docker container volume image uid
 
 You run a standalone strazad in a container on a Docker host, with its state on one named volume. You need Docker Engine, and `jq` for one check. At the end the server answers on `127.0.0.1:8420` as an unprivileged user, and everything it wrote sits on the volume.
 
-The image is built from scratch and holds the `strazad` and `strazactl` binaries, a bundle of public certificate authorities, and the license and notice files under `/licenses/`. It has no shell and no package manager. The process keeps everything it writes in one directory that you mount as a volume, and in the enterprise profile that directory stays nearly empty, because Postgres and NATS hold the state.
+The image is built from scratch and holds the `strazad` and `strazactl` binaries, a bundle of public certificate authorities, and the license and notice files under `/licenses/`. It has no shell and no package manager. The process keeps everything it writes in one directory that you mount as a volume.
 
 {{< note title="This page starts one standalone server" >}}The image defaults to the enterprise profile, so the run command below passes `serve --profile standalone`. For Postgres, NATS and an external identity provider, read [Run the enterprise profile](#run-the-enterprise-profile).{{< /note >}}
 
@@ -35,8 +35,8 @@ The release image is `ghcr.io/strazahq/straza`, built from `deploy/Dockerfile` i
 
 {{< command terminal="Terminal" purpose="on the Docker host" >}}
 ```sh
-docker pull ghcr.io/strazahq/straza:2.5.0
-docker inspect --format 'user={{.Config.User}} entrypoint={{json .Config.Entrypoint}} cmd={{json .Config.Cmd}} volumes={{json .Config.Volumes}} exposed={{json .Config.ExposedPorts}} env={{json .Config.Env}}' ghcr.io/strazahq/straza:2.5.0
+docker pull ghcr.io/strazahq/straza:2.6.0
+docker inspect --format 'user={{.Config.User}} entrypoint={{json .Config.Entrypoint}} cmd={{json .Config.Cmd}} volumes={{json .Config.Volumes}} exposed={{json .Config.ExposedPorts}} env={{json .Config.Env}}' ghcr.io/strazahq/straza:2.6.0
 ```
 {{< /command >}}
 
@@ -70,13 +70,13 @@ docker run --rm -v straza-data:/var/lib/straza busybox:1.36 chown -R 65532:65532
 Start the container with the volume, the port published on the loopback address of the host, and the standalone profile. Two flags matter:
 
 - `--listen 0.0.0.0:8420`, because the profile's default binds the container's own loopback address, which nothing outside the container reaches.
-- `--stop-timeout 30`, so strazad gets the 30 seconds it needs to finish requests and write its last audit records. Docker's default of 10 seconds would kill it first.
+- `--stop-timeout 30`, so strazad can finish requests and write its last audit records, which Docker's default of 10 seconds can cut short.
 
 This command serves the console and the API on the host only. If phones are to pair with this server, use the command in [Pair phones with this server](#pair-phones-with-this-server) instead, because the address the phones dial must be set before strazad mints its certificate at the first start.
 
 {{< command terminal="Terminal" purpose="on the Docker host" >}}
 ```sh
-docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 ghcr.io/strazahq/straza:2.5.0 serve --profile standalone --listen 0.0.0.0:8420
+docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 ghcr.io/strazahq/straza:2.6.0 serve --profile standalone --listen 0.0.0.0:8420
 docker logs straza
 ```
 {{< /command >}}
@@ -121,7 +121,7 @@ docker run --rm -v straza-data:/v:ro busybox:1.36 ls -ln /v
 
 {{< see >}}The image's version with the profile `standalone`, the process running as UID 65532, and every entry of the volume owned by 65532.{{< /see >}}
 
-The volume holds `approver-tls`, `apps`, `nats`, `secret.key`, and `straza.db` with its `-shm` and `-wal` files and its `-tmp` folder. Those are the approver certificate pair, the empty apps directory, the embedded event bus's storage, the key-encryption key for stored credentials, and the SQLite store with its write-ahead log and a folder for its temporary files. Back up the volume as a whole and you have the standalone server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) shows.
+The volume holds `approver-tls`, `apps`, `nats`, `secret.key`, and `straza.db` with its `-shm` and `-wal` files, its `-tmp` folder and its lock file `straza.db.strazad.lock`. Those are the approver certificate pair, the empty apps directory, the embedded event bus's storage, the key-encryption key for stored credentials, and the SQLite store with its write-ahead log, a folder for its temporary files and its lock file. Back up the volume as a whole and you have the standalone server, as [Backup and upgrade]({{< relref "guides/operate/backup-and-upgrade.md" >}}) shows.
 
 ## Pair phones with this server {.nostep}
 
@@ -145,7 +145,7 @@ Start the container on a fresh volume that belongs to 65532. This command publis
 
 {{< command terminal="Terminal" purpose="on the Docker host" >}}
 ```sh
-docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 -p 8443:8443 -e STRAZA_APPROVER_TLS_PUBLIC_URL="https://$HOST_IP:8443" ghcr.io/strazahq/straza:2.5.0 serve --profile standalone --listen 0.0.0.0:8420
+docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 -p 8443:8443 -e STRAZA_APPROVER_TLS_PUBLIC_URL="https://$HOST_IP:8443" ghcr.io/strazahq/straza:2.6.0 serve --profile standalone --listen 0.0.0.0:8420
 docker logs straza
 ```
 {{< /command >}}
@@ -169,14 +169,14 @@ A container that started without the URL keeps the certificate it minted then. T
 docker stop straza
 docker rm straza
 docker run --rm -v straza-data:/var/lib/straza busybox:1.36 rm -rf /var/lib/straza/approver-tls
-docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 -p 8443:8443 -e STRAZA_APPROVER_TLS_PUBLIC_URL="https://$HOST_IP:8443" ghcr.io/strazahq/straza:2.5.0 serve --profile standalone --listen 0.0.0.0:8420
+docker run -d --stop-timeout 30 --name straza -v straza-data:/var/lib/straza -p 127.0.0.1:8420:8420 -p 8443:8443 -e STRAZA_APPROVER_TLS_PUBLIC_URL="https://$HOST_IP:8443" ghcr.io/strazahq/straza:2.6.0 serve --profile standalone --listen 0.0.0.0:8420
 docker logs straza
 ```
 {{< /command >}}
 
 {{< see >}}`approver TLS pair minted`, then `approver surface serving` with your address and a new `pin`.{{< /see >}}
 
-Clearing the folder does not touch the store, the accounts or their passwords. A phone that enrolled with this server before must enroll again, because the new certificate has a new pin.
+Clearing the folder does not touch the store, the accounts or their passwords. A phone that enrolled with this server before must [be revoked and enroll again]({{< relref "guides/operate/tls-and-exposure.md#replace-the-approver-certificate" >}}), because the new certificate has a new pin.
 
 {{< fails >}}
 `the auto-minted approver TLS certificate does not name 192.168.100.137, the address this QR advertises, so the phone app would refuse the TLS handshake right after scanning. Delete the approver-tls directory under the server data dir and restart strazad to mint a certificate that names it; enrolled approver devices must then re-enroll`
@@ -186,22 +186,22 @@ Clearing the folder does not touch the store, the accounts or their passwords. A
 ## Run the enterprise profile {.nostep}
 
 
-The image's default command is the enterprise profile. It keeps its store in a Postgres database, signs people in through an external login provider and, once it runs more than one replica, shares a NATS server with JetStream between them. Each is named through environment variables.
+The enterprise profile keeps its store in a Postgres database, signs people in through an external login provider and, once it runs more than one replica, shares a NATS server with JetStream between them. Each is named through environment variables.
 
 A minimal working example is the compose file at `deploy/compose/docker-compose.yaml` in the repository. It holds:
 
 - a `postgres:16` service
-- a `nats:2` service started with JetStream on a volume
+- a `nats:2.15.4` service started with JetStream on a volume
 - the ownership init step from above
 - strazad with `STRAZA_STORE_DRIVER=postgres`, `STRAZA_STORE_DSN` pointing at the database and `STRAZA_EVENTS_URL=nats://nats:4222`
 
-The `STRAZA_OIDC_*` variables are commented out in the file, so set the issuer and the client id to your identity provider before `docker compose up`.
+Before `docker compose up`, set `STRAZA_OIDC_ISSUER` and `STRAZA_OIDC_CLIENT_ID`, which the file has commented out, to your identity provider. Add `STRAZA_PUBLIC_URL` with the address clients dial, because the default `http://127.0.0.1:8420` works only on the host itself. Then set up [the first admin]({{< relref "evaluate/identity-and-your-iga.md#the-first-admin-on-enterprise" >}}).
 
 {{< details summary="When Postgres or NATS is not up yet" >}}
 
 In that file, strazad starts once Postgres reports healthy, and not after NATS. While NATS is not up yet, strazad logs `strazad cannot reach NATS at nats://nats:4222 yet` and tries again every 2 seconds for up to 60 seconds. A compose file without the health check gets the same wait for Postgres. When a backend stays silent for 60 seconds, strazad stops with a sentence that names it, and Docker starts it again. [Read the server log]({{< relref "guides/operate/doctor-and-logs.md#read-the-server-log" >}}) lists each line of the wait.
 
-strazad runs with `restart: unless-stopped`, so Docker starts it again when it stops on an error or is killed for memory. The `postgres` and `nats` services carry the same restart policy, so Docker starts them again when they stop on an error and after a restart of Docker or of the host.
+strazad, `postgres` and `nats` run with `restart: unless-stopped`, so Docker starts them again when they stop on an error or are killed for memory, and after a restart of Docker or of the host.
 {{< /details >}}
 
 

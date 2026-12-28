@@ -56,7 +56,7 @@ func TestGatewayStalledH2AgentReleasesAnswer(t *testing.T) {
 	seedGatewayUser(t, app, "kim", "dev")
 	installOneTool(t, app, "stallapi", api.URL, "/big")
 	tok, _ := gatewaySession(t, base, "kim")
-	one := answerCost(size, size, false)
+	one := answerCost(size, size, 0, false)
 	host := strings.TrimPrefix(startH2Server(t, app, time.Second).URL, "https://")
 
 	raw, err := net.Dial("tcp", host)

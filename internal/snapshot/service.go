@@ -51,6 +51,7 @@ type Service struct {
 	publish   Publisher
 	localDef  string
 	graceSecs int64
+	names     policy.ToolNames
 	log       *slog.Logger
 
 	// mu serializes this process's Recompile, which reads the stored sets
@@ -235,12 +236,18 @@ func (s *Service) AdoptLoaded(b Built) {
 // and opens it again, so that no snapshot this process cannot open is ever
 // stored or swapped in.
 func (s *Service) seal(ctx context.Context, docs [][]byte) (Built, error) {
-	snap, err := policy.Compile(policy.CompileInput{
+	return s.sealInput(ctx, policy.CompileInput{
 		Documents:    docs,
 		LocalDefault: s.localDef,
 		MaxAge:       s.graceSecs,
 		CreatedUnix:  time.Now().Unix(),
+		ToolNames:    s.names,
 	})
+}
+
+// sealInput is seal for a whole compiler input.
+func (s *Service) sealInput(ctx context.Context, in policy.CompileInput) (Built, error) {
+	snap, err := policy.Compile(in)
 	if err != nil {
 		return Built{}, err
 	}
@@ -256,7 +263,7 @@ func (s *Service) seal(ctx context.Context, docs [][]byte) (Built, error) {
 	if err != nil {
 		return Built{}, fmt.Errorf("snapshot: self-verify: %w", err)
 	}
-	return Built{ID: id, SignerKeyID: kid, Blob: signed, Engine: eng, MaxAge: snap.MaxAgeSecs, Sets: len(docs)}, nil
+	return Built{ID: id, SignerKeyID: kid, Blob: signed, Engine: eng, MaxAge: snap.MaxAgeSecs, Sets: len(in.Documents)}, nil
 }
 
 // install seals docs into a snapshot, persists and activates it, swaps the
@@ -303,7 +310,8 @@ func (s *Service) publicLookup(ctx context.Context) policy.KeyLookup {
 // swap installs cur as the live snapshot and logs the transition tiered by
 // volume: a real change of id is Info (rare, and the operator
 // wants to see it), the first install at boot and a reload of the same id
-// are Debug. source names the path: "load", "recompile" or "publish".
+// are Debug. source names the path: "load", "recompile", "publish" or
+// "tool-names".
 func (s *Service) swap(cur *Current, source string) {
 	cur.RegoSets = regoSets(cur.Signed)
 	prev := s.current.Swap(cur)
@@ -322,9 +330,8 @@ func (s *Service) swap(cur *Current, source string) {
 // decodes the bytes again, because the Engine keeps its sets to itself, and
 // answers 0 for bytes that do not decode.
 func regoSets(signed []byte) int {
-	var ss policy.SignedSnapshot
-	var snap policy.Snapshot
-	if cbor.Unmarshal(signed, &ss) != nil || cbor.Unmarshal(ss.Payload, &snap) != nil {
+	snap, err := payloadOf(signed)
+	if err != nil {
 		return 0
 	}
 	n := 0
@@ -334,4 +341,16 @@ func regoSets(signed []byte) int {
 		}
 	}
 	return n
+}
+
+// payloadOf decodes the payload of signed, a snapshot the caller opened and
+// verified before.
+func payloadOf(signed []byte) (policy.Snapshot, error) {
+	var ss policy.SignedSnapshot
+	var snap policy.Snapshot
+	if err := cbor.Unmarshal(signed, &ss); err != nil {
+		return snap, err
+	}
+	err := cbor.Unmarshal(ss.Payload, &snap)
+	return snap, err
 }

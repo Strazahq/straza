@@ -15,12 +15,12 @@ keywords: straza, connect
 
 Connect your own account to an MCP server that needs each caller's own sign-in or token.
 With no server named, the command lists your connections. On a sign-in server it prints
-your credentials page, where you sign in and finish. On a token server it asks for the
+your MCP servers page, where you sign in and finish. On a token server it asks for the
 token with the input hidden.
 
 The token also reads from stdin when stdin is not a terminal, and never from an
 argument. straza disconnect takes a connection away. Letting the agents you sponsor
-use a connection, and setting an agent's token, happen on the Credentials tab of the
+use a connection, and setting an agent's token, happen under MCP servers on the
 self-service page, where you sign in in your browser. A sign-in is stored only by the
 person who signs in.
 

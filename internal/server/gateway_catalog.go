@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/strazahq/straza/internal/server/catalogcache"
 	"github.com/strazahq/straza/internal/server/ratelimit"
 	"github.com/strazahq/straza/internal/store"
@@ -20,6 +22,7 @@ type gwBinding struct {
 	Role     string
 	Matchers []string
 	Scope    *store.ObjectScope
+	Git      string // the git upstream the server's manifest names, "" for none
 }
 
 // listChangedNotification is the tools/list_changed JSON-RPC notification the
@@ -42,6 +45,7 @@ const defaultNotifyDebounce = time.Second
 
 // gateway holds the request-path state.
 type gateway struct {
+	id       string       // this server in the relist messages (relist.go)
 	bindings atomic.Value // []gwBinding
 	epoch    atomic.Int64 // full-flush generation, folded into every cache key
 	bindGen  atomic.Int64 // binding-table generation, guards stale cache inserts
@@ -58,6 +62,7 @@ type gateway struct {
 
 func newGateway() *gateway {
 	g := &gateway{
+		id:       uuid.NewString(),
 		catalogs: catalogcache.NewLRU(catalogCacheCap),
 		overlays: catalogcache.NewLRU(catalogCacheCap),
 		flight:   catalogcache.NewFlightGroup(),
@@ -173,7 +178,7 @@ func (a *App) refreshBindings(ctx context.Context) error {
 		appName[ap.ID] = ap.Name
 	}
 
-	out := make([]gwBinding, 0, len(rows))
+	git, out := gitUpstreamsOf(apps), make([]gwBinding, 0, len(rows))
 	for _, b := range rows {
 		var matchers []string
 		if err := json.Unmarshal([]byte(b.ToolMatcher), &matchers); err != nil || len(matchers) == 0 {
@@ -187,7 +192,7 @@ func (a *App) refreshBindings(ctx context.Context) error {
 			a.log.Error(b.ScopeFault, "component", "gateway")
 			continue
 		}
-		out = append(out, gwBinding{ID: b.ID, App: app, Role: role, Matchers: matchers, Scope: b.Scope})
+		out = append(out, gwBinding{ID: b.ID, App: app, Role: role, Matchers: matchers, Scope: b.Scope, Git: git[app]})
 	}
 	a.gateway.SetBindings(out)
 	return nil

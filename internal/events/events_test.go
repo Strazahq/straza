@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 func startTestBus(t *testing.T) *Bus {
 	t.Helper()
 	cfg := config.Config{
-		DataDir: t.TempDir(),
+		DataDir: eventstest.Dir(t),
 		Events:  config.Events{Embedded: true},
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -115,7 +116,7 @@ func TestPublishUncoveredSubjectFails(t *testing.T) {
 }
 
 func TestJetStreamPersistsAcrossRestart(t *testing.T) {
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{DataDir: dir, Events: config.Events{Embedded: true}}
 	ctx := context.Background()
 

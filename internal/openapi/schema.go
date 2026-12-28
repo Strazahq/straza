@@ -18,7 +18,7 @@ const (
 
 // notes are the marks a conversion leaves for the reviewer, in the order
 // noteWords lists them.
-type notes uint8
+type notes uint16
 
 const (
 	noteShortened notes = 1 << iota
@@ -26,17 +26,31 @@ const (
 	notePattern
 	noteDeprecated
 	noteCredential
+	noteSizeSet
+	noteSizeText
+	noteFileGuess
+	noteFileUnsure
+	noteFileLeft
+	noteForm
+	noteHeader
 )
 
-var noteWords = []string{"name-shortened", "description-cut", "pattern-dropped", "deprecated", "credential-parameter-dropped"}
+var noteWords = []string{"name-shortened", "description-cut", "pattern-dropped", "deprecated", "credential-parameter-dropped",
+	"file-size-set", "file-size-from-text", "file-guessed", "file-unsure", "file-left-out", "form-simplified", "header-not-sent"}
 
-// noteSentences word each note for the reviewer in the manifest.
+// noteSentences word each note for the reviewer in the manifest, but for
+// the two that name an argument or a header (noteSentence).
 var noteSentences = map[string]string{
 	"name-shortened":               "The name was shortened.",
 	"description-cut":              "The description was cut.",
 	"pattern-dropped":              "A pattern of the file was dropped.",
 	"deprecated":                   "The file marks it deprecated.",
 	"credential-parameter-dropped": "A parameter that carries the credential was dropped.",
+	"file-size-set":                "The OpenAPI file gives no size limit, so Straza set 100 MB.",
+	"file-size-from-text":          "The size limit was read from a description.",
+	"file-unsure":                  "A field may take a file, but this tool sends it as text.",
+	"file-left-out":                "The API also takes a file with this call, but this tool sends none.",
+	"form-simplified":              "A list or an object of the form became one value.",
 }
 
 // list answers the words of the notes n holds, or nil for none.
@@ -67,6 +81,13 @@ type converted struct {
 	// names the properties that left the schema for it.
 	readOnly bool
 	dropped  []string
+	// encoding and media are the contentEncoding, in lower case, and the
+	// contentMediaType of the schema or of a list's items, which the manifest
+	// does not take, and marks holds when a schema in it marks a file.
+	encoding, media string
+	marks           bool
+	// guessed names the arguments below it that were guessed to take a file.
+	guessed []string
 	// own is the entries of the maps and lists this conversion made, which
 	// the memo keeps once it stores the conversion.
 	own int64
@@ -74,16 +95,16 @@ type converted struct {
 
 // refKey names the conversion of one reference at one body depth. The
 // depth is part of it, because the conversion stops below the depth the
-// manifest takes.
+// manifest takes, and so is the mode, which says what in it is a file.
 type refKey struct {
 	ref   string
 	depth int
+	mode  fileMode
 }
 
 // annotations are the keywords dropped without loss: they describe a value
 // and do not constrain it.
-var annotations = map[string]bool{"discriminator": true, "contentEncoding": true,
-	"contentMediaType": true, "id": true, "enumDescriptions": true, "enumDeprecated": true,
+var annotations = map[string]bool{"discriminator": true, "id": true, "enumDescriptions": true, "enumDeprecated": true,
 	"annotations": true, "example": true, "examples": true, "readOnly": true, "writeOnly": true,
 	"deprecated": true, "externalDocs": true, "xml": true, "$comment": true, "$schema": true,
 	"$id": true, "$anchor": true, "$defs": true}
@@ -94,6 +115,7 @@ var annotations = map[string]bool{"discriminator": true, "contentEncoding": true
 type schemaKey struct {
 	m     unsafe.Pointer
 	depth int
+	mode  fileMode
 }
 
 // schema converts the schema v at the body depth depth, where the body is 1
@@ -118,7 +140,7 @@ func (r *reader) schema(v any, depth int) converted {
 	if !ok {
 		return converted{v: v, size: r.rawSize(v)}
 	}
-	key := schemaKey{reflect.ValueOf(s).UnsafePointer(), depth}
+	key := schemaKey{reflect.ValueOf(s).UnsafePointer(), depth, r.mode}
 	if c, ok := r.seen[key]; ok {
 		return c
 	}
@@ -172,6 +194,12 @@ func (r *reader) mapping(s map[string]any, depth int) converted {
 		case k == "readOnly":
 			c.readOnly = val == true
 			continue
+		case k == "contentEncoding":
+			c.encoding = strings.ToLower(text(val))
+			continue
+		case k == "contentMediaType":
+			c.media = text(val)
+			continue
 		case annotations[k] || strings.HasPrefix(k, "x-"):
 			continue
 		case k == "properties" && mapOf(val) != nil:
@@ -180,6 +208,9 @@ func (r *reader) mapping(s map[string]any, depth int) converted {
 			r.spend(len(props))
 			for _, name := range sortedKeys(props) {
 				q := r.schema(props[name], depth+1)
+				if r.mode == formFiles && depth == 1 && (q.fail == reasonSelf || q.fail == reasonCombine) {
+					q = r.fieldAsText(props[name])
+				}
 				if q.fail != "" {
 					return q
 				}
@@ -187,6 +218,9 @@ func (r *reader) mapping(s map[string]any, depth int) converted {
 					c.dropped = append(c.dropped, name)
 					continue
 				}
+				own := q.own
+				q = r.file(name, q, depth)
+				c.own += q.own - own // the entries of the mark
 				po[name] = q.v
 				r.textWork(name)
 				c.add(q, jsonLen(name)+4)
@@ -195,8 +229,17 @@ func (r *reader) mapping(s map[string]any, depth int) converted {
 			c.own += int64(len(po))
 			c.size = sat(c.size, int64(len(k))+4)
 			continue
-		case (k == "items" || k == "additionalProperties") && mapOf(val) != nil:
+		case k == "items" && mapOf(val) != nil:
 			q := r.schema(val, depth+1)
+			if q.fail != "" {
+				return q
+			}
+			out[k] = q.v
+			c.encoding, c.media = q.encoding, q.media
+			c.add(q, int64(len(k))+4)
+			continue
+		case k == "additionalProperties" && mapOf(val) != nil:
+			q := r.extra(val, depth+1)
 			if q.fail != "" {
 				return q
 			}
@@ -293,6 +336,42 @@ func lineFeeds(s string) string {
 func (c *converted) add(q converted, key int64) {
 	c.size = sat(c.size, sat(q.size, key))
 	c.notes |= q.notes
+	c.marks = c.marks || q.marks
+	c.guessed = joinNames(c.guessed, q.guessed...)
+}
+
+// extra converts the schema v of additionalProperties, below which no mark
+// may stand, because the manifest would not name the argument.
+func (r *reader) extra(v any, depth int) converted {
+	defer func(mode fileMode) { r.mode = mode }(r.mode)
+	if r.mode == jsonFiles {
+		r.mode = looseFiles
+	}
+	q := r.schema(v, depth)
+	if q.fail != "" {
+		return q
+	}
+	return r.file("", q, depth)
+}
+
+// fieldAsText answers a stand-in for the field v of a form whose schema no
+// tool can describe, because a form sends such a field as JSON text anyway.
+func (r *reader) fieldAsText(v any) converted {
+	s, why := r.deref(v)
+	if why != "" {
+		return converted{fail: why}
+	}
+	out := map[string]any{"type": "object"}
+	c := converted{v: out, own: 2, size: 24}
+	if desc := text(s["description"]); desc != "" {
+		r.textWork(desc)
+		t, cut := cutText(lineFeeds(desc), 1024)
+		if cut {
+			c.notes |= noteCut
+		}
+		out["description"], c.size = t, sat(c.size, jsonLen(t)+20)
+	}
+	return c
 }
 
 // exclusiveBounds rewrites the OpenAPI 3.0 form exclusiveMinimum: true
@@ -316,7 +395,7 @@ func exclusiveBounds(s map[string]any) {
 // schema that many places name costs its own size once. A reference met
 // again inside its own conversion is a body that refers to itself.
 func (r *reader) ref(ref string, depth int) converted {
-	key := refKey{ref, depth}
+	key := refKey{ref, depth, r.mode}
 	if c, ok := r.memo[key]; ok {
 		return c
 	}

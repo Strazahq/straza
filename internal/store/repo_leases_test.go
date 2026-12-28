@@ -83,3 +83,75 @@ func TestLeaseOneWinner(t *testing.T) {
 		}
 	})
 }
+
+// TestSetWhileHeld pins that a setting is written only by the replica that
+// has the lease, and that one whose time is over still writes while nobody
+// else took it.
+func TestSetWhileHeld(t *testing.T) {
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		t0 := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+		acquire := func(holder string, now time.Duration) {
+			t.Helper()
+			if held, err := s.Leases().Acquire(ctx, "job", holder, t0.Add(now), t0.Add(now+time.Minute)); err != nil || !held {
+				t.Fatal(held, err)
+			}
+		}
+		set := func(what, holder, value string, want bool, stored string) {
+			t.Helper()
+			if got, err := s.Leases().SetWhileHeld(ctx, "job", holder, "key", value); err != nil || got != want {
+				t.Errorf("%s: SetWhileHeld = %v, %v, want %v", what, got, err, want)
+			}
+			if got, err := s.Settings().Get(ctx, "key"); got != stored || (err != nil) != (stored == "") {
+				t.Errorf("%s: the setting is %q, %v, want %q", what, got, err, stored)
+			}
+		}
+		set("nobody has the lease", "a", "1", false, "")
+		acquire("a", 0)
+		set("the holder writes a new key", "a", "2", true, "2")
+		set("the holder writes it again", "a", "3", true, "3")
+		set("another replica", "b", "4", false, "3")
+		acquire("b", 2*time.Minute)
+		set("the holder whose lease was taken", "a", "5", false, "3")
+		set("the new holder", "b", "6", true, "6")
+		if err := s.Leases().Release(ctx, "job", "b"); err != nil {
+			t.Fatal(err)
+		}
+		set("a holder that gave it up", "b", "7", false, "6")
+	})
+}
+
+// TestSetWhileHeldAgainstATakeover pins that no write of the old holder
+// lands after another replica took the lease, however close the two come.
+func TestSetWhileHeldAgainstATakeover(t *testing.T) {
+	forEachStore(t, func(t *testing.T, s Store) {
+		ctx := context.Background()
+		t0 := time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)
+		for round := range 50 {
+			start := t0.Add(time.Duration(round) * time.Hour)
+			if held, err := s.Leases().Acquire(ctx, "job", "a", start, start.Add(time.Minute)); err != nil || !held {
+				t.Fatal(held, err)
+			}
+			var wg sync.WaitGroup
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 5 {
+					if _, err := s.Leases().SetWhileHeld(ctx, "job", "a", "key", "old holder"); err != nil {
+						t.Error(err)
+					}
+				}
+			}()
+			if held, err := s.Leases().Acquire(ctx, "job", "b", start.Add(2*time.Minute), start.Add(3*time.Minute)); err != nil || !held {
+				t.Fatal(held, err)
+			}
+			if held, err := s.Leases().SetWhileHeld(ctx, "job", "b", "key", "new holder"); err != nil || !held {
+				t.Fatal(held, err)
+			}
+			wg.Wait()
+			if got, err := s.Settings().Get(ctx, "key"); err != nil || got != "new holder" {
+				t.Fatalf("round %d: the setting is %q, %v, want that of the new holder", round, got, err)
+			}
+		}
+	})
+}

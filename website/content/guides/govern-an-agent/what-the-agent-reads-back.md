@@ -1,8 +1,8 @@
 ---
 title: What the agent reads back
-description: The exact words an agent reads from Straza, from the session banner to a deny, a pending approval, a ticket, the built-in approval tools and whoami.
+description: The exact words an agent reads from Straza, from the rule at session start to a deny, a pending approval, a ticket, the built-in approval tools and whoami.
 summary: >-
-  An agent reads Straza's words in two places: a banner when its session starts, and an answer
+  An agent reads Straza's words in two places: one sentence when its session starts, and an answer
   on each call that does not run at once. A deny carries the rule's own reason, and a held call
   names who decides and where. Straza fails closed, so a call it cannot decide is denied with
   what to fix.
@@ -11,7 +11,7 @@ weight: 80
 draft: false
 tested:
   version: v1.1.0-117-g106081a8
-  platform: An Alpine Linux container against a standalone server, as alice holding the application role dev, with hook payloads piped into straza hook, gateway calls sent through straza mcp, and an admin deciding with strazactl, which no longer decides, so a person now decides in the console, on the self-service page or on a phone. approval.gatewayHoldSeconds was 3, so a held gateway call answered pending after three seconds
+  platform: An Alpine Linux container against a standalone server, as alice holding the application role dev, with hook payloads piped into straza hook, gateway calls sent through straza mcp, and an admin deciding with strazactl, which no longer decides, so a person now decides in the console, on the self-service page or on a phone. approval.gatewayHoldSeconds was 3, so a held gateway call answered pending after three seconds. The answers to the held calls and the pending ticket were recorded again on 2026-12-27 on a server of the same kind at v1.0.0-2539-gbcb43a0d1, where lena denied the request in the console
   date: 2026-10-06
 applies_to: both
 aliases:
@@ -20,34 +20,33 @@ keywords: deny reason banner pending approval ticket approval_await approval_req
 ---
 
 
-An agent under Straza reads Straza's words in two places: a banner when its session starts, and an answer on each call that does not run at once. This page quotes each one as the product writes it, so you can write the instructions your agent follows and recognise every answer in a transcript. Angle brackets mark the parts that change, such as `<ref>` for the id of an approval request.
+An agent under Straza reads Straza's words in two places: one sentence when its session starts, and an answer on each call that does not run at once. This page quotes each one as the product writes it, so you can write the instructions your agent follows and recognise every answer in a transcript. Angle brackets mark the parts that change, such as `<ref>` for the id of an approval request.
 
-## The session banner
+## At session start
 
 
-When a session starts, the session-start hook checks in with the server and hands the harness a banner as context for the model. The server writes the banner's text into its check-in answer, and a client that talks to an older server uses its own copy of the same text. Claude Code and Codex read it from `hookSpecificOutput.additionalContext`, and Gemini reads it from a top-level `additionalContext`. This is the banner of a session that alice starts:
+When a session starts, the session-start hook checks in with the server and hands the harness one sentence as context for the model. The server writes it into its check-in answer, and a client that talks to a server too old to send one uses its own copy. Claude Code and Codex read it from `hookSpecificOutput.additionalContext`, and Gemini reads it from a top-level `additionalContext`:
 
 ```text
-Straza governs this session as "alice". Every tool call is checked against policy and recorded in the audit log. When a call is denied, tell the user what the reason says, then do what it says next: wait for a person's approval, change the call, or try once more later. A denial that says none of these is a policy decision, and the same call will be denied again. Do not try to reach the denied result another way. To see what this session may do, call the straza__whoami tool of the straza MCP server.
+When Straza denies a tool call, tell the user, follow the reason it gives, and do not work around it.
 ```
 
-The four sentences after the first two tell the agent how to treat every deny on this page. The agent passes the reason on to its user and does the next step the reason names. When the reason says a person can approve the call, as the answers for a held call and a ticket below do, the agent waits for the decision. The object checks below that refuse a malformed argument say what to correct. A refusal caused by a fault that passes on its own, such as a server out of reach, asks for one more try and then tells the agent to tell the user. A deny that names no next step is a policy decision, and the agent does not repeat the call.
+The sentence is the same for every session and names no user, role or server. It stays in the model's context for the whole session, so it holds only what changes how the agent acts. In Claude Code the main conversation reads it and its subagents do not.
+
+The reason in a deny carries the next step. When the reason says a person can approve the call, as the answers for a held call and a ticket below do, the agent waits for the decision. The object checks below that refuse a malformed argument say what to correct. A refusal caused by a fault that passes on its own, such as a server out of reach, asks for one more try and then tells the agent to tell the user. A deny that names no next step is a policy decision, and the same call is denied again while the policy stands.
 
 
-The last sentence appears only when the session's policy lets it call `straza__whoami`, so a rule that denies the tool also takes the sentence out of the banner. [What this session may do](#what-this-session-may-do) shows the tool's answer.
-
-
-When a policy records the session's conversations, the banner ends with one more sentence. With secrets masked it reads as below, and with recording word for word it ends `recorded word for word in the audit log.`
+When a policy records the session's conversations, the context on Gemini ends with one more sentence, because Gemini shows the person no line at session start. With secrets masked it reads as below, and with recording word for word it ends `recorded word for word in the audit log.`
 
 ```text
 By policy, the prompts and responses of this session are recorded with secrets masked in the audit log.
 ```
 
 
-For Claude Code and Codex the hook also returns `systemMessage`, one line for the person at the keyboard. It starts with a shield symbol and `Straza governance active:`, then names the user, the roles, the server, the policy and the attestation. The banner leaves those out, because the agent cannot act on them. Gemini gets the context only.
+For Claude Code and Codex the hook also returns `systemMessage`, one line for the person at the keyboard. It starts with a shield symbol and `Straza active:`, then names the user and the host of the server, and it ends with a notice when a policy records the conversations. A run without a screen, such as `claude -p` or `codex exec`, shows no such line. Gemini gets the context only.
 
 
-When the session cannot start, the session-start hook exits with code 2 and a reason that starts `Straza:`, followed by the sentence that says why. That is the server's own refusal, or the sentence of the Straza background service when it does not run or holds no enrollment for the user. Until a session starts, every tool call is denied with `Straza: no active Straza session. Restart the session so straza can check in`. [Enroll a machine]({{< relref "guides/govern-an-agent/enroll-a-machine.md" >}}) shows the refusal a server gives a machine below its attestation minimum.
+When the session cannot start, the session-start hook exits with code 2 and a reason that starts `Straza:`, followed by the sentence that says why. That is the server's own refusal, or the sentence of the Straza background service when it does not run or holds no enrollment for the user. Until a session starts, every tool call is denied. The reason is that sentence of the service, or `Straza: no active Straza session, because the last start was refused: <reason>` after a refusal of the server, or else `Straza: no active Straza session. Restart the session so straza can check in`. [Enroll a machine]({{< relref "guides/govern-an-agent/enroll-a-machine.md" >}}) shows the refusal a server gives a machine below its attestation minimum.
 
 ## How each harness receives a deny
 
@@ -74,13 +73,16 @@ Straza: blocked by policy rule dev-rules/no-force-push
 A rule's own `reason` is passed on word for word, so the clearest denies come from rules that say what to do instead. Each case below names the reason the agent reads.
 
 Deny rule with a `reason`
-: The rule's reason. The standalone starter policy's reads `Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.`
+: The rule's reason. The sample rule of the standalone starter policy reads `Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.`
 
 Deny rule without a `reason`
 : `Straza: blocked by policy rule <set>/<rule>`
 
 MCP tool that no role of the session reaches, seen by a hook
 : `Straza: no role of yours has access to MCP tool <server>/<tool>. Ask an admin to give a role you hold access to it, or to allow it by policy.`
+
+Tool of an MCP server named `straza` that Straza's gateway did not list to this window, seen by a hook
+: `Straza: denied, because the tool "<tool>" did not come from Straza's own MCP server in this window. If another MCP server is named straza, give it another name. If not, restart the coding tool, so that it loads Straza's tools again.` No rule changes this answer.
 
 Local tool such as `shell.exec` that no rule allows, on an enterprise server
 : `Straza: <tool> is not permitted by default in this profile. Ask an admin for a policy rule that allows it.`
@@ -99,6 +101,21 @@ Confirmation rule met by an autonomous AI agent
 
 Gateway call for a tool the session cannot see
 : The JSON-RPC error `unknown tool "<name>"`, the same answer as for a tool that does not exist. A name over 256 bytes is quoted as its first 256 bytes followed by `... (<n> bytes)`, its full length.
+
+MCP server at the gateway that waits for its secret
+: The JSON-RPC error -32602 `Straza: the MCP server <server> has no stored secret yet, so its tools cannot be used. Ask an administrator to store it in the console under MCP servers, then try again. This call did not run.`
+
+Paused MCP server at the gateway
+: The JSON-RPC error -32602 `Straza: an administrator paused the MCP server <server>, so its tools cannot be used now. Ask an administrator before you try again. This call did not run.`
+
+MCP server at the gateway that does not run
+: The JSON-RPC error -32602 `Straza: the MCP server <server> is not running, so its tools cannot be used now. Try again in a few minutes. If it stays like this, ask an administrator to look at it in the console under MCP servers. This call did not run.`
+
+MCP server at an address that has not given Straza its tools yet
+: The JSON-RPC error -32602 `Straza: strazad could not get the tools of the MCP server <server>, so they cannot be used now. Try again in a few minutes. If it stays like this, ask an administrator to look at it in the console under MCP servers. This call did not run.` The server does not answer, or it refuses Straza when it asks for the tools.
+
+Gateway call whose credential is missing
+: The JSON-RPC error -32000 `Straza: the call was not sent to the MCP server <server>: <cause>.` The cause says whose credential is missing and who sets it, as [Each caller's own credential]({{< relref "guides/serve-mcp-apps/caller-credentials.md" >}}) and [Credentials]({{< relref "guides/serve-mcp-apps/credentials.md" >}}) show. On a server's own endpoint the answer is a tool error that reads `Straza: <cause>`.
 
 Rate limit for that server at the gateway, used up
 : `Straza: rate limit exceeded for the MCP server "<server>" (<n> rps). Wait a few seconds, then try the call once more. If it is denied again, tell the user.`
@@ -139,6 +156,15 @@ Gateway call whose answer from the MCP server does not fit in the Straza server'
 Gateway call whose answer from the MCP server needs more memory than the whole budget
 : The JSON-RPC error -32000 `Straza: the answer from <server> was dropped, because it needs more memory than this Straza server may use for one answer. Your call may have run. Ask for less data in one call, with a filter or a smaller page. An administrator can raise the memory limit of the Straza server.` As above, the outcome record has `errorClass` `memory_full`. When Straza drops the answer of a remote MCP server partway through reading it, the connection closes the same way.
 
+Gateway call on an MCP server that speaks only a newer MCP revision than Straza
+: The JSON-RPC error -32000 `Straza: the MCP server <server> did not get the call, because the server answered with the MCP revision <revision>, which Straza does not speak yet. An administrator sets the server to speak 2025-11-25 as well, or installs a version of it that does.` The server gets no call. The outcome record has `errorClass` `upstream_failed`.
+
+Gateway call that the MCP server answers with a request for more input
+: The JSON-RPC error -32000 `Straza: the MCP server <server> asked for more input instead of finishing the call. Straza does not pass such a request on, so the call is not finished. The same call gets the same answer, so tell the user.` Straza sends the call to the server once and never again on its own, so one approval still covers one call. The outcome record has `errorClass` `upstream_failed`.
+
+
+Only a session whose roles have access to the server reads one of these four answers. Any other session gets the answer for a server that does not exist, so the gateway does not reveal which servers there are. A server that gave its tools once and then went away keeps them in the list, and a call to it fails with the reason. On the server's own endpoint every method gets the sentence. Only the answer to a tool call ends with `This call did not run.`
+
 
 The gateway leaves a tool that policy denies out of the session's tool list, so a call to it gets `unknown tool`. With `apps.catalog.policyFilter` set to false, the tool stays listed and the call gets the policy's reason instead.
 
@@ -169,7 +195,7 @@ Object checks turned off by `apps.objects.enabled`
 : `Straza: Straza's <type> checks are off on this deployment, so only a role on every <type> may call <tool> on <server>. Ask an admin to turn apps.objects.enabled back on, or for a role on every <type>.`
 
 
-The argument sentences come before any role is read, so a session with a role on every repo meets them too. The agent fixes the argument and sends the call again, as each of those sentences says. For an object no role covers, the agent relays the sentence to the person and stops, and it does not try the call on other repos. That sentence offers no retry. It asks the agent to check the repo's name or to ask for a role that covers it. A value the list does not hold still makes Straza list the server again, at most once a minute, so a call on a renamed repo passes after about a minute. Every other sentence here is for the person too: the agent relays it and stops, as the banner says.
+The argument sentences come before any role is read, so a session with a role on every repo meets them too. The agent fixes the argument and sends the call again, as each of those sentences says. For an object no role covers, the agent relays the sentence to the person and does not try the call on other repos. That sentence asks the agent to check the repo's name or to ask for a role that covers it. A value the list does not hold still makes Straza list the server again, at most once a minute, so a call on a renamed repo passes after about a minute. Every other sentence here is for the person too, so the agent passes it on and follows the reason.
 
 ## When Straza cannot decide
 
@@ -188,8 +214,20 @@ An AI agent's key from `straza keygen` for the user, and no enrollment yet
 No session on the machine
 : `Straza: no active Straza session. Restart the session so straza can check in`
 
+No session on the machine, because the server refused the window's last start
+: `Straza: no active Straza session, because the last start was refused: <reason>`
+
 Session the server revoked over the kill-switch push
 : `Straza: session revoked (<reason>). Tool calls stay denied until a new session starts and checks in again. If only this session was revoked, that check-in starts a new session. If the device or user was disabled, the check-in is refused until an administrator re-enables it. Inform the user and stop.`
+
+The same for the `straza mcp` of a window
+: `Straza: session revoked (kill-switch push from the server). Nothing runs under it until a new session starts. If only this session was revoked, the user starts a new one by opening a new window of the harness. If the device or user was disabled, that is refused until an administrator re-enables it. Inform the user and stop.`
+
+The same for a `straza mcp` that the harness did not start itself, and without `Straza: ` for a git command in a plain terminal
+: ``Straza: session revoked (kill-switch push from the server). Nothing runs under it until a new session starts. If only this session was revoked, the user starts a new one by opening a new window of the harness or by running `straza connect` in a terminal. If the device or user was disabled, that is refused until an administrator re-enables it. Inform the user and stop.`` For a harness other than Claude Code it leaves out ``or by running `straza connect` in a terminal``.
+
+Gateway call that the server refused again after the client renewed the session
+: `Straza: the server did not accept this session, although the client renewed it once. The call did not run. Try again in a minute. If it keeps failing, ask your administrator to run straza doctor on this machine.`
 
 Token expired past the offline grace
 : `Straza: session token expired <age> ago and the offline grace period (<grace>) is exhausted.`, then sentences that say Straza cannot verify current policy, that this is a connection problem and not a policy decision, and that the agent tries the call once more in a minute and tells the user to check the network and run `straza doctor` if it is denied again
@@ -217,6 +255,115 @@ Nobody who can be asked for the approval
 
 [Working offline]({{< relref "guides/govern-an-agent/enroll-a-machine.md#working-offline" >}}) explains the grace and its defaults.
 
+## A file that was not sent
+
+
+A tool of a REST API server can take a file. Your agent gives it a path, and `straza mcp` sends that file from the machine it runs on. Each answer below says why a file was not sent, or why it did not arrive whole. The API never got the whole request in any of these cases. With several files in one call it can have got the first ones. When a sentence starts with `Straza:`, the agent does not try again, unless the sentence asks for one more try.
+
+### Before anything is sent
+
+These answers come from the Straza client, and no byte of the file has left the machine.
+
+File outside the folder the harness works in
+: `The file <path> lies outside <folder>, the folder this harness works in, so nothing was sent. Copy it into that folder and give the new path.` A link that points out of the folder reads the same.
+
+No file at that path
+: `There is no file <path> in <folder>, the folder this harness works in, so nothing was sent. Check the path, then call the tool again.`
+
+Folder, pipe, socket or device
+: `<path> is not a plain file, so nothing was sent. Give the path of a file, or pack a folder into one file first.`
+
+Name that cannot be sent
+: `The name of <path> holds a quote, a backslash or a character that cannot be sent, or has more than 255 bytes, so nothing was sent. Give a copy with another name.`
+
+File that the system does not let the user read
+: `The file <path> cannot be read (<cause>), so nothing was sent. Give another file, or tell the user that this one cannot be read.` The cause is the system's own, such as `permission denied`.
+
+File of another type, or over the tool's limit
+: `The file <path> is <type> with <size>, and the tool <tool> takes <types> up to <limit>. Nothing was sent. Give another file.`
+
+Arguments that do not fit the tool
+: `The tool <tool> was not called, because <reason>. Nothing was sent. Correct the arguments, then call the tool again.` For a value that is no path the reason reads `the argument <name> takes the path of a file and got <value>`. For more than 10 files it reads `the argument <name> is file number 11 of the call, and a call holds at most 10`.
+
+Harness started in the home folder or a folder above it
+: `Straza: this harness was started in <folder>, which is the home folder or a folder above it, so no file can be sent from here. Tell the user to start it in a project folder.`
+
+Harness started at the root of a drive
+: `Straza: this harness was started in <folder>, the root of a drive, so no file can be sent from here. Tell the user to start it in a project folder.`
+
+Folder of the harness not known
+: `Straza: the folder this harness was started in is not known, so no file can be sent from here. Tell the user to start it in a project folder.`
+
+Policy rule that forbids reading the file
+: `Straza: this machine's policy forbids reading <path> (<reason>), so nothing was sent. Tell the user.` The reason is the rule's own.
+
+Approval that a rule asks for before the read
+: `Straza: the rule <set>/<rule> asks for an approval before this file is read, and a file that a tool sends cannot wait for one, so nothing was sent. Tell the user that an administrator can change that rule to leave this file out and have the tool call itself wait for an approval.`
+
+Server check that a rule asks for before the read
+: `Straza: a rule with mode serverCheck asks the Straza server to check this read, and the path of a file that a tool sends stays on this machine, so nothing was sent. Tell the user that an administrator can change that rule to leave this file out.`
+
+Policy that could not be checked
+: `Straza: this machine's policy could not be checked, so nothing was sent. Tell the user to run straza doctor.`
+
+Background service older than `straza mcp`
+: `Straza: the Straza service on this machine is older than straza mcp and cannot judge a file that a tool sends, so nothing was sent. Tell the user to finish the update of the Straza client, which restarts the service.`
+
+### On the way to the server
+
+These answers come from the Straza client too.
+
+File that changed after it was checked
+: `The file <path> changed after it was checked, so <tool> did not get the whole request. Call the tool again.`
+
+File that cannot be read to its end
+: `The file <path> could not be read to its end, so <tool> did not get the whole request. Call the tool again. If this repeats, tell the user.` A network drive that went away during the upload does that.
+
+Connection that broke before the last byte
+: `The connection broke during the upload, so <tool> did not get the whole request. Call the tool again.` When it breaks after the last byte, the agent reads that the call may or may not have run, as for every other call.
+
+Size limit of a proxy in front of the Straza server
+: `A proxy in front of the Straza server refused the file because of its size (HTTP 413), so the tool did not run. Tell the user that an administrator raises that proxy's limit for request bodies.` When the proxy refuses even the short request that only describes the file, the sentence says `refused the call` in place of `refused the file`.
+
+Time limit of a proxy in front of the Straza server
+: `A proxy in front of the Straza server broke off the upload, probably because it took too long (HTTP 499), so <tool> did not get the whole request. Tell the user that an administrator raises that proxy's time limit for a request.` Traefik answers 499, and NGINX 408.
+
+### From the server
+
+
+Upload address that the API did not hand out
+: `Straza did not send the call, because the address is not one that <tool> answered to a call of yours. Reserve the upload first, then give the address whole, with the part after #. Correct the arguments and call the tool again.` The tool takes only an address that another tool of the same server handed to the same person or agent, as [Send a file]({{< relref "guides/serve-mcp-apps/send-a-file.md#send-a-file-to-an-address-the-api-hands-out" >}}) shows. Straza appends the part after `#` to that address.
+
+Upload address on another host
+: `Straza did not send the call, because the address is at <host>, and the tool <tool> sends files only to <hosts>. Correct the arguments and call the tool again.`
+
+Upload address that is not plain https on port 443
+: `Straza did not send the call, because the address is not a plain https address on port 443. Give it exactly as <tool> answered it. Correct the arguments and call the tool again.`
+
+Server busy with other files
+: `The Straza server is busy with other files, so nothing was sent. Call the tool again in a few seconds.`
+
+Two files of the same person on their way
+: `Two of your files are being sent already, so this one was not. Call the tool again when one of them is done.`
+
+Upload that hardly moves
+: `The upload moved less than 1 MB in a minute and was stopped, so <server> did not get the whole request. Check the network, then call the tool again.`
+
+Approval that was gone before the upload
+: `This call needs an approval that it does not have any more, so nothing was sent. Call the tool again to ask for a new one.`
+
+Approval that stopped counting during the upload
+: `The approval for this file does not count any more, so <server> did not get the whole request. Call the tool again to ask for a new one.` Another call used it, or a person denied the same call since.
+
+Session, role, rule, approver or server that changed during the upload
+: `Straza: your access changed during the upload (<reason>), so <server> did not get the whole request. Tell the user.` The reason names what changed, such as `the server was stopped or changed` or `the person who approved the call may not decide it any more`, or says that strazad could not check.
+
+API that closes the connection in the middle of a file
+: `Straza: the server of <server> closed the connection before it had the whole request, so the call did not run to its end. Try the call once more. If it fails again, tell the user.`
+
+Client that is too old, or a client other than `straza mcp`
+: `Straza: the tool <tool> takes a file, and this client sent text. Nothing was sent. Tell the user that sending files needs a newer Straza client on this machine.` A client that describes the file in another form than strazad knows reads `Straza: this client describes the file for the tool <tool> in a form that strazad does not know (<reason>).` and the same two sentences after it. When it sends the files in such a form, it reads `This client sent the files for <tool> in a form that strazad does not know, so <server> did not get the whole request.` and the last one.
+
 ## A call held for a person
 
 
@@ -230,7 +377,7 @@ A rule with `mode: approve` holds a call until a person decides. The hook and th
 The hook never waits. It denies the call at once, names who was told and where a person decides, and gives the agent a reference:
 
 ```text
-Straza: approval requested (notified roles [release-approvers]); a person decides on the self-service page (http://127.0.0.1:8420/self-service/), the console, or an enrolled phone. Wait for the decision with the straza__approval_await tool, then retry (ref 01a112cf-d923-7402-af47-66128f1954a3)
+Straza: approval requested (notified roles [release-approvers]); a person decides on the self-service page (http://127.0.0.1:8420/self-service/approvals), the console, or an enrolled phone. Wait for the decision with the straza__approval_await tool, then retry (ref 01a2b6fa-d510-7a6e-a97f-8a10b10f4a78)
 ```
 
 The page address comes from the server's `server.publicUrl`. The last sentence names `straza__approval_await` only when the session's policy allows that tool. Otherwise it reads `Retry this exact call after approval (ref <ref>)`.
@@ -239,10 +386,12 @@ The page address comes from the server's `server.publicUrl`. The last sentence n
 After a person approves, the same call made again is allowed once, within the rule's `retryTTLSeconds`, and the harness receives a plain allow. A second retry opens a new request, because one approval runs one call. After a person denies the request, the same call made again in the same session is denied until the request's decision window, the rule's `timeoutSeconds`, ends, and no new request opens. The answer names the person and the reference:
 
 ```text
-Straza: approval denied by alice (ref 01a112cf-d923-7402-af47-66128f1954a3). A person denied this exact call, so it did not run, and the same call stays denied until 2026-11-05T09:12:00Z. Change the call, or tell the user that it was denied.
+Straza: approval denied by lena (ref 01a2b6fa-d510-7a6e-a97f-8a10b10f4a78). A person denied this exact call, so it did not run, and the same call stays denied until 2026-12-27T10:15:21Z. Change the call, or tell the user that it was denied.
 ```
 
-`straza__approval_status` and `straza__approval_await` also report a denial, as `"state":"denied"`.
+When that person typed a reason, the answer ends with it, for example `Their reason: not in the change window.` What follows `Their reason:` is the person's own text.
+
+`straza__approval_status` and `straza__approval_await` also report a denial, as `"state":"denied"`, with the reason in `decided_reason`.
 
 A call with other arguments asks again, unless the rule sets `binding: tool`. A file, web fetch or subagent call asks again when it names another path or address, comes from another tool, or carries other content or another prompt. For a Python kit call, and for a call whose harness sent no input, only the tool and the path count. While a request waits, a call from the same session that its approval would cover joins it. Any other call opens its own request.
 
@@ -261,7 +410,7 @@ Session the server no longer knows, on a file, web fetch or subagent call whose 
 A rule that names no approver role sends the request to the person behind the agent, its sponsor. A person with no sponsor confirms their own call, and the answer reads:
 
 ```text
-Straza: this call needs the requester's confirmation, on the requester's enrolled phone, or Requests on the self-service page (http://127.0.0.1:8420/self-service/) in a browser set up to approve; wait for it with the straza__approval_await tool, then retry (ref 01a112cf-d957-713d-a2ab-3be6a3426a6e)
+Straza: this call needs the requester's confirmation, on the requester's enrolled phone, or Approvals on the self-service page (http://127.0.0.1:8420/self-service/approvals) in a browser set up to approve; wait for it with the straza__approval_await tool, then retry (ref 01a2b6fa-dc42-7a11-888e-698064d93dba)
 ```
 
 With `approval.unsignedOwnDecisions` on, the places named are the same as for a request to an approver.
@@ -269,10 +418,13 @@ With `approval.unsignedOwnDecisions` on, the places named are the same as for a 
 ### On the gateway
 
 
-The gateway keeps the call open while a person decides, until the rule's decision window ends or `approval.gatewayHoldSeconds` passes, 120 seconds by default. An approval in that time runs the tool, and its result comes back like any other. Every other ending is a tool error.
+The gateway keeps the call open while a person decides, until the rule's decision window ends or `approval.gatewayHoldSeconds` passes, 120 seconds by default. An approval in that time runs the tool, and its result comes back like any other. When the approval arrives, Straza checks the caller's roles and the policy once more before the call runs, and whether the approval still counts. The other endings below are tool errors. When the session, the user or the device was revoked during the wait, the gateway answers HTTP 403 with a sentence that says so.
+
+
+Straza looks for the call's credential before it asks a person. When it is missing, nobody is asked, and an approval given before stays unused. For an agent that runs on its own token from an identity provider, Straza also checks what it knows without asking the provider, such as whether the agent has an Entra agent identity. The token itself comes after the approval, there and on a server with the credential kind `service_token`. If Straza gets none, the call does not run and the approval is used.
 
 Denied by a person
-: `Straza: approval denied by <name> (ref <ref>)`
+: `Straza: approval denied by <name> (ref <ref>)`, or `Straza: approval denied by <name> (ref <ref>). Their reason: <reason>.` when the person typed one.
 
 The same call again, while that denial stands inside the decision window
 : `Straza: approval denied by <name> (ref <ref>). A person denied this exact call, so it did not run, and the same call stays denied until <time>. Change the call, or tell the user that it was denied.` No new request opens.
@@ -280,16 +432,37 @@ The same call again, while that denial stands inside the decision window
 Window over with no decision
 : `Straza: approval request expired after <n>s with no decision (ref <ref>)`
 
+The rule changed while the call waited, and the same call was sent again and opened a new request
+: `Straza: the rule for this approval or its deciders changed while the call waited, so request <ref> was closed. The call did not run. Send the call again to ask under the rule as it is now.`
+
 Hold over first, while the window is still open
 : `Straza: approval pending (ref <ref>), <n>s left in the decision window; a person decides on <where>. Wait for the decision with the straza__approval_await tool, then retry the call. An approval within the window lets the retry proceed.`
 
 Approval already used for this call
 : `Straza: approval <ref> allows one run of this call, and that run already happened or its time ran out, so this call did not run. Send the call again to ask for a new approval.`
 
+Access changed while the call waited
+: `Straza: approval <ref> was granted, but your access changed while the call waited, so the call did not run. The approval was not used. Tell the user, and ask your Straza administrator if you still need this access.`
+
+Policy changed meanwhile and denies the call
+: `Straza: approval <ref> was granted, but the policy changed while the call waited and now denies the call: <reason> The call did not run, and the approval was not used.`
+
+Policy changed meanwhile and holds the call under another rule or for approvers who do not include the person who approved
+: `Straza: approval <ref> was granted, but the policy changed while the call waited and now asks for another approval. The call did not run, and the approval was not used. Send the call again to ask for a new one.`
+
+Person who approved disabled or locked while the call waited, or no longer the requester's sponsor
+: `Straza: approval <ref> was granted, but the person who gave it may not decide this call any more. The call did not run, and the approval was not used. Send the call again to ask for a new one.`
+
+MCP server paused or stopped while the call waited, or credential gone
+: `Straza: <cause>. The call did not run, and approval <ref> was not used.` The cause is the sentence that a new call would read. Once the server or the credential is back, send the same call again, and it runs on that approval while its time lasts.
+
+Access that the server could not read again
+: `Straza: approval <ref> was granted, but the Straza server could not check your access again, so the call did not run. Denied (fail-closed). The approval was not used: send the same call again within <time>. If this keeps happening, ask your Straza administrator to check the server's database connection.` With no time left it ends: `The approval was not used. Send the call again to ask for a new approval.`
+
 The pending answer of a call held three seconds read:
 
 ```text
-Straza: approval pending (ref 01a112c9-5dc5-7795-a0fc-944f3d0873ba), 297s left in the decision window; a person decides on the self-service page (http://127.0.0.1:8420/self-service/), the console, or an enrolled phone. Wait for the decision with the straza__approval_await tool, then retry the call. An approval within the window lets the retry proceed.
+Straza: approval pending (ref 01a2b6fa-e4b5-7ade-aeca-43aefeaba284), 297s left in the decision window; a person decides on the self-service page (http://127.0.0.1:8420/self-service/approvals), the console, or an enrolled phone. Wait for the decision with the straza__approval_await tool, then retry the call. An approval within the window lets the retry proceed.
 ```
 
 The await sentence appears only when the session's policy allows `straza__approval_await` and the endpoint lists it. `straza mcp <server>`, which serves one server's own endpoint, does not list it, so there the answer says to retry after approval. A retry of the same call within the window runs once after the approval.
@@ -300,7 +473,7 @@ The await sentence appears only when the session's policy allows `straza__approv
 A ticket rule, `class: ticket`, never holds a call. The hook and the gateway both answer at once, and the window is the rule's `ticketTTLSeconds` in words:
 
 ```text
-Straza: approval ticket 01a112cf-d975-7948-b32d-d685093bcab1 is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/), the console, or an enrolled phone. Wait for the decision with the straza__approval_await tool (ref 01a112cf-d975-7948-b32d-d685093bcab1), or retry this exact call after approval; it fails if denied or expired.
+Straza: approval ticket 01a2b6fa-dc9f-7bc8-bdba-f4e5117f3b22 is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/approvals), the console, or an enrolled phone. Wait for the decision with the straza__approval_await tool (ref 01a2b6fa-dc9f-7bc8-bdba-f4e5117f3b22), or retry this exact call after approval; it fails if denied or expired.
 ```
 
 After an approval, the next call that matches the ticket exactly runs once, within the rule's `grantTTLSeconds`. It must come under a rule with the same id, and it may come from any session of the same person. After a denial, the same call stays denied until the ticket's window closes:
@@ -329,7 +502,7 @@ The gateway serves three tools of its own, under the server name `straza`, which
 | Tool | Arguments | What it answers |
 |---|---|---|
 | `straza__approval_request` | `action`, the concrete call: `tool` with `app`, `tool_name` and the exact `args` for an MCP call, or `tool` with `command` or `argv` for a command. `tool` is `mcp.call` or `shell.exec`, and any other tool is refused. `reason`, optional words for the approver. | It opens a ticket for that call, or joins the one already pending, and answers `ref`, `state` and `expires_at`. Only a ticket rule accepts it. |
-| `straza__approval_status` | `ref` | The request's `state`, `class` and `expires_at`, and once they are set `decided_by`, `grant_expires_at`, `consumed_at` and `consumed_by`. It changes nothing. |
+| `straza__approval_status` | `ref` | The request's `state`, `class` and `expires_at`, and once they are set `decided_by`, `decided_reason` on a denial, `grant_expires_at`, `consumed_at` and `consumed_by`. It changes nothing. |
 | `straza__approval_await` | `ref`, and `max_wait_seconds` from 1 to 60, 30 by default | The same fields and `timed_out`, after waiting up to that bound for a decision. A timeout is not a deny, and the request stays open. |
 
 
@@ -387,12 +560,12 @@ Command or argv on an MCP call
 MCP call without its arguments, under a rule that covers the exact call
 : `Straza: this rule's approval covers the exact call. approval_request needs action.args (the exact tool arguments the later real call will use); without them the approved ticket could never be consumed`
 
-Reference the agent does not own, in any of the three tools
+Reference the agent does not own, in `straza__approval_status` or `straza__approval_await`
 : `Straza: no such approval <ref>`
 
-The not-a-tool answer is the same for a tool that no access row of the session's roles admits, a server that does not exist or is stopped, and a tool that the session's policy hides, so the answer does not tell them apart. With `apps.catalog.policyFilter` on, the default, policy hides every tool that a rule denies, so a call to such a tool gets the not-a-tool answer and not the denied-by-policy one. Each request for an MCP call spends one call of that server's rate limit, and one of the ceiling all sessions of the same person or agent share on that server, as the real call would. When the server's object checks refuse the call, or its arguments break the tool's input schema, the request is refused as the real call would be, and nobody is asked to approve it. Policy alone decides a described command.
+The not-a-tool answer is the same for a tool that no access row of the session's roles admits, a server that does not exist, and a tool that the session's policy hides, so the answer does not tell them apart. When a role of the session has access to the server and the server is not ready, the answer says why, in the words of [The reason in a deny](#the-reason-in-a-deny). With `apps.catalog.policyFilter` on, the default, policy hides every tool that a rule denies, so a call to such a tool gets the not-a-tool answer and not the denied-by-policy one. Each request for an MCP call spends one call of that server's rate limit, and one of the ceiling all sessions of the same person or agent share on that server, as the real call would. When the server's object checks refuse the call, or its arguments break the tool's input schema, the request is refused as the real call would be, and nobody is asked to approve it. The same holds when the call's credential is missing. Policy alone decides a described command.
 
-A ticket rule that names no approver role goes to the person behind the agent, its sponsor. A confirmation rule, `mode: confirm`, and a rule with `selfApproval: true` go to the requester instead. When the agent has no sponsor, or its sponsor cannot decide, the request is refused, and `<cause>` names what failed and the fix, such as `agent "<name>" has no sponsor, and rule "<rule>" names no approver roles. Fix: set the requester's sponsor to a person in your identity manager, or add approve.roles / approve.deciders to the rule`. The audit record of that `straza__approval_request` call is then a deny with the answer as its reason. No ticket opens and nobody is notified. `straza_approvals_unroutable_total` counts the refusal once.
+A ticket rule that names no approver role goes to the person behind the agent, its sponsor. A confirmation rule, `mode: confirm`, goes to the requester instead. With `selfApproval: true` and no `deciders`, the holders of `straza-admin` decide, and the requester only as one of them. An autonomous agent never gets `selfApproval`, so its sponsor decides. When a rule asks the sponsor, and the agent has none or its sponsor cannot decide, the holders of `straza-admin` decide if the rule sets `selfApproval: true` and the agent is not autonomous. Otherwise the request is refused, and `<cause>` names what failed and the fix, such as `agent "<name>" has no sponsor, and rule "<rule>" names no approver roles. Fix: set the requester's sponsor to a person in your identity manager, or add approve.roles / approve.deciders to the rule`. The audit record of that `straza__approval_request` call is then a deny with the answer as its reason. No ticket opens and nobody is notified. `straza_approvals_unroutable_total` counts the refusal once.
 
 
 The gateway also serves `straza__draft_submit` and `straza__draft_status`, to a session whose roles include `straza-draft-config`, as [Propose and publish a change]({{< relref "guides/changes/propose-and-publish.md" >}}) shows. To any other session they do not exist, and a call gets `unknown tool "straza__draft_submit"`.
@@ -416,4 +589,4 @@ straza:
 
 The same facts come as structured content for a client that reads it. The answer never shows a rule's patterns, another user's access, a credential or who decides an approval. Each call of `straza__whoami` writes one audit record.
 
-A rule that denies `whoami` on the `straza` app turns it off. With `apps.catalog.policyFilter` on, the default, the tool then leaves the session's tool list, and the banner leaves out its sentence. With the filter off, the tool stays listed and a call gets the rule's reason.
+A rule that denies `whoami` on the `straza` app turns it off. With `apps.catalog.policyFilter` on, the default, the tool then leaves the session's tool list. With the filter off, the tool stays listed and a call gets the rule's reason.

@@ -2,8 +2,13 @@ package e2ematrix
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -42,6 +47,73 @@ func TestBodyAfter(t *testing.T) {
 			}
 			if a.ok != tc.pass || !strings.Contains(a.detail, tc.detail) {
 				t.Fatalf("httpStep with bodyAfter %v = %v %q, want %v and a detail with %q", tc.after, a.ok, a.detail, tc.pass, tc.detail)
+			}
+		})
+	}
+}
+
+// TestApproverDecideSession pins who an approver decide step is to strazad:
+// it checks the person in as the self-service page does, reads the queue
+// with the browser's approver token and that session, and decides with both.
+// signedOut leaves the session out of the decision alone, which carries a
+// signature over a real challenge all the same.
+func TestApproverDecideSession(t *testing.T) {
+	type sent struct{ route, bearer, session string }
+	for _, tc := range []struct {
+		name   string
+		args   map[string]any
+		want   map[string]any
+		decide sent
+	}{
+		{"signed in", map[string]any{}, map[string]any{"status": 200, "body": map[string]any{"state": "approved"}},
+			sent{"POST /v1/approver/decide", "Bearer device-token", "person-session"}},
+		{"signed out", map[string]any{"signedOut": true}, map[string]any{"status": 401, "body": map[string]any{"code": "session_required"}},
+			sent{"POST /v1/approver/decide", "Bearer device-token", ""}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []sent
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				c := sent{r.Method + " " + r.URL.Path, r.Header.Get("Authorization"), r.Header.Get("Straza-Session")}
+				calls = append(calls, c)
+				switch {
+				case r.URL.Path == "/v1/checkin":
+					harness, _ := body["harness"].(map[string]any)
+					if body["id_token"] != "kim-login" || harness["name"] != "self-service" {
+						t.Errorf("check-in body = %v, want kim's login under self-service", body)
+					}
+					_, _ = w.Write([]byte(`{"session_token":"person-session","user":"kim"}`))
+				case c.session != "person-session":
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = w.Write([]byte(`{"code":"session_required"}`))
+				case r.URL.Path == "/v1/approver/pending":
+					_, _ = w.Write([]byte(`[{"id":"apr-1","challenge":"nonce-1"}]`))
+				default:
+					if body["challenge"] != "nonce-1" || body["signature"] == "" {
+						t.Errorf("decision = %v, want one signed over the challenge", body)
+					}
+					_, _ = w.Write([]byte(`{"state":"approved"}`))
+				}
+			}))
+			defer srv.Close()
+			key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &scenarioRun{stack: &stack{server: &strazad{URL: srv.URL}}, tokens: map[string]string{"kim": "kim-login"},
+				approvers: map[string]*approverDevice{"kim": {key: key, token: "device-token"}}}
+			args := map[string]any{"as": "kim", "action": "decide", "request": "apr-1", "verdict": "approve"}
+			for k, v := range tc.args {
+				args[k] = v
+			}
+			a, err := s.approverStep(context.Background(), args, tc.want)
+			if err != nil || !a.ok {
+				t.Fatalf("approverStep = %v %q, %v", a.ok, a.detail, err)
+			}
+			want := []sent{{"POST /v1/checkin", "", ""}, {"GET /v1/approver/pending", "Bearer device-token", "person-session"}, tc.decide}
+			if !slices.Equal(calls, want) {
+				t.Errorf("calls = %v, want %v", calls, want)
 			}
 		})
 	}

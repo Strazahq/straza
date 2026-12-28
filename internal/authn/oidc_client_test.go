@@ -115,6 +115,13 @@ func (f *idpFixture) login(t *testing.T, username, clientID string) string {
 
 func platformUsers(t *testing.T) store.UserRepo {
 	t.Helper()
+	users, _ := platformUsersAt(t)
+	return users
+}
+
+// platformUsersAt is platformUsers with the path of its database.
+func platformUsersAt(t *testing.T) (store.UserRepo, string) {
+	t.Helper()
 	dsn := filepath.Join(t.TempDir(), "platform.db")
 	storetest.SeedSQLite(t, dsn)
 	s, err := store.Open(config.Config{Store: config.Store{
@@ -128,7 +135,7 @@ func platformUsers(t *testing.T) store.UserRepo {
 	if err := s.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	return s.Users()
+	return s.Users(), dsn
 }
 
 func TestExternalVerifierJITAndMapping(t *testing.T) {
@@ -138,16 +145,16 @@ func TestExternalVerifierJITAndMapping(t *testing.T) {
 	idToken := idp.login(t, "ext-kim", "straza")
 
 	// JIT off: unknown identity refused (the enterprise default).
-	strict, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", users, false)
+	strict, err := newDiscovered(ctx, idp.srv.URL, "", "straza", users, false)
 	if err != nil {
-		t.Fatalf("NewExternalVerifier: %v", err)
+		t.Fatalf("Discover: %v", err)
 	}
 	if _, err := strict.VerifyLogin(ctx, idToken); !errors.Is(err, ErrUnknownIdentity) {
 		t.Fatalf("JIT off: want ErrUnknownIdentity, got %v", err)
 	}
 
 	// JIT on: user provisioned with linked external id.
-	jit, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", users, true)
+	jit, err := newDiscovered(ctx, idp.srv.URL, "", "straza", users, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -190,7 +197,7 @@ func TestExternalVerifierAccountLinking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", users, false)
+	v, err := newDiscovered(ctx, idp.srv.URL, "", "straza", users, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +208,7 @@ func TestExternalVerifierAccountLinking(t *testing.T) {
 
 	// A username already bound to a DIFFERENT subject must not be hijacked.
 	otherIdp := newIDPFixture(t)
-	v2, err := NewExternalVerifier(ctx, otherIdp.srv.URL, "", "straza", users, false)
+	v2, err := newDiscovered(ctx, otherIdp.srv.URL, "", "straza", users, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -219,7 +226,7 @@ func TestExternalVerifierBootstrapCarveOut(t *testing.T) {
 	ctx := context.Background()
 	idp := newIDPFixture(t)
 	users := platformUsers(t)
-	v, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", users, false)
+	v, err := newDiscovered(ctx, idp.srv.URL, "", "straza", users, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,7 +260,7 @@ func TestExternalVerifierRejectsWrongAudience(t *testing.T) {
 	ctx := context.Background()
 	idp := newIDPFixture(t)
 	users := platformUsers(t)
-	v, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", users, true)
+	v, err := newDiscovered(ctx, idp.srv.URL, "", "straza", users, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -309,7 +316,7 @@ func TestExternalVerifierProtectedAccount(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			v, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", users, tc.jit)
+			v, err := newDiscovered(ctx, idp.srv.URL, "", "straza", users, tc.jit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -408,7 +415,7 @@ func TestExternalVerifierLoginFacts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			v, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", platformUsers(t), true)
+			v, err := newDiscovered(ctx, idp.srv.URL, "", "straza", platformUsers(t), true)
 			if err != nil {
 				t.Fatal(err)
 			}

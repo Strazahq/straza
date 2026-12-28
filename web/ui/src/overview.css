@@ -55,6 +55,17 @@
 .overview-page [data-panel="servers"] :is(th,td).text-right { padding-right:24px; }
 .overview-page :is([data-panel="stopped"],[data-panel="servers"]) td.overview-table-empty { padding:14px 0 4px; }
 .overview-page [data-panel="stopped"] [data-stopped] { cursor:default; }
+/* Under the width its four columns need, a row of the stopped table is two lines: the tool and its count, then the outcome and View reason, whose button takes clicks for the whole row. */
+.overview-page [data-panel="stopped"] { container-type:inline-size; }
+@container (max-width:639.98px) {
+  .overview-page [data-panel="stopped"] :is(table,thead,tbody) { display:block; }
+  .overview-page [data-panel="stopped"] :is(colgroup,th:nth-child(n+3)) { display:none; }
+  .overview-page [data-panel="stopped"] tr { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:4px 12px; align-items:center; position:relative; }
+  .overview-page [data-panel="stopped"] tbody tr { padding:12px 0; }
+  .overview-page [data-panel="stopped"] :is(th,td) { padding-inline:0; }
+  .overview-page [data-panel="stopped"] td { padding-block:0; }
+  .overview-page [data-stopped] button::after { content:""; position:absolute; inset:0; cursor:pointer; }
+}
 .overview-server-link { display:inline-flex; max-width:100%; border-radius:var(--radius); }
 .overview-server-link:hover>span { border-color:var(--accent); }
 .overview-server-link:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }

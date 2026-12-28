@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Overview } from "./overview";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -78,12 +78,16 @@ import { SUMMARY } from "@/test/drafts-fixture";
 import { readFailed, refused } from "@/lib/say";
 import { absTime, relTimeText } from "@/lib/words";
 import { pathFor } from "@/lib/router";
+import { setTimeZone } from "@/lib/timezone";
 
 // The Overview screen over seven fixture scenes: the open
 // page, a quiet morning, a bad day, day zero, the live tail, the strip
 // that is in, and a delegated seat. Every answer is stubbed at the api
 // module, and the chain records are linked the way internal/audit.Link
 // writes them, so the browser's re-hashing is the real check.
+
+// Asked is what the screen asks the overview for beside the 24 hours.
+type Asked = Parameters<typeof overview>[0];
 
 const STRAZAD = "v1.0.0-1137";
 const OLD_CLIENT = "v1.0.0-1105";
@@ -296,6 +300,7 @@ describe("the Overview screen", () => {
     vi.mocked(entraBlueprints).mockReset().mockResolvedValue(["76568ffa-de8d-4d35-986d-4efe2a9f8787"]);
     vi.mocked(entraStatus).mockResolvedValue({ enabled: false, held: 0 });
     window.localStorage.clear();
+    window.history.replaceState(null, "", pathFor("overview"));
   });
 
   it("says how many drafts wait for review after the waiting calls, and drops the line for a seat that may not read drafts", async () => {
@@ -668,7 +673,7 @@ describe("the Overview screen", () => {
   it("shows the last hour by the minute, and reads it every 5 s only while it is on screen", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     let minutes = MINUTES;
-    vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes } } : NORMAL));
+    vi.mocked(overview).mockImplementation((window?: Asked) => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes } } : NORMAL));
     const hourReads = () => vi.mocked(overview).mock.calls.filter(([window]) => window === "hour").length;
     const view = mount();
     try {
@@ -679,7 +684,7 @@ describe("the Overview screen", () => {
       const lastBar = () => strip.querySelector('[data-bucket="59"]')?.getAttribute("aria-label");
 
       // The panel opens on the day, and nothing asks for the hour.
-      expect(pressed()).toEqual(["1 hour:false", "24 hours:true", "7 days:false", "30 days:false"]);
+      expect(pressed()).toEqual(["1 hour:false", "24 hours:true", "7 days:false", "30 days:false", "Custom:false"]);
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(24);
       await act(async () => { vi.advanceTimersByTime(5000); });
       expect(hourReads()).toBe(0);
@@ -688,7 +693,7 @@ describe("the Overview screen", () => {
       await userEvent.click(within(strip).getByRole("button", { name: "1 hour" }));
       await waitFor(() => expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60));
       expect(hourReads()).toBe(1);
-      expect(pressed()).toEqual(["1 hour:true", "24 hours:false", "7 days:false", "30 days:false"]);
+      expect(pressed()).toEqual(["1 hour:true", "24 hours:false", "7 days:false", "30 days:false", "Custom:false"]);
       expect(total("allowed")).toBe("120Allowed");
       expect(total("denied")).toBe("2Denied");
       expect(total("needs approval")).toBe("1Needs approval");
@@ -715,7 +720,7 @@ describe("the Overview screen", () => {
       await showTab("Summary");
       strip = panel("decisions");
       expect(hourReads()).toBe(3);
-      expect(pressed()).toEqual(["1 hour:true", "24 hours:false", "7 days:false", "30 days:false"]);
+      expect(pressed()).toEqual(["1 hour:true", "24 hours:false", "7 days:false", "30 days:false", "Custom:false"]);
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60);
 
       // Back on the day the totals are the day's again and the reads stop.
@@ -747,17 +752,17 @@ describe("the Overview screen", () => {
 
       // A read that fails before any minutes arrived says so in the panel.
       await userEvent.click(within(strip).getByRole("button", { name: "24 hours" }));
-      vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
+      vi.mocked(overview).mockImplementation((window?: Asked) => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
       await userEvent.click(hourButton());
       expect(await within(strip).findByText(LAST_HOUR_UNREAD)).toBeTruthy();
       expect(document.querySelector("[data-fetch-error]")?.textContent).toContain(readFailed(SUBJECT_LAST_HOUR, unreachable));
 
       // The next read answers, then one fails: the minutes stay on screen.
-      vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes: MINUTES } } : NORMAL));
+      vi.mocked(overview).mockImplementation((window?: Asked) => Promise.resolve(window ? { ...NORMAL, decisions: { ...DECISIONS, minutes: MINUTES } } : NORMAL));
       await act(async () => { vi.advanceTimersByTime(5000); });
       await waitFor(() => expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60));
       expect(document.querySelector("[data-fetch-error]")).toBeNull();
-      vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
+      vi.mocked(overview).mockImplementation((window?: Asked) => (window ? Promise.reject(unreachable) : Promise.resolve(NORMAL)));
       await act(async () => { vi.advanceTimersByTime(5000); });
       await waitFor(() => expect(document.querySelector("[data-fetch-error]")?.textContent).toContain(readFailed(SUBJECT_LAST_HOUR, unreachable) + " Last good read: "));
       expect(strip.querySelectorAll("[data-bucket]")).toHaveLength(60);
@@ -773,7 +778,7 @@ describe("the Overview screen", () => {
     const hoursTo = (n: number): DecisionBucket[] => Array.from({ length: n }, (_, i) => ({ start: new Date(Date.parse("2026-09-13T11:00:00Z") - (n - 1 - i) * 3600000).toISOString(), allowed: 2, approval: 0, denied: 1 }));
     const WEEK: DecisionsBlock = { since: "", buckets: hoursTo(168), stopped: [], approvals: { approved: 33, denied: 43, expired: 6 }, servers: [{ app: "scout-tools", calls: 9, denied: 9, failed: 0 }], before: { allowed: 400, approval: 0, denied: 2 } };
     const MONTH: DecisionsBlock = { ...WEEK, buckets: hoursTo(720), before: undefined };
-    vi.mocked(overview).mockImplementation((window?: "hour" | "7d" | "30d") => Promise.resolve(
+    vi.mocked(overview).mockImplementation((window?: Asked) => Promise.resolve(
       window === "7d" ? { ...NORMAL, decisions: WEEK } : window === "30d" ? { ...NORMAL, decisions: MONTH } : window === "hour" ? { ...NORMAL, decisions: { ...DECISIONS, minutes: MINUTES } } : NORMAL,
     ));
     const reads = (window: string) => vi.mocked(overview).mock.calls.filter(([w]) => w === window).length;
@@ -819,6 +824,104 @@ describe("the Overview screen", () => {
       view.unmount();
       vi.useRealTimers();
     }
+  });
+
+  describe("a period of one's own", () => {
+    const NOW = Date.parse("2026-12-23T10:15:00Z");
+    // ofSpan answers a period as strazad does: an hour bucket for each hour
+    // that starts in it, up to the current one.
+    const ofSpan = (asked: Asked): OverviewAnswer => {
+      if (!asked || typeof asked === "string") return asked ? { ...NORMAL, decisions: { ...DECISIONS, buckets: hours(NOW - 719 * 3600000, NOW) } } : NORMAL;
+      const buckets = hours(Date.parse(asked.from), Math.min(Date.parse(asked.to) - 1, NOW));
+      return { ...NORMAL, decisions: { since: buckets[0].start, buckets, stopped: [], approved: [{ app: "ghapp", tool: "pr_merge", count: 5, by: "alice", at: asked.from, reason: "", seq: 9 }], approvals: { approved: 5, denied: 0, expired: 0 }, servers: [] } };
+    };
+    const hours = (from: number, to: number): DecisionBucket[] => {
+      const out: DecisionBucket[] = [];
+      for (let t = Math.ceil(from / 3600000) * 3600000; t <= to; t += 3600000) out.push({ start: new Date(t).toISOString(), allowed: 1, approval: 0, denied: 0 });
+      return out;
+    };
+    const asked = () => vi.mocked(overview).mock.calls.map(([w]) => w).filter((w) => typeof w === "object");
+    const pills = () => ["stopped", "approvals", "servers"].map((name) => panel(name).querySelector("[data-window-pill]")?.textContent);
+    const bars = () => panel("decisions").querySelectorAll("[data-bucket]").length;
+    const tz = process.env.TZ;
+    let view: ReturnType<typeof mount> | null = null;
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"], now: NOW });
+      vi.mocked(overview).mockReset().mockImplementation((w?: Asked) => Promise.resolve(ofSpan(w)));
+    });
+    afterEach(() => {
+      view?.unmount();
+      act(() => setTimeZone("utc"));
+      vi.useRealTimers();
+      process.env.TZ = tz;
+    });
+
+    it("leads every panel, stands in the address and is read again with it", async () => {
+      view = mount();
+      await settled();
+      await userEvent.click(within(panel("decisions")).getByRole("button", { name: "Custom" }));
+      await waitFor(() => expect(bars()).toBe(155));
+      expect(asked()).toEqual([{ from: "2026-12-17T00:00:00.000Z", to: "2026-12-24T00:00:00.000Z" }]);
+      expect(window.location.search).toBe("?from=2026-12-17&to=2026-12-23");
+      fireEvent.change(screen.getByLabelText("First day"), { target: { value: "2026-12-01" } });
+      await waitFor(() => expect(bars()).toBe(23));
+      expect(pills()).toEqual(["1 Dec to 23 Dec", "1 Dec to 23 Dec", "1 Dec to 23 Dec"]);
+      expect(panel("stopped").querySelector('[data-outcome="approved"]')).toBeTruthy();
+      await act(async () => { vi.advanceTimersByTime(30000); });
+      expect(asked()).toHaveLength(3);
+      expect(window.location.search).toBe("?from=2026-12-01&to=2026-12-23");
+
+      // A reload, and a link that another person opens, mount the page on that address.
+      view.unmount();
+      vi.mocked(overview).mockClear();
+      view = mount();
+      await settled();
+      await waitFor(() => expect(bars()).toBe(23));
+      expect(asked()).toEqual([{ from: "2026-12-01T00:00:00.000Z", to: "2026-12-24T00:00:00.000Z" }]);
+      expect([screen.getByLabelText<HTMLInputElement>("First day").value, screen.getByLabelText<HTMLInputElement>("Last day").value]).toEqual(["2026-12-01", "2026-12-23"]);
+
+      // A fixed window takes its place in the address, and the 24 hours leave none.
+      await userEvent.click(within(panel("decisions")).getByRole("button", { name: "30 days" }));
+      expect(window.location.search).toBe("?window=30d");
+      expect(document.querySelector("[data-own-days]")).toBeNull();
+      await userEvent.click(within(panel("decisions")).getByRole("button", { name: "24 hours" }));
+      expect(window.location.search).toBe("");
+    });
+
+    it("counts the days of the zone in the header, and reads them again when it changes", async () => {
+      process.env.TZ = "Europe/Prague";
+      window.history.replaceState(null, "", pathFor("overview") + "?from=2026-12-05&to=2026-12-05");
+      view = mount();
+      await settled();
+      await waitFor(() => expect(bars()).toBe(24));
+      act(() => setTimeZone("local"));
+      await waitFor(() => expect(asked()).toHaveLength(2));
+      expect(asked()).toEqual([{ from: "2026-12-05T00:00:00.000Z", to: "2026-12-06T00:00:00.000Z" }, { from: "2026-12-04T23:00:00.000Z", to: "2026-12-05T23:00:00.000Z" }]);
+      expect(pills()[0]).toBe("5 Dec");
+    });
+
+    it("asks for no period that strazad would refuse, and says why under the fields", async () => {
+      window.history.replaceState(null, "", pathFor("overview") + "?from=2026-09-01&to=2026-09-30");
+      view = mount();
+      await settled();
+      await act(async () => { vi.advanceTimersByTime(30000); });
+      expect(asked()).toEqual([]);
+      expect(document.querySelector("[data-own-say]")?.textContent).toBe("Straza keeps these counts for 62 days, back to 23 Oct.");
+      expect(document.querySelector("[data-read-errors]")).toBeNull();
+      fireEvent.change(screen.getByLabelText("Last day"), { target: { value: "2026-12-20" } });
+      expect(asked()).toEqual([]);
+      fireEvent.change(screen.getByLabelText("First day"), { target: { value: "2026-12-20" } });
+      await waitFor(() => expect(asked()).toHaveLength(1));
+    });
+
+    it("does not take the 24 hours of a server that knows no period for it", async () => {
+      vi.mocked(overview).mockResolvedValue(NORMAL);
+      window.history.replaceState(null, "", pathFor("overview") + "?from=2026-12-05&to=2026-12-05");
+      view = mount();
+      await settled();
+      await waitFor(() => expect(within(panel("decisions")).getByText(DECIDED_UNREAD)).toBeTruthy());
+      expect(bars()).toBe(0);
+    });
   });
 
   it.each<[string, OverviewAnswer, Record<string, string>]>([

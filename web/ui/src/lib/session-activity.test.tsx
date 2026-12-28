@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import type { ApprovalRow, AuditRow } from "./api";
 import { GATEWAY_DEFERRED, countOf, inFilter, sessionActivity, sessionQuery, type ActivityRow } from "./session-activity";
-import { DENIED_BY_DEFAULT, NOBODY_DECIDED, WAITING_PLAIN, approvedBy, deniedBy, noRoleReaches, ruleLine, throughRole, waitingFor } from "./session-words";
+import { DENIED_BY_DEFAULT, NOBODY_DECIDED, RULE_CHANGED, WAITING_PLAIN, approvedBy, deniedBy, noRoleReaches, ruleLine, throughRole, waitingFor } from "./session-words";
 
 const repo = (rel: string) => fileURLToPath(new URL("../../../../" + rel, import.meta.url));
 
@@ -26,8 +26,8 @@ const GATE = { rule: "delete-needs-yes", set: "agent-guardrails" };
 // The request records of the two lanes, the way each stores its summary.
 const hookRequest = (seq: number, s: number, id: string) => approval(seq, s, "request", id, { ...PUSH, lane: "hook", state: "pending", summary: "shell.exec: git push origin main" });
 const gateRequest = (seq: number, s: number, id: string) => approval(seq, s, "request", id, { ...GATE, lane: "gateway", state: "pending", summary: "mcp.call github:delete_branch" });
-const resolution = (seq: number, s: number, id: string, state: string, lane: string) =>
-  approval(seq, s, "resolution", id, { ...(lane === "hook" ? PUSH : GATE), lane, state, decidedBy: state === "expired" ? undefined : "u-alice" }, { decidedByUsername: state === "expired" ? undefined : "alice" });
+const resolution = (seq: number, s: number, id: string, state: string, lane: string, reason?: string) =>
+  approval(seq, s, "resolution", id, { ...(lane === "hook" ? PUSH : GATE), lane, state, reason, decidedBy: state === "expired" ? undefined : "u-alice" }, { decidedByUsername: state === "expired" ? undefined : "alice" });
 const hookHold = (seq: number, s: number) => tool(seq, s, { tool: "shell.exec", command: "git push origin main", effect: "deny", ruleId: PUSH.rule, setName: PUSH.set, reason: "Straza: approval pending" });
 const gateCall = (seq: number, s: number, effect: string, reason = "") => mcp(seq, s, { app: "github", toolName: "delete_branch", effect, ruleId: GATE.rule, setName: GATE.set, reason });
 
@@ -95,6 +95,8 @@ const CASES: [string, AuditRow[], ApprovalRow[] | null, Want[]][] = [
     [{ seq: 3, outcome: "approval", line: deniedBy("alice"), waiting: false }]],
   ["a gateway call nobody decided", [gateRequest(1, 10, "apr-g"), resolution(2, 130, "apr-g", "expired", "gateway"), gateCall(3, 131, "deny", "Straza: approval expired")], [],
     [{ seq: 3, outcome: "approval", line: NOBODY_DECIDED, waiting: false }]],
+  ["a gateway call whose request a changed rule closed", [gateRequest(1, 10, "apr-g"), resolution(2, 30, "apr-g", "expired", "gateway", "the rule or its deciders changed"), gateCall(3, 31, "deny", "Straza: the rule for this approval changed")], [],
+    [{ seq: 3, outcome: "approval", line: RULE_CHANGED, waiting: false }]],
 
   ["a hook call waiting for approval", [hookRequest(1, 10, "apr-h"), hookHold(2, 10)], [waiting("apr-h")],
     [{ seq: 2, outcome: "approval", call: SHELL_PUSH, line: waitingFor("alice", "1 m 40 s left"), note: ruleLine(PUSH.rule, PUSH.set), waiting: true, approval: "apr-h" }]],
@@ -128,6 +130,7 @@ const CASES: [string, AuditRow[], ApprovalRow[] | null, Want[]][] = [
     approval(7, 7, "consumed", "apr-t", { rule: "x", state: "approved" }),
     mcp(8, 8, { event: "tools.list", effect: "allow", reason: "catalog served", count: 4 }),
     tool(9, 9, { event: "audit.dropped", reason: "spool full" }),
+    tool(10, 10, { event: "audit.refused", namedSession: OTHER, refusedRecords: 2, reason: "strazad refused these records" }),
   ], null, []],
 ];
 
@@ -155,6 +158,42 @@ describe("sessionActivity", () => {
   it("knows the hand-over by the sentence the straza client writes", () => {
     const decide = readFileSync(repo("internal/agentguard/service/api_decide.go"), "utf8");
     expect(decide).toContain('Reason: "' + GATEWAY_DEFERRED);
+  });
+});
+
+describe("how long a held call waited", () => {
+  // Each case is the records of one session and the wait of its rows, newest
+  // first, in milliseconds.
+  it.each<[string, AuditRow[], (number | null)[]]>([
+    ["a gateway call approved", [gateRequest(1, 10, "apr-g"), resolution(2, 40, "apr-g", "approved", "gateway"), gateCall(3, 41, "allow")], [30000]],
+    ["a hook call approved after its decision record", [hookRequest(1, 10, "apr-h"), hookHold(2, 10), resolution(3, 50, "apr-h", "approved", "hook")], [40000]],
+    ["a hook call a person denied", [hookRequest(1, 10, "apr-h"), hookHold(2, 10), resolution(3, 22, "apr-h", "denied", "hook")], [12000]],
+    ["a call nobody decided", [gateRequest(1, 10, "apr-g"), resolution(2, 130, "apr-g", "expired", "gateway"), gateCall(3, 131, "deny")], [120000]],
+    ["a request answered without a decision record", [gateRequest(1, 10, "apr-g"), resolution(2, 40, "apr-g", "approved", "gateway")], [30000]],
+    ["a call still waiting", [gateRequest(1, 10, "apr-g")], [null]],
+    ["an answer whose request is not read", [hookHold(2, 10), resolution(3, 50, "apr-h", "approved", "hook")], [null]],
+    ["an allowed and a denied call", [gatewayAllow(1, 10), gatewayDeny(2, 20)], [null, null]],
+    ["two holds of one rule, each with its own answer",
+      [hookRequest(1, 10, "apr-1"), hookHold(2, 10), resolution(3, 40, "apr-1", "approved", "hook"), hookRequest(4, 50, "apr-2"), hookHold(5, 50), resolution(6, 55, "apr-2", "denied", "hook")], [5000, 30000]],
+    ["a decision past the window, which takes no part in the wait of the request before it",
+      [hookRequest(1, 10, "apr-1"), resolution(2, 30, "apr-1", "approved", "hook"), hookRequest(3, 700, "apr-2"), hookHold(4, 700), resolution(5, 703, "apr-2", "approved", "hook")], [3000, 20000]],
+    ["a record without a time", [gateRequest(1, 10, "apr-g"), rec(2, "straza.audit.approval", 40, {}, { ce: JSON.stringify({ type: "straza.audit.approval", data: { session: S, phase: "resolution", approvalId: "apr-g", state: "approved" } }) })], [null]],
+  ])("of %s", (_, records, want) => {
+    expect(sessionActivity(records, null, S, NOW).map((r) => r.waited)).toEqual(want);
+  });
+});
+
+// strazad counts the calls of a conversation with the same rule, in
+// internal/server/call_outcomes.go. Its suite reads these cases too, so a
+// number in the list of conversations and the calls in the reader agree.
+describe("the cases that strazad's counts are held to as well", () => {
+  type Case = { name: string; records: { seq: number; ce: object }[]; want: { calls: number; denied: number; approvals: number } };
+  const cases = JSON.parse(readFileSync(repo("internal/server/testdata/call-outcomes.json"), "utf8")) as Case[];
+
+  it("are all there", () => expect(cases.length).toBeGreaterThan(30));
+  it.each(cases.map((c) => [c.name, c] as const))("count %s", (_, c) => {
+    const rows = sessionActivity(c.records.map((r) => ({ seq: r.seq, ce: JSON.stringify(r.ce) }) as AuditRow), null, "ses-1");
+    expect({ calls: rows.length, denied: countOf(rows, "denied"), approvals: rows.filter((r) => r.outcome === "approval").length }).toEqual(c.want);
   });
 });
 

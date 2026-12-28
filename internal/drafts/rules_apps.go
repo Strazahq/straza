@@ -10,7 +10,8 @@ import (
 // credential facts of app, and w.Roles and the role's row in w.Access only
 // when role is set. The manifest must leave the secret a use, only an
 // application role holds one, and only when its access row names app, so a
-// call there reads it.
+// call there reads it. No role holds a key of a server that signs its own
+// token.
 func SecretRefusal(w World, app App, role string) *Refusal {
 	if app.Credential == "" {
 		return refused(RefusalUnread, fmt.Sprintf(
@@ -21,6 +22,9 @@ func SecretRefusal(w World, app App, role string) *Refusal {
 	}
 	if role == "" {
 		return nil
+	}
+	if app.signsItself() {
+		return refused(RefusalInvalid, OneKeyMessage(app.Name))
 	}
 	ro, ok := w.Roles[role]
 	if !ok {
@@ -34,6 +38,12 @@ func SecretRefusal(w World, app App, role string) *Refusal {
 			"The secret was not stored. %s gives no access to %s and no call there would read it. Store it for a role of %s.", role, app.Name, app.Name))
 	}
 	return nil
+}
+
+// OneKeyMessage says why no role holds a key of the server named name, which
+// signs its own token, and where the key goes.
+func OneKeyMessage(name string) string {
+	return fmt.Sprintf("%s signs its own token under one key ID, so it takes one key for the whole server and none for a role. Store the key for the server itself.", name)
 }
 
 // secretKindRefusal says why app's manifest leaves no use for a static

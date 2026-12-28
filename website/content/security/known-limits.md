@@ -8,21 +8,21 @@ applies_to: both
 keywords: known limits residual risk enterprise interpreter script hook failure codex gemini system settings wsl2 attestation managed admin api token audit records crash windows authenticode smartscreen wdac applocker roadmap
 ---
 
-Straza leaves the risks below with you on an enterprise installation. Each one names who can reach it and what you do about it. A limit of one feature or one platform is on that feature's page, and the last section lists those pages.
+Straza leaves the risks below with you on an enterprise installation. Each one names who can reach it and what you do about it. The last section lists pages with limits of one feature or platform.
 
 ## On the agent's machine
 
 
-A managed install keeps the hook in files that only root or an administrator can change, so an agent without those rights cannot switch it off. This is what remains.
+A managed install keeps the hook in files that only root or an administrator can change, so an agent without those rights cannot switch it off. These limits remain.
 
 ### A command rule does not read the script it starts
 
 
 {{< limit who="the agent, where a rule allows an interpreter" status="no date" >}}
-A rule that allows `python build.py` allows whatever the file does. The hook decides the command line and does not open the file.
+A rule that allows `python build.py` allows whatever the file does. The hook checks the command line and does not open the file.
 
 {{< whattodo >}}
-Deny interpreter calls for roles that do not need them, or send them to the [classifier]({{< relref "guides/write-policy/classify.md" >}}). To record a file that is written and then run, set `governance.sentinel.enabled` to true.
+Deny interpreter calls for roles that do not need them. The [classifier]({{< relref "guides/write-policy/classify.md" >}}) does not help, because it allows `python build.py`. To record a session that runs a file it wrote, set `governance.sentinel.enabled` to true.
 {{< /whattodo >}}
 {{< /limit >}}
 
@@ -30,15 +30,10 @@ Deny interpreter calls for roles that do not need them, or send them to the [cla
 
 
 {{< limit who="a fault in the hook process" status="no date" >}}
-When the hook process cannot start, is killed or times out, Codex CLI and Gemini CLI run the tool call with no decision and no record. Claude Code from 2.1.295 blocks the call.
+When the hook process cannot start, is killed or times out, Codex CLI and Gemini CLI run the tool call unchecked. Claude Code from 2.1.295 blocks it. A hook that could not start leaves no record, and one that was killed or timed out may leave a recorded decision.
 
 {{< whattodo >}}
-Where a call must never run unchecked, require Claude Code in the rule:
-
-```yaml
-require:
-  harness: ["claude-code>=2.1.295"]
-```
+Put an action that must never run unchecked behind the gateway, where strazad decides.
 {{< /whattodo >}}
 {{< /limit >}}
 
@@ -46,10 +41,10 @@ require:
 
 
 {{< limit who="the person at that machine" status="no date" >}}
-Gemini CLI reads its system settings from the path in `GEMINI_CLI_SYSTEM_SETTINGS_PATH`. Pointed at another file, it starts with no Straza hook, and the session still attests as `managed`.
+Gemini CLI reads its system settings from the path in `GEMINI_CLI_SYSTEM_SETTINGS_PATH`. If that path names another file, it starts with no Straza hook, and the session still attests as `managed`.
 
 {{< whattodo >}}
-`straza doctor` names an active redirect. Where a call must never run unchecked, require Claude Code in the rule, as above.
+`straza doctor` warns about such a path in its own environment. Put an action that must never run unchecked behind the gateway.
 {{< /whattodo >}}
 {{< /limit >}}
 
@@ -73,7 +68,7 @@ Block WSL2 on governed machines through device management, or keep every credent
 strazad compares the hashes a client reports with the ones it expects. It cannot measure the machine, so a client that a person built can report a managed install.
 
 {{< whattodo >}}
-Use `managed` to catch a changed or missing install. Put what must never happen behind the gateway or an approval, where the server decides.
+Use the `managed` level to catch a changed or missing install. Put an action that must never run unchecked behind the gateway, where strazad decides.
 {{< /whattodo >}}
 {{< /limit >}}
 
@@ -84,7 +79,7 @@ Use `managed` to catch a changed or missing install. Put what must never happen 
 A token acts with its own scopes until it expires or is revoked. Disabling the person who made it does not stop it.
 
 {{< whattodo >}}
-Give each token narrow scopes and a short lifetime, from one day up. When a person leaves, revoke their tokens under Settings, API tokens.
+Give each token narrow scopes and a short lifetime, such as `--ttl 1h` in strazactl. When a person leaves, revoke their tokens under Settings, API tokens.
 {{< /whattodo >}}
 {{< /limit >}}
 
@@ -94,10 +89,10 @@ Give each token narrow scopes and a short lifetime, from one day up. When a pers
 
 
 {{< limit who="nobody at will: a crash, a killed pod or a database fault" status="no date" >}}
-A decision runs once its record is queued in memory. If strazad is killed before the write, the queued records are lost and nothing counts them.
+A decision takes effect once its record is queued in memory. If strazad is killed before the write, the queued records are lost and nothing counts them.
 
 {{< whattodo >}}
-Give strazad 30 seconds to stop, which the chart does. Send the audit stream to your SIEM, and alert on `straza_audit_lost_total` and `straza_outbox_records_lost_total`.
+Give strazad 30 seconds to stop, as the Helm chart does. Send the audit stream to your SIEM. For other losses, alert on `straza_audit_lost_total` and `straza_outbox_records_lost_total`.
 {{< /whattodo >}}
 {{< /limit >}}
 
@@ -120,10 +115,10 @@ These pages carry the limits that matter only when you use what they describe.
 
 | Page | What it covers |
 |---|---|
-| [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md#when-to-use-it" >}}) | What a REST API server does not do, such as file uploads, GraphQL, plain http and Entra's private key sign-in. |
-| [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md" >}}) | A force push looks like any other push, a rule names the tool and no branch, and only Claude Code is wired. |
+| [Turn a REST API into an MCP server]({{< relref "guides/serve-mcp-apps/rest-api-server.md#when-to-use-it" >}}) | What a REST API server does not do, such as file downloads, GraphQL, plain http and Entra's private key sign-in. |
+| [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md" >}}) | A force push looks like any other push, a rule names the tool and no branch, and only Claude Code is supported. |
 | [Objects]({{< relref "concepts/objects.md" >}}) | What `covers: every` reaches, how fresh the object list is, and one object type for each server. |
-| [Hookless processes]({{< relref "guides/govern-an-agent/hookless-processes.md" >}}) | What the sandbox image leaves open, and that a session cannot prove its image. |
+| [Hookless processes]({{< relref "guides/govern-an-agent/hookless-processes.md" >}}) | What the sandbox image leaves open, and that a session cannot prove it runs there. |
 | [Credentials and sessions]({{< relref "security/credentials-and-sessions.md" >}}) | How late a revocation can arrive, and the harness sandboxes on Windows and macOS that cannot reach the service. |
 | [Claude Code]({{< relref "guides/govern-an-agent/claude-code.md" >}}) | How your own Claude Code managed settings combine with the file Straza writes. |
 | [Deploy with Intune]({{< relref "guides/govern-an-agent/deploy-with-intune.md" >}}) and [Deploy with Jamf]({{< relref "guides/govern-an-agent/deploy-with-jamf.md" >}}) | The service switch in macOS System Settings. |

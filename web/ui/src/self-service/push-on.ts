@@ -1,5 +1,5 @@
 // The one way the page turns notifications on once the person said yes:
-// the Devices tab after its consent dialog, and the setup dialog after a
+// the Devices page after its consent dialog, and the setup dialog after a
 // ticked box, which is the consent.
 import { notify } from "@/lib/notify";
 import { enable } from "./push";

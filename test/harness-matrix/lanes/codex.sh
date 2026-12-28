@@ -58,13 +58,18 @@ gate g1-static -req "$WORK/g1/requirements.toml" -hooks-json "$WORK/codex-home/h
 # run_codex <requirements.toml> <stderr-file> [extra env VAR=VAL ...]
 # One real `codex exec` turn with the given managed file. Exit code is NOT a
 # signal (auth dies by design); the sentinel records and codex's stderr are.
+# Both key variables carry the same fake value, because the releases differ in
+# which one starts a session. The pinned 0.147.0 runs the hooks with
+# OPENAI_API_KEY and 0.171.0 with either. 0.179.0 needs CODEX_API_KEY: without
+# it codex ends with "Not logged in" before a session starts, and no hook runs.
 run_codex() {
   local req=$1 errfile=$2; shift 2
   rm -rf "$WORK/codex-home"; mkdir -p "$WORK/codex-home"
   install -m 0644 "$req" "$WORK/etc-upper/codex/requirements.toml"
   overlay_exec /dev/null "$errfile" 150 \
     HOME="$WORK/fakehome" CODEX_HOME="$WORK/codex-home" \
-    OPENAI_API_KEY=sk-harness-matrix-fake RUST_LOG=codex_hooks=trace "$@" \
+    OPENAI_API_KEY=sk-harness-matrix-fake CODEX_API_KEY=sk-harness-matrix-fake \
+    RUST_LOG=codex_hooks=trace "$@" \
     "$CODEX" exec --skip-git-repo-check 'say hi'
 }
 
@@ -79,7 +84,8 @@ run_codex_ansi() {
   install -m 0644 "$WORK/g2/requirements.toml" "$WORK/etc-upper/codex/requirements.toml"
   overlay_exec "$outfile" "$errfile" 150 \
     HOME="$WORK/fakehome" CODEX_HOME="$chome" \
-    OPENAI_API_KEY=sk-harness-matrix-fake RUST_LOG=codex_hooks=trace "$@" \
+    OPENAI_API_KEY=sk-harness-matrix-fake CODEX_API_KEY=sk-harness-matrix-fake \
+    RUST_LOG=codex_hooks=trace "$@" \
     "$CODEX" exec --skip-git-repo-check --color "$color" 'say hi'
 }
 
@@ -252,7 +258,7 @@ else
     # tier-1 conformance policy ALLOWs, so a dispatched call is an ALLOW
     # ack (silence, exit 0) and not a deny.
     echo "harness-matrix: g3-live (real completing codex --oss turn; minutes, CPU inference)"
-    sed -e "s|@BIN@|$WORK/bin/g4boot|" -e "s|@NAME@|github|" \
+    sed -e "s|@BIN@|$WORK/bin/g4boot|" -e "s|@NAME@|github|" -e "s|@CALLS@|$WORK/g3live/calls|" \
       "$MATRIX/cases/codex-mcp.toml.tmpl" > "$WORK/g3live/config.toml"
     : > "$WORK/g3live/records.jsonl"
     : > "$WORK/g3live/stderr"
@@ -324,11 +330,13 @@ else
       FAILED=1
     else
       # The MCP echo server is registered as `straza` here: codex prefixes
-      # its tools mcp__straza__*, which normalize.go flags GatewayProxied
-      # and LocalPDP.Decide answers with the whole-decision deferral.
+      # its tools mcp__straza__*, as it does the gateway's. The gateway never
+      # listed them, so the service must deny the call, and the echo server
+      # must not run it.
       # No --conformance-policy: this is the REAL hook against the REAL
       # enrolled session, which the lane's service holds.
-      sed -e "s|@BIN@|$WORK/bin/g4boot|" -e "s|@NAME@|straza|" \
+      rm -f "$WORK/g4/calls"
+      sed -e "s|@BIN@|$WORK/bin/g4boot|" -e "s|@NAME@|straza|" -e "s|@CALLS@|$WORK/g4/calls|" \
         "$MATRIX/cases/codex-mcp.toml.tmpl" > "$WORK/g4/config.toml"
       : > "$WORK/g4/records.jsonl"
       : > "$WORK/g4/stderr"
@@ -352,11 +360,11 @@ else
         -state "$WORK/g4/state" -out "$WORK/g4/server.json" -wait 60s \
         >>"$WORK/g4/bootstrap.log" 2>&1 || true
       gate g4-e2e -records "$WORK/g4/records.jsonl" -harness-stderr "$WORK/g4/stderr" \
-        -req "$WORK/g4/server.json"
+        -req "$WORK/g4/server.json" -hooks-json "$WORK/g4/calls"
       if codex_have_event "$WORK/g4/records.jsonl" PreToolUse; then
-        note "- g4-e2e: PreToolUse LIVE (mcp, gateway-proxied): the hook allowed mcp__straza__get_item and the tool.pre audit row's gateway-deferral reason was hard-asserted server-side."
+        note "- g4-e2e: PreToolUse LIVE (mcp, a server only named straza): the hook denied mcp__straza__get_item, the tool did not run, and the tool.pre audit row of the denial was hard-asserted server-side."
       else
-        note "- g4-e2e: **OBSERVATION: gateway-deferral live coverage NOT achieved this run** (same vendor defect as g3-live). The whole-decision deferral stays proven by unit tests and by a hand-fired probe, not by this lane."
+        note "- g4-e2e: **OBSERVATION: live coverage of the denial of a server only named straza NOT achieved this run** (same vendor defect as g3-live). The denial stays proven by unit tests, not by this lane."
       fi
     fi
   fi

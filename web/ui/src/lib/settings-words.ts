@@ -33,9 +33,9 @@ export const hiddenTabsLine = (labels: string[]) => labels.join(" and ") + (labe
 
 export const REGISTRY_NONE_STRIP = "Managed installation is not required.";
 export const REGISTRY_NONE_LINE = "Prepare clients with sudo straza install --managed, then set the attestation floor to managed.";
-export const REGISTRY_ADVISORY_LINE = "The attestation floor is advisory. Clients must report measurements, but do not need a managed installation. Set governance.minAttestation to managed to require hashes accepted by this registry.";
+export const REGISTRY_ADVISORY_LINE = "The attestation floor is advisory. Clients must report measurements, but do not need a managed installation. Set governance.minAttestation to managed to require a managed installation whose files match this registry.";
 export const REGISTRY_LEDE_NONE = "Approved hook configurations by harness file. Managed clients report these hashes at check-in.";
-export const REGISTRY_LEDE_MANAGED = "Managed clients must report approved hook configuration hashes to check in.";
+export const REGISTRY_LEDE_MANAGED = "Claude Code, Codex and Gemini must report approved hook configuration hashes to check in.";
 export const REGISTRY_VERIFY = "Use sha256sum to compare the managed file SHA-256 hash with its registry entry. Use strazactl attestation list to inspect entries and strazactl attestation add to register a custom configuration.";
 export const REGISTRY_MEASURED = "A managed install measures itself, its config and its hook wiring at every check-in. Only the hook wiring is registered here: the other two are drift signals on the session, since a binary reporting its own hash proves nothing. The MCP registration file is served and deliberately unmeasured.";
 export const HASH_HELP = "The file's SHA-256, as sha256sum prints it.";
@@ -47,10 +47,15 @@ export const DIRTY = "dirty build";
 export const DIRTY_TIP = "Registered by a build with uncommitted changes: it matches no commit and should never appear in production. Rebuild clean and re-register.";
 export const RETIRE = "Retire this hash";
 export const retireTitle = (short: string) => "Retire " + short + "?";
-export const retireBody = (n: number) => "A managed client with this hash is refused at its next check-in" + (n > 1 ? ", on all " + n + " platforms" : "") + ".";
+// retireBody says what retiring a hash on n platforms does. Without a hash of
+// its hook configuration a client is refused, and without a hash of its binary
+// or its managed configuration that file is no longer checked.
+export const retireBody = (artifact: string, n: number) =>
+  "A managed client with this hash is refused at its next check-in" + (n > 1 ? ", on all " + n + " platforms" : "") +
+  (artifact.startsWith("hooks.") ? ". It stays refused after a restart, until the hash is registered again." : " while another hash of this file applies to it. Once the last one is retired, Straza no longer checks the file.");
 export const RETIRE_VERB = "Retire hash";
 export const REGISTRY_EMPTY_TITLE = "No hook configurations registered";
-export const REGISTRY_EMPTY_BODY = "Straza registers its generated configurations at startup.";
+export const REGISTRY_EMPTY_BODY = "Straza registers its generated configurations at startup, except the ones an administrator retired.";
 export const rendersWord = (renders: number, platforms: number) => renders + (renders === 1 ? " configuration" : " configurations") + " · " + platforms + (platforms === 1 ? " platform" : " platforms");
 export const filePathLine = (path: string) => "Linux file: " + path;
 

@@ -60,7 +60,7 @@ func browserReturn(t *testing.T, target string, provider *oauthProviderMock, pro
 }
 
 // handedOver reads the code and the state the callback hands to the
-// Credentials tab behind the # of its redirect.
+// MCP servers page behind the # of its redirect.
 func handedOver(t *testing.T, resp *http.Response) url.Values {
 	t.Helper()
 	loc := resp.Header.Get("Location")
@@ -76,7 +76,7 @@ func handedOver(t *testing.T, resp *http.Response) url.Values {
 }
 
 // finishConnect posts a code and a state to the signed-in finish route the
-// way the Credentials tab does. An empty sessionTok sends no bearer.
+// way the MCP servers page does. An empty sessionTok sends no bearer.
 func finishConnect(t *testing.T, base, sessionTok string, body any) (int, string) {
 	t.Helper()
 	raw, _ := json.Marshal(body)
@@ -144,7 +144,7 @@ func TestConnectFinishRefusesAnotherUsersState(t *testing.T) {
 }
 
 // TestConnectCallbackRedeemsNothing pins the provider's return address: it
-// hands whatever the provider sent to the Credentials tab behind the # of a
+// hands whatever the provider sent to the MCP servers page behind the # of a
 // fixed same-origin path, and never calls the provider or the store.
 func TestConnectCallbackRedeemsNothing(t *testing.T) {
 	t.Parallel()
@@ -220,7 +220,7 @@ func TestConnectFinishRefusals(t *testing.T) {
 		{"a session token as the state", aliceTok, map[string]string{"code": "c", "state": aliceTok}, http.StatusBadRequest,
 			"This sign-in link is invalid or older than 10 minutes"},
 		{"a code the provider rejects", aliceTok, map[string]string{"code": "made-up", "state": own}, http.StatusBadGateway,
-			"github rejected the sign-in code, so nothing was stored. A code works once and for a short time. Press Sign in with github again"},
+			"github rejected the sign-in code, so nothing was stored. A code works once and for a short time. Press Sign in again. If it happens again, an administrator finds the cause in the strazad log."},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -229,6 +229,12 @@ func TestConnectFinishRefusals(t *testing.T) {
 				t.Errorf("finish = %d %s, want %d with %q", status, body, c.status, c.want)
 			}
 		})
+	}
+	provider.Close()
+	const want = "Straza could not reach the sign-in provider, so nothing was stored. Try again in a few minutes. If it happens again, ask an administrator to look for the cause in the strazad log."
+	if status, body := finishConnect(t, base, aliceTok, map[string]string{"code": "made-up", "state": own}); status != http.StatusBadGateway ||
+		!strings.Contains(body, want) || strings.Contains(body, "rejected") {
+		t.Errorf("a provider that cannot be reached: finish = %d %s, want 502 with %q alone", status, body, want)
 	}
 	if rows := userGrants(t, app, alice.ID); len(rows) != 0 {
 		t.Errorf("alice holds %d row(s) after refusals only", len(rows))

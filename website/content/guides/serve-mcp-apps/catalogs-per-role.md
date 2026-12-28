@@ -35,7 +35,7 @@ An MCP server that no role of the session has access to does not exist for that 
 
 
 - A login of a Straza administrator.
-- An installed MCP server that runs. This page continues with the `scout-tools` server from [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md" >}}) and a new application role, `scout-tools-readers`.
+- An installed MCP server that runs. This page continues with the `scout-tools` server from [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md" >}}). If you already made its role `scout-tools-readers` there, skip the first step.
 
 ## Create the role with its access
 
@@ -54,6 +54,8 @@ The first step, `Kind, server and name`, picks the server, then the name. The na
 | Every tool, and tools added later | the glob `*`, so a new tool is reached the day it appears |
 
 Tick `echo` and `get-sum`, leave **On a call** on `Allow every call`, and press **Next: Review**. Review shows what the role reaches and holds the same role as commands in the fold `The same role as strazactl commands`. Press **Save and publish**.
+
+{{< shot name="role-new-3" caption="Review, with the tools the role reaches, what will happen and the fold with the same role as commands." >}}
 
 A server's page offers the same door: open the server, its tab Server roles, and **Add role**.
 {{< /console >}}
@@ -81,6 +83,8 @@ Access attaches to roles of the `application` kind. An application role that rea
 
 {{< console >}}
 {{< clicks "Roles" "scout-tools-readers" "Access" >}}
+
+{{< shot name="role-access" caption="The Access tab of scout-tools-readers, with one row for scout-tools, its tools and `2 allowed` under Policy." >}}
 
 The Access tab has one row per server the role reaches, with the columns Server, Tools and Policy. Its Policy column counts the role's tools by outcome, such as `2 allowed`.
 {{< /console >}}
@@ -143,7 +147,7 @@ No allow rule is needed for a tool a role has access to. A rule is written when 
 
 {{< shot name="role-edit-access" caption="The row of `get-sum` under **Choose per tool**, set to **Needs approval** with a hold of up to 2 minutes." >}}
 
-**On a call** offers `Allow every call`, `Require approval for every call` and `Choose per tool`. Under Choose per tool, pick **Needs approval** on the row of `get-sum`. The console writes the policy rule into the role's own policy, `scout-tools-readers-access`, in the same draft as the access row. Opening the editor again reads those rules back, so a choice is changed where it was made.
+**On a call** offers `Allow every call`, `Require approval for every call` and `Choose per tool`. Under Choose per tool, pick **Needs approval** on the row of `get-sum`. The console writes the policy rule into the role's own policy, `scout-tools-readers-access`, in the same draft as the access row. When the check has a warning, such as no push lane or Slack, a dialog opens. Read it and press **Publish**. Opening the editor again reads those rules back, so a choice is changed where it was made.
 {{< /console >}}
 
 {{< cli >}}
@@ -193,7 +197,7 @@ An `approve` block with no `roles` routes the request to the person behind the a
 
 {{< only form="cli" >}}This check runs on the agent's enrolled machine.{{< /only >}}
 
-An enrolled agent holding the role asks the gateway for its tools and gets exactly the set it has access to, each name prefixed with the server:
+An enrolled agent holding the role gets the tools it has access to and the built-in `straza__whoami`, each name prefixed with the server:
 
 {{< command terminal="Agent's machine" purpose="client" >}}
 ```sh
@@ -211,7 +215,7 @@ An enrolled agent holding the role asks the gateway for its tools and gets exact
 {"jsonrpc":"2.0","id":4,"error":{"code":-32602,"message":"unknown tool \"demo-tools__echo\""}}
 ```
 
-A `sleep` holds the pipe open while the replies come back, because the proxy stops when its input ends. The initialize reply and every field of a tool but its name and description are trimmed from the output. On the demo stack `demo-tools` is running, and to this session it does not exist. A role's agents cannot discover what they are not given, and the cost is that a missing access row shows up as a missing tool rather than a deny with a reason. A call to `scout-tools__echo` runs, and its audit record reads effect allow, allowed by the access row of scout-tools-readers, with no rule.
+A `sleep` holds the pipe open while the replies come back, because the proxy stops when its input ends. The initialize reply and every field of a tool but its name and description are trimmed from the output. The recording predates `straza__whoami`. On the demo stack `demo-tools` is running, and to this session it does not exist. The cost of hiding it is that a missing access row shows up as a missing tool rather than a deny with a reason. A call to `scout-tools__echo` runs, and its audit record reads effect allow, allowed by the access row of scout-tools-readers, with no rule.
 
 ## Verify
 

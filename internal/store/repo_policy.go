@@ -159,6 +159,47 @@ func (r snapshotRepo) SetActiveFrom(ctx context.Context, id, from string) error 
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
+	if err := r.activateFrom(ctx, tx, id, from); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (r snapshotRepo) ReplaceActive(ctx context.Context, sn Snapshot, from string, events []OutboxEvent) error {
+	bounded := make([]OutboxEvent, len(events))
+	for i, e := range events {
+		e.CE = boundRecord(e.CE)
+		bounded[i] = e
+	}
+	tx, err := r.s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	if err := r.s.boundIdle(ctx, tx); err != nil {
+		return r.s.mapErr(err)
+	}
+	// The id is a hash of the bytes, so a row that is there already is this
+	// snapshot. An insert that a conflict on from follows is rolled back.
+	if _, err := tx.ExecContext(ctx, r.s.q(`INSERT INTO snapshots (id, signer_key_id, size, blob, active, created_at)
+		VALUES ($1, $2, $3, $4, FALSE, $5) ON CONFLICT (id) DO NOTHING`),
+		sn.ID, sn.SignerKeyID, int64(len(sn.Blob)), sn.Blob, r.s.tArg(now())); err != nil {
+		return r.s.mapErr(err)
+	}
+	if err := r.activateFrom(ctx, tx, sn.ID, from); err != nil {
+		return err
+	}
+	for _, e := range bounded {
+		if err := r.s.insertOutboxTx(ctx, tx, e); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// activateFrom activates id inside tx while from is still the active
+// snapshot, with the errors of SetActiveFrom.
+func (r snapshotRepo) activateFrom(ctx context.Context, tx *sql.Tx, id, from string) error {
 	read := `SELECT id FROM snapshots WHERE active = TRUE`
 	if r.s.d == dialectPostgres {
 		// The row lock makes a second publish on the same base wait here
@@ -189,7 +230,7 @@ func (r snapshotRepo) SetActiveFrom(ctx context.Context, id, from string) error 
 	if n == 0 {
 		return ErrNotFound
 	}
-	return tx.Commit()
+	return nil
 }
 
 func (r snapshotRepo) List(ctx context.Context) ([]Snapshot, error) {
@@ -453,14 +494,18 @@ func (s *sqlStore) sinceArg(since time.Time) any {
 	return since.UTC()
 }
 
+// jsonbCE is the Postgres jsonb of an audit row's ce. The cast refuses a NUL
+// in a string, so each \u0000 escape is read as the text \u0000, as
+// visibleNULs spells it on every outbox write. Only a row an older server
+// chained still holds one, and its stored bytes stay as the chain hashed them.
+const jsonbCE = `(CASE WHEN strpos(ce, '\u0000') > 0
+	THEN regexp_replace(ce, '(?<!\\)((?:\\\\)*)\\u0000', '\1\\\\u0000', 'g') ELSE ce END)::jsonb`
+
 // filterSQL renders an AuditFilter as ` AND ...` clauses over the ce TEXT
 // column, and Type and Types over ce_type, appending its arguments to args.
-// Every ce in audit_log passed the bound of an outbox write, which spells each
-// \u0000 escape as text, or is a sentinel verdict built from records that
-// did. So the Postgres jsonb cast, which refuses a NUL in a string, does not
-// throw mid-scan on a row this server wrote. A row an older server wrote
-// with such an escape still makes it throw. sqlite's json_extract returns
-// NULL on anything malformed.
+// On Postgres it reads ce through jsonbCE, so a row an older server chained
+// with a NUL escape does not throw mid-scan. A ce that is not JSON throws on
+// both dialects, and no known producer writes one.
 // Both effect comparisons drop NULL naturally, which IS the contract: a
 // record carrying no decision effect never matches an effect filter.
 func (r auditRepo) filterSQL(f AuditFilter, args *[]any) string {
@@ -484,7 +529,7 @@ func (r auditRepo) filterSQL(f AuditFilter, args *[]any) string {
 	}
 	if f.Effect != "" {
 		if r.s.d == dialectPostgres {
-			w += ` AND (ce::jsonb #>> '{data,effect}') = ` + ph(f.Effect)
+			w += ` AND (` + jsonbCE + ` #>> '{data,effect}') = ` + ph(f.Effect)
 		} else {
 			w += ` AND json_extract(ce, '$.data.effect') = ` + ph(f.Effect)
 		}
@@ -496,17 +541,25 @@ func (r auditRepo) filterSQL(f AuditFilter, args *[]any) string {
 		// username and which the janitor's session ends carry on its own. The
 		// actor terms count on straza.audit.admin only, the one type the
 		// server stamps them on, so an older uploaded record that carries a
-		// forged actor is not found under that name.
+		// forged actor is not found under that name. The same holds for
+		// data.users, the people whose recorded text a list handed out, and
+		// for the data.target of targetSQL.
 		field := func(path string) string {
 			if r.s.d == dialectPostgres {
-				return `(ce::jsonb #>> '{` + path + `}')`
+				return `(` + jsonbCE + ` #>> '{` + path + `}')`
 			}
 			return `json_extract(ce, '$.` + strings.ReplaceAll(path, ",", ".") + `')`
+		}
+		listed := func(id string) string {
+			if r.s.d == dialectPostgres {
+				return `(` + jsonbCE + ` #> '{data,users}') @> to_jsonb(` + ph(id) + `::text)`
+			}
+			return `EXISTS (SELECT 1 FROM json_each(ce, '$.data.users') WHERE value = ` + ph(id) + `)`
 		}
 		w += ` AND (` + field("data,user") + ` IN (` + ph(f.UserID) + `, ` + ph(f.Username) + `)` +
 			` OR ` + field("data,userId") + ` = ` + ph(f.UserID) +
 			` OR (` + field("type") + ` = 'straza.audit.admin' AND (` + field("data,actorId") + ` = ` + ph(f.UserID) +
-			` OR ` + field("data,actor") + ` = ` + ph(f.Username) + `)))`
+			` OR ` + field("data,actor") + ` = ` + ph(f.Username) + ` OR ` + listed(f.UserID) + ` OR (` + targetSQL(f, field, ph) + `))))`
 	}
 	return w
 }

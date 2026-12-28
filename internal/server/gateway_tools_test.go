@@ -25,6 +25,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/manager"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/policy"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -484,6 +485,8 @@ func TestCallFailedMsg(t *testing.T) {
 	left, cancelLeft := context.WithCancel(alive)
 	cancelLeft()
 	const check = ", so the call may have taken effect, and Straza does not send it again. Check whether it took effect before you try it once more."
+	const askedInput = "the MCP server pg asked for more input instead of finishing the call. Straza does not pass such a request on, so the call is not finished. " +
+		"The same call gets the same answer, so tell the user."
 	// untrusted is the error net/http gives for a certificate the TLS
 	// handshake refused, and distrust the sentence that follows its text.
 	untrusted := func(cause error) error {
@@ -506,6 +509,13 @@ func TestCallFailedMsg(t *testing.T) {
 				"Try the call once more in a minute. If it fails again, tell the user."},
 		{"the session runs a call on each of its connections at the cap", alive, &manager.BusyError{Server: "pg"},
 			"Straza: this session already runs 64 calls at once on the MCP server pg, each on its own connection. Wait for one to finish, then call again."},
+		{"the server's secret changed while the call was on its way", alive, &manager.SecretChangedError{Server: "pg"},
+			"Straza: the secret of pg changed while this call was on its way, so the call was not sent. Send it again."},
+		{"the server speaks a newer revision", alive, &mcphold.RevisionError{Answered: "2026-07-28"},
+			"Straza: the MCP server pg did not get the call, because the server answered with the MCP revision 2026-07-28, which Straza does not speak yet. " +
+				"An administrator sets the server to speak 2025-11-25 as well, or installs a version of it that does."},
+		{"the server asked for more input", alive, fmt.Errorf("calling: %w", &mcphold.InputRequiredError{Server: "pg"}), "Straza: calling: " + askedInput},
+		{"the server asked for more input as the call's time ran out", expired, &mcphold.InputRequiredError{Server: "pg"}, "Straza: " + askedInput},
 		{"the server's answer is over 16 MiB", alive, fmt.Errorf("calling \"tools/call\": %w", &manager.AnswerTooLargeError{}),
 			"Straza: an answer from pg was larger than 16 MiB, so it was dropped and that connection was closed. Your call may have run. " +
 				"If it asked for a lot, ask for less, for example a smaller range or one page at a time. Check whether it took effect before you send it again."},
@@ -526,6 +536,9 @@ func TestCallFailedMsg(t *testing.T) {
 		{"the server refuses the credential", alive, refusal(http.StatusUnauthorized),
 			"Straza: the MCP server pg refused the credential Straza sent with the call (HTTP 401 Unauthorized), so the call did not run. " +
 				"Tell the user, so that an administrator sets a working credential with strazactl apps secret set pg."},
+		{"an API refuses a token that Straza signed", alive, fmt.Errorf("calling: %w", &manager.RefusedError{Server: "pg", Status: http.StatusUnauthorized, KeyID: "ABC123DEFG"}),
+			"Straza: the MCP server pg refused the credential Straza sent with the call (HTTP 401 Unauthorized), so the call did not run. " +
+				"Tell the user, so that an administrator checks that the key with the ID ABC123DEFG is still valid, and stores it again with strazactl apps secret set pg."},
 		{"the server refuses the caller", alive, refusal(http.StatusForbidden),
 			"Straza: the MCP server pg refused the credential Straza sent with the call (HTTP 403 Forbidden), so the call did not run. " +
 				"Tell the user, so that an administrator sets a working credential with strazactl apps secret set pg."},
@@ -639,6 +652,7 @@ func TestCallFailedMsg(t *testing.T) {
 		{"the server answered 404 to the call on a new session", newSession, slog.LevelWarn},
 		{"a REST API answered a status outside 200 to 599", oddStatus, slog.LevelWarn},
 		{"a server published again while the call waited for its token", fmt.Errorf("published again: %w", manager.ErrNotReady), slog.LevelWarn},
+		{"a server's secret that changed while the call was on its way", &manager.SecretChangedError{Server: "pg"}, slog.LevelWarn},
 		{"Straza's own refusal to dial the address", sessionStartErr(dialErr(fmt.Errorf("refused: %w", manager.ErrDialRefused))), slog.LevelError},
 		{"a certificate Straza does not trust", untrusted(x509.UnknownAuthorityError{}), slog.LevelError},
 		{"an error of no known kind, whose text names a refused connection", errors.New("dial tcp: connect: connection refused"), slog.LevelError},
@@ -745,7 +759,7 @@ func TestCredentialFix(t *testing.T) {
 			"the user connects to pg again with straza connect pg"},
 		{"an agent's own", manager.SourceOwn, agent, "an administrator sets the token of bot again with strazactl connect pg --user bot"},
 		{"a service account's own", manager.SourceOwn, service, "an administrator sets the token of svc again with strazactl connect pg --user svc"},
-		{"the sponsor's", manager.SourceSponsor, agent, "the sponsor kim connects to pg again on their credentials page"},
+		{"the sponsor's", manager.SourceSponsor, agent, "the sponsor kim connects to pg again on their MCP servers page"},
 		{"the agent's client", manager.SourceClientCredentials, agent, "an administrator checks the client of this agent at the provider of pg"},
 		{"a shared one", manager.SourceShared, person, "an administrator sets a working credential with strazactl apps secret set pg"},
 		{"no source", "", person, "an administrator sets a working credential with strazactl apps secret set pg"},

@@ -14,15 +14,19 @@ const NAME = "dev-tools-approvals";
 const AT = "2026-09-13T11:42:00Z";
 const SNAPSHOT = "7c1e9a2bdeadbeef";
 
-const record = (time: string) => ({
+const record = (time: string, over: Record<string, unknown> = {}, username = "joe") => ({
   seq: 12,
-  username: "joe",
+  username,
   ce: JSON.stringify({
     type: "straza.audit.mcp",
     time,
-    data: { effect: "approve", ruleId: "approve-demo-tools-write-file", setName: NAME, app: "demo-tools", toolName: "write-file" },
+    data: { effect: "approve", ruleId: "approve-demo-tools-write-file", setName: NAME, app: "demo-tools", toolName: "write-file", ...over },
   }),
 });
+
+// ended is how the gateway records the end of an allowed call: it names the
+// policy too, comes after the decision and carries no effect.
+const ended = (time: string) => record(time, { effect: undefined, event: "tool.post", outcome: "ok" });
 
 const mount = (snapshot?: string) => render(<PolicyProof name={NAME} snapshot={snapshot} at={AT} />);
 const line = () => (document.querySelector("[data-proof]") as HTMLElement).textContent || "";
@@ -53,7 +57,7 @@ describe("the proof banner", () => {
     vi.mocked(listAudit).mockResolvedValue([record("2026-09-13T11:43:05Z")]);
     mount(SNAPSHOT);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
-    expect(listAudit).toHaveBeenCalledWith("q=" + encodeURIComponent('"setName":"' + NAME + '"') + "&limit=1");
+    expect(listAudit).toHaveBeenCalledWith("q=" + encodeURIComponent('"setName":"' + NAME + '"') + "&order=desc&limit=25");
     expect(watch()).toBe("hit");
     expect(line()).toContain(firstDecision("11:43 UTC", "joe", "demo-tools / write-file", "needs approval"));
     expect(screen.getByRole("button", { name: AUDIT_THIS_POLICY })).toBeTruthy();
@@ -72,6 +76,30 @@ describe("the proof banner", () => {
 
   it("ignores a record older than the publish", async () => {
     vi.mocked(listAudit).mockResolvedValue([record("2026-09-13T11:40:00Z")]);
+    mount(SNAPSHOT);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(watch()).toBe("watching");
+  });
+
+  // The list answers the oldest records first unless it is asked for the
+  // newest, so a policy that decided before the publish needs the newest.
+  it.each<[string, ReturnType<typeof record>[], string]>([
+    ["the end of a call on top", [ended("2026-09-13T11:43:09Z"), record("2026-09-13T11:43:05Z"), record("2026-09-13T11:40:00Z", {}, "bob")], "joe"],
+    ["several decisions since", [record("2026-09-13T11:44:00Z", {}, "carol"), record("2026-09-13T11:43:05Z"), record("2026-09-13T11:40:00Z", {}, "bob")], "joe"],
+  ])("names the first decision after the publish of a policy that decided before it, with %s", async (_, newest, who) => {
+    vi.mocked(listAudit).mockImplementation(async (params) => {
+      const desc = new URLSearchParams(params).get("order") === "desc";
+      const limit = Number(new URLSearchParams(params).get("limit"));
+      return (desc ? newest : [...newest].reverse()).slice(0, limit);
+    });
+    mount(SNAPSHOT);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+    expect(watch()).toBe("hit");
+    expect(line()).toContain(firstDecision("11:43 UTC", who, "demo-tools / write-file", "needs approval"));
+  });
+
+  it("goes on watching while only the end of a call from before the publish is newer", async () => {
+    vi.mocked(listAudit).mockResolvedValue([ended("2026-09-13T11:42:03Z"), record("2026-09-13T11:41:58Z")]);
     mount(SNAPSHOT);
     await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
     expect(watch()).toBe("watching");

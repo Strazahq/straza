@@ -22,6 +22,8 @@ const BANNED: [RegExp, string][] = [
   [/the server refused it/i, "the daemon is Straza, the server is the MCP server"],
   [/HTTP, streamable/, "the transport is called Streamable HTTP"],
   [/\breads (running|stopped|degraded|paused)\b/, "a state is, it does not read"],
+  [/decided lately/i, "the page says Decided"],
+  [/needs you/i, "the page says what waits"],
 ];
 
 describe("the words of the console", () => {

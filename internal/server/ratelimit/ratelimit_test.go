@@ -166,3 +166,36 @@ func TestReady(t *testing.T) {
 		t.Error("one refill must make the key ready for exactly one call")
 	}
 }
+
+// TestRefund pins the event that is given back: a spent key passes one more
+// call for each, a full bucket never grows past its burst, and a key that
+// was never charged stays without a bucket.
+func TestRefund(t *testing.T) {
+	l := New()
+	base := time.Unix(1_700_000_000, 0)
+	l.now = func() time.Time { return base }
+	passes := func(key string) (n int) {
+		for l.AllowBurst(key, 5.0/60, 5) {
+			n++
+		}
+		return n
+	}
+	l.Refund("cold")
+	if len(l.buckets) != 0 {
+		t.Error("a refund made a bucket for a key that was never charged")
+	}
+	if n := passes("k"); n != 5 {
+		t.Fatalf("%d calls passed at once, want 5", n)
+	}
+	l.Refund("k")
+	l.Refund("k")
+	if n := passes("k"); n != 2 {
+		t.Errorf("%d calls passed after two refunds, want 2", n)
+	}
+	for range 9 {
+		l.Refund("k")
+	}
+	if n := passes("k"); n != 5 {
+		t.Errorf("%d calls passed after nine refunds, want the burst of 5", n)
+	}
+}

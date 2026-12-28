@@ -20,7 +20,7 @@ func TestGatewayBlockedSponsorCredential(t *testing.T) {
 		noSponsor = "agent joe has no token for app tokapp and no sponsor whose connection it could use. " +
 			"An administrator sets one with strazactl connect tokapp --user joe"
 		noConnection = "agent joe has no token for app tokapp, and its sponsor alice has no tokapp connection either. " +
-			"alice connects on their credentials page at " + testConnectPage + " and allows agents there, " +
+			"alice connects on their MCP servers page at " + testConnectPage + " and allows agents there, " +
 			"or an administrator sets the agent's own with strazactl connect tokapp --user joe"
 	)
 	lock := func(t *testing.T, base, kimTok string, alice store.User) {

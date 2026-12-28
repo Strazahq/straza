@@ -22,7 +22,7 @@ const (
 	wantTokenNoAppsRead = "this admin API token lacks the scope apps:read, which reading a user's connections needs. " +
 		"A person mints a token that holds it in the console under Settings, API tokens."
 	wantTokenSignInAlice = "a sign-in at github is stored only for the person who finishes it in a browser, so an admin API token " +
-		"cannot start one for alice. alice signs in on the Credentials tab of the self-service page: "
+		"cannot start one for alice. alice signs in under MCP servers on the self-service page: "
 )
 
 // mintConnectToken mints an admin API token with scope through the admin

@@ -29,7 +29,8 @@ const tooManyWindows = "Straza refused to start this session because your user a
 // startRefreshAfter is how old a live window's token must be before a start
 // that reuses the window refreshes it first. So a loop of starts on held
 // windows costs at most one refresh and one save per window in that time,
-// while a resumed window, whose token time is unknown, is refreshed at once.
+// beside the saves of bindProcess, while a resumed window, whose token time is
+// unknown, is refreshed at once.
 const startRefreshAfter = 10 * time.Second
 
 // sessKey names one harness window of an account: the harness and the
@@ -37,17 +38,38 @@ const startRefreshAfter = 10 * time.Second
 type sessKey struct{ name, id string }
 
 // heldSession is one server session the service holds. The account's mu
-// guards s, token, revoked and minted, when this service last got token,
-// zero for a session it resumed. lock serializes the renewals of the
-// session, and pushMu guards its push stream.
+// guards s, token, revoked, revokedAt, started and minted, when this service
+// last got token, zero for a session it resumed. started is when the window's
+// session start was asked for, which a re-acquire keeps while it moves
+// s.IssuedAt, and revokedAt when this service learned of the revoke. stamp
+// makes both. rejected is the token strazad answered with a 401 for a caller
+// that may not renew the session. vouched is the token a refresh after a
+// refused audit upload got, until strazad takes an upload of the session, and
+// askAgain when the next renewal for a refused upload may run. a.mu guards
+// the three. lock serializes the renewals of the session, and pushMu guards
+// its push stream.
 type heldSession struct {
 	lock     ctxLock
 	renewals renewCount
 
-	s       Session
-	token   string
-	revoked string
-	minted  time.Time
+	s         Session
+	token     string
+	revoked   string
+	revokedAt time.Time
+	started   time.Time
+	minted    time.Time
+	rejected  string
+	vouched   string
+	askAgain  time.Time
+	// process is the one the window's last session start named, and boundAt
+	// when that start was asked for. a.mu guards both.
+	process string
+	boundAt time.Time
+	// byName is set on a window read from the sessions file of a service that
+	// kept no tool lists, and on one that its process starts after that, as a
+	// clear does, until the process lists its tools. A call of a server named
+	// straza in it goes by that name alone. a.mu guards it.
+	byName bool
 
 	pushMu     sync.Mutex
 	push       string
@@ -68,64 +90,18 @@ func (s *credStore) Session(ctx context.Context, c Caller, h localapi.Harness, s
 // session is Session with folder, which a start that checks in keeps.
 func (s *credStore) session(ctx context.Context, c Caller, h localapi.Harness, start bool, folder string) (Session, error) {
 	a := s.account(c.UID)
-	if _, _, err := a.ready(); err != nil {
-		return Session{}, err
-	}
-	hs := a.find(h, s.now())
-	switch {
-	case hs == nil && !start:
-		return Session{}, &Refused{Status: http.StatusConflict, Sentence: noSessionSentence}
-	case hs != nil:
-		rev := a.revocation(hs)
-		if rev != "" && !start {
-			return a.copyOf(hs), &Refused{Status: http.StatusForbidden, Sentence: revokedSentence(rev)}
-		}
-		if rev == "" {
-			before := a.copyOf(hs).ID
-			ses := s.renew(ctx, a, hs, start && !a.mintedWithin(hs, s.now(), startRefreshAfter))
-			rev = a.revocation(hs)
-			switch {
-			case rev != "" && !start:
-				return a.copyOf(hs), &Refused{Status: http.StatusForbidden, Sentence: revokedSentence(rev)}
-			case rev == "" && (!start || s.now().Before(ses.ExpiresAt)):
-				ses.Reused = start && ses.ID == before
-				return ses, nil
-			}
+	if h.Session == "" {
+		if own := a.processWindow(h.Name, c.Process); own != nil {
+			return s.processSession(ctx, a, c, h, own, start)
 		}
 	}
-	return s.start(ctx, a, h, a.startFolder(hs, folder))
-}
-
-// find returns the held session of h: the window h.Session names, or for an
-// empty h.Session the session of h.Name that preferred ranks first at now.
-func (a *account) find(h localapi.Harness, now time.Time) *heldSession {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if h.Session != "" {
-		return a.sessions[sessKey{h.Name, h.Session}]
+	ses, err := s.lookup(ctx, a, h, false, start, origin{folder, c.Process})
+	if errors.As(err, new(*standInError)) {
+		// The lapsed window's copy says why, as after its own failed renewal.
+		err = nil
 	}
-	var best *heldSession
-	for k, hs := range a.sessions {
-		if k.name == h.Name && (best == nil || preferred(hs, best, now)) {
-			best = hs
-		}
-	}
-	return best
-}
-
-// preferred reports whether x is a better pick than y at now for a caller
-// that names no window: a live session, not revoked and unexpired, over
-// any other, then the one that expires later, revoked or not. A window
-// revoked while live expires later than every window that lapsed before
-// the revoke, so the revoke of the window in use is not undone by one of
-// those. The expiry ranks and not the issue time, which a refresh never
-// moves, so a long conversation would lose to a short one opened after it.
-func preferred(x, y *heldSession, now time.Time) bool {
-	xLive, yLive := x.revoked == "" && now.Before(x.s.ExpiresAt), y.revoked == "" && now.Before(y.s.ExpiresAt)
-	if xLive != yLive {
-		return xLive
-	}
-	return x.s.ExpiresAt.After(y.s.ExpiresAt)
+	ses.Nameless, ses.CallerVersion = h.Session == "", h.Version
+	return ses, err
 }
 
 // held returns the account and held session of ses, or the refusal when
@@ -139,7 +115,7 @@ func (s *credStore) held(ses Session) (*account, *heldSession, error) {
 	case hs == nil:
 		return nil, nil, &Refused{Status: http.StatusConflict, Sentence: noSessionSentence}
 	case hs.revoked != "":
-		return nil, nil, &Refused{Status: http.StatusForbidden, Sentence: revokedSentence(hs.revoked)}
+		return nil, nil, revokedRefusal(hs.revoked, ses.caller(), ses.ByProcess)
 	}
 	return a, hs, nil
 }
@@ -212,16 +188,20 @@ func (s *credStore) checkin(ctx context.Context, a *account, h localapi.Harness,
 		return rec, resp, err
 	}
 	resp, err := s.keyCheckin(ctx, a, h, folder)
+	a.noteKeyAnswer(err)
 	return rec, resp, err
 }
 
-// start checks in a new session for h in folder, or reuses the live one
+// start checks in a new session for h, started at from, or reuses the live one
 // another start made while this one waited for the key. A new window past
-// maxWindows is refused before the check-in.
-func (s *credStore) start(ctx context.Context, a *account, h localapi.Harness, folder string) (Session, error) {
+// maxWindows is refused before the check-in. The session counts as started at
+// asked, a stamp from before the caller's lookup, so a revoke heard since
+// came after it. refuse makes the error of a failed check-in at a server.
+func (s *credStore) start(ctx context.Context, a *account, h localapi.Harness, from origin, asked time.Time, refuse func(server string, err error) error) (Session, error) {
 	return s.underKey(ctx, a, func(rctx context.Context, release func()) (Session, error) {
-		if hs := a.find(h, s.now()); hs != nil && a.revocation(hs) == "" {
-			if ses := a.copyOf(hs); s.now().Before(ses.ExpiresAt) {
+		if hs := a.find(h, s.now()); hs != nil {
+			if ses, usable := a.usable(hs, s.now()); usable {
+				s.bindProcess(a, hs, h, from.process, asked)
 				ses.Reused = true
 				return ses, nil
 			}
@@ -230,12 +210,13 @@ func (s *credStore) start(ctx context.Context, a *account, h localapi.Harness, f
 			release()
 			return Session{}, err
 		}
-		rec, resp, err := s.checkin(rctx, a, h, folder)
+		rec, resp, err := s.checkin(rctx, a, h, from.folder)
+		a.noteStart(h, err, s.now())
 		if err != nil {
 			release()
-			return Session{}, checkinRefusal(rec.ServerURL, err)
+			return Session{}, refuse(rec.ServerURL, err)
 		}
-		hs := s.holdStart(a, rec, h, folder, resp)
+		hs := s.holdStart(a, rec, h, from, asked, resp)
 		release()
 		return s.finishStart(rctx, a, hs, resp), nil
 	})
@@ -270,6 +251,7 @@ func (s *credStore) roomFor(a *account, h localapi.Harness) error {
 		return &Refused{Status: http.StatusTooManyRequests, Sentence: fmt.Sprintf(tooManyWindows, maxWindows)}
 	}
 	delete(a.sessions, oldest)
+	a.dropTools(gone.process)
 	a.mu.Unlock()
 	gone.stopPush()
 	return nil
@@ -293,27 +275,34 @@ func (a *account) mintedWithin(hs *heldSession, now time.Time, d time.Duration) 
 	return !hs.minted.IsZero() && now.Sub(hs.minted) < d
 }
 
-// holdStart holds the session a check-in for h in folder minted, before
+// holdStart holds the session a check-in for h, started at from, minted, before
 // the key lock is released, so a start queued behind this one reuses it.
-// It pins the snapshot the account holds, or the reported one until
+// asked is the stamp of the start. It pins the snapshot the account holds, or the reported one until
 // finishStart has fetched it. A new window carries the account's
 // outstanding policy refusal, so a new session never extends one.
-func (s *credStore) holdStart(a *account, rec enrollment, h localapi.Harness, folder string, resp agentguard.CheckinResponse) *heldSession {
+func (s *credStore) holdStart(a *account, rec enrollment, h localapi.Harness, from origin, asked time.Time, resp agentguard.CheckinResponse) *heldSession {
 	now := s.now()
 	ses := Session{
 		UID: a.uid, Harness: h, ServerURL: rec.ServerURL, ID: resp.SessionID, User: resp.User,
 		Attestation: resp.Attestation, IssuedAt: now, ExpiresAt: now.Add(time.Duration(resp.ExpiresIn) * time.Second),
-		SnapshotID: resp.SnapshotID, StartText: resp.StartText, Folder: folder,
+		SnapshotID: resp.SnapshotID, StartText: resp.StartText, Folder: from.folder,
 	}
 	if held := a.heldID(); held != "" {
 		ses.SnapshotID = held
 	}
 	adoptIdentity(&ses, resp)
 	ses.PolicyRefused, ses.PolicyDeadline = a.refusal()
-	hs := &heldSession{lock: newCtxLock(), s: ses, token: resp.SessionToken, minted: now}
+	hs := &heldSession{lock: newCtxLock(), s: ses, token: resp.SessionToken, started: asked, minted: now}
+	if h.Session != "" {
+		hs.process, hs.boundAt = from.process, asked
+	}
 	a.mu.Lock()
 	old := a.sessions[sessKey{h.Name, h.Session}]
+	hs.byName = a.goesByName(h.Name, hs.process)
 	a.sessions[sessKey{h.Name, h.Session}] = hs
+	if old != nil {
+		a.dropTools(old.process)
+	}
 	a.mu.Unlock()
 	if old != nil {
 		old.stopPush()
@@ -357,16 +346,24 @@ func (a *account) refusal() (string, time.Time) {
 // force, and records the renewal's class on the session. A renewal
 // already in flight for hs is not repeated: its outcome lands on hs.
 func (s *credStore) renew(ctx context.Context, a *account, hs *heldSession, force bool) Session {
+	_ = s.tryRenew(ctx, a, hs, force) // the class on the session says why it failed
+	return a.copyOf(hs)
+}
+
+// tryRenew is renew, and returns why the renewal it ran failed, or ctx's
+// error when ctx ends while another one runs.
+func (s *credStore) tryRenew(ctx context.Context, a *account, hs *heldSession, force bool) error {
 	if err := hs.lock.lock(ctx); err != nil {
-		return a.copyOf(hs)
+		return err
 	}
 	defer hs.lock.unlock()
-	if ses := a.copyOf(hs); !force && ses.ExpiresAt.Sub(s.now()) > renewBefore {
-		return ses
+	if !force && a.copyOf(hs).ExpiresAt.Sub(s.now()) > renewBefore {
+		return nil
 	}
-	class, detail := renewalClass(s.renewNow(ctx, a, hs))
+	reacquired, err := s.renewNow(ctx, a, hs)
+	class, detail := renewalClass(reacquired, err)
 	s.recordRenewal(a, hs, class, detail)
-	return a.copyOf(hs)
+	return err
 }
 
 // recordRenewal keeps the class of hs's last renewal. A terminal one is the

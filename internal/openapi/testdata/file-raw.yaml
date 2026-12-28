@@ -1,0 +1,193 @@
+# Bodies that are one file, in the shapes that published descriptions use.
+openapi: 3.0.3
+info: {title: File Raw, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /media:
+    put:
+      operationId: putMedia
+      description: Replaces the media.
+      requestBody:
+        description: New media content.
+        content:
+          'application/octet-stream': {schema: {type: string, format: binary}}
+  /picture:
+    put:
+      operationId: putPicture
+      description: Replaces the picture.
+      requestBody:
+        description: New media content.
+        content:
+          'image/bmp': {schema: {type: string, format: binary}}
+          'image/gif': {schema: {type: string, format: binary}}
+          'image/jpeg': {schema: {type: string, format: binary}}
+          'image/jpg': {schema: {type: string, format: binary}}
+          'image/png': {schema: {type: string, format: binary}}
+          'image/tiff': {schema: {type: string, format: binary}}
+          'image/vnd.microsoft.icon': {schema: {type: string, format: binary}}
+  /bytes-or-picture:
+    put:
+      operationId: putBytesOrPicture
+      description: Replaces the picture.
+      requestBody:
+        content:
+          'application/octet-stream': {schema: {type: string, format: binary}}
+          'image/png': {schema: {type: string, format: binary}}
+  /any-image:
+    put:
+      operationId: putAnyImage
+      description: Replaces the image.
+      requestBody:
+        content:
+          'image/*': {schema: {type: string, format: binary}}
+  /avatar:
+    post:
+      operationId: postAvatar
+      description: Loads an avatar.
+      requestBody:
+        content:
+          '*/*': {schema: {}}
+  /any-object:
+    post:
+      operationId: postAnyObject
+      description: Sets the columns.
+      requestBody:
+        content:
+          '*/*': {schema: {type: object, properties: {columns: {type: array, items: {type: string}}}}}
+  /records:
+    post:
+      operationId: postRecords
+      description: Adds records.
+      requestBody:
+        content:
+          'text/csv': {schema: {type: string, description: The raw CSV content (max 10 MB).}}
+  /markdown:
+    post:
+      operationId: postMarkdown
+      description: Renders Markdown.
+      requestBody:
+        content:
+          'text/plain': {schema: {type: string}}
+          'text/x-markdown': {schema: {type: string}}
+  /policy:
+    post:
+      operationId: postPolicy
+      description: Checks a policy.
+      requestBody:
+        content:
+          'application/x-yaml': {schema: {type: object, properties: {name: {type: string}}}}
+  /cover:
+    put:
+      operationId: putCover
+      description: Replaces the cover.
+      requestBody:
+        content:
+          'image/jpeg': {schema: {type: string, format: byte, description: 'Base64 encoded JPEG image data, maximum payload size is 256 KB.'}}
+  /cover-encoded:
+    put:
+      operationId: putCoverEncoded
+      description: Replaces the cover.
+      requestBody:
+        content:
+          'image/png': {schema: {type: string, contentEncoding: base64, contentMediaType: image/png}}
+  /bytes-as-byte:
+    put:
+      operationId: putBytesAsByte
+      description: Replaces the bytes.
+      requestBody:
+        content:
+          'application/octet-stream': {schema: {type: string, format: byte}}
+  /no-schema:
+    put:
+      operationId: putNoSchema
+      description: Replaces the bytes.
+      requestBody:
+        content:
+          'application/octet-stream': {}
+  /object-schema:
+    put:
+      operationId: putObjectSchema
+      description: Replaces the bytes.
+      requestBody:
+        content:
+          'application/octet-stream': {schema: {type: object}}
+  /limited:
+    put:
+      operationId: putLimited
+      description: Replaces the bytes. At most 5 MB.
+      requestBody:
+        content:
+          'application/octet-stream': {schema: {type: string, format: binary, maxLength: 500}}
+  /capped:
+    put:
+      operationId: putCapped
+      description: Writes one file. Capped at 500 MiB.
+      requestBody:
+        content:
+          'application/octet-stream': {schema: {type: string, format: binary}}
+  /huge:
+    put:
+      operationId: putHuge
+      description: Writes one file of up to 50 GB.
+      requestBody:
+        content:
+          'application/zip': {schema: {type: string, format: binary}}
+  /zero:
+    put:
+      operationId: putZero
+      description: Writes one file.
+      requestBody:
+        content:
+          'application/zip': {schema: {type: string, format: binary, maxLength: 0}}
+  /upper:
+    put:
+      operationId: putUpper
+      description: Writes one picture.
+      requestBody:
+        content:
+          'IMAGE/PNG; q=1': {schema: {type: string, format: binary}}
+  /no-type:
+    put:
+      operationId: putNoType
+      description: Writes one file.
+      requestBody:
+        content:
+          'zip': {schema: {type: string, format: binary}}
+  /mixed:
+    post:
+      operationId: postMixed
+      description: Writes parts.
+      requestBody:
+        content:
+          'multipart/mixed': {schema: {type: string, format: binary}}
+  /xml:
+    post:
+      operationId: postXml
+      description: Writes an order.
+      requestBody:
+        content:
+          'application/xml': {schema: {type: object, properties: {id: {type: string}}}}
+  /xml-file:
+    post:
+      operationId: postXmlFile
+      description: Writes an order.
+      requestBody:
+        content:
+          'application/xml': {schema: {type: string, format: binary}}
+  /length:
+    put:
+      operationId: putLength
+      description: Writes one file.
+      parameters:
+        - {name: Content-Length, in: header, required: true, schema: {type: integer}}
+        - {name: X-Trace, in: header, schema: {type: string}}
+      requestBody:
+        content:
+          'application/pdf': {schema: {type: string, format: binary}}
+  /gone:
+    delete:
+      operationId: deleteGone
+      description: Deletes by a list.
+      requestBody:
+        content:
+          'text/csv': {schema: {type: string, format: binary}}

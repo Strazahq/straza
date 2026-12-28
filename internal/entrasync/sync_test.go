@@ -228,18 +228,22 @@ func (f *fakeGraph) reads() []string {
 type rig struct {
 	t       *testing.T
 	st      store.Store
+	dsn     string
 	graph   *fakeGraph
 	sync    *Syncer
 	now     time.Time
 	records []map[string]any
 	changes []membership.Change
-	// people lists what the sync reported and asked about persons.
-	people []string
+	// people lists what the sync reported and asked about persons, and
+	// leftovers whom it asked to take leftovers from.
+	people    []string
+	leftovers []string
 }
 
 func newRig(t *testing.T) *rig {
 	t.Helper()
-	st, err := store.Open(config.Config{Store: config.Store{Driver: config.DriverSQLite, DSN: filepath.Join(t.TempDir(), "sync.db")}})
+	dsn := filepath.Join(t.TempDir(), "sync.db")
+	st, err := store.Open(config.Config{Store: config.Store{Driver: config.DriverSQLite, DSN: dsn}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -247,7 +251,7 @@ func newRig(t *testing.T) *rig {
 	if err := st.Migrate(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	r := &rig{t: t, st: st, graph: newFakeGraph(), now: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
+	r := &rig{t: t, st: st, dsn: dsn, graph: newFakeGraph(), now: time.Date(2030, 1, 1, 12, 0, 0, 0, time.UTC)}
 	r.sync = New(Deps{
 		Graph: r.graph, Roles: st.Roles(), Users: st.Users(), Groups: st.EntraGroups(), Agents: st.EntraAgents(), Settings: st.Settings(),
 		Membership: membership.Deps{
@@ -370,6 +374,10 @@ func (r *rig) peopleDeps() People {
 		},
 		Disable: func(_ context.Context, id, reason string) (store.User, error) {
 			return status(id, store.UserDisabled, "disable:"+reason)
+		},
+		Leftovers: func(_ context.Context, u store.User, reason string) store.User {
+			r.leftovers = append(r.leftovers, u.Username+":"+reason)
+			return u
 		},
 		Enable: func(_ context.Context, id string) (store.User, error) { return status(id, store.UserActive, "enable") },
 	}

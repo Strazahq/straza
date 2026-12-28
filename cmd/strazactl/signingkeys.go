@@ -149,11 +149,11 @@ func rotateClientAssertionKey(cmd *cobra.Command, c *ctl.Client) error {
 		fmt.Fprintf(out, "Created a client assertion key %s. No other key signs client assertions.\n", rot.KID)
 		fmt.Fprintf(out, "It is in the key document now and signs nothing until you promote it, which you can do in about %s.\n", promoteIn)
 		fmt.Fprintf(out, "The key document is %s. Register it as the JWKS URL of each agent's client at your identity provider.\n", rot.JWKSURI)
-		fmt.Fprintf(out, "If an Entra agent blueprint uses this key, upload its certificate there first, from `strazactl signing-keys certificate client_assertion %s`.\n", rot.KID)
+		fmt.Fprintf(out, "If an Entra agent blueprint or the service app of the Entra role groups uses this key, upload its certificate there first, from `strazactl signing-keys certificate client_assertion %s`.\n", rot.KID)
 	} else {
 		fmt.Fprintf(out, "Staged a new client assertion key %s. The key %s keeps signing until you promote the new one.\n", rot.KID, rot.PreviousKID)
 		fmt.Fprintf(out, "It is in the key document now, and you can promote it in about %s.\n", promoteIn)
-		fmt.Fprintf(out, "If an Entra agent blueprint uses these keys, upload the new key's certificate there first, from `strazactl signing-keys certificate client_assertion %s`.\n", rot.KID)
+		fmt.Fprintf(out, "If an Entra agent blueprint or the service app of the Entra role groups uses these keys, upload the new key's certificate there first, from `strazactl signing-keys certificate client_assertion %s`.\n", rot.KID)
 	}
 	fmt.Fprintf(out, "Then run `strazactl signing-keys promote client_assertion %s`.\n", rot.KID)
 	return nil
@@ -198,7 +198,7 @@ func printClientAssertionCertificate(cmd *cobra.Command, c *ctl.Client, kid stri
 	if _, err := cmd.OutOrStdout().Write(raw); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "The certificate of client assertion key %s is valid until %s. Upload it to the Entra agent blueprint under Credentials, Certificates.\n",
+	fmt.Fprintf(cmd.ErrOrStderr(), "The certificate of client assertion key %s is valid until %s. Upload it to each Entra agent blueprint that uses the key, and to the service app of the Entra role groups.\n",
 		kid, cert.NotAfter.UTC().Format(time.DateOnly))
 	return nil
 }
@@ -220,7 +220,7 @@ func retireClientAssertionKey(cmd *cobra.Command, c *ctl.Client, kid string) err
 			roughDuration(ret.NextKeyActiveInSeconds))
 	}
 	fmt.Fprintln(out, "Your identity provider may keep the retired key in its cache. If the key was copied, clear that cache or remove the JWKS URL from the agents' clients there.")
-	fmt.Fprintln(out, "If an Entra agent blueprint holds this key's certificate, remove it there now. Entra accepts the key until you do.")
+	fmt.Fprintln(out, "If an Entra agent blueprint or the service app of the Entra role groups holds this key's certificate, remove it there now. Entra accepts the key until you do.")
 	return nil
 }
 

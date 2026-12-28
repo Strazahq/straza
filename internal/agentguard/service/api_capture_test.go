@@ -35,12 +35,12 @@ func sha(s string) string {
 // full original, then the mode, then the size cap.
 func TestCaptureContent(t *testing.T) {
 	original := strings.Repeat("a", captureMaxBytes+50)
-	stored, truncated, hash := captureContent(original, policy.CaptureModeVerbatim)
+	stored, _, truncated, hash := captureContent(original, 0, policy.CaptureModeVerbatim)
 	if !truncated || len(stored) != captureMaxBytes || hash != sha(original) {
 		t.Errorf("verbatim oversized: truncated=%v len=%d hash ok=%v", truncated, len(stored), hash == sha(original))
 	}
 	small := "the AWS key is AKIAIOSFODNN7EXAMPLE"
-	stored, truncated, hash = captureContent(small, policy.CaptureModeRedact)
+	stored, _, truncated, hash = captureContent(small, 0, policy.CaptureModeRedact)
 	if truncated || strings.Contains(stored, "AKIAIOSFODNN7EXAMPLE") || !strings.Contains(stored, redact.Mark) {
 		t.Errorf("redact mode stored %q (truncated %v), want the secret masked", stored, truncated)
 	}
@@ -163,10 +163,10 @@ func TestCaptureRedactsSecrets(t *testing.T) {
 		{"plain text untouched", "deploy the staging branch", "", "deploy the staging branch"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if stored, _, _ := captureContent(row.in, policy.CaptureModeVerbatim); stored != row.in {
+			if stored, _, _, _ := captureContent(row.in, 0, policy.CaptureModeVerbatim); stored != row.in {
 				t.Errorf("verbatim stored %q, want the text as it is", stored)
 			}
-			stored, _, hash := captureContent(row.in, policy.CaptureModeRedact)
+			stored, _, _, hash := captureContent(row.in, 0, policy.CaptureModeRedact)
 			if row.gone != "" && (strings.Contains(stored, row.gone) || !strings.Contains(stored, redact.Mark)) {
 				t.Errorf("redact stored %q, want %q masked", stored, row.gone)
 			}

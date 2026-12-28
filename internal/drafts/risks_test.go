@@ -424,6 +424,132 @@ func TestAgentGuardrailAddedGates(t *testing.T) {
 	}
 }
 
+// TestBoundSetRisksNameOnlyLoosenings pins what a person reads who edits a
+// set that applies to them: a change that only tightens, and a priority no
+// other approval competes with, raise no policy.guardrail-changed, because
+// every gate goes on gating what it gated. Every real loosening stays, typed
+// by the set's name: a gate that stops, one that gates more loosely, one
+// another set's approval takes over, and a require predicate dropped. A gate
+// that comes to hold calls the deployment denies by default reads as one
+// that lets them run once approved, as an added gate does.
+func TestBoundSetRisksNameOnlyLoosenings(t *testing.T) {
+	t.Parallel()
+	hold := func(patterns string) string {
+		return "    - id: hold-shell\n      tools: [shell.exec]\n      command: { allowPatterns: [" + patterns + "] }\n      mode: approve\n      approve: { roles: [sec-approvers] }\n"
+	}
+	posture := func(require string) string {
+		return "    - id: managed\n      tools: [shell.exec]\n      effect: allow\n" + require
+	}
+	rival := gainSet("a-rival", "{ roles: [dev] }", "    - id: slow-push\n      tools: [mcp.call]\n      toolNames: { allow: [push_files] }\n      mode: approve\n      approve: { roles: [sec-approvers], timeoutSeconds: 600 }\n")
+	rival = strings.Replace(rival, "priority: 10", "priority: 8", 1)
+	const typed = " PolicySet/dev-access (typed dev-access) "
+	cases := []struct {
+		name      string
+		live      string // rules the live dev-access has beside devAccess
+		deny      bool   // the deployment denies local tools by default
+		old, repl string
+		want      []string // code, how it is confirmed and the sentence
+	}{
+		{"a deny pattern added", "", false, "deny: [delete_repo]", "deny: [delete_repo, wipe_repo]", nil},
+		{"a pattern added to an approval", "", false, "allow: [push_files]", "allow: [push_files, merge_pr]", nil},
+		{"a command pattern added to an approval", hold("'git push *'"), false, "'git push *'", "'git push *', 'terraform *'", nil},
+		{"a shorter hold", "", false, "timeoutSeconds: 120", "timeoutSeconds: 60", nil},
+		{"a higher priority", "", false, "priority: 10", "priority: 20", nil},
+		{"a lower priority no other approval is above", "", false, "priority: 10", "priority: 9", nil},
+		{"a require predicate added", posture(""), false, "      effect: allow\n", "      effect: allow\n      require: { attestation: managed }\n", nil},
+		{"a lower priority that lets a looser approval take over", "", false, "priority: 10", "priority: 5", []string{
+			codeGuardrail + typed + "Rule slow-push of a-rival will gate mcp.call in place of rule hold-push of dev-access, with a hold, up to 10 minutes, decided by sec-approvers where today it is a hold, up to 2 minutes, decided by sec-approvers."}},
+		{"a longer hold", "", false, "timeoutSeconds: 120", "timeoutSeconds: 180", []string{
+			codeGuardrail + typed + "Rule hold-push of dev-access will gate mcp.call with a hold, up to 3 minutes, decided by sec-approvers where today it is a hold, up to 2 minutes, decided by sec-approvers."}},
+		{"a deny pattern dropped", "", false, "deny: [delete_repo]", "deny: [wipe_repo]", []string{
+			codeGuardrail + typed + "dev-access will stop denying mcp.call as rule no-delete does today, because this draft changes the rule."}},
+		{"a narrower match", "", false, "  match: { roles: [dev] }\n", "  match: { roles: [dev], users: [alice] }\n", []string{
+			codeGuardrail + typed + "dev-access will stop gating mcp.call as rule hold-push does today, because this draft changes its match or priority. " +
+				"dev-access will stop denying mcp.call as rule no-delete does today, because this draft changes its match or priority."}},
+		{"a require predicate dropped", posture("      require: { attestation: managed }\n"), false, "      require: { attestation: managed }\n", "", []string{
+			codeRequireLooser + typed + "Rule managed of dev-access will no longer require attestation managed."}},
+		{"an approval that no longer answers a call", "    - id: hold-all\n      tools: [shell.exec]\n      effect: allow\n      mode: approve\n      approve: { roles: [sec-approvers] }\n", false,
+			"      tools: [shell.exec]\n      effect: allow\n", "      tools: [shell.exec]\n      require: { attestation: managed }\n", []string{
+				codeGuardrail + typed + "dev-access will stop gating shell.exec as rule hold-all does today, because this draft changes the rule."}},
+		{"a command pattern added where the deployment denies by default", hold("'git push *'"), true, "'git push *'", "'git push *', 'terraform *'", []string{
+			codeGuardrail + " PolicySet/dev-access (tick) Rule hold-shell of dev-access lets shell commands run on managed machines once a person approves it, where this deployment denies it by default."}},
+		{"an approval that comes to allow the tools of a server Straza has not registered",
+			"    - id: hold-notes\n      tools: [mcp.call]\n      apps: [notes]\n      require: { attestation: managed }\n      mode: approve\n      approve: { roles: [sec-approvers] }\n", false,
+			"      apps: [notes]\n", "      apps: [notes]\n      effect: allow\n", []string{
+				codeGuardrail + " PolicySet/dev-access (tick) Rule hold-notes of dev-access lets every tool of notes run once a person approves it, although Straza has not registered notes and denies its tools by default."}},
+		{"a shorter hold where the deployment denies by default", hold("'git push *'"), true, "timeoutSeconds: 120", "timeoutSeconds: 60", nil},
+		{"a server Straza has not registered added to an approval", "", false, "      toolNames: { allow: [push_files] }\n", "      apps: [github, notes]\n      toolNames: { allow: [push_files] }\n", []string{
+			codeGuardrail + typed + "dev-access will stop gating mcp.call as rule hold-push does today, because this draft changes the rule."}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := gainWorld()
+			live := devAccess + tc.live
+			w.Policies["dev-access"] = Policy{Name: "dev-access", Text: live}
+			w.Policies["a-rival"] = Policy{Name: "a-rival", Text: rival}
+			if tc.deny {
+				w.LocalToolDefault = policy.EffectDeny
+			}
+			if strings.Count(live, tc.old) == 0 {
+				t.Fatalf("the live set holds no %q", tc.old)
+			}
+			item := Item{Kind: KindPolicySet, Name: "dev-access", Op: OpPut, Doc: replaceLast(live, tc.old, tc.repl)}
+			v := Check(w, stamped(w, item), CheckInput{Proposer: Holder{Username: "alice", UserType: "human"}, Now: checkNow})
+			if len(v.Refused) > 0 {
+				t.Fatalf("refused: %q", findingLines(v.Refused))
+			}
+			var got []string
+			for _, l := range append(only(riskLines(v.Risks), codeGuardrail), only(riskLines(v.Risks), codeRequireLooser)...) {
+				got = append(got, strings.SplitN(l, " | ", 2)[0])
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Risks\n got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// replaceLast is text with its last old replaced by repl.
+func replaceLast(text, old, repl string) string {
+	i := strings.LastIndex(text, old)
+	return text[:i] + repl + text[i+len(old):]
+}
+
+// TestAgentsEditOfABoundSetIsTypedOnce pins that an agent's edit of a set
+// that binds it stays a typed agent.guardrail line whatever it does, that a
+// change that only tightens says no gate stops, and that a require predicate
+// it drops is typed by the same name with no group, so the name is typed
+// once.
+func TestAgentsEditOfABoundSetIsTypedOnce(t *testing.T) {
+	t.Parallel()
+	w := gainWorld()
+	live := devAccess + "    - id: managed\n      tools: [shell.exec]\n      effect: allow\n      require: { attestation: managed }\n"
+	w.Policies["dev-access"] = Policy{Name: "dev-access", Text: live}
+	for _, tc := range []struct {
+		name, old, repl string
+		want            []string // code, group and typed text
+	}{
+		{"a deny pattern added", "deny: [delete_repo]", "deny: [delete_repo, wipe_repo]", []string{"agent.guardrail  dev-access"}},
+		{"a higher priority", "priority: 10", "priority: 20", []string{"agent.guardrail  dev-access"}},
+		{"a require predicate dropped", "      require: { attestation: managed }\n", "", []string{"agent.guardrail  dev-access", "policy.require-looser  dev-access"}},
+	} {
+		v := Check(w, agentDraftOf(w, Item{Kind: KindPolicySet, Name: "dev-access", Op: OpPut, Doc: strings.Replace(live, tc.old, tc.repl, 1)}), CheckInput{Proposer: ciBot, Now: checkNow})
+		if len(v.Refused) > 0 {
+			t.Fatalf("%s: refused %q", tc.name, findingLines(v.Refused))
+		}
+		var got []string
+		for _, f := range v.Risks {
+			if f.Object == "PolicySet/dev-access" && f.Code != codeLocalAllow {
+				got = append(got, f.Code+" "+f.Group+" "+f.Typed)
+			}
+		}
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s:\n got %q\nwant %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestAddedGateRisks pins that a gate added for an event or tool the
 // deployment denies by default raises policy.guardrail-changed with a tick,
 // for a person's draft and for an agent's draft of a set that does not bind
@@ -848,36 +974,267 @@ func TestFoldRisksSentences(t *testing.T) {
 	}
 }
 
+// TestFoldRisksCollapsesOneGroup pins how foldRisks reads the group
+// sentence and the rule of its parts. The parts of the first group sentence,
+// in the order the parts came, that name two rules or more collapse into
+// it, and Rules lists those rules in the order they came, each once.
+// Every other part keeps its own sentence after it, each once, the first 20
+// of them and then one sentence that counts the rest. A fold with one rule
+// or with no group sentence reads as before, and no line carries the group
+// sentence or the rule of a part.
+func TestFoldRisksCollapsesOneGroup(t *testing.T) {
+	t.Parallel()
+	part := func(sentence, group, rule string) Finding {
+		return inGroup(risk(codeLocalAllow, "PolicySet/s", "", sentence, "", sentence), group, rule)
+	}
+	own := func(n int) Finding { return part(fmt.Sprintf("Other %d.", n), "", "") }
+	many := func(n int) []Finding {
+		out := []Finding{part("Rule a.", "G.", "a"), part("Rule b.", "G.", "b")}
+		for i := range n {
+			out = append(out, own(i))
+		}
+		return out
+	}
+	first20 := make([]string, 20)
+	for i := range first20 {
+		first20[i] = own(i).Sentence
+	}
+	cases := []struct {
+		name     string
+		parts    []Finding
+		sentence string
+		rules    []string
+	}{
+		{"two rules of one group sentence", []Finding{part("Rule a.", "G.", "a"), part("Rule b.", "G.", "b")}, "G.", []string{"a", "b"}},
+		{"a rule that comes again counts once", []Finding{part("Rule b.", "G.", "b"), part("Rule a.", "G.", "a"), part("Rule b, again.", "G.", "b")}, "G.", []string{"b", "a"}},
+		{"one rule twice reads as before", []Finding{part("Rule a.", "G.", "a"), part("Rule a, again.", "G.", "a")}, "Rule a. Rule a, again.", nil},
+		{"one rule reads as before", []Finding{part("Rule a.", "G.", "a")}, "Rule a.", nil},
+		{"no group sentence reads as before", []Finding{own(0), own(1)}, "Other 0. Other 1.", nil},
+		{"a part before the group sentence follows it", []Finding{own(0), part("Rule a.", "G.", "a"), part("Rule b.", "G.", "b")}, "G. Other 0.", []string{"a", "b"}},
+		{"another group sentence keeps its own sentences", []Finding{part("Rule a.", "G.", "a"), part("Rule x.", "H.", "x"), part("Rule b.", "G.", "b"), part("Rule y.", "H.", "y")},
+			"G. Rule x. Rule y.", []string{"a", "b"}},
+		{"a one-rule group before a group of two keeps its own sentence", []Finding{part("Rule a.", "G.", "a"), part("Rule x.", "H.", "x"), part("Rule y.", "H.", "y")},
+			"H. Rule a.", []string{"x", "y"}},
+		{"two groups of one rule each read as before", []Finding{part("Rule a.", "G.", "a"), part("Rule x.", "H.", "x")}, "Rule a. Rule x.", nil},
+		{"an other sentence that comes again counts once", []Finding{part("Rule a.", "G.", "a"), own(0), part("Rule b.", "G.", "b"), own(0)}, "G. Other 0.", []string{"a", "b"}},
+		{"20 other sentences", many(20), "G. " + strings.Join(first20, " "), []string{"a", "b"}},
+		{"22 other sentences", many(22), "G. " + strings.Join(first20, " ") + " And 2 more like these.", []string{"a", "b"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := foldRisks(tc.parts)
+			if len(got) != 1 {
+				t.Fatalf("foldRisks folded into %d findings, want 1", len(got))
+			}
+			if got[0].Sentence != tc.sentence || !reflect.DeepEqual(got[0].Rules, tc.rules) {
+				t.Errorf("sentence %q rules %q\nwant %q rules %q", got[0].Sentence, got[0].Rules, tc.sentence, tc.rules)
+			}
+			if got[0].groupSentence != "" || got[0].ruleID != "" {
+				t.Errorf("the line carries the group sentence %q and the rule %q of a part", got[0].groupSentence, got[0].ruleID)
+			}
+		})
+	}
+}
+
+// TestFoldedRulesShareOneSentence pins the line of a set whose rules each
+// raise the same risk, read by a check: one sentence for the set and Rules
+// naming the rules in order, where today a sentence for each rule reads.
+// The words of the contract stand here word for word. A single rule reads
+// as before with no Rules, and the key is that of the line's code, object,
+// before and after words, so a confirmation typed before the collapse still
+// matches. A direct route refuses each rule on its own.
+func TestFoldedRulesShareOneSentence(t *testing.T) {
+	t.Parallel()
+	ids := func(prefix string, from, to int) []string {
+		var out []string
+		for i := from; i <= to; i++ {
+			out = append(out, fmt.Sprintf("%s%d", prefix, i))
+		}
+		return out
+	}
+	each := func(ids []string, rule func(id string) string) string {
+		var out string
+		for _, id := range ids {
+			out += rule(id)
+		}
+		return out
+	}
+	words := func(ids []string, word func(id string) string) string {
+		var out []string
+		for _, id := range ids {
+			out = append(out, word(id))
+		}
+		slices.Sort(out)
+		return strings.Join(out, "; ")
+	}
+	shell := func(id string) string {
+		return "    - id: " + id + "\n      tools: [shell.exec]\n      effect: allow\n"
+	}
+	mcp := func(apps string) func(string) string {
+		return func(id string) string {
+			return "    - id: " + id + "\n      events: [tool.pre]\n      tools: [mcp.call]\n" + apps + "      effect: allow\n"
+		}
+	}
+	hold := func(apps string) func(string) string {
+		return func(id string) string {
+			return "    - id: " + id + "\n      events: [tool.pre]\n      tools: [mcp.call]\n" + apps + "      mode: approve\n      effect: allow\n      approve: { roles: [sec-approvers] }\n"
+		}
+	}
+	check := func(id string) string {
+		return "    - id: " + id + "\n      events: [tool.pre]\n      tools: [mcp.call]\n      toolNames: { allow: [navigate] }\n      mode: serverCheck\n      effect: allow\n"
+	}
+	nine, eight := ids("allow-shell-", 1, 9), ids("allow-shell-", 1, 8)
+	widens := func(id string) string { return "adds or widens rule " + id }
+	const bindsAgent = "dev-access binds the agent that wrote this draft, and this draft "
+	const runOnce = " run on managed machines once "
+	refs := func(set string, ids []string, tail string) string {
+		return words(ids, func(id string) string { return refOf(t, devAccess+set, id) + tail })
+	}
+	shells := each(nine, shell)
+	approvals := gateRule("hold-a", policy.ModeApprove, "shell.exec", "tool.pre") + gateRule("ask-a", policy.ModeConfirm, "shell.exec", "tool.pre") +
+		gateRule("hold-b", policy.ModeApprove, "file.write", "tool.pre") + gateRule("ask-b", policy.ModeConfirm, "file.write", "tool.pre")
+	cases := []struct {
+		name     string
+		agent    bool
+		set      string
+		priority string
+		code     string
+		sentence string
+		rules    []string
+		after    string
+	}{
+		{"nine allows of a local tool", false, shells, "", codeLocalAllow,
+			"These rules of dev-access allow calls on managed machines that this deployment denies by default.", nine,
+			words(nine, func(id string) string { return id + ": shell.exec" })},
+		{"one allow of a local tool", false, shell("allow-shell-1"), "", codeLocalAllow,
+			"Rule allow-shell-1 of dev-access allows shell commands on managed machines. This deployment denies those calls by default.", nil, "allow-shell-1: shell.exec"},
+		{"two allows of every MCP server", false, each(ids("allow-mcp-", 1, 2), mcp("")), "", codeLocalAllow,
+			"These rules of dev-access allow calls to every MCP server, including the servers Straza has not registered and denies by default.", ids("allow-mcp-", 1, 2),
+			"allow-mcp-1: every MCP server; allow-mcp-2: every MCP server"},
+		{"two allows of one server Straza has not registered", false, each(ids("allow-notes-", 1, 2), mcp("      apps: [notes]\n")), "", codeLocalAllow,
+			"These rules of dev-access allow calls to notes, which Straza has not registered and denies by default.", ids("allow-notes-", 1, 2),
+			"allow-notes-1: notes; allow-notes-2: notes"},
+		{"allows of two servers Straza has not registered", false, mcp("      apps: [notes]\n")("allow-notes") + mcp("      apps: [chat]\n")("allow-chat"), "", codeLocalAllow,
+			"Rule allow-notes of dev-access allows every tool of notes, which Straza has not registered and denies by default. " +
+				"Rule allow-chat of dev-access allows every tool of chat, which Straza has not registered and denies by default.", nil,
+			"allow-chat: chat; allow-notes: notes"},
+		{"two allows of a local tool and one of every MCP server", false, shell("allow-shell-1") + mcp("")("allow-mcp") + shell("allow-shell-2"), "", codeLocalAllow,
+			"These rules of dev-access allow calls on managed machines that this deployment denies by default. " +
+				"Rule allow-mcp of dev-access allows every tool of every MCP server, including the servers Straza has not registered and denies by default.",
+			ids("allow-shell-", 1, 2), "allow-mcp: every MCP server; allow-shell-1: shell.exec; allow-shell-2: shell.exec"},
+		{"one allow of a local tool and nine of every MCP server", false, shell("allow-shell-1") + each(ids("allow-mcp-", 1, 9), mcp("")), "", codeLocalAllow,
+			"These rules of dev-access allow calls to every MCP server, including the servers Straza has not registered and denies by default. " +
+				"Rule allow-shell-1 of dev-access allows shell commands on managed machines. This deployment denies those calls by default.",
+			ids("allow-mcp-", 1, 9), words(ids("allow-mcp-", 1, 9), func(id string) string { return id + ": every MCP server" }) + "; allow-shell-1: shell.exec"},
+		{"approvals and confirmations of local tools", false, approvals, "", codeGuardrail,
+			"These rules of dev-access let calls run on managed machines once a person approves it, where this deployment denies them by default. " +
+				"Rule ask-a of dev-access lets shell commands" + runOnce + "the requester confirms it, where this deployment denies it by default. " +
+				"Rule ask-b of dev-access lets file writes" + runOnce + "the requester confirms it, where this deployment denies it by default.",
+			[]string{"hold-a", "hold-b"}, refs(approvals, []string{"ask-a", "ask-b", "hold-a", "hold-b"}, "")},
+		{"one approval of a local tool", false, gateRule("hold-a", policy.ModeApprove, "shell.exec", "tool.pre"), "", codeGuardrail,
+			"Rule hold-a of dev-access lets shell commands" + runOnce + "a person approves it, where this deployment denies it by default.", nil,
+			refs(gateRule("hold-a", policy.ModeApprove, "shell.exec", "tool.pre"), []string{"hold-a"}, "")},
+		{"two approvals of one server Straza has not registered", false, each(ids("hold-notes-", 1, 2), hold("      apps: [notes]\n")), "", codeGuardrail,
+			"These rules of dev-access let calls to notes run once a person approves it, although Straza has not registered notes and denies its tools by default.",
+			ids("hold-notes-", 1, 2), refs(each(ids("hold-notes-", 1, 2), hold("      apps: [notes]\n")), ids("hold-notes-", 1, 2), " on notes")},
+		{"two server checks that name no server", false, each(ids("check-", 1, 2), check), "", codeGuardrail,
+			"These rules of dev-access let calls to every MCP server run once the server allows it, including the servers Straza has not registered and denies by default.",
+			ids("check-", 1, 2), refs(each(ids("check-", 1, 2), check), ids("check-", 1, 2), " on every MCP server")},
+		{"nine rules an agent adds to a set that binds it", true, shells, "", codeAgentGuardrail,
+			bindsAgent + "adds or widens these rules in it.", nine, words(nine, widens)},
+		{"eight rules and a new priority", true, each(eight, shell), "priority: 20", codeAgentGuardrail,
+			bindsAgent + "adds or widens these rules in it. " + bindsAgent + "changes its match or priority.", eight,
+			words(eight, widens) + "; changes its match or priority"},
+		{"one rule an agent adds to a set that binds it", true, shell("allow-shell-1"), "", codeAgentGuardrail,
+			bindsAgent + "adds or widens rule allow-shell-1.", nil, "adds or widens rule allow-shell-1"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := gainWorld()
+			w.LocalToolDefault = policy.EffectDeny
+			set := devAccess + tc.set
+			if tc.priority != "" {
+				set = strings.Replace(set, "priority: 10", tc.priority, 1)
+			}
+			d, in := stamped(w, setPut("dev-access", set)), CheckInput{Proposer: Holder{Username: "alice", UserType: "human"}, Now: checkNow}
+			if tc.agent {
+				d, in.Proposer = agentDraftOf(w, setPut("dev-access", set)), ciBot
+			}
+			v := Check(w, d, in)
+			lines := slices.DeleteFunc(slices.Clone(v.Risks), func(f Finding) bool { return f.Code != tc.code })
+			if len(v.Refused) > 0 || len(lines) != 1 {
+				t.Fatalf("refused %q, %s lines %q, want one", findingLines(v.Refused), tc.code, riskLines(lines))
+			}
+			got := lines[0]
+			if got.Sentence != tc.sentence || !reflect.DeepEqual(got.Rules, tc.rules) {
+				t.Errorf("sentence %q rules %q\nwant %q rules %q", got.Sentence, got.Rules, tc.sentence, tc.rules)
+			}
+			if got.Before != "" || got.After != tc.after {
+				t.Errorf("before %q after %q, want none and %q", got.Before, got.After, tc.after)
+			}
+			if want := (Finding{Code: tc.code, Object: "PolicySet/dev-access", After: tc.after}).Key(); got.Key() != want {
+				t.Errorf("the key moved with the collapse: %s, want %s", got.Key(), want)
+			}
+		})
+	}
+	w := gainWorld()
+	d := agentDraftOf(w, setPut("dev-access", devAccess+shells))
+	var want []string
+	for _, id := range nine {
+		want = append(want, guardRefusal("dev-access", widens(id)))
+	}
+	refused := Check(w, d, CheckInput{Proposer: ciBot, Now: checkNow, Direct: true}).Refused
+	if got := only(findingLines(refused), codeAgentGuardrail); !reflect.DeepEqual(got, want) {
+		t.Errorf("Refused on a direct route\n got %q\nwant %q", got, want)
+	}
+	for _, f := range refused {
+		if len(f.Rules) > 0 {
+			t.Errorf("the refusal %q carries rules %q", f.Sentence, f.Rules)
+		}
+	}
+}
+
 // TestFoldRisksCostGrowsWithParts pins that folding the risks of a set's
 // rules allocates in step with the rules: 8,000 parts may cost at most 10
 // times what 1,000 parts cost. It does not run in parallel, because it
 // reads the bytes the whole process allocates, and it keeps the least of
-// three runs.
+// three runs. It holds for parts that each keep their own sentence and for
+// parts whose rules collapse into one group sentence.
 func TestFoldRisksCostGrowsWithParts(t *testing.T) {
-	cost := func(n int) uint64 {
-		parts := make([]Finding, n)
-		for i := range parts {
-			parts[i] = foldRule(i)
-		}
-		least := uint64(math.MaxUint64)
-		for range 3 {
-			var before, after runtime.MemStats
-			runtime.GC()
-			runtime.ReadMemStats(&before)
-			foldRisks(parts)
-			runtime.ReadMemStats(&after)
-			least = min(least, after.TotalAlloc-before.TotalAlloc)
-		}
-		return least
+	grouped := func(i int) Finding {
+		return inGroup(foldRule(i), "These rules of s allow every tool of every MCP server.", fmt.Sprintf("r%d", i))
 	}
-	small, large := cost(1000), cost(8000)
-	t.Logf("folding 1,000 parts allocated %d bytes and 8,000 parts %d", small, large)
-	// Eight times the parts may cost up to 16 times the bytes: Go grows a
-	// slice in steps, so a linear fold measures about 11 times, and a fold
-	// that copies the whole sentence for every part grows with the square
-	// of the parts.
-	if large > 16*small {
-		t.Errorf("folding 8,000 parts allocated %d bytes, more than 16 times the %d bytes of 1,000 parts", large, small)
+	for _, tc := range []struct {
+		name string
+		part func(int) Finding
+	}{{"a sentence for each part", foldRule}, {"the rules of one group sentence", grouped}} {
+		cost := func(n int) uint64 {
+			parts := make([]Finding, n)
+			for i := range parts {
+				parts[i] = tc.part(i)
+			}
+			least := uint64(math.MaxUint64)
+			for range 3 {
+				var before, after runtime.MemStats
+				runtime.GC()
+				runtime.ReadMemStats(&before)
+				foldRisks(parts)
+				runtime.ReadMemStats(&after)
+				least = min(least, after.TotalAlloc-before.TotalAlloc)
+			}
+			return least
+		}
+		small, large := cost(1000), cost(8000)
+		t.Logf("%s: folding 1,000 parts allocated %d bytes and 8,000 parts %d", tc.name, small, large)
+		// Eight times the parts may cost up to 16 times the bytes: Go grows a
+		// slice in steps, so a linear fold measures about 11 times, and a fold
+		// that copies the whole sentence for every part grows with the square
+		// of the parts.
+		if large > 16*small {
+			t.Errorf("%s: folding 8,000 parts allocated %d bytes, more than 16 times the %d bytes of 1,000 parts", tc.name, large, small)
+		}
 	}
 }
 

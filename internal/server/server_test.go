@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/wire"
 )
@@ -363,7 +364,7 @@ func TestReadyzLogsOnChange(t *testing.T) {
 // with sqlite + embedded NATS and answers all three operational endpoints.
 func TestAppBoot(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,
@@ -433,7 +434,7 @@ func TestAppBootColdStartBudget(t *testing.T) {
 	// Serial: its 5 second cold-start budget flakes under the load of parallel servers.
 	// Perf budget: standalone cold start < 1 s to serving. CI machines are
 	// noisy, so this enforces a soft 5 s.
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,
@@ -458,7 +459,7 @@ func TestAppBootColdStartBudget(t *testing.T) {
 	go func() { done <- app.Run(ctx) }()
 	cancel()
 	// Wait for full shutdown: the embedded NATS store must be closed before
-	// t.TempDir cleanup removes it.
+	// the cleanup of dir removes it.
 	select {
 	case <-done:
 	case <-time.After(15 * time.Second):

@@ -9,17 +9,20 @@ import (
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/objects"
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/store"
 )
 
 // The kinds of record a decision fold counts. A call is a decision record
 // of a tool call, a catalog an allowed catalog read, a result the outcome
 // record of a call the gateway handed to an MCP server, and an approval the
-// resolution of a hold.
+// resolution of a hold. An approved is the resolution of a hold a person
+// approved, counted a second time under the tool of its request.
 const (
 	foldCall     = "call"
 	foldCatalog  = "catalog"
 	foldResult   = "result"
 	foldApproval = "approval"
+	foldApproved = "approved"
 )
 
 // foldHoldMax and foldHoldAge bound the holds a fold keeps open, so a prune
@@ -52,8 +55,9 @@ var resultOutcomes = map[string]bool{"ok": true, "tool_error": true, "error": tr
 
 // foldKey is one counter of a decision fold. At is the record's time
 // truncated to the fold's step, in UTC. App is the MCP server, empty on the
-// hook lane and on an approval. Tool is the tool a stopped call named, and
-// empty on an allowed call, a catalog read, a result and an approval.
+// hook lane and on an approval. Tool is the tool a stopped call or an
+// approved request named, and empty on an allowed call, a catalog read, a
+// result and an approval.
 type foldKey struct {
 	At                       time.Time
 	Kind, App, Tool, Outcome string
@@ -130,7 +134,7 @@ func callKey(at time.Time, app, tool string, catalog bool, outcome string) (fold
 }
 
 // add counts the record seq, whose decoded slice is ce. A record that is
-// none of the four kinds, or carries a word strazad does not write, is
+// none of these kinds, or carries a word strazad does not write, is
 // counted nowhere.
 func (f *decisionFold) add(seq int64, ce decisionCE) {
 	at, d := ce.Time.UTC(), ce.Data
@@ -149,6 +153,12 @@ func (f *decisionFold) add(seq int64, ce decisionCE) {
 			return
 		}
 		f.count(foldKey{At: step, Kind: foldApproval, Outcome: d.State}, seq)
+		// strazad writes the summary of the request on its resolution too, so
+		// the tool is known here although the request may be older than the
+		// records this fold was given.
+		if app, tool := summaryTool(d.Summary); d.State == string(approval.StateApproved) && app+tool != "" {
+			f.count(foldKey{At: step, Kind: foldApproved, App: app, Tool: tool, Outcome: d.State}, seq)
+		}
 		for _, h := range slices.Clone(f.byID[d.ApprovalID]) {
 			f.move(h, func() { h.State = d.State })
 		}
@@ -232,6 +242,13 @@ func (f *decisionFold) count(k foldKey, seq int64) {
 func holdName(name string) string {
 	cut, _ := objects.Cut(name, foldNameBytes)
 	return cut
+}
+
+// summaryTool answers the server and the tool that the summary of an
+// approval names, each as audit_hourly keeps a name.
+func summaryTool(summary string) (app, tool string) {
+	app, tool = approval.SummaryTool(summary)
+	return store.HourlyName(app), store.HourlyName(tool)
 }
 
 // takePending pops the oldest request of key that precedes at within the

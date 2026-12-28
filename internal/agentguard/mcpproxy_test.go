@@ -340,9 +340,9 @@ func TestMCPProxyEndToEnd(t *testing.T) {
 }
 
 // TestMCPProxyNamesItsHarness pins what the bridge sends the service on every
-// request: the harness it fronts, versioned by its role, and no session of
-// its own, so the service picks the harness's newest live session. The
-// bridge holds no credential, so it never sends one.
+// request: the harness it fronts, versioned by its role, and no session, so
+// the service picks one. The bridge holds no credential, so it never sends
+// one.
 func TestMCPProxyNamesItsHarness(t *testing.T) {
 	g := newFakeGateway(t)
 	svc := proxyService(t, g)
@@ -371,19 +371,16 @@ func TestMCPProxyNamesItsHarness(t *testing.T) {
 // than 429 that carries a sentence reaches the agent as that sentence, never
 // as a bare HTTP status. With the service's mark it does so on every call,
 // also when the bridge must dial a new gateway session first, because a
-// refused dial starts no reconnect backoff. Without the mark the answer
-// closes the gateway session, so the next call dials a new one. A refusal
-// without a sentence, and a 429, 502 or 503 the bridge words with its own
-// next step, keep the bridge's own wording. Each answer carries the code
-// -32005, except a 403 without the mark or a sentence, which keeps code 0
-// because the bridge cannot tell that the call did not run. Once the service
-// takes calls again, the next call goes through at once.
+// refused dial starts no reconnect backoff. Without the mark it does so on
+// every call too, and the gateway session stays open. A refusal without a
+// sentence, and a 429, 502 or 503 the bridge words with its own next step,
+// keep the bridge's own wording. Each answer carries the code -32005. Once
+// the service takes calls again, the next call goes through at once.
 func TestMCPProxyPassesTheServiceRefusal(t *testing.T) {
 	const (
-		revoked = "session revoked (kill-switch push from the server). Tool calls stay denied until a new session " +
-			"starts and checks in again. If only this session was revoked, that check-in starts a new session. " +
-			"If the device or user was disabled, the check-in is refused until an administrator re-enables it. " +
-			"Inform the user and stop."
+		revoked = "session revoked (kill-switch push from the server). Nothing runs under it until a new session starts. " +
+			"If only this session was revoked, the user starts a new one by opening a new window of the harness or by running `straza connect` in a terminal. " +
+			"If the device or user was disabled, that is refused until an administrator re-enables it. Inform the user and stop."
 		retry   = ". Try the call once more in a minute. If it fails again, tell the user to run `straza doctor`."
 		unknown = ". The gateway's answer to this call did not arrive. The call may or may not have run. " +
 			"Check whether its effect happened, or ask the user, before you send the call again"
@@ -396,16 +393,15 @@ func TestMCPProxyPassesTheServiceRefusal(t *testing.T) {
 		raw      string // the answer's body when it carries no sentence
 		closed   bool   // the gateway session is closed first, so the bridge dials a new one
 		end      string
-		lost     bool  // the bridge cannot tell that the call did not run, so the code stays 0
 		dials    int64 // the new gateway sessions the bridge dials, up to the call that goes through
 	}{
 		{name: "the service refused the call", status: http.StatusForbidden, marked: true, sentence: true},
 		{name: "the service refused the new gateway session", status: http.StatusForbidden, marked: true, sentence: true, closed: true, dials: 4},
 		{name: "the service's refusal without a sentence", status: http.StatusForbidden, marked: true, end: "Forbidden" + retry, dials: 1},
-		{name: "strazad's 403 with a sentence", status: http.StatusForbidden, sentence: true, dials: 1},
-		{name: "strazad's 401 with a sentence", status: http.StatusUnauthorized, sentence: true, dials: 1},
-		{name: "a 403 without a sentence", status: http.StatusForbidden, end: "Forbidden" + unknown, lost: true, dials: 1},
-		{name: "a 403 whose body is no refusal", status: http.StatusForbidden, raw: "<html>403 Forbidden</html>", end: "Forbidden" + unknown, lost: true, dials: 1},
+		{name: "strazad's 403 with a sentence", status: http.StatusForbidden, sentence: true},
+		{name: "strazad's 401 with a sentence", status: http.StatusUnauthorized, sentence: true},
+		{name: "a 403 without a sentence", status: http.StatusForbidden, end: "Forbidden" + unknown},
+		{name: "a 403 whose body is no refusal", status: http.StatusForbidden, raw: "<html>403 Forbidden</html>", end: "Forbidden" + unknown},
 		{name: "strazad's 429 with a sentence", status: http.StatusTooManyRequests, sentence: true, end: "Too Many Requests. " + busyRetry},
 		{name: "the service's 429", status: http.StatusTooManyRequests, marked: true, sentence: true, end: "Too Many Requests" + retry},
 		{name: "the service's 503", status: http.StatusServiceUnavailable, marked: true, sentence: true, end: "Service Unavailable" + retry},
@@ -444,9 +440,8 @@ func TestMCPProxyPassesTheServiceRefusal(t *testing.T) {
 			}
 			refusing.Store(true)
 			steps := []string{"the first call after the refusal began", "the next call", "the call after that"}
-			if row.end != "" || !row.marked {
-				// The bridge's own wording differs once it must dial again, and
-				// so does the next call after an answer that closed the session.
+			if row.end != "" {
+				// The bridge's own wording differs once it must dial again.
 				steps = steps[:1]
 			}
 			for _, step := range steps {
@@ -455,12 +450,8 @@ func TestMCPProxyPassesTheServiceRefusal(t *testing.T) {
 				if !errors.As(err, &rpcErr) {
 					t.Fatalf("%s: the bridge must answer with a JSON-RPC error, got: %v", step, err)
 				}
-				want := int64(sdkCodeRejected)
-				if row.lost {
-					want = 0
-				}
-				if rpcErr.Code != want {
-					t.Errorf("%s: the error's code is %d, want %d", step, rpcErr.Code, want)
+				if rpcErr.Code != sdkCodeRejected {
+					t.Errorf("%s: the error's code is %d, want %d", step, rpcErr.Code, sdkCodeRejected)
 				}
 				msg := rpcErr.Message
 				if row.end == "" && msg != "Straza: "+revoked {
@@ -513,6 +504,8 @@ func TestMCPProxyRevivalRefusal(t *testing.T) {
 			want: `gateway reconnect also failed: calling "initialize": rejected by transport: sending "initialize": Too Many Requests` + notRun},
 		{name: "502 with the service's sentence", status: http.StatusBadGateway, sentence: serverSilent,
 			want: `gateway reconnect also failed: calling "initialize": rejected by transport: sending "initialize": Bad Gateway` + notRun},
+		{name: "524 of a proxy", status: 524,
+			want: `gateway reconnect also failed: calling "initialize": sending "initialize": rejected by transport: Post "http://straza-service/local/v1/mcp": HTTP 524` + notRun},
 		{name: "no answer", want: notRun},
 	}
 	for _, row := range rows {
@@ -553,7 +546,7 @@ func TestMCPProxyRevivalRefusal(t *testing.T) {
 			if rpcErr.Code != sdkCodeRejected {
 				t.Errorf("the error's code is %d, want %d", rpcErr.Code, sdkCodeRejected)
 			}
-			msg := rpcErr.Message
+			msg := initText(rpcErr.Message)
 			if row.whole && msg != row.want {
 				t.Errorf("the agent reads:\n%s\nwant the gateway's sentence:\n%s", msg, row.want)
 			}

@@ -234,7 +234,7 @@ func TestConnectAgentActsOnlyForItself(t *testing.T) {
 	// The agent still works on its own connection, except to let agents in.
 	page := strings.TrimRight(app.cfg.Server.PublicURL, "/") + testConnectPage
 	const sponsorWay = "An agent whose sponsor is a person can instead run on that person's connection, " +
-		"which the person allows in the Credentials tab of the self-service page: "
+		"which the person allows under MCP servers on the self-service page: "
 	own := []struct {
 		name, method, server string
 		body                 map[string]any

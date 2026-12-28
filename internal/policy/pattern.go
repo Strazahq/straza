@@ -80,9 +80,11 @@ func compileTextPattern(p string) (matcher, error) {
 }
 
 // compilePathPattern compiles a path glob: `**/` spans zero or more
-// directories, `**` crosses `/`, `*`/`?` stay within a segment. Patterns are
-// matched against cleaned paths where the workspace prefix has been
-// rewritten to the literal `${workspace}` (SPEC.md §4).
+// directories, `**` crosses `/`, `*`/`?` stay within a segment. A pattern is
+// matched against both cleaned forms of a path (pathForms). A glob writes a
+// Windows path either way, so its backslashes become slashes and its drive
+// letter lowercase, as a call's path is cleaned. An `re:` pattern is used as
+// written (SPEC.md §4).
 func compilePathPattern(p string) (matcher, error) {
 	if rest, ok := strings.CutPrefix(p, "re:"); ok {
 		re, err := regexp.Compile("(?s)^(?:" + rest + ")$")
@@ -91,10 +93,18 @@ func compilePathPattern(p string) (matcher, error) {
 		}
 		return matcher{src: p, re: re}, nil
 	}
+	src := p
+	p = slashed(p)
 	var sb strings.Builder
 	sb.WriteString("(?s)^")
 	prefix, inPrefix := "", true
 	i := 0
+	if hasDrive(p) {
+		// Either case, because cleaning can uncover a drive that slashed
+		// did not see at the start of a call's path.
+		sb.WriteString("[" + p[:1] + strings.ToUpper(p[:1]) + "]")
+		i, inPrefix = 1, false
+	}
 	for i < len(p) {
 		switch {
 		case strings.HasPrefix(p[i:], "**/"):
@@ -114,9 +124,11 @@ func compilePathPattern(p string) (matcher, error) {
 			i++
 			inPrefix = false
 		default:
-			sb.WriteString(regexp.QuoteMeta(string(p[i])))
+			// The byte as it is: string(p[i]) would turn each byte of a
+			// letter such as ž into a character of its own.
+			sb.WriteString(regexp.QuoteMeta(p[i : i+1]))
 			if inPrefix {
-				prefix += string(p[i])
+				prefix += p[i : i+1]
 			}
 			i++
 		}
@@ -124,44 +136,62 @@ func compilePathPattern(p string) (matcher, error) {
 	sb.WriteString("$")
 	re, err := regexp.Compile(sb.String())
 	if err != nil {
-		return matcher{}, fmt.Errorf("pattern %q: %w", p, err)
+		return matcher{}, fmt.Errorf("pattern %q: %w", src, err)
 	}
-	return matcher{src: p, literalPrefix: prefix, re: re}, nil
+	return matcher{src: src, literalPrefix: prefix, re: re}, nil
 }
 
-// workspaceLiteral is what workspace-relative paths are rewritten to before
-// matching, so `${workspace}/**` patterns compile once, not per session.
+// workspaceLiteral stands for the workspace in the second form of a path, so
+// `${workspace}/**` patterns compile once, not per session.
 const workspaceLiteral = "${workspace}"
 
-// cleanPath normalizes a path for matching: separators to `/`, drive letter
-// lowercased, relative paths resolved against the workspace, `.`/`..`
-// segments resolved, and the workspace prefix rewritten to ${workspace}.
-func cleanPath(p, workspace string) string {
+// pathForms cleans a path for matching and returns the forms a pattern may
+// match: the path itself, resolved against the workspace when relative, and
+// for one inside the workspace also its name under ${workspace}. Both count,
+// because a deny on a folder must hold for an agent that works in it. A path
+// on a file share starts with its name with two slashes. The name with one
+// stays for a pattern written that way, since cleaning always left one.
+func pathForms(p, workspace string) []string {
 	cp := normalize(p)
 	ws := normalize(workspace)
+	share := strings.HasPrefix(slashed(p), "//")
 	if !isAbs(cp) && ws != "" {
 		cp = gopath.Clean(ws + "/" + cp)
+		share = strings.HasPrefix(slashed(workspace), "//")
 	}
-	if ws != "" {
-		if cp == ws {
-			return workspaceLiteral
-		}
-		if strings.HasPrefix(cp, ws+"/") {
-			return workspaceLiteral + cp[len(ws):]
-		}
+	forms := make([]string, 0, 3)
+	if share {
+		forms = append(forms, "/"+cp)
 	}
-	return cp
+	forms = append(forms, cp)
+	switch {
+	case ws == "":
+	case cp == ws:
+		forms = append(forms, workspaceLiteral)
+	case strings.HasPrefix(cp, ws+"/"):
+		forms = append(forms, workspaceLiteral+cp[len(ws):])
+	}
+	return forms
 }
 
 func normalize(p string) string {
 	if p == "" {
 		return ""
 	}
+	return gopath.Clean(slashed(p))
+}
+
+// slashed writes a Windows path with slashes and a lowercase drive letter.
+func slashed(p string) string {
 	p = strings.ReplaceAll(p, "\\", "/")
-	if len(p) >= 2 && p[1] == ':' {
+	if hasDrive(p) {
 		p = strings.ToLower(p[:1]) + p[1:]
 	}
-	return gopath.Clean(p)
+	return p
+}
+
+func hasDrive(p string) bool {
+	return len(p) >= 2 && p[1] == ':' && ('a' <= p[0] && p[0] <= 'z' || 'A' <= p[0] && p[0] <= 'Z')
 }
 
 func isAbs(p string) bool {

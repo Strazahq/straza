@@ -92,7 +92,7 @@ func (a *App) scimServer() *scim.Server {
 		Authenticate: a.scimAuthenticate,
 		Deactivate:   a.scimDeactivate,
 		Reactivate:   a.liftUserSCIMCtx,
-		Deprovision:  a.deprovisionLeaver,
+		Deprovision:  a.scimDeprovision,
 		IdentityChanged: func(ctx context.Context, subject, id string) {
 			a.resolver.Bump()
 			a.emitEventCtx(ctx, subject, map[string]any{"id": id, "origin": "scim"})
@@ -116,9 +116,7 @@ func (a *App) scimServer() *scim.Server {
 				return
 			}
 			a.auditUserUpdate(ctx, u, changed)
-			if slices.Contains(changed, "entra_agent_id") {
-				a.entraAgentIDChanged(ctx, u.ID)
-			}
+			a.userFieldsChanged(ctx, u.ID, changed)
 		},
 		WriteRefused:      a.scimWriteRefused,
 		EntraOwns:         a.entraOwns,
@@ -175,13 +173,7 @@ func (a *App) deactivateUser(ctx context.Context, userID, reason, origin string)
 		return store.User{}, err
 	}
 	a.userRevokedCtx(ctx, userID, reason, origin)
-	// The status committed, and a resend finds the user disabled and runs
-	// none of this again, so the removal runs on afterCommit's context. The
-	// request's end does not stop it, and a store that stops answering still
-	// ends it at that context's own bound.
-	gctx, cancel := afterCommit(ctx)
-	a.deprovisionGrants(gctx, userID, reason)
-	cancel()
+	a.deprovisionGrants(ctx, userID, reason)
 	return u, nil
 }
 
@@ -202,38 +194,6 @@ func (a *App) scimDeactivationFailed(r *http.Request, err error) (int, string) {
 		a.countHTTPError(r, "500")
 	}
 	return http.StatusInternalServerError, detail
-}
-
-// deprovisionGrants removes every own row of a user who is leaving, OAuth
-// grants and pasted tokens, and writes one straza.audit.admin record per
-// row, the row's kind on it. Two seams call
-// it: the SCIM Deactivate seam, because an IdM deactivation is
-// deprovisioning and a later revive must not return with the old grants
-// attached, and the admin API user delete, which ends the identity. An
-// admin disable and a lock are reversible and leave the rows alone. A
-// failed delete is logged and skipped, never returned, because the
-// kill-switch cascade already ran and the caller must see success for it.
-func (a *App) deprovisionGrants(ctx context.Context, userID, reason string) {
-	rows, err := a.store.Credentials().ListByOwner(ctx, store.CredScopeUser, userID)
-	if err != nil {
-		a.log.Error("deprovision: grant list failed", "user", userID, "reason", reason, "err", err)
-		return
-	}
-	for _, row := range rows {
-		if err := a.broker.DeleteGrant(ctx, row.AppID, userID); err != nil {
-			a.log.Error("deprovision: grant delete failed", "user", userID, "reason", reason, "credential", row.ID, "err", err)
-			continue
-		}
-		appName := row.AppID
-		if ap, err := a.store.Apps().GetByID(ctx, row.AppID); err == nil {
-			appName = ap.Name
-		}
-		a.emitEventCtx(ctx, "straza.audit.admin", map[string]any{
-			"action": "apps.grant.remove", "app": appName, "user": userID,
-			"credentialId": row.ID, "kind": row.Kind, "reason": reason,
-		})
-		a.emitEventCtx(ctx, "straza.apps.updated", map[string]any{"change": "grant", "app": appName})
-	}
 }
 
 // groupRoleProjection renders the spec/scim-profile §4.1 Group extension

@@ -11,7 +11,7 @@ weight: 10
 draft: false
 tested:
   version: v1.1.0-117-g106081a8
-  platform: An Alpine 3.20 container with the static binaries and curl, in the standalone profile, where every terminal block on this page but the token step ran in order. In that run strazactl signed in with strazactl login, answered with the form post the built-in sign-in page sends, and strazactl no longer signs in, so the token step was written on 2026-11-01 and not walked. The console sign-in was not clicked, because the server listened on the container's loopback address. The console's browser sign-in was written from the code on 2026-10-22 and not walked. On 2026-11-02 the data directory listing and the system-service block ran again on a build of main with the owner-only database
+  platform: An Alpine 3.20 container with the static binaries and curl, in the standalone profile, where every terminal block on this page but the token step ran in order. In that run strazactl signed in with strazactl login, answered with the form post the built-in sign-in page sends, and strazactl no longer signs in, so the token step was written on 2026-11-01 and not walked. The console sign-in was not clicked, because the server listened on the container's loopback address. The console's browser sign-in was written from the code on 2026-10-22 and not walked. On 2026-11-02 the data directory listing and the system-service block ran again on a build of main with the owner-only database. On 2026-12-23 the server start ran again in an Alpine 3.20 container with a terminal, and its output is from that run
   except: the token step and the console's browser sign-in, written from the code
   date: 2026-10-06
 applies_to: standalone
@@ -43,22 +43,26 @@ strazad serve --profile standalone
 ```
 {{< /command >}}
 
-{{< see >}}The last line is `strazad serving` with the profile `standalone` at `127.0.0.1:8420`.{{< /see >}}
+{{< see >}}The line `strazad serving` with the profile `standalone` at `127.0.0.1:8420`, and below it a block that starts with `First start.` and shows both passwords.{{< /see >}}
 
 ```text
-{"time":"2026-10-06T21:36:47.616367119Z","level":"INFO","msg":"approver TLS pair minted","cert":"data/approver-tls/cert.pem","expires":"2029-01-03T21:36:47Z"}
-{"time":"2026-10-06T21:36:47.661829986Z","level":"INFO","msg":"store ready","driver":"sqlite"}
-{"time":"2026-10-06T21:36:47.672023617Z","level":"INFO","msg":"project identity","id":"prj_01a11325-d034-7581-abc8-b0549819034c","name":"straza-034c"}
-{"time":"2026-10-06T21:36:47.782946047Z","level":"WARN","msg":"bootstrap admin created. Store this password now, it will not be shown again","username":"admin","password":"7d2f"}
-{"time":"2026-10-06T21:36:47.78488454Z","level":"INFO","msg":"starter policy seeded. Recursive force-delete (rm -rf) is denied with a reason; edit or delete PolicySet standalone-starter to change this"}
-{"time":"2026-10-06T21:36:47.895298696Z","level":"WARN","msg":"break-glass admin created. Store this password in your vault now, it will not be shown again; rotate on-box via `strazactl users set-password break-glass`","username":"break-glass","password":"4a21"}
-{"time":"2026-10-06T21:36:47.923022969Z","level":"INFO","msg":"event bus ready","embedded":true}
-{"time":"2026-10-06T21:36:47.933341583Z","level":"INFO","msg":"policy snapshot ready","id":"df8d228ad19c00ed378201df30c89a2051e6d36546f3947c282fc365c99a6395"}
-{"time":"2026-10-06T21:36:48.015473807Z","level":"INFO","msg":"strazad serving","addr":"127.0.0.1:8420","profile":"standalone","publicUrl":"http://127.0.0.1:8420","tls":false,"version":"v1.1.0-117-g106081a8"}
+{"time":"2026-12-23T17:40:01.006907796Z","level":"INFO","msg":"approver TLS pair minted","cert":"data/approver-tls/cert.pem","expires":"2029-03-22T17:40:01Z"}
+{"time":"2026-12-23T17:40:01.05861713Z","level":"INFO","msg":"store ready","driver":"sqlite"}
+{"time":"2026-12-23T17:40:01.062657213Z","level":"INFO","msg":"project identity","id":"prj_01a2a3fd-11a6-7089-8a2c-ccccb212c950","name":"straza-c950"}
+{"time":"2026-12-23T17:40:01.113339046Z","level":"WARN","msg":"bootstrap admin created. Store this password now, it will not be shown again","username":"admin","password":"6387xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"time":"2026-12-23T17:40:01.114090046Z","level":"INFO","msg":"starter policy seeded. It denies six spellings of rm -rf and the sample command echo straza-should-block-this, each with a reason. Edit or delete PolicySet standalone-starter to change this"}
+{"time":"2026-12-23T17:40:01.164242046Z","level":"WARN","msg":"break-glass admin created. Store this password in your vault now, it will not be shown again; rotate on-box via `strazactl users set-password break-glass`","username":"break-glass","password":"0cfcxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"time":"2026-12-23T17:40:01.187024046Z","level":"INFO","msg":"event bus ready","embedded":true}
+{"time":"2026-12-23T17:40:01.19267638Z","level":"INFO","msg":"policy snapshot ready","id":"ae01c6fbfddd11d0dc7a8707614873b6da37b6f1e1a13b6ecb839cd79ea7820f"}
+{"time":"2026-12-23T17:40:01.23954338Z","level":"INFO","msg":"strazad serving","addr":"127.0.0.1:8420","profile":"standalone","publicUrl":"http://127.0.0.1:8420","tls":false,"version":"v1.0.0-2493-g489d0fbbf"}
+First start. Straza shows these passwords only now, so save them:
+  admin         6387xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  break-glass   0cfcxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+Sign in at http://127.0.0.1:8420/console/ as admin.
 ```
 
 
-The output is trimmed to the lines that matter, and the lines for the harness-config hashes, the apps watcher and the approver listener are left out. Both passwords are masked to their first four characters here.
+The output is trimmed to the lines that matter, and both passwords are masked after their first four characters. Without a terminal, such as under systemd, strazad leaves the block out.
 
 {{< now title="Store both passwords now" >}}The first boot prints them once and never again. `admin` is your first administrator. `break-glass` is the standing emergency account, which the server refuses to deactivate, lock or delete, so that no mistake in an IGA tool can lock you out.{{< /now >}}
 
@@ -104,7 +108,7 @@ data/approver-tls:
 | `secret.key` | The 32-byte key-encryption key that seals stored credentials. |
 | `approver-tls` | The self-signed certificate and key that the Straza approver app pins. |
 
-The server never replaces the approver pair on its own. A new pair is a new pin, and every enrolled phone would have to enroll again.
+The server never replaces the approver pair on its own. A new pair is a new pin: [revoke each old phone]({{< relref "guides/operate/tls-and-exposure.md#replace-the-approver-certificate" >}}), then enroll it again.
 
 ## Sign in as the first administrator
 
@@ -112,11 +116,11 @@ The server never replaces the approver pair on its own. A new pair is a new pin,
 In this profile the sign-in page is served by strazad itself, and you complete it in a browser with the `admin` username and the password from the boot log.
 
 {{< console >}}
-Open `http://127.0.0.1:8420/console/` in a browser on the host. The card says `You sign in on Straza's own page.` Press **Sign in**.
+Open `http://127.0.0.1:8420/console/` in a browser on the host. Press **Sign in**.
 
 {{< shot name="signin" caption="The console's sign-in card." >}}
 
-The tab goes to the page titled Sign in to Straza, which asks for the password every time. Enter `admin` and the password, and press **Sign in**. Then the tab comes back to the console, which says `Signing you in`.
+The tab goes to the page titled Sign in to Straza, which asks for the password every time. Enter `admin` and the password, and press **Sign in**. Then the tab comes back to the console.
 
 {{< see >}}The console opens on **Overview**, and **Users** lists `admin` and `break-glass`.{{< /see >}}
 
@@ -132,7 +136,7 @@ strazactl has no sign-in of its own. It runs on an admin API token that you mint
 
 {{< clicks "Settings" "Mint a token" >}}
 
-Name the token after yourself and the host. Pick `expires in 30 days` and the job **Full root** before you press **Mint token**. The token is shown once. Copy it and hand it to strazactl:
+Name the token after yourself and the host. Pick `30 days` and the job **Full root** before you press **Mint token**. The token is shown once. Copy it and hand it to strazactl:
 
 {{< command terminal="Terminal 2" purpose="administration" >}}
 ```sh
@@ -204,7 +208,7 @@ This is a fresh store, so the boot minted a new administrator password, masked t
 [Configuration]({{< relref "reference/configuration.md" >}}) lists every key of the file with its environment variable.
 
 
-For a one-off run, flags override the file: `--config`, `--profile`, `--data-dir`, `--listen`, `--log-level` and `--store-dsn`. `--store-dsn` takes the path of the SQLite file, or a PostgreSQL connection string. Started with `--data-dir` and `--store-dsn` pointing at two different directories, strazad keeps the key, the event bus and the apps directory in the first and the database files at the path of the second.
+For a one-off run, flags override the file: `--config`, `--profile`, `--data-dir`, `--listen`, `--log-level` and `--store-dsn`. `--store-dsn` takes the path of the SQLite file, and a PostgreSQL connection string only with `store.driver: postgres`. Started with `--data-dir` and `--store-dsn` pointing at two different directories, strazad keeps the key, the event bus and the apps directory in the first and the database files at the path of the second.
 
 `strazad completion bash` prints a completion script for bash, and `zsh`, `fish` and `powershell` work the same way. `strazad completion bash --help` says how to load it.
 
@@ -214,7 +218,7 @@ For a one-off run, flags override the file: `--config`, `--profile`, `--data-dir
 Three unauthenticated endpoints tell you the server is up:
 
 - `/healthz` answers as soon as the process serves.
-- `/readyz` also pings the store and the event bus. It answers 503 with `relay` or `chain` as `unavailable` when audit records stall for 30 seconds, and the `relay: drain`, `audit: append batch` or `The audit consumer stopped` lines say why.
+- `/readyz` also pings the store and the event bus. It answers 503 with `relay` or `chain` as `unavailable` when audit records stall for 30 seconds, and the `relay: drain`, `audit: append batch`, `The audit consumer stopped` or `The audit consumer cannot start` lines say why.
 - `/version` names the build and the profile.
 
 {{< command terminal="Terminal 2" purpose="on the host" >}}

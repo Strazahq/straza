@@ -1,0 +1,58 @@
+# Files inside a JSON body, as text, in the encoding json (revision 16). The
+# mark may stand at any depth and in a list. The first tool sends base64,
+# which is what a mark without as means. The second one sends each picture
+# as a data address. The API and its texts are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: library
+server:
+  name: example/library
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://library.example.com/api
+      tools:
+        - name: file_put
+          access: write
+          description: Writes one file into a collection.
+          request: {method: PUT, path: '/collections/{collection}/files/{path}'}
+          params:
+            collection: {in: path, type: string, required: true, description: The name of the collection.}
+            path: {in: path, type: string, slashes: true, required: true, description: Where the file goes in the collection.}
+          body:
+            type: object
+            properties:
+              message: {type: string, description: What changed.}
+              content:
+                type: string
+                description: The file.
+                x-straza-file: {types: ['*/*'], maxBytes: 10485760}
+            required: [message, content]
+        - name: pictures_add
+          access: write
+          description: Adds pictures to an album.
+          request: {method: POST, path: /albums, encoding: json}
+          body:
+            type: object
+            properties:
+              pictures:
+                type: array
+                maxItems: 10
+                items:
+                  type: object
+                  properties:
+                    caption: {type: string}
+                    data:
+                      type: string
+                      x-straza-file: {types: [image/png, image/jpeg, image/heic], maxBytes: 5242880, as: dataUrl}
+                  required: [data]
+            required: [pictures]
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

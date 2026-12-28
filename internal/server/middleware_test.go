@@ -314,7 +314,7 @@ func rpcFailRows(t *testing.T, cause error) {
 	refused := func(name string, err error, want string) failRow {
 		return failRow{name, -32000, fmt.Sprintf(credentialRefusedMsg, "pg", sentenceOf(err)), err, credentialRefusedLevel(err), want}
 	}
-	missing := errors.New("MCP server pg needs your own token and none is stored for you. Run straza connect pg, or paste one on your credentials page")
+	missing := errors.New("MCP server pg needs your own token and none is stored for you. Run straza connect pg, or paste one on your MCP servers page")
 	unopenable, noLane := serverFaultRefusals(t)
 	rows := []failRow{
 		call("the server answered 429", alive, refusal(http.StatusTooManyRequests), "WARN"),

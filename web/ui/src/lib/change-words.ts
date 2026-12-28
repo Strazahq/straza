@@ -4,6 +4,7 @@
 // name a fact the same way.
 import type { ManifestDoc, SecretRow } from "./api";
 import { callerKind, restNamesNew, restNewOut, restRemoves } from "./manifest-edit";
+import { proofOf, signsItself } from "./rest-wizard-words";
 
 // Which is the sheet: one per Overview card, and the Change tools sheet of
 // a REST API server, whose Connection sheet changes its base address.
@@ -107,10 +108,15 @@ const OTHER_KIND_ROLES = "Calls carry the shared secret from now on. " + ROLE_OT
 const agentRolesOther = (roles: string[]) => (roles.length === 0 ? ""
   : roles.length === 1 ? " Agents in " + roles[0] + " are refused until its secret is stored again on the Server authentication card. It was saved for the other credential type."
     : " Agents in " + roles.slice(0, -1).join(", ") + " and " + roles[roles.length - 1] + " are refused until their secrets are stored again on the Server authentication card. They were saved for the other credential type.");
-// GETS is what a change to a server's own token does, and ownRefused what
-// it says when the client secret or private key it takes is not stored.
+// GETS is what a change to a server's own token does when Straza asks a
+// token address for it, and SIGNS when Straza signs it. ownRefused is what
+// the change says when the secret the token is got with is not stored.
 const GETS = "Straza gets a token at the token address and adds it to every call from now on.";
+const SIGNS = "Straza signs a token itself and adds it to every call from now on.";
 const ownRefused = (what: string) => "Calls are refused until the " + what + " is stored on the Server authentication card.";
+// ROLE_UNUSED is said when a server comes to sign its own tokens, which it
+// does with its own key only, and a role's own secret is stored.
+const ROLE_UNUSED = "A role's own secret stays, unused. Remove it on the Server authentication card.";
 // sharedStored is the server's own secret, as the Server authentication
 // card finds it among the stored rows.
 const sharedStored = (r: SecretRow) => r.scope === "app" || !r.role;
@@ -132,11 +138,12 @@ type When = { name: string; paused: boolean; which: Which; before: ManifestDoc; 
 // is stored. A role's own secret, and the secret agents fall back to, saved
 // for the other type refuse in the same way. With only a role's own
 // secrets, or secrets not read, none is said. A change to a server's own
-// token, or of its grant, says that Straza gets a token and that calls are
-// refused while the client secret or private key is not stored. On a REST
-// API server's tools sheet, a tool removed says it leaves the lists, a tool
-// added or renamed which roles reach it, and one that a narrowed exposure
-// does not admit that it stays out. It is empty before an edit.
+// token says that Straza gets or signs it, that calls are refused until the
+// secret or the key is stored, and that a role's own secret is unused on a
+// server that signs. On a REST API server's tools sheet, a tool removed
+// leaves the lists, a tool added or renamed says which roles reach it, and
+// one that a narrowed exposure does not admit stays out. It is empty before
+// an edit.
 export function whenWords({ name, paused, which, before, after, changed, secrets }: When): string[] {
   if (!changed) return [];
   const p: string[] = [];
@@ -160,10 +167,15 @@ export function whenWords({ name, paused, which, before, after, changed, secrets
     const aa = ca?.agents || "own";
     const ab = cb?.agents || "own";
     const other = savedOther(kb);
-    // takes is what a server's own token is got with after the change.
-    const takes = cb?.serviceToken?.grant === "assertion" ? "private key" : "client secret";
+    // proof is how a server's own token is got after the change, takes the
+    // secret it is got with, and gets the sentence of a grant the console
+    // knows.
+    const proof = proofOf(cb?.serviceToken?.grant);
+    const signs = signsItself(cb?.serviceToken?.grant);
+    const takes = proof.takes.label.toLowerCase();
+    const gets = proof.tokenAddress === undefined ? [] : [signs ? SIGNS : GETS];
     if (kb !== ka) {
-      if (kb === "token") p.push("Each person's calls carry their own token from now on, and a person without one is refused until they paste it on the Credentials tab of their self-service page.");
+      if (kb === "token") p.push("Each person's calls carry their own token from now on, and a person without one is refused until they paste it under MCP servers on their self-service page.");
       if (kb === "oauth") p.push("Each person's calls carry their own sign-in from now on, and a person who has not signed in is refused until they do.");
       if (kb === "none") p.push(rest ? "Calls run without a credential from now on." : "Calls and health checks run without a credential from now on.");
       if (kb === "static" && secrets?.some(sharedStored)) {
@@ -172,12 +184,25 @@ export function whenWords({ name, paused, which, before, after, changed, secrets
           : roles.some(other) ? OTHER_KIND_ROLES : roles.length > 0 ? EVERY_CALL_BUT : EVERY_CALL);
       } else if (kb === "static" && secrets?.length === 0) p.push(REFUSED_UNTIL);
       if (kb === "service_token") {
-        p.push(GETS);
+        p.push(...gets);
         if (secrets?.some((r) => sharedStored(r) && other(r))) p.push(ownRefused(takes) + " The stored secret was saved for the other credential type.");
-        else if (secrets && !secrets.some((r) => sharedStored(r) || r.kind === "service_token")) p.push(ownRefused(takes));
-        else if (secrets?.some(sharedStored) && secrets.some((r) => !sharedStored(r) && other(r))) p.push(ROLE_OTHER);
+        else if (secrets && !secrets.some((r) => sharedStored(r) || (!signs && r.kind === "service_token"))) p.push(ownRefused(takes));
+        else if (!signs && secrets?.some(sharedStored) && secrets.some((r) => !sharedStored(r) && other(r))) p.push(ROLE_OTHER);
       }
-    } else if (kb === "service_token" && ca?.serviceToken?.grant !== cb?.serviceToken?.grant) p.push(ownRefused(takes));
+    } else if (kb === "service_token" && ca?.serviceToken?.grant !== cb?.serviceToken?.grant) {
+      const was = proofOf(ca?.serviceToken?.grant);
+      if (was.tokenAddress !== proof.tokenAddress) p.push(...gets);
+      // A key stored to sign the token request signs the server's own
+      // tokens too. In every other change of the grant the stored value may
+      // not fit.
+      const serves = signs && was.takes.label === proof.takes.label && (!secrets || secrets.some((r) => sharedStored(r) && !other(r)));
+      if (!serves) p.push(ownRefused(takes));
+    } else if (signs && cb?.serviceToken?.keyId && cb.serviceToken.keyId !== ca?.serviceToken?.keyId) {
+      // The stored key signs under the new key id at once, and the API finds
+      // that the two do not belong together.
+      p.push(ownRefused(takes + " of the new key id"));
+    }
+    if (signs && !(ka === kb && signsItself(ca?.serviceToken?.grant)) && secrets?.some((r) => !sharedStored(r))) p.push(ROLE_UNUSED);
     // Said unless the list was read and holds no shared secret.
     if (readsShared(ka, aa) && !readsShared(kb, ab) && (!secrets || secrets.some(sharedStored))) p.push("The stored shared secret stays, unused. Remove it on the Server authentication card.");
     if (callerKind(kb) && ab === "shared" && !(callerKind(ka) && aa === "shared")) {

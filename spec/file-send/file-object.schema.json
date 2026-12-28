@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://straza.dev/spec/file-send/v1beta1/file-object.schema.json",
+  "title": "StrazaFileObject",
+  "description": "The object that stands in the arguments of a tools/call in place of a file (spec/file-send/SPEC.md, section 3). It has exactly these members. One rule is the reader's alone: name holds at most 255 bytes, and this schema counts characters. The reader also refuses a size that is written with a fraction or an exponent.",
+  "type": "object",
+  "required": ["id", "name", "mimeType", "size", "digest"],
+  "additionalProperties": false,
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^f([1-9]|10)$",
+      "description": "f1 to f10, in the order of the files in the arguments."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255,
+      "pattern": "^[^\\p{Cc}\"/\\\\]+$",
+      "not": { "enum": [".", ".."] },
+      "description": "The last part of the file's path."
+    },
+    "mimeType": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$",
+      "description": "The type in lower case and without parameters, as SPEC.md, section 3.3, reads it from the file's first bytes."
+    },
+    "size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 5368709120,
+      "description": "The file's length in bytes."
+    },
+    "digest": {
+      "type": "object",
+      "required": ["algorithm", "value"],
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": { "const": "sha-256" },
+        "value": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$",
+          "description": "The SHA-256 of the file's bytes as base64url without padding."
+        }
+      }
+    }
+  }
+}

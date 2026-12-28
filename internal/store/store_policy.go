@@ -28,5 +28,10 @@ type SnapshotRepo interface {
 	// active snapshot is left as it was. A publish built on from uses it so
 	// that it never overwrites a publish that landed in between.
 	SetActiveFrom(ctx context.Context, id, from string) error
+	// ReplaceActive stores s, activates it in the place of from as
+	// SetActiveFrom does and writes the outbox rows events, all in one
+	// transaction. It returns ErrConflict when from is not the active
+	// snapshot any more, and any error leaves nothing written.
+	ReplaceActive(ctx context.Context, s Snapshot, from string, events []OutboxEvent) error
 	List(ctx context.Context) ([]Snapshot, error)
 }

@@ -44,17 +44,19 @@ func (t *commandTransport) Connect(ctx context.Context) (mcp.Connection, error) 
 		return nil, err
 	}
 	// MCP's stdio transport forbids a raw newline inside a message, so one
-	// line is one message. A server that pretty-prints its JSON anyway is
-	// bounded per line only. The reader books nothing on a call's charge,
+	// line is one message, and the reader caps a line. The reader books nothing on a call's charge,
 	// because one reader serves every call of the process and cannot tell
-	// whose answer a line is. Manager.Call books each answer whole.
+	// whose answer a line is. Manager.Do books each answer whole.
 	out := io.NopCloser(&answerReader{r: stdout, split: splitLine, tripped: func() {
 		_ = stdout.Close()
 		if t.tripped != nil {
 			t.tripped()
 		}
 	}})
-	return (&mcp.IOTransport{Reader: out, Writer: &childStdin{WriteCloser: stdin, cmd: t.cmd}}).Connect(ctx)
+	// A process that breaks one JSON value into several lines passes the reader,
+	// so the SDK's own limit bounds the whole value. It counts the newline as
+	// well, so it stands two bytes above the reader's, whose error names the cap.
+	return (&mcp.IOTransport{Reader: out, Writer: &childStdin{WriteCloser: stdin, cmd: t.cmd}, MaxLineLength: maxAnswerBytes + 2}).Connect(ctx)
 }
 
 // childStdin is a process's stdin, whose Close ends the process in the order

@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { type Row, actionLabel, actionNames, callDuration, callOutcomeOf, callOutcomeTone, callOutcomeWord, ceRow, errorClassWord, objectOf, quiet, recordOutcome, rowLabel, rowType, csvOf, effectTone, effectWord, foldAdjacent, joinCallEnds, parseCE, searchLine, sentinelWhat, sevTone, shortType, shownReason, systemActor, typeMatches, typeWord, whyOf } from "./audit-words";
+import { type Row, actionLabel, actionNames, callDuration, callOutcomeOf, callOutcomeTone, callOutcomeWord, ceRow, errorClassHelp, errorClassWord, objectOf, quiet, recordOutcome, rowLabel, rowType, csvOf, effectTone, effectWord, foldAdjacent, joinCallEnds, parseCE, searchLine, sentinelWhat, sevTone, shortType, shownReason, systemActor, typeMatches, typeWord, whyOf } from "./audit-words";
 import type { AuditRow } from "./api";
 
 // The readers of the Audit screen, read once here so the screen and its
@@ -93,6 +95,17 @@ describe("ceRow", () => {
     expect(r.what).toBe("joe-java-developer-agent's assign role in midpoint approved by judy (policy rule iga-writes)");
     expect(r.effect).toBe("approved");
     expect(r.reason).toBe("reviewed the target, fine");
+  });
+
+  it("reads a request that nobody decided with why it ended", () => {
+    const expired = (data: Record<string, unknown>) => ceRow(rec(4207, {
+      type: "straza.audit.approval", time: "2026-12-05T10:31:45Z",
+      data: { phase: "resolution", summary: "mcp.call midpoint:assign_role", state: "expired", rule: "iga-writes", user: USER_ID, ...data },
+    }, { username: "joe-java-developer-agent" }));
+    expect(expired({}).what).toBe("joe-java-developer-agent's assign role in midpoint expired, nobody decided in time (policy rule iga-writes)");
+    const closed = expired({ reason: "the rule or its deciders changed" });
+    expect(closed.what).toBe("joe-java-developer-agent's assign role in midpoint expired, the rule or its deciders changed before anybody decided (policy rule iga-writes)");
+    expect(closed.reason).toBe("the rule or its deciders changed");
   });
 
   it("reads a refused approve or deny as refused, with who tried, what they tried and why", () => {
@@ -358,13 +371,15 @@ const ACTIONS = [
   "user.killed", "user.reactivated", "user.lift.blocked",
   "session.start", "enroll", "renew", "breakglass.login", "approver-enroll", "approver-self-enroll-token", "approver-device-revoked",
   "enroll-token.create", "enroll-token.refused", "scim.refused", "admin.refused", "approver.enroll", "approver.revoke",
-  "token.connect", "oauth.disconnect", "connection.agents", "identity.created", "identity.updated", "identity.deactivated", "policy.updated",
+  "approver.allow", "approver.enroll.refused", "approver.revoke.refused", "approver-device-allowed", "approver.confirm-lost",
+  "token.connect", "oauth.disconnect", "connection.agents", "identity.created", "identity.updated", "identity.deactivated", "policy.updated", "policies.tool-names",
   "revocation.session", "revocation.sessions", "revocation.user", "revocation.device", "revocation.lift",
   "device.revoke",
   "entra.group.create", "entra.group.update", "entra.group.delete", "entra.group.missing", "entra.group.recreate",
   "entra.read.stale", "entra.read.recovered", "entra.pass.held", "entra.pass.released",
   "entra.sponsor.unresolved", "entra.sponsor.resolved",
   "session.end", "proof", "device.enrolled", "device.key.reused", "apps.objects.list", "user.delete",
+  "transcripts.read", "transcripts.list", "database.step-down",
 ];
 
 describe("actionLabel", () => {
@@ -390,9 +405,15 @@ describe("actionLabel", () => {
     ["user.delete", "Deleted a user"],
     ["enroll", "Enrolled a machine"],
     ["policy.updated", "Made a new policy version live"],
+    ["policies.tool-names", "Updated the harness tool names"],
     ["roles.implication.create", "Added a role to a business role"],
     ["roles.implication.delete", "Removed a role from a business role"],
     ["sink.replay", "Replayed an audit sink's undelivered events"],
+    ["transcripts.read", "Read a recorded conversation"],
+    ["transcripts.list", "Listed recorded conversations"],
+    ["transcripts.export", "Recorded conversation: export"],
+    ["database.step-down", "Took the database a migration back"],
+    ["database.step-up", "Database: step up"],
     ["revocation.lift", "Lifted a user's lock"],
     ["user.create", "Created a user"],
     ["user.update", "Changed a user"],
@@ -402,6 +423,11 @@ describe("actionLabel", () => {
     ["admin.refused", "Refused an admin change"],
     ["approver.enroll", "Enrolled an approver phone or browser"],
     ["approver.revoke", "Revoked an approver phone or browser"],
+    ["approver.allow", "Allowed a new approver phone or browser"],
+    ["approver-device-allowed", "Allowed a new approver phone or browser"],
+    ["approver.enroll.refused", "Refused enrolling an approver phone or browser"],
+    ["approver.revoke.refused", "Refused revoking an approver phone"],
+    ["approver.confirm-lost", "A phone can no longer confirm new devices"],
     ["device.revoke", "Revoked a user's machine"],
     ["sessions.revoke", "Revoked a session"],
     ["nhi-key.set", "Registered an AI agent's key"],
@@ -431,6 +457,9 @@ describe("rowLabel", () => {
     ["a gateway call to the server user", call("straza.audit.mcp", { app: "user", toolName: "get-profile", effect: "allow" }), "user.get-profile"],
     ["a shell command named like an action", call("straza.audit.tool", { tool: "shell.exec", command: "enroll", effect: "deny" }), "enroll"],
     ["an admin record", call("straza.audit.admin", { action: "policy.delete" }), "Deleted a policy"],
+    ["a replay of a sink's events", call("straza.audit.admin", { action: "sink.replay", sink: "siem", replayed: 3, remaining: 0, stopped: "" }), "Replayed an audit sink's undelivered events"],
+    ["a replay that failed", call("straza.audit.admin", { action: "sink.replay", sink: "siem", replayed: 37, outcome: "failed", reason: "no answer" }), "Replay of an audit sink's undelivered events failed"],
+    ["another action that failed", call("straza.audit.admin", { action: "apps.objects.list", app: "ticketdesk", outcome: "failed" }), "Read an MCP server's object list"],
     ["a revocation with no action", call("straza.revocation.session", { session: "s-1" }), "Revoked a session"],
   ])("reads %s", (_, row, want) => {
     expect(rowLabel(row)).toBe(want);
@@ -524,6 +553,17 @@ describe("a gateway record of how a call ended", () => {
     ["upstream_failed", "upstream failed"],
   ])("says the error class %s as %s", (cls, want) => {
     expect(errorClassWord(cls)).toBe(want);
+    expect(errorClassHelp(cls)).toBe("");
+  });
+
+  it.each([
+    ["file_mismatch", "file differs", "What came was not the file that was checked, or it came in a form that Straza does not know."],
+    ["upload_cut", "upload cut off", "The connection to the agent's machine broke, or Straza stopped."],
+    ["upload_slow", "upload too slow", "Less than 1 MB came in a minute."],
+    ["access_changed", "access changed", "The session, the role, the policy, the server, its credential or the approval no longer let the call run, or Straza could not check."],
+  ])("says the error class %s of a broken upload as %s, with a help", (cls, want, help) => {
+    expect(errorClassWord(cls)).toBe(want);
+    expect(errorClassHelp(cls)).toBe(help);
   });
 
   it.each([
@@ -671,8 +711,14 @@ const PROOF_OK = at(AUTHN, { action: "proof", outcome: "success", userId: USER_I
 const PROOF_FAILED = at(AUTHN, { action: "proof", outcome: "failure", reason: "the DPoP proof was replayed", userId: USER_ID });
 const sessionEnd = (outcome: string) => at(AUTHN, { action: "session.end", outcome, reason: "revoked by session owner (logout)", userId: USER_ID }, { username: "alice" });
 const DROPPED = at(HOOK, { event: "audit.dropped", dropEvents: 2, droppedRecords: 2, reason: "The Straza background service on this machine lost 2 audit records of this user before they reached strazad.", user: USER_ID }, { username: "ci-agent" });
+const UPLOAD_REFUSED = at(HOOK, { event: "audit.refused", namedSession: "0197f0aa-2222-7abc-9def-000000000002", refusedRecords: 2, reason: "strazad refused these records because the session they name belongs to another user. The client has deleted them, so this record is their only trace.", user: USER_ID }, { username: "ci-agent" });
 const adminAt = (data: Record<string, unknown>, extra: Partial<AuditRow> = { username: "alice" }) => at(ADMIN, { actor: "alice", actorVia: "session", ...data }, extra);
 const byServer = (data: Record<string, unknown>, extra: Partial<AuditRow> = {}) => at(ADMIN, data, extra);
+// example is a record of the events spec, with data laid over its own.
+const example = (name: string, data: Record<string, unknown> = {}) => {
+  const ce = JSON.parse(readFileSync(fileURLToPath(new URL("../../../../spec/events/examples/" + name + ".json", import.meta.url)), "utf8")) as { data: Record<string, unknown> };
+  return ceRow(rec(7003, { ...ce, data: { ...ce.data, ...data } }, { username: String(ce.data.actor) }));
+};
 const identityAt = (data: Record<string, unknown>, extra: Partial<AuditRow> = { username: "ci-agent" }) => at(IDENTITY, data, extra);
 const served = (event: string, data: Record<string, unknown>) => at(GATEWAY, { event, tool: "", toolName: "", effect: "allow", ruleId: "", setName: "", user: USER_ID, ...data }, { username: "ci-agent" });
 const VIEW_READ = served("resources.read", { app: "dashboards", uri: "ui://dashboards/weekly", reason: "view served" });
@@ -686,7 +732,11 @@ describe("the type, label and outcome of a record that decided nothing", () => {
     ["a session's end", sessionEnd("idle-closed"), "session"],
     ["a session proof", PROOF_FAILED, "session"],
     ["a client's lost records", DROPPED, "audit loss"],
+    ["uploaded records that strazad refused", UPLOAD_REFUSED, "audit loss"],
     ["a hook call", ceRow(tool), "tool call"],
+    ["a person's prompt", at("straza.audit.prompt", { mode: "redact" }), "prompt"],
+    ["a subagent's task", at("straza.audit.prompt", { mode: "redact", agentType: "researcher", agentId: "a1" }), "task"],
+    ["a subagent's reply", at("straza.audit.reply", { mode: "redact", agentType: "researcher", agentId: "a1" }), "reply"],
     ["a refused gateway request", REQUEST, "MCP call"],
     ["an admin change", ceRow(admin), "admin change"],
   ])("says the type of %s as %s", (_, row, want) => {
@@ -704,6 +754,14 @@ describe("the type, label and outcome of a record that decided nothing", () => {
     ["a machine key used again", identityAt({ action: "device.key.reused", counter: 4, storedCounter: 7, device: "0198b2c1-dddd-7f00-8e12-3c4d5e6f7a80", user: USER_ID, reason: "check-in counter at or below the last one accepted" }), "Machine key used with an old counter"],
     ["an object listing", byServer({ action: "apps.objects.list", app: "objects-demo", count: 10, outcome: "ok", tool: "repo_list", type: "repo" }), "Read an MCP server's object list"],
     ["a user deleted", adminAt({ action: "user.delete", username: "old-agent", user: USER_ID }), "Deleted a user"],
+    ["a new device allowed on a phone", example("valid-audit-admin-approver-allow"), "Allowed a new approver phone or browser"],
+    ["a new device denied on a phone", example("valid-audit-admin-approver-allow", { decision: "deny", reason: "denied on the person's phone" }), "Denied a new approver phone or browser"],
+    ["an enrollment refused for the waiting place", example("valid-audit-admin-approver-enroll-refused"), "Refused enrolling an approver phone or browser"],
+    ["a phone's removal refused on the self-service page", example("valid-audit-admin-approver-revoke-refused"), "Refused revoking an approver phone"],
+    ["a phone that went back to an older app", adminAt({ action: "approver.confirm-lost", name: "Pixel 8", platform: "android", previousAppBuild: 39, appBuild: 38, user: USER_ID, reason: "the phone reports an app that cannot confirm a device" }), "A phone can no longer confirm new devices"],
+    ["a code refused to an admin who asked for someone", example("valid-audit-admin-enroll-token-refused"), "Refused enrolling an approver phone or browser for someone"],
+    ["a code refused to an admin who named nobody", adminAt({ action: "enroll-token.refused", actorId: USER_ID, reason: "only the person enrolls their own approver phone or browser" }), "Refused enrolling an approver phone or browser for someone"],
+    ["a code refused to the person who asked for their own", adminAt({ action: "enroll-token.refused", actorId: USER_ID, user: USER_ID, target: USER_ID, reason: "another device waits to be allowed" }), "Refused enrolling an approver phone or browser"],
     ["a server published", adminAt({ action: "apps.install", app: "notes", update: false }), "Published an MCP server"],
     ["a server updated", adminAt({ action: "apps.install", app: "notes", update: true }), "Updated an MCP server"],
     ["a server paused", adminAt({ action: "apps.disable", app: "notes" }), "Paused an MCP server"],
@@ -715,6 +773,7 @@ describe("the type, label and outcome of a record that decided nothing", () => {
     ["a tool list read, as before", served("tools.list", { app: "", count: 47, reason: "catalog served" }), "tool list read"],
     ["a refused request", REQUEST, "request"],
     ["a client's lost records", DROPPED, "Audit records lost"],
+    ["uploaded records that strazad refused", UPLOAD_REFUSED, "Audit records lost"],
     ["a gateway call, as before", ceRow(mcp), "midpoint.assign_role · {\"role\":\"sre\"}"],
     ["an admin record of free text, as before", ceRow(admin), "user.unlock carol"],
   ])("labels %s as %s", (_, row, want) => {
@@ -738,6 +797,9 @@ describe("the type, label and outcome of a record that decided nothing", () => {
     ["a refused SCIM write", byServer({ action: "scim.refused", actor: "midpoint", httpStatus: 403, reason: "Straza did not accept this agent." }, { username: "midpoint" }), { word: "refused", tone: "danger" }],
     ["a refused admin change", adminAt({ action: "admin.refused", httpStatus: 403, reason: "the break-glass admin cannot be locked (lockout guarantee)" }), { word: "refused", tone: "danger" }],
     ["a refused enroll token", adminAt({ action: "enroll-token.refused", reason: "an approver phone is enrolled by its own person" }), { word: "refused", tone: "danger" }],
+    ["an enrollment refused for the waiting place", example("valid-audit-admin-approver-enroll-refused"), { word: "refused", tone: "danger" }],
+    ["a phone's removal refused on the self-service page", example("valid-audit-admin-approver-revoke-refused"), { word: "refused", tone: "danger" }],
+    ["a new device allowed on a phone", example("valid-audit-admin-approver-allow"), null],
     ["an object listing that worked", byServer({ action: "apps.objects.list", app: "objects-demo", outcome: "ok" }), { word: "ok", tone: "ok" }],
     ["an object listing that failed", byServer({ action: "apps.objects.list", app: "objects-demo", outcome: "failed", reason: "the tool repo_list answered no list" }), { word: "failed", tone: "danger" }],
     ["a contact the server answered", adminAt({ action: "draft.contact", draft: "41", app: "notes", outcome: "answered", tools: 5 }), { word: "answered", tone: "ok" }],
@@ -746,6 +808,7 @@ describe("the type, label and outcome of a record that decided nothing", () => {
     ["a change to a user", adminAt({ action: "user.update", changed: ["sponsor"], user: USER_ID }), null],
     ["a user cut off", identityAt({ action: "user.killed", origin: "admin", reason: "user disabled by admin", user: USER_ID }), null],
     ["a client's lost records", DROPPED, null],
+    ["uploaded records that strazad refused", UPLOAD_REFUSED, null],
     ["a prompt", ceRow(prompt), null],
   ])("draws the outcome of %s", (_, row, want) => {
     expect(recordOutcome(row)).toEqual(want);
@@ -765,9 +828,13 @@ describe("the type, label and outcome of a record that decided nothing", () => {
     ["a refused SCIM write", byServer({ action: "scim.refused", actor: "midpoint" }, { username: "midpoint" }), false],
     ["a refused admin change", adminAt({ action: "admin.refused" }), false],
     ["a refused enroll token", adminAt({ action: "enroll-token.refused" }), false],
+    ["an enrollment refused for the waiting place", example("valid-audit-admin-approver-enroll-refused"), false],
+    ["a phone's removal refused on the self-service page", example("valid-audit-admin-approver-revoke-refused"), false],
+    ["a new device allowed on a phone", example("valid-audit-admin-approver-allow"), true],
     ["a user cut off", identityAt({ action: "user.killed", origin: "admin", user: USER_ID }), false],
     ["a machine key used again", identityAt({ action: "device.key.reused", user: USER_ID }), false],
     ["a client's lost records", DROPPED, false],
+    ["uploaded records that strazad refused", UPLOAD_REFUSED, false],
     ["a call's end that failed", endOf("error"), false],
     ["a call's end that timed out", endOf("timeout"), false],
     ["a decision", ceRow(tool), false],

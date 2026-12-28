@@ -73,29 +73,29 @@ func (a *App) handleApproverPushDelete(w http.ResponseWriter, r *http.Request, d
 // a stolen bearer gains exactly one net-new capability, a visible fail-closed
 // self-DoS, accepted by design (recovery is one re-enrollment). The audit
 // event is the admin lane's action attributed via=self, so the record says
-// who initiated. A delete that lands also chains approver.revoke with the
-// device's owner as actor on the approver-token lane. A lost delete
-// race still answers 204 with no chained record: the row being gone IS the
-// requested end state, and the next bearer use 401s regardless.
+// who initiated. The row goes in one transaction with that event and with
+// approver.revoke, which has the device's owner as actor on the
+// approver-token lane. A lost delete race still answers 204 with no chained
+// record: the row being gone IS the requested end state, and the next bearer
+// use 401s regardless. A device that waits to be allowed turns ended instead
+// and keeps the person's waiting place (retireDevice).
 func (a *App) handleApproverSelfUnenroll(w http.ResponseWriter, r *http.Request, deviceID, userID string) {
 	// The gate read the owner a moment ago, so a read that fails now leaves
 	// the name out of the record and does not hold the removal back.
-	username := ""
-	if u, err := a.store.Users().GetByID(r.Context(), userID); err == nil {
-		username = u.Username
-	}
-	err := a.store.Approvers().DeleteDevice(r.Context(), deviceID)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	username := a.usernameOf(r.Context(), userID)
+	ctx := withActor(r.Context(), auditActor{Name: username, ID: userID, Via: actorViaApproverToken})
+	was, err := a.retireDevice(ctx, deviceID, username)
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		a.emitEvent(r, "straza.identity.updated", map[string]any{
+			"action": "approver-device-revoked", "device": deviceID, "user": userID,
+			"via": "self",
+		})
+	case err != nil:
 		a.fail(w, r, http.StatusInternalServerError, "could not retire enrollment", err)
 		return
-	}
-	a.emitEvent(r, "straza.identity.updated", map[string]any{
-		"action": "approver-device-revoked", "device": deviceID, "user": userID,
-		"via": "self",
-	})
-	if err == nil {
-		ctx := withActor(r.Context(), auditActor{Name: username, ID: userID, Via: actorViaApproverToken})
-		a.auditApproverRevoke(ctx, deviceID, userID, username, approverRemovedByPerson)
+	default:
+		a.recordRetired(ctx, was, username)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -118,13 +118,40 @@ type approverDevicePayload struct {
 	PushRoutes       int        `json:"push_routes"`
 	AppVersion       string     `json:"app_version,omitempty"`
 	AppBuild         int        `json:"app_build,omitempty"`
+	State            string     `json:"state"`
+	PendingUntil     *time.Time `json:"pending_until,omitempty"`
+	CanConfirm       bool       `json:"can_confirm"`
+}
+
+// approverPendingUntil is the pending_until of d on a device list: when a
+// waiting or an ended device goes and its waiting place frees, and nil for
+// an allowed device.
+func approverPendingUntil(d store.ApproverDevice) *time.Time {
+	if d.State == store.ApproverAllowed {
+		return nil
+	}
+	until := approval.WaitEnds(d)
+	return &until
+}
+
+// allowedPerUser counts the approver devices of each user that may approve.
+// One that waits to be allowed or stopped waiting decides nothing.
+func allowedPerUser(devs []store.ApproverDeviceInfo) map[string]int {
+	n := map[string]int{}
+	for _, d := range devs {
+		if d.State == store.ApproverAllowed {
+			n[d.UserID]++
+		}
+	}
+	return n
 }
 
 // handleApproversList serves GET /v1/admin/approvers (?user= filters by
 // username or id): the discoverability half of the approver-device kill
 // switch. The enroll response goes to the phone, not the admin, so this list
 // is where an admin finds the apd_ id the DELETE below needs to revoke a
-// lost phone.
+// lost phone. It lists every state, so an admin sees which device holds a
+// person's waiting place and frees it with the DELETE.
 // An unknown ?user simply lists empty (the bulk session revoke's user-face
 // idiom), and owners come back as usernames the way the sessions list does.
 func (a *App) handleApproversList(w http.ResponseWriter, r *http.Request) {
@@ -164,6 +191,8 @@ func (a *App) handleApproversList(w http.ResponseWriter, r *http.Request) {
 			KeySecurityLevel: d.KeySecurityLevel, Attestation: d.AttestationKind,
 			EnrolledAt: d.CreatedAt, LastSeen: d.LastSeenAt, PushRoutes: d.PushRoutes,
 			AppVersion: d.AppVersion, AppBuild: d.AppBuild,
+			State: d.State, PendingUntil: approverPendingUntil(d.ApproverDevice),
+			CanConfirm: approval.CanConfirm(d.ApproverDevice),
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
@@ -171,22 +200,34 @@ func (a *App) handleApproversList(w http.ResponseWriter, r *http.Request) {
 
 // handleApproverDeviceDelete serves DELETE /v1/admin/approvers/{id}: it removes
 // the device row, which immediately fails all future use=approver verification
-// (row-backed revocation, no denylist plumbing). A delete that lands chains
-// one approver.revoke under the admin's actor.
+// (row-backed revocation, no denylist plumbing). The row goes in one
+// transaction with one approver.revoke under the admin's actor. The removal
+// of the person's last phone that can confirm a device takes the waiting
+// devices with it.
 func (a *App) handleApproverDeviceDelete(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	// Read-before-delete only to attribute the audit event: the enroll event
 	// names {user, device}, so the revocation names the same pair. The
 	// chained record names the owner only when both reads succeeded.
-	owner := ""
+	var was store.ApproverDevice
 	var named store.User
 	if dev, err := a.store.Approvers().GetDevice(r.Context(), id); err == nil {
-		owner = dev.UserID
-		if u, err := a.store.Users().GetByID(r.Context(), owner); err == nil {
+		was = dev
+		if u, err := a.store.Users().GetByID(r.Context(), was.UserID); err == nil {
 			named = u
 		}
 	}
-	if err := a.store.Approvers().DeleteDevice(r.Context(), id); err != nil {
+	events, err := a.deviceEvents(r.Context(),
+		// via distinguishes the initiator on the shared action: this admin
+		// kill-switch lane vs the device retiring itself (self-unenroll).
+		record{"straza.identity.updated", map[string]any{
+			"action": "approver-device-revoked", "device": id, "user": was.UserID, "via": "admin",
+		}},
+		record{"straza.audit.admin", approverRevokeData(id, named.ID, named.Username, approverRemovedByAdmin)})
+	if err == nil {
+		err = a.removeDevice(r.Context(), id, events)
+	}
+	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			apiError(w, http.StatusNotFound, "no such approver device")
 			return
@@ -194,12 +235,6 @@ func (a *App) handleApproverDeviceDelete(w http.ResponseWriter, r *http.Request)
 		a.fail(w, r, http.StatusInternalServerError, "could not revoke device", err)
 		return
 	}
-	a.emitEvent(r, "straza.identity.updated", map[string]any{
-		"action": "approver-device-revoked", "device": id, "user": owner,
-		// via distinguishes the initiator on the shared action: this admin
-		// kill-switch lane vs the device retiring itself (self-unenroll).
-		"via": "admin",
-	})
-	a.auditApproverRevoke(r.Context(), id, named.ID, named.Username, approverRemovedByAdmin)
+	a.dropWaitingDevices(r.Context(), was, named.Username)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "revoked"})
 }

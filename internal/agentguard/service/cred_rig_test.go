@@ -163,6 +163,8 @@ func (r *credRig) openAt(now func() time.Time) {
 	}
 	r.sent = &sentLog{base: s.base}
 	s.now, s.base = now, r.sent
+	// A stream that ends is opened again within a tenth of a second.
+	s.pushSpread = 100 * time.Millisecond
 	s.resumeAccounts()
 	r.s, r.cancel = s, cancel
 }

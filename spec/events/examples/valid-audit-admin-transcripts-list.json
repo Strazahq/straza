@@ -1,0 +1,20 @@
+{
+  "specversion": "1.0",
+  "id": "8e1d6a52-0c7b-4f39-9a18-2b3c4d5e6f72",
+  "type": "straza.audit.admin",
+  "source": "strazad/7f3c2a11-4b5d-4c6e-8f90-a1b2c3d4e5f6",
+  "time": "2026-12-23T08:14:02.118Z",
+  "data": {
+    "action": "transcripts.list",
+    "actor": "leak-hunter",
+    "actorId": "0199e2b0-1a01-7c40-8d11-2a3b4c5d6e21",
+    "actorVia": "api-token",
+    "route": "GET /v1/admin/transcripts/search",
+    "rows": 3,
+    "searched": true,
+    "user": "0197fa3c-0000-7abc-9def-000000000009",
+    "username": "kim",
+    "users": ["0197fa3c-0000-7abc-9def-000000000009"],
+    "usernames": ["kim"]
+  }
+}

@@ -5,7 +5,7 @@
 // dies with the tab, and the token it holds is the short-lived session
 // token, checked against the denylist at every resume, never a long-lived
 // credential.
-import { ApiError, post, request } from "./api";
+import { ApiError, errorOf, request } from "./api";
 
 // CheckinResponse is what POST /v1/checkin answers on every lane: a fresh
 // id token, a stored session token on resume, or the live one on refresh.
@@ -30,7 +30,8 @@ export type SessionView = { user: string; roles: string[]; grants: string; expir
 // Stored is the per-tab mirror's shape. admin_grants is "" when the user has
 // none, and absent means "". admin_servers is absent when the session
 // administers no MCP server, the way the check-in answer omits it.
-type Stored = { token?: string; user?: string; admin_grants?: string; admin_servers?: number };
+// expires_at is when the token ends, in milliseconds of this browser's clock.
+type Stored = { token?: string; user?: string; admin_grants?: string; admin_servers?: number; expires_at?: number; session_id?: string };
 
 // HARNESS names the surface a check-in comes from, so the sessions list
 // tells a console sign-in from a self-service one; the self-service entry
@@ -43,8 +44,8 @@ export function setHarness(name: string) {
   HARNESS = { name, version: "1" };
 }
 // The per-tab key is shared with the self-service page: one JSON object
-// {token, user, admin_grants, admin_servers} written and read by both entry
-// pages, so a sign-in on one resumes on the other.
+// {token, user, admin_grants, admin_servers, expires_at, session_id} written
+// and read by both entry pages, so a sign-in on one resumes on the other.
 const STORE_KEY = "straza.session";
 
 const auth = {
@@ -54,6 +55,7 @@ const auth = {
   grants: "", // admin_grants from checkin: "full" or "area:verb,..."; "" is no admin standing
   servers: 0, // admin_servers from checkin: how many MCP servers this session administers
   expiresIn: 300,
+  expiresAt: 0, // when the token ends, by this browser's clock
   sessionID: null as string | null,
 };
 
@@ -63,11 +65,11 @@ let onLost: ((reason: string) => void) | null = null;
 // refresh means signing in again, never to a broken console.
 function saveStored() {
   try {
-    // Field order token, user, admin_grants, admin_servers is part of the
-    // cross-bundle pin, and the count is left out when it is zero, the way
-    // the check-in answer leaves it out.
+    // Field order token, user, admin_grants, admin_servers, expires_at,
+    // session_id is part of the cross-bundle pin, and the count is left out
+    // when it is zero, the way the check-in answer leaves it out.
     // Roles are not persisted: resume re-learns them from the checkin response.
-    window.sessionStorage.setItem(STORE_KEY, JSON.stringify({ token: auth.token, user: auth.user, admin_grants: auth.grants || "", admin_servers: auth.servers || undefined }));
+    window.sessionStorage.setItem(STORE_KEY, JSON.stringify({ token: auth.token, user: auth.user, admin_grants: auth.grants || "", admin_servers: auth.servers || undefined, expires_at: auth.expiresAt, session_id: auth.sessionID || undefined }));
   } catch {
     // Resume is unavailable in this tab.
   }
@@ -98,6 +100,7 @@ function remember(resp: CheckinResponse) {
   auth.grants = resp.admin_grants || "";
   auth.servers = resp.admin_servers || 0;
   auth.expiresIn = resp.expires_in || 300;
+  auth.expiresAt = Date.now() + auth.expiresIn * 1000;
   auth.sessionID = resp.session_id || null;
   saveStored();
 }
@@ -127,6 +130,21 @@ export function adminAreas(): Record<string, true> | null {
   return areas;
 }
 
+// mayWrite says whether this session's grants let it write in an admin
+// area: a full grant every area, any other the areas it holds with :write.
+// adminAreas names an area it may only read too, so a door that changes
+// something asks here. A server's own admin holds no such grant and reads
+// may_change on the server's row. Display only, like adminAreas.
+export function mayWrite(area: string): boolean {
+  return auth.grants === "full" || auth.grants.split(",").includes(area + ":write");
+}
+
+// mayChange says whether this session may change the server of a servers
+// list row, by the check of every route that changes one: a grant that
+// writes the apps area, or may_change, which strazad answers for the
+// server's own admin. Without a row the grant alone decides.
+export const mayChange = (row: { may_change?: boolean } | undefined): boolean => mayWrite("apps") || !!row?.may_change;
+
 // adminServers counts the MCP servers whose admin role this session holds,
 // as the check-in answer reported it. Display only, like adminAreas: the
 // server answers the MCP servers list with the servers this session may see
@@ -144,18 +162,54 @@ export function onAuthLost(cb: (reason: string) => void): () => void {
   };
 }
 
-// lose drops the session, token first, then tells the subscriber why when
-// there was a session to lose.
-export function lose(reason: string) {
-  const had = auth.token != null;
+// forget drops the session from this page's memory.
+function forget() {
   auth.token = null;
   auth.user = null;
   auth.roles = [];
   auth.grants = "";
   auth.servers = 0;
   auth.sessionID = null;
+}
+
+// lose drops the session, token first, then tells the subscriber why when
+// there was a session to lose. sent is the token that a refused call
+// carried: when the tab holds another one meanwhile, the refusal is not
+// about it and nothing is lost.
+export function lose(reason: string, sent: string | null = auth.token) {
+  if (sent !== auth.token) return;
+  const had = auth.token != null;
+  forget();
   clearStored();
   if (had && onLost) onLost(reason);
+}
+
+// Taken is the standing of a stored session that this page took over.
+export type Taken = { grants: string; servers: number; expiresAt: number };
+
+// followStored brings the session of a page that comes back from the
+// back-forward cache to what the tab stores, because the page holds the
+// memory it left with while other pages of the tab checked in. Each check-in
+// mints a new token, so another token of the same person is no reason to
+// start over: the page takes it, and an expiry it cannot read counts as
+// passed, so the next tick renews it. The roles come with the next renewal.
+// The session is dropped when the stored one is gone, cannot be read or
+// names somebody else, and what is stored stays, because it is another
+// page's.
+export function followStored(): "kept" | "dropped" | Taken {
+  if (auth.token == null) return "kept";
+  const s = loadStored();
+  if (s?.token === auth.token) return "kept";
+  if (!s?.token || !s.user || s.user !== auth.user) {
+    forget();
+    return "dropped";
+  }
+  auth.token = s.token;
+  auth.grants = s.admin_grants || "";
+  auth.servers = s.admin_servers || 0;
+  auth.expiresAt = Number.isFinite(s.expires_at) ? Number(s.expires_at) : 0;
+  auth.sessionID = s.session_id || null;
+  return { grants: auth.grants, servers: auth.servers, expiresAt: auth.expiresAt };
 }
 
 // logout drops the session in this tab without touching the server.
@@ -163,10 +217,12 @@ export function logout() {
   lose("signed out");
 }
 
-// revokeSelf ends the session the current token names: POST /v1/session/revoke
-// is idempotent and echoes the revoked session id. It never clears local
-// state; callers pair it with logout and word the notice by what happened.
-export const revokeSelf = () => post<{ session_id?: string }>("/v1/session/revoke");
+// revokeSelf ends the session that held names, the token the tab had before
+// its logout: POST /v1/session/revoke is idempotent and echoes the revoked
+// session id. The call outlives the page, because the person may go on to a
+// new sign-in or close the tab before it is answered. It never touches local
+// state, and the caller words the notice by what happened.
+export const revokeSelf = (held: string) => request<{ session_id?: string }>("POST", "/v1/session/revoke", undefined, { bearer: held, keepalive: true });
 
 // Login discovery asks strazad which issuer to sign in at, then resolves that
 // issuer's authorization and token endpoints through OIDC discovery.
@@ -242,12 +298,11 @@ export const SIGNIN_PATH = "/console/signin";
 const PENDING_MS = 10 * 60 * 1000;
 const PENDING_KEY = "straza.signin";
 const PROBLEM_KEY = "straza.signin.problem";
-const RESUME_KEY = "straza.signin.resume";
 
 // Pending is the sign-in this tab started: the PKCE verifier, the state and
-// the nonce the answer must match, where to redeem it, where the person
-// started, and the browser name a Set up this browser dialog carries over.
-type Pending = { state: string; verifier: string; nonce: string; tokenUrl: string; clientId: string; back: string; started: number; sheet?: string };
+// the nonce the answer must match, where to redeem it and where the person
+// started.
+type Pending = { state: string; verifier: string; nonce: string; tokenUrl: string; clientId: string; back: string; started: number };
 
 export const PLAIN_HTTP = "This page is served over plain HTTP from a network address, so the browser will not run the sign-in. Serve Straza over HTTPS, or open it at 127.0.0.1 on the strazad host.";
 export const NO_STORAGE = "This browser does not let Straza keep the sign-in in this tab. Allow site data for this address, then press Sign in.";
@@ -302,15 +357,14 @@ function safeBack(back: string | undefined): string {
 
 // beginSignIn sends this tab to the identity provider with a PKCE code
 // request, or to the server's own page on the emergency sign-in. back is
-// where the person returns, and sheet is the browser name an Enable this
-// browser sheet resumes with. It throws a sentence when the tab cannot
-// leave: no Web Crypto on a plain HTTP page, or an unreachable issuer.
-export async function beginSignIn({ emergency = false, back = window.location.pathname, sheet }: { emergency?: boolean; back?: string; sheet?: string } = {}): Promise<void> {
+// where the person returns. It throws a sentence when the tab cannot leave:
+// no Web Crypto on a plain HTTP page, or an unreachable issuer.
+export async function beginSignIn({ emergency = false, back = window.location.pathname }: { emergency?: boolean; back?: string } = {}): Promise<void> {
   if (!globalThis.crypto || !globalThis.crypto.subtle) throw new Error(PLAIN_HTTP);
   const flow = emergency ? BUILTIN_FLOW : await loginFlow();
   const verifier = randomPart();
   const challenge = b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
-  const pending: Pending = { state: randomPart(), verifier, nonce: randomPart(), tokenUrl: flow.tokenUrl, clientId: flow.clientId, back: safeBack(back), started: Date.now(), sheet };
+  const pending: Pending = { state: randomPart(), verifier, nonce: randomPart(), tokenUrl: flow.tokenUrl, clientId: flow.clientId, back: safeBack(back), started: Date.now() };
   writeJSON(PENDING_KEY, pending);
   // Without the record the answer cannot be used, so the tab does not leave.
   if (readJSON<Pending>(PENDING_KEY)?.state !== pending.state) throw new Error(NO_STORAGE);
@@ -373,10 +427,13 @@ async function runFinish(search: string): Promise<Finished> {
 
   try {
     const resp = await checkin(answer.id_token);
-    if (pending.sheet) writeJSON(RESUME_KEY, pending.sheet);
     return { resp, back };
   } catch (e) {
     const api = e instanceof ApiError ? e : null;
+    // strazad's own 503 says what is down, such as the identity provider. A
+    // 5xx without that sentence, as a proxy sends it, says nothing to a person.
+    const sentence = api && api.status === 503 ? errorOf(api.body).trim() : "";
+    if (sentence) return { problem: sentence.replace(/\.?$/, "."), back };
     if (api && (api.unreachable || api.status >= 500)) return { problem: OUTAGE, back };
     const why = (e instanceof Error ? e.message : String(e)).replace(/\.?$/, ".");
     return { problem: "You signed in at your identity provider, but Straza refused the session: " + why, back };
@@ -415,18 +472,6 @@ export function takeSignInProblem(): string | null {
   return Date.now() - pending.started <= PENDING_MS ? noAnswer() : null;
 }
 
-// hasResume reports whether a finished sign-in left a Set up this browser
-// dialog to resume, and takeResume returns its browser name, once.
-export function hasResume(): boolean {
-  return readJSON<string>(RESUME_KEY) != null;
-}
-
-export function takeResume(): string | null {
-  const name = readJSON<string>(RESUME_KEY);
-  writeJSON(RESUME_KEY, null);
-  return name;
-}
-
 // checkin exchanges the id token for a session token and records the session
 // in memory. Callers gate on admin_grants, and on admin_servers, before
 // proceeding: either one is admin standing in the console.
@@ -436,36 +481,56 @@ export async function checkin(idToken: string): Promise<CheckinResponse> {
   return resp;
 }
 
+let resumeRun: { token: string; p: Promise<CheckinResponse | null> } | null = null;
+
 // resume re-establishes the session from the per-tab stored token after a
 // page refresh. It resolves the checkin response, or null when nothing is
 // stored or the token is refused. A definitive refusal clears storage, so
 // the next render is a clean sign-in card. An unreachable server throws
 // instead: the stored token may still be valid, and discarding it would turn
-// a server blip into a forced re-login.
+// a server blip into a forced re-login. A call with the same stored token,
+// made while the first is out, gets the first call's outcome, as a
+// development build's second effect run does.
 export async function resume(): Promise<CheckinResponse | null> {
   const s = loadStored();
   if (!s || !s.token) return null;
+  if (resumeRun?.token !== s.token) resumeRun = { token: s.token, p: runResume(s.token) };
+  const run = resumeRun;
   try {
-    const resp = await request<CheckinResponse>("POST", "/v1/checkin", { session_token: s.token, harness: HARNESS, attestation: ATTESTATION }, { authed: false });
+    return await run.p;
+  } finally {
+    if (resumeRun === run) resumeRun = null;
+  }
+}
+
+// runResume checks in with stored. An answer about a token that is not the
+// stored one any more counts as null and leaves the storage alone.
+async function runResume(stored: string): Promise<CheckinResponse | null> {
+  const replaced = () => loadStored()?.token !== stored;
+  try {
+    const resp = await request<CheckinResponse>("POST", "/v1/checkin", { session_token: stored, harness: HARNESS, attestation: ATTESTATION }, { authed: false });
+    if (replaced()) return null;
     remember(resp);
     return resp;
   } catch (e) {
     if (e instanceof ApiError && e.unreachable) throw e;
-    clearStored();
+    if (!replaced()) clearStored();
     return null;
   }
 }
 
 // refresh re-checks in with the current session token. A refusal (401 or
 // 403: revoked, expired, user disabled) loses the session; other errors
-// throw for the caller to retry.
+// throw for the caller to retry. An answer that arrives once the tab signed
+// out, or holds another session, is not remembered.
 export async function refresh(): Promise<CheckinResponse> {
+  const sent = auth.token;
   try {
-    const resp = await request<CheckinResponse>("POST", "/v1/checkin", { session_token: auth.token, harness: HARNESS, attestation: ATTESTATION }, { authed: false });
-    remember(resp);
+    const resp = await request<CheckinResponse>("POST", "/v1/checkin", { session_token: sent, harness: HARNESS, attestation: ATTESTATION }, { authed: false });
+    if (auth.token === sent) remember(resp);
     return resp;
   } catch (e) {
-    if (e instanceof ApiError && (e.status === 401 || e.status === 403)) lose(e.message || "session no longer active");
+    if (sent && e instanceof ApiError && (e.status === 401 || e.status === 403)) lose(e.message || "session no longer active", sent);
     throw e;
   }
 }

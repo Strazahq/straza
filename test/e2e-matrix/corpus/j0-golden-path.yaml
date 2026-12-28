@@ -25,7 +25,7 @@ provenance: >-
   doc website/content/security/security-model.md section The invariants and
   what each one costs; website/content/concepts/how-straza-works.md;
   website/content/guides/govern-an-agent/what-the-agent-reads-back.md
-  section The session banner;
+  section At session start;
   website/content/concepts/mcp-apps-and-the-gateway.md;
   website/content/concepts/approvals-model.md;
   website/content/guides/operate/kill-switch-runbook.md;
@@ -219,7 +219,7 @@ steps:
     hook:
       as: alice
       event: {kind: session.start}
-    want: {decision: allow, contextContains: "Straza governs this session as"}
+    want: {decision: allow, contextContains: "When Straza denies a tool call"}
   - name: a recursive delete is refused with the policy reason
     hook:
       as: alice
@@ -238,7 +238,7 @@ steps:
     hook:
       as: agent-1
       event: {kind: session.start}
-    want: {decision: allow, contextContains: "Straza governs this session as"}
+    want: {decision: allow, contextContains: "When Straza denies a tool call"}
   - name: the agent's recursive delete is refused too
     hook:
       as: agent-1

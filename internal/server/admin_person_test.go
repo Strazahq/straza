@@ -239,6 +239,8 @@ func TestAdminSessionReadsUserState(t *testing.T) {
 		{http.MethodGet, "/v1/admin/apps", http.StatusOK},
 		{http.MethodGet, "/v1/admin/drafts", http.StatusOK},
 		{http.MethodPost, "/v1/admin/approvals/no-such-request/approve", http.StatusNotFound},
+		{http.MethodPost, "/v1/admin/apps/no-such-app/secrets", http.StatusNotFound},
+		{http.MethodDelete, "/v1/admin/apps/no-such-app/secrets", http.StatusNotFound},
 		{http.MethodGet, "/v1/self", http.StatusOK},
 	}
 	const disabled = disabledUserMsg

@@ -183,6 +183,17 @@ func TestDoctor(t *testing.T) {
 	}
 	svc.status.Enrollment.MachineChanged = false
 
+	// A key that the server refused at the last start is a FAIL with the
+	// server's own next step, also while another check-in has no outcome yet.
+	// A service that reports no refusal, as an older one, gives the row above.
+	svc.status.Enrollment.KeyRefused = "Enroll this machine again."
+	svc.status.Enrollment.WaitUntil = now.Add(time.Minute)
+	byName = checksByName(Doctor(ctx, store, NewServiceClient()))
+	if c := byName["enrollment"]; c.Status != checkFail || !strings.HasSuffix(c.Detail, ": the server refused this machine at the last start") || c.Hint != "Enroll this machine again." {
+		t.Errorf("refused key check = %+v", c)
+	}
+	svc.status.Enrollment.KeyRefused = ""
+
 	// A check-in with an unknown outcome holds new sessions: a warn with the
 	// time to wait for.
 	svc.status.Enrollment.WaitUntil = now.Add(time.Minute)

@@ -17,7 +17,6 @@ import (
 	"github.com/strazahq/straza/internal/agentguard"
 	"github.com/strazahq/straza/internal/agentguard/localapi"
 	"github.com/strazahq/straza/internal/policy"
-	"github.com/strazahq/straza/internal/redact"
 )
 
 // Decide budgets. renewBudget bounds the session's renewal, policyBudget
@@ -44,7 +43,8 @@ const captureMaxBytes = 64 << 10
 // what the call named.
 const toolTextMax = 64 << 10
 
-// decide answers POST decide for one hook event of the caller's window.
+// decide answers POST decide for one hook event of the caller's window, and
+// POST decide-file for a file that a call of the caller's bridge sends.
 func (a *api) decide(w http.ResponseWriter, r *http.Request) {
 	var req localapi.DecideRequest
 	c := callerOf(r)
@@ -54,11 +54,10 @@ func (a *api) decide(w http.ResponseWriter, r *http.Request) {
 		a.noteRefused(c, "decide")
 		return
 	}
+	req.SendsFile = r.URL.Path == localapi.RouteDecideFile
 	ctx, cancel := context.WithTimeout(r.Context(), decideBudget)
 	defer cancel()
-	sctx, scancel := context.WithTimeout(ctx, renewBudget)
-	s, err := a.creds.Session(sctx, c, req.Harness, false)
-	scancel()
+	s, err := a.decideSession(ctx, r, c, req)
 	if err != nil {
 		// Only the refusal of a revoked window comes with a session.
 		if s.ID != "" {
@@ -70,52 +69,17 @@ func (a *api) decide(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, a.decideFor(ctx, c, s, req))
 }
 
-// revokedIdentityReason is strazad's revokedIdentityMsg, its reason for a
-// decision of a revoked user or device. revokedUnknownReason names no
-// remedy, because a revoked session and a revoked user or device have
-// different ones.
-const (
-	revokedIdentityReason = "Straza: this device or user has been revoked. Contact your administrator"
-	revokedUnknownReason  = "Straza: this session's access has been revoked"
-)
-
-// revokedDecisionReason is the reason of the record of a call refused in a
-// revoked window, by what shown, the refusal the agent reads, says of the
-// revocation. strazad picks its reason by the kind of revocation, so a
-// refusal that names a revoked or disabled user or device gets strazad's
-// words for that kind. Any other refusal, a push's included, does not say
-// what was revoked and gets revokedUnknownReason.
-func revokedDecisionReason(shown string) string {
-	if strings.Contains(shown, "device or user has been revoked") || strings.Contains(shown, "user is disabled") {
-		return revokedIdentityReason
-	}
-	return revokedUnknownReason
-}
-
-// recordRevoked spools the record of req, which the service refused with
-// shown because the server revoked s, the session of req's window. It is
-// the record decideFor spools for a deny, under the rule revoked, and like
-// decideFor it records only a tool call or a permission request. The
-// record uploads under another live session of the account. With none, no
-// drain empties the spool, so a loop of calls stops at its cap: a record
-// past it is counted in the loss ledger and drops no older one.
-func (a *api) recordRevoked(c Caller, s Session, req localapi.DecideRequest, shown string) {
-	if k := req.Event.Kind; k != policy.EventToolPre && k != policy.EventPermissionRequest {
-		return
-	}
-	req.Event.NativeTool = req.NativeTool
-	d := policy.Decision{Effect: policy.EffectDeny, RuleID: "revoked", Reason: revokedDecisionReason(shown)}
-	_ = a.creds.RecordWithinCap(c, "straza.audit.tool", toolRecord(s, s.SnapshotID, req, d))
-}
-
 // decideFor decides req on s. Tool calls and permission requests go
 // through the offline gate (D11), the refused-policy deadline, the gateway
-// deferral, the engine and the escalations, and each decision the service
-// made itself is recorded once. Every other event allows with the capture
-// directive and records nothing. A snapshot that cannot be had denies
-// every event.
+// deferral, which denies a tool the gateway did not list, the engine and
+// the escalations, and each decision the service made itself is recorded
+// once. Every other event allows with the capture directive and records
+// nothing. A snapshot that cannot be had denies every event.
 func (a *api) decideFor(ctx context.Context, c Caller, s Session, req localapi.DecideRequest) localapi.DecideAnswer {
 	ans := localapi.DecideAnswer{Journal: localapi.Journal{Snapshot: s.SnapshotID}}
+	if sendsFile(req) {
+		ans.FileRead = localapi.FileReadJudged
+	}
 	req.Event.NativeTool = req.NativeTool
 	// A shell event that arrives without an interpreter tag, as straza exec
 	// sends one, is tagged here the way strazad's tagInterpreter does, so
@@ -145,24 +109,45 @@ func (a *api) decideFor(ctx context.Context, c Caller, s Session, req localapi.D
 		// because the server's judgment of the session is unknown.
 		end = s.ExpiresAt
 	}
-	switch now := time.Now(); {
+	switch now := a.now(); {
 	case now.After(end):
 		ans.Decision, ans.Journal.FailClosed = failClosed(expiredReason(s, grace)), true
 	case !s.PolicyDeadline.IsZero() && now.After(s.PolicyDeadline.Add(grace)):
 		// Renewing the token does not move the deadline of a policy the
 		// server refused to send, so the same bound holds for it.
 		ans.Decision, ans.Journal.FailClosed = failClosed(policyRefusedReason(s.PolicyRefused)), true
-	case req.GatewayProxied:
-		// A call the harness routes through the Straza gateway is decided by
-		// the gateway on current policy with the true app and tool names. The
-		// hook's copy of those names is the model-facing sanitized one on
-		// codex, so deciding here would be a second, worse gate. The offline
-		// gate above stays in front of the deferral.
+	case req.GatewayProxied && a.creds.ToolListed(s, req.Event.App, req.Event.ToolName):
+		// The gateway listed this tool to the window, and it decides the call
+		// on current policy with the true app and tool names. The hook's copy
+		// of those names is the model-facing sanitized one on codex, so
+		// deciding here would be a second, worse gate. The offline gate above
+		// stays in front of the deferral.
 		ans.Journal.Escalation = "gateway"
 		ans.Decision = policy.Decision{Effect: policy.EffectAllow,
 			Reason: "Straza: decision deferred to the gateway PEP, which evaluates current policy server-side on this call (single gate)"}
+	case req.GatewayProxied:
+		// Only the server's name says that this call goes to the gateway, and
+		// any program can have that name. No rule judges it, because the tool
+		// can carry the app and tool name that a rule allows for the gateway.
+		// The record keeps the call's input, because the gateway holds none,
+		// but not that of a draft, which can hold a secret (HoldsDraft).
+		req.GatewayProxied = agentguard.HoldsDraft(req.Event.App + "__" + req.Event.ToolName)
+		ans.Journal.FailClosed = true
+		ans.Decision = policy.Decision{Effect: policy.EffectDeny, Reason: fmt.Sprintf(notListed, gatewayName(req.Event))}
 	default:
-		ans.Decision, recorded = a.escalate(ctx, s, req, eng.Evaluate(req.Event, s.Subject()), &ans.Journal)
+		// From here on req is the reading of the call that decided.
+		var d policy.Decision
+		sent := req.Event.Tool
+		if sendsFile(req) {
+			d, ans.FileRead = eng.decideFile(req, s.Subject())
+		} else if d, req = eng.decide(req, s.Subject()); req.Event.Tool != sent {
+			ans.Journal.Tool = req.Event.Tool
+		}
+		judged := req.Event
+		if d.Classify {
+			judged = eng.judged(req)
+		}
+		ans.Decision, recorded = a.escalate(ctx, s, req, judged, d, &ans.Journal)
 	}
 	if !recorded {
 		ans.Journal.Spooled = true
@@ -197,11 +182,12 @@ func spoolClass(err error) string {
 // final, and an allow continues, so a decision with both flags still gets
 // the server's verdict. approve returns before serverCheck. It reports
 // whether strazad recorded the verdict, which it does for every verdict it
-// gives, so the service records none for it.
-func (a *api) escalate(ctx context.Context, s Session, req localapi.DecideRequest, d policy.Decision, j *localapi.Journal) (policy.Decision, bool) {
+// gives, so the service records none for it. judged is the event the
+// classifier reads.
+func (a *api) escalate(ctx context.Context, s Session, req localapi.DecideRequest, judged policy.Event, d policy.Decision, j *localapi.Journal) (policy.Decision, bool) {
 	if d.Effect == policy.EffectAllow && d.Classify {
 		j.Escalation = "classify"
-		d = a.classifyCheck(ctx, req.Event, d, j)
+		d = a.classifyCheck(ctx, judged, d, j)
 	}
 	if d.Effect == policy.EffectAllow && d.Approve != nil {
 		j.Escalation = "approve"
@@ -378,7 +364,9 @@ func onlineDenyReason(err error, action, tail string) string {
 // most agentguard.ArgumentsMax of it. A call the harness routes through
 // the Straza gateway keeps none, because the gateway's own record holds
 // its arguments and masks a draft, and neither does a call of the
-// gateway's drafting tools under any other server name.
+// gateway's drafting tools under any other server name. The read of a file
+// that a tool call sends keeps the file's name and no path, in its reason too
+// (sentFileName, placeless).
 func toolRecord(s Session, snapshot string, req localapi.DecideRequest, d policy.Decision) map[string]any {
 	ev := req.Event
 	command, cut, hash := capText(ev.Command, toolTextMax)
@@ -409,6 +397,10 @@ func toolRecord(s Session, snapshot string, req localapi.DecideRequest, d policy
 		if hash != "" {
 			data["argumentsTruncated"], data["argumentsHash"] = true, hash
 		}
+	}
+	if sendsFile(req) {
+		data["reason"] = placeless(d.Reason, ev)
+		ev.Paths, ev.Workspace = sentFileName(ev.Paths), ""
 	}
 	if len(ev.Paths) > 0 {
 		paths, cut, hash := capPaths(ev.Paths)
@@ -513,9 +505,13 @@ func cutUTF8(s string, n int) string {
 	return s[:n]
 }
 
-// recordText records one captured prompt or reply of s in mode.
+// recordText records one captured prompt or reply of s in mode. Only a
+// reply has an answer apart from its notes, whose place answerAt names.
 func (a *api) recordText(c Caller, s Session, req localapi.CaptureRequest, mode string) error {
-	content, truncated, hash := captureContent(req.Text, mode)
+	if req.Kind != localapi.CaptureReply {
+		req.AnswerAt = 0
+	}
+	content, answerAt, truncated, hash := captureContent(req.Text, req.AnswerAt, mode)
 	data := map[string]any{
 		"session":     s.ID,
 		"harness":     harnessLabel(req.Harness),
@@ -523,6 +519,9 @@ func (a *api) recordText(c Caller, s Session, req localapi.CaptureRequest, mode 
 		"mode":        mode,
 		"truncated":   truncated,
 		"contentHash": hash,
+	}
+	if answerAt > 0 {
+		data["answerAt"] = answerAt
 	}
 	addAgentAttribution(data, req.AgentType, req.AgentID)
 	return a.creds.Record(c, "straza.audit."+req.Kind, data)
@@ -537,21 +536,6 @@ func addAgentAttribution(data map[string]any, agentType, agentID string) {
 	if agentID != "" {
 		data["agentId"] = agentID
 	}
-}
-
-// captureContent prepares one turn for the record: the hash of the full
-// original, then the mode, then the size cap.
-func captureContent(content, mode string) (stored string, truncated bool, hash string) {
-	sum := sha256.Sum256([]byte(content))
-	hash = "sha256:" + hex.EncodeToString(sum[:])
-	if mode == policy.CaptureModeRedact {
-		content = redact.Redact(content)
-	}
-	if len(content) > captureMaxBytes {
-		content = content[:captureMaxBytes]
-		truncated = true
-	}
-	return content, truncated, hash
 }
 
 // capture answers POST capture: it records the prompt or reply text in the

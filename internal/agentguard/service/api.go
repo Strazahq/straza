@@ -135,6 +135,9 @@ type api struct {
 	classifier policy.Classifier
 	starts     *limiter
 	text       *inFlight
+	repeats    repeats
+	// now is the clock the offline gate reads, time.Now outside tests.
+	now func() time.Time
 }
 
 // newAPI returns the API half over creds. The service's own uid decides
@@ -152,6 +155,7 @@ func newAPI(creds credentials, opts Options) *api {
 		classifier: classifier.NewHeuristic(),
 		starts:     newLimiter(startBurst, startRate),
 		text:       &inFlight{open: map[string]load{}},
+		now:        time.Now,
 	}
 }
 
@@ -164,6 +168,7 @@ func (a *api) routes() http.Handler {
 	mux.HandleFunc(localapi.RouteKeygen, a.only(http.MethodPost, a.keygen))
 	mux.HandleFunc(localapi.RouteSessions, a.only(http.MethodPost, a.sessions))
 	mux.HandleFunc(localapi.RouteDecide, a.only(http.MethodPost, a.bounded("decide", tooManyDecides, a.decide)))
+	mux.HandleFunc(localapi.RouteDecideFile, a.only(http.MethodPost, a.bounded("decide", tooManyDecides, a.decide)))
 	mux.HandleFunc(localapi.RouteCapture, a.only(http.MethodPost, a.bounded("capture", tooManyCaptures, a.capture)))
 	mux.HandleFunc(localapi.RouteMCP, a.proxyMCP)
 	mux.HandleFunc(localapi.RouteMCP+"/{server}", a.proxyMCP)
@@ -227,7 +232,7 @@ func (a *api) identify(next http.Handler) http.Handler {
 			if p.err != nil {
 				why = p.err.Error()
 			}
-			a.log.Warn("local API refusal", "uid", "unknown", "route", r.URL.Path,
+			a.repeats.warn(a.log, repeatEvery, fmt.Sprintln("unknown", r.URL.Path, why), "local API refusal", "uid", "unknown", "route", r.URL.Path,
 				"status", http.StatusForbidden, "reason", "the kernel did not name the caller: "+why)
 			sentence := callerUnknown
 			if runtime.GOOS == "windows" {
@@ -260,16 +265,20 @@ func (a *api) only(method string, h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// refuse answers status with sentence and logs one line with the caller's
-// uid, the route and the sentence. Sentences never carry a token.
+// refuse answers status with sentence and logs it with the caller's uid, the
+// route and the sentence. Sentences never carry a token.
 func (a *api) refuse(w http.ResponseWriter, r *http.Request, status int, sentence string) {
 	a.logRefusal(r, status, sentence)
 	writeJSON(w, status, localapi.Refusal{Error: sentence})
 }
 
-// logRefusal logs one refusal of r.
+// logRefusal logs one refusal of r. The same refusal of the same caller on the
+// same route has one line a minute, because an agent whose window was revoked
+// can go on calling.
 func (a *api) logRefusal(r *http.Request, status int, sentence string) {
-	a.log.Warn("local API refusal", "uid", callerOf(r).UID, "route", r.URL.Path, "status", status, "reason", sentence)
+	uid := callerOf(r).UID
+	a.repeats.warn(a.log, repeatEvery, fmt.Sprintln(uid, r.URL.Path, status, sentence), "local API refusal",
+		"uid", uid, "route", r.URL.Path, "status", status, "reason", sentence)
 }
 
 // fail answers err: a *Refused with its own status and sentence, any other
@@ -347,7 +356,7 @@ func tooLarge(route string, limit int64) string {
 		return fmt.Sprintf("The captured text is larger than the %s the Straza background service reads, so it was not "+
 			"recorded. Your work is not affected. Tell your Straza admin if this keeps happening, because those turns "+
 			"are missing from the audit record.", sizeWords(limit))
-	case localapi.RouteDecide:
+	case localapi.RouteDecide, localapi.RouteDecideFile:
 		return fmt.Sprintf("The request for this tool call is larger than the %s the Straza background service reads, "+
 			"so the service refused it and the call is denied. Make the tool call smaller, or tell your Straza admin "+
 			"if this keeps happening.", sizeWords(limit))
@@ -449,8 +458,8 @@ func (a *api) enroll(w http.ResponseWriter, r *http.Request) {
 // started when none is live, with the capture directive its policy gives
 // the session's subject. Only a start that checks in keeps its start
 // token, and the whole start runs within sessionBudget. The request's
-// folder is bound by localapi.CleanFolder, because any local process can
-// send one, and a folder never fails the start.
+// folder is bound by localapi.CleanFolder and its process by boundProcess,
+// because any local process can send them, and neither fails the start.
 func (a *api) sessions(w http.ResponseWriter, r *http.Request) {
 	var req localapi.SessionRequest
 	if !a.read(w, r, smallBodyMax, &req) || !a.named(w, r, req.Harness) {
@@ -461,6 +470,7 @@ func (a *api) sessions(w http.ResponseWriter, r *http.Request) {
 		a.refuse(w, r, http.StatusTooManyRequests, tooManyStarts)
 		return
 	}
+	c.Process = boundProcess(req.Process)
 	ctx, cancel := context.WithTimeout(r.Context(), sessionBudget)
 	defer cancel()
 	s, err := a.creds.Start(ctx, c, req.Harness, localapi.CleanFolder(req.Folder))

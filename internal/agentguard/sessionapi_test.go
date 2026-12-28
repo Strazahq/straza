@@ -107,8 +107,8 @@ func TestSessionAPIStart(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Start: %v", err)
 			}
-			if got := svc.started(); len(got) != 1 || got[0].Harness != (localapi.Harness{Name: tc.want, Version: "mcp"}) {
-				t.Fatalf("session starts = %+v, want one for %s with no window", got, tc.want)
+			if got := svc.started(); len(got) != 1 || got[0].Harness != (localapi.Harness{Name: tc.want, Version: "mcp"}) || got[0].Process != "" {
+				t.Fatalf("session starts = %+v, want one for %s with no window and no process", got, tc.want)
 			}
 			if err := api.Do(context.Background(), http.MethodGet, "/v1/connect", nil, nil); err != nil {
 				t.Fatalf("the call after the start: %v", err)
@@ -116,8 +116,9 @@ func TestSessionAPIStart(t *testing.T) {
 			svc.mu.Lock()
 			h := svc.proxied[0]
 			svc.mu.Unlock()
-			if h.Get(localapi.HeaderHarness) != tc.want || h.Get(localapi.HeaderHarnessSession) != "" {
-				t.Errorf("the call named harness %q and window %q, want %q and none", h.Get(localapi.HeaderHarness), h.Get(localapi.HeaderHarnessSession), tc.want)
+			if h.Get(localapi.HeaderHarness) != tc.want || h.Get(localapi.HeaderHarnessSession) != "" || h.Get(localapi.HeaderHarnessProcess) != "" {
+				t.Errorf("the call named harness %q, window %q and process %q, want %q and none", h.Get(localapi.HeaderHarness),
+					h.Get(localapi.HeaderHarnessSession), h.Get(localapi.HeaderHarnessProcess), tc.want)
 			}
 		})
 	}

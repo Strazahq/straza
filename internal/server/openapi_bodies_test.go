@@ -337,16 +337,16 @@ type bodyRoute struct {
 	method, path, handler string
 }
 
-// bodyRoutes reads the /v1/admin entries of routeTable from its source,
-// and fails when they differ from the routes the table holds at run time
-// or name a handler this package does not declare, so no route escapes
-// the comparison.
+// bodyRoutes reads the /v1/admin entries of routeTable, and those of
+// conversationRoutes, which it appends, from their source. It fails when
+// they differ from the routes the table holds at run time or name a handler
+// this package does not declare, so no route escapes the comparison.
 func (s *goSource) bodyRoutes(t *testing.T) []bodyRoute {
 	t.Helper()
 	aliases := map[string]string{}
 	var routes []bodyRoute
 	read := map[string]bool{}
-	ast.Inspect(s.server.funcs["routeTable"].decl, func(n ast.Node) bool {
+	entries := func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.AssignStmt:
 			id, isIdent := x.Lhs[0].(*ast.Ident)
@@ -365,7 +365,9 @@ func (s *goSource) bodyRoutes(t *testing.T) []bodyRoute {
 			}
 		}
 		return true
-	})
+	}
+	ast.Inspect(s.server.funcs["routeTable"].decl, entries)
+	ast.Inspect(s.server.funcs["conversationRoutes"].decl, entries)
 	for _, rt := range (&App{}).routeTable() {
 		if strings.HasPrefix(rt.pattern, "/v1/admin/") && !read[rt.method+" "+rt.pattern] {
 			t.Errorf("%s %s is in routeTable, and this test cannot read it from the source. Write it as a literal {method, pattern, handler} entry.", rt.method, rt.pattern)

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/strazahq/straza/internal/drafts"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -583,7 +584,7 @@ func TestBootConvertsSavedEdits(t *testing.T) {
 	a, _ := testApp(t)
 	seedSavedEdit(t, a)
 	cfg := a.cfg
-	cfg.DataDir, cfg.Server.Listen = t.TempDir(), "127.0.0.1:0"
+	cfg.DataDir, cfg.Server.Listen = eventstest.Dir(t), "127.0.0.1:0"
 	cfg.Secrets.KEKFile = a.cfg.KEKFile()
 	ctx, cancel := context.WithCancel(context.Background())
 	b, err := build(ctx, cfg, logging.New(cfg.Log, io.Discard), keptStore{a.store})

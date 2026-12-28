@@ -36,7 +36,9 @@ func TestDecideOfflineGraceExactEdge(t *testing.T) {
 		{"standalone, half a second inside the grace", 900, -900*time.Second + half, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			a, _ := testAPI(gateDouble(t, row.maxAge, row.expires, Renewal{}), false)
+			f := gateDouble(t, row.maxAge, row.expires, Renewal{})
+			a, _ := testAPI(f, false)
+			stopClock(a, f, row.expires)
 			ans := decideVia(t, a, shellReq("git status"))
 			d := ans.Decision
 			if row.deny != (d.Effect == policy.EffectDeny) {
@@ -47,6 +49,13 @@ func TestDecideOfflineGraceExactEdge(t *testing.T) {
 			}
 		})
 	}
+}
+
+// stopClock stops a's clock at the instant from which f's token expires in
+// expires, so the time the test itself takes moves no row over an edge.
+func stopClock(a *api, f *apiDouble, expires time.Duration) {
+	at := f.session.ExpiresAt.Add(-expires)
+	a.now = func() time.Time { return at }
 }
 
 // TestDecideRefusedPolicyBeforeGateway checks that the refused-policy
@@ -72,6 +81,7 @@ func TestDecideRefusedPolicyBeforeGateway(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			f := gateDouble(t, 0, time.Hour, Renewal{})
 			f.session.PolicyRefused, f.session.PolicyDeadline = why, time.Now().Add(row.denyIn)
+			f.listed = true
 			a, _ := testAPI(f, false)
 			ans := decideVia(t, a, req)
 			if !row.deny {

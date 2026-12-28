@@ -87,7 +87,7 @@ func SetAllowAgents(ctx context.Context, api API, server, user string, allow boo
 }
 
 // SignIn runs the caller's own OAuth sign-in for one server from a terminal:
-// it asks strazad to start, prints the address of the Credentials tab, where
+// it asks strazad to start, prints the address of the MCP servers page, where
 // the person signs in to Straza and presses the server's Sign in button, then
 // polls until the connection lands or the wait runs out. Progress goes to w,
 // because a silent wait of minutes reads as a hang. tool is the command name
@@ -108,7 +108,7 @@ func SignIn(ctx context.Context, api API, server, tool string, w io.Writer) erro
 		return err
 	}
 	wait := time.Duration(start.ExpiresIn) * time.Second
-	nudge := fmt.Sprintf("still waiting: press Sign in with %s in the browser. This command stops waiting in", start.Provider)
+	nudge := fmt.Sprintf("still waiting: press Sign in for %s in the browser. This command stops waiting in", server)
 	gaveUp := fmt.Errorf("connect stopped waiting after %s and nothing changed. The sign-in still works on the page any time. Run `%s connect %s` again to wait for it", waitWords(wait), tool, server)
 	if start.PageURL == "" {
 		fmt.Fprintf(w, "Open %s\nand authorize Straza with %s.\n", start.AuthorizeURL, start.Provider)
@@ -116,8 +116,8 @@ func SignIn(ctx context.Context, api API, server, tool string, w io.Writer) erro
 		nudge = "still waiting: finish authorizing in the browser. Link expires in"
 		gaveUp = fmt.Errorf("connect timed out: the authorization link expired. Run `%s connect %s` again", tool, server)
 	} else {
-		fmt.Fprintf(w, "%s uses your own sign-in at %s, which you finish in a browser.\nOpen %s\nsign in to Straza there, and press Sign in with %s on the %s row.\n",
-			server, start.Provider, start.PageURL, start.Provider, server)
+		fmt.Fprintf(w, "%s uses your own sign-in at %s, which you finish in a browser.\nOpen %s\nsign in to Straza there, and press Sign in on the %s row.\n",
+			server, start.Provider, start.PageURL, server)
 		fmt.Fprintln(w, "waiting for the sign-in…")
 	}
 

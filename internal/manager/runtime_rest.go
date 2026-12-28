@@ -17,9 +17,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
-	"unicode/utf8"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/strazahq/straza/internal/filesend"
 )
 
 // restStatusKey is the _meta key under which the result of a rest call
@@ -27,18 +28,20 @@ import (
 const restStatusKey = "ai.straza/http-status"
 
 // The sentences of an API's answer. %d %s is the status and its standard
-// text. restRan follows the status sentence of a 5xx, and the redirect
-// sentence, for a tool that does not only read.
+// text, and the %s in front of them what answered (restPlan.answerer).
+// restRan follows the status sentence of a 5xx, and the redirect sentence,
+// for a tool that does not only read.
 const (
-	restEmpty      = "The API answered HTTP %d %s with an empty body."
-	restStatus     = "The API answered HTTP %d %s."
+	restEmpty      = "%s answered HTTP %d %s with an empty body."
+	restStatus     = "%s answered HTTP %d %s."
 	restRan        = " The call may have taken effect, and Straza does not send it again. Check whether it took effect before you try it once more."
 	restRedirected = "The API answered HTTP %d %s, a redirect, and Straza follows no redirect on a REST API server, so that the credential reaches only the address a person reviewed. " +
 		"Tell the user, so that an administrator puts the address the API answers at into the document of %s."
-	restNotText    = "The API answered HTTP %d %s with %d bytes that are not text, and a tool of a REST API server returns text only, so Straza dropped the answer."
+	restNotText    = "%s answered HTTP %d %s with %d bytes that are not text, and a tool of a REST API server returns text only, so Straza dropped the answer."
 	restWentAnyway = " The call went through, so do not send it again to get the answer."
 	restUnsafeKey  = "the credential of %s holds a line break or another character that an HTTP header cannot carry, so the call was not sent"
-	restNoStatus   = "the API of %s answered with the status %d, which is not an HTTP status"
+	restNoStatus   = "%s answered with the status %d, which is not an HTTP status"
+	restNoAnswer   = "the API of %s took the call, but no answer Straza could read came back"
 )
 
 // ErrUnsafeCredential matches the error of a call that was not sent,
@@ -68,11 +71,14 @@ type RestRuntime struct {
 	spec   RestSpec
 	inject *InjectSpec // nil when credential.kind is none
 	ring   *Ring
-	// tokens is the cache of the server's own token, nil unless the
-	// credential kind is service_token.
-	tokens *restTokens
+	// tokens holds the server's own token, nil unless the credential kind
+	// is service_token.
+	tokens ownTokens
 	// once is the transport without keep-alives.
 	once *http.Transport
+	// marks makes and checks the marks of the addresses that the API hands
+	// out. The manager sets it before Start.
+	marks addressMarks
 	// state is what Start built, and nil before it.
 	state atomic.Pointer[restState]
 }
@@ -103,6 +109,7 @@ func NewRestRuntime(name string, spec RestSpec, inject *InjectSpec, ring *Ring) 
 	http1.SetHTTP1(true)
 	r.transport, r.once = r.newTransport(), r.newTransport()
 	r.once.DisableKeepAlives = true
+	r.once.DialContext = r.dialOnce
 	for _, t := range []*http.Transport{r.transport, r.once} {
 		t.Protocols = http1
 		t.ForceAttemptHTTP2 = false
@@ -119,6 +126,7 @@ func (r *RestRuntime) Start(context.Context) error {
 	if err != nil {
 		return err
 	}
+	plans.setMarks(r.marks)
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	r.state.Store(&restState{plans: plans,
 		keep: &http.Client{Transport: r.transport, CheckRedirect: noRedirect},
@@ -132,7 +140,7 @@ func (r *RestRuntime) Stop() {
 	r.transport.CloseIdleConnections()
 	r.once.CloseIdleConnections()
 	if r.tokens != nil {
-		r.tokens.guard.transport.CloseIdleConnections()
+		r.tokens.close()
 	}
 }
 
@@ -185,23 +193,23 @@ func (r *RestRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolResu
 	if r.inject != nil && in.Secret == nil {
 		return nil, errNoCredential
 	}
-	built, err := p.request(r.spec.BaseURL, r.spec.Headers, in.Args)
+	var sent []filesend.File
+	if in.Files != nil {
+		sent = in.Files.Files
+	}
+	built, err := p.build(r.spec.BaseURL, r.spec.Headers, in.Args, sent, in.User)
 	if refusal := (*restRefusal)(nil); errors.As(err, &refusal) {
 		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: refusal.text}}}, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	var body io.Reader
-	if built.Body != nil {
-		body = bytes.NewReader(built.Body)
-	}
-	req, err := http.NewRequestWithContext(ctx, built.Method, built.URL, body)
+	req, err := built.http(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if built.Header != nil {
-		req.Header = built.Header
+	if p.upload != nil {
+		return r.sendToAddress(ctx, p, req, built, in.Files)
 	}
 	if r.inject != nil {
 		value := strings.ReplaceAll(r.inject.Template, SecretPlaceholder, in.Secret.Value)
@@ -213,9 +221,21 @@ func (r *RestRuntime) Call(ctx context.Context, in CallInput) (*mcp.CallToolResu
 	if err := r.refuseHost(); err != nil {
 		return nil, err
 	}
-	res, err := r.send(ctx, st, p, req)
+	var res *mcp.CallToolResult
+	if built.Pieces != nil {
+		res, err = r.sendFiles(ctx, r.toAPI(st.once, in.User), p, req, built, in.Files)
+	} else {
+		client := st.keep
+		if p.tool.Access != "read" && resent(req) {
+			client = st.once
+		}
+		res, err = r.send(ctx, r.toAPI(client, in.User), p, req)
+	}
 	if refused := (*RefusedError)(nil); r.tokens != nil && errors.As(err, &refused) && refused.Status == http.StatusUnauthorized {
 		r.tokens.rejected(in.Secret.stored, in.Secret.Value)
+		if signer, ok := r.tokens.(*restSigner); ok {
+			refused.KeyID = signer.spec.KeyID
+		}
 	}
 	return res, err
 }
@@ -231,17 +251,44 @@ func HeaderSafe(v string) bool {
 	return true
 }
 
+// http answers the request as net/http sends it, with the body that is held
+// in memory, if any. A body with files goes in when it is sent.
+func (q *restRequest) http(ctx context.Context) (*http.Request, error) {
+	var body io.Reader
+	if q.Body != nil {
+		body = bytes.NewReader(q.Body)
+	}
+	req, err := http.NewRequestWithContext(ctx, q.Method, q.URL, body)
+	if err == nil && q.Header != nil {
+		req.Header = q.Header
+	}
+	return req, err
+}
+
+// restWay is how a request leaves. do sends it, and its errors quote no
+// address that the agent had a part in. carried says that the request carries
+// the server's credential, and user is the ID of the user the call runs for.
+type restWay struct {
+	do      func(*http.Request) (*http.Response, error)
+	carried bool
+	user    string
+}
+
+// toAPI is the way of a call of user to the API over client.
+func (r *RestRuntime) toAPI(client *http.Client, user string) restWay {
+	return restWay{carried: r.inject != nil, user: user, do: func(req *http.Request) (*http.Response, error) {
+		resp, err := client.Do(req)
+		return resp, r.bounded(err)
+	}}
+}
+
 // send sends req once and answers what came back. net/http sends a request
 // again by itself when a reused connection fails after it was written, if
 // it is a GET or carries Idempotency-Key or X-Idempotency-Key, so such a
-// request of a tool that does not only read goes over the transport
-// without keep-alives, where no connection is reused. net/http does not
-// send any other request again once a byte of it was written.
-func (r *RestRuntime) send(ctx context.Context, st *restState, p *restPlan, req *http.Request) (*mcp.CallToolResult, error) {
-	client := st.keep
-	if p.tool.Access != "read" && resent(req) {
-		client = st.once
-	}
+// request of a tool that does not only read needs a way without keep-alives,
+// where no connection is reused. net/http does not send any other request
+// again once a byte of it was written.
+func (r *RestRuntime) send(ctx context.Context, way restWay, p *restPlan, req *http.Request) (*mcp.CallToolResult, error) {
 	var written atomic.Bool
 	req = req.WithContext(httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
 		WroteRequest: func(info httptrace.WroteRequestInfo) {
@@ -250,15 +297,14 @@ func (r *RestRuntime) send(ctx context.Context, st *restState, p *restPlan, req 
 			}
 		},
 	}))
-	resp, err := client.Do(req)
+	resp, err := way.do(req)
 	if err != nil {
-		err = r.bounded(err)
 		// A request written to a connection the API had already closed as
 		// idle never reached it, as markTrace reads it for a remote server.
 		return nil, r.failed(ctx, p, written.Load() && !strings.Contains(err.Error(), serverClosedIdle), err)
 	}
 	defer func() { _ = resp.Body.Close() }()
-	return r.answer(ctx, p, resp, r.inject != nil)
+	return r.answer(ctx, p, resp, way)
 }
 
 // bounded answers the error of client.Do with the server's base address,
@@ -292,46 +338,51 @@ func (r *RestRuntime) failed(ctx context.Context, p *restPlan, written bool, err
 		return refusal
 	}
 	if written && p.tool.Access != "read" && ctx.Err() == nil {
-		return mayHaveRunErr(fmt.Sprintf("the API of %s took the call, but no answer Straza could read came back", r.name), err)
+		return mayHaveRunErr(p.noAnswer(r.name), err)
 	}
 	return err
 }
 
-// answer turns the API's answer into what Call returns. carried says the
-// request carried the server's credential. The body is read through the
-// tool's limit less the bytes of the passed-back headers, plus one byte,
-// after net/http unpacked a gzip answer, so the limit counts what the
-// agent would get. A redirect's body is not read. The read is booked ahead
-// of its bytes on the charge ctx carries, and a refusal stops it with
-// ErrAnswerNoMemory, the body left unread as over the limit.
-func (r *RestRuntime) answer(ctx context.Context, p *restPlan, resp *http.Response, carried bool) (*mcp.CallToolResult, error) {
+// answer turns the API's answer to a request that went over way into what
+// Call returns. The body is read through the tool's limit less the bytes of
+// the passed-back headers, plus one byte, after net/http unpacked a gzip
+// answer, so the limit counts what the agent would get, and restPlan.text
+// holds the text of a UTF-16 body to it again. A redirect's body is not read.
+// The read is booked ahead of its bytes on the charge ctx carries, and a
+// refusal stops it with ErrAnswerNoMemory, the body left unread as over the
+// limit.
+func (r *RestRuntime) answer(ctx context.Context, p *restPlan, resp *http.Response, way restWay) (*mcp.CallToolResult, error) {
 	code, text := resp.StatusCode, http.StatusText(resp.StatusCode)
 	switch {
 	case code < 200 || code > 599:
 		// net/http reads any three digits as a status. One outside HTTP's
 		// range is no answer Straza can read, to a request it wrote.
-		return nil, r.failed(ctx, p, true, &serverEnd{fmt.Errorf(restNoStatus, r.name, code)})
-	case code == http.StatusUnauthorized && carried:
+		return nil, r.failed(ctx, p, true, &serverEnd{fmt.Errorf(restNoStatus, p.answerer("the API of "+r.name, "the upload address"), code)})
+	case code == http.StatusUnauthorized && way.carried:
 		return nil, &RefusedError{Server: r.name, Status: code}
 	case code == http.StatusTooManyRequests:
 		return nil, &RefusedError{Server: r.name, Status: code, RetryAfter: retryAfter(resp.Header.Get("Retry-After"), time.Now())}
 	}
 	read := p.tool.Access == "read"
 	// A 304 answers a conditional request and names no other address.
-	redirect := code >= 300 && code < 400 && code != http.StatusNotModified
+	redirect := code >= 300 && code < 400 && code != http.StatusNotModified || p.moved(code)
 	headers := passedBack(p.tool.ResponseHeaders, resp.Header, redirect)
 	room := p.limit - int64(len(headers))
 	if room < 0 {
 		return nil, &AnswerTooLargeError{Limit: p.limit}
 	}
 	if redirect {
+		if p.moved(code) {
+			return restResult(code, true, headers, fmt.Sprintf(restAddressMoved, code, text)), nil
+		}
 		s := fmt.Sprintf(restRedirected, code, text, r.name)
 		if !read {
 			s += restRan
 		}
 		return restResult(code, true, headers, s), nil
 	}
-	body, err := io.ReadAll(&bookedReader{r: io.LimitReader(resp.Body, room+1), book: answerBook{ctx: ctx, most: room + 1}})
+	in := &bookedReader{r: io.LimitReader(resp.Body, room+1), book: answerBook{ctx: ctx, most: room + 1}}
+	body, err := io.ReadAll(in)
 	if errors.Is(err, ErrAnswerNoMemory) {
 		// No booking passes room plus one byte, so a refused read stopped
 		// before its bytes passed the limit.
@@ -343,24 +394,28 @@ func (r *RestRuntime) answer(ctx context.Context, p *restPlan, resp *http.Respon
 	if int64(len(body)) > room {
 		return nil, &AnswerTooLargeError{Limit: p.limit}
 	}
+	said, isText, err := p.text(body, room, &in.book)
+	if err != nil {
+		return nil, err
+	}
 	switch ok := code >= 200 && code < 300; {
 	case ok && len(body) == 0:
-		return restResult(code, false, headers, fmt.Sprintf(restEmpty, code, text)), nil
-	case ok && utf8.Valid(body):
-		return restResult(code, false, headers, string(body)), nil
+		return restResult(code, false, headers, fmt.Sprintf(restEmpty, p.answerer("The API", "The upload address"), code, text)), nil
+	case ok && isText:
+		return restResult(code, false, headers, r.marks.by(way.user).put(p.places, said)), nil
 	case ok:
-		s := fmt.Sprintf(restNotText, code, text, len(body))
+		s := fmt.Sprintf(restNotText, p.answerer("The API", "The upload address"), code, text, len(body))
 		if !read {
 			s += restWentAnyway
 		}
 		return restResult(code, true, headers, s), nil
 	}
-	s := fmt.Sprintf(restStatus, code, text)
+	s := p.status(code)
 	if code >= 500 && !read {
 		s += restRan
 	}
-	if len(body) > 0 && utf8.Valid(body) {
-		return restResult(code, true, headers, s, string(body)), nil
+	if len(said) > 0 && isText {
+		return restResult(code, true, headers, s, string(said)), nil
 	}
 	return restResult(code, true, headers, s), nil
 }

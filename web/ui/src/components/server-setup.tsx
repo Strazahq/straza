@@ -19,6 +19,7 @@ import {
   CANCEL, PIN_FACT, PIN_FOOT_LABEL, PIN_PUBLISH, SET_IT,
   listedBy, listingStep, pinBody, pinButton, pinFootHelp, pinStep, pinTitle, pinnedStep, pinnedToast, readFrom, setupLead, typeFact,
 } from "@/lib/server-setup-words";
+import { mayChange } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 // The setup card at the top of a server's Overview, while its tools
@@ -60,7 +61,8 @@ type CardProps = {
 
 // SetupCard is the card, or nothing when the objects answer is not read,
 // declares no type with nothing pinned, or has both steps done. Step 2
-// shows only for a server that takes a listing credential.
+// shows only for a server that takes a listing credential. A session that
+// may not change the server reads the steps without their buttons.
 export function SetupCard({ app, read, toolCount, onPublished }: CardProps) {
   const [pinOpen, setPinOpen] = React.useState(false);
   const answer = read.answer;
@@ -69,6 +71,7 @@ export function SetupCard({ app, read, toolCount, onPublished }: CardProps) {
   const pinned = !!answer.type;
   const declared = declaredOf(answer);
   const takes = takesListing(app, answer);
+  const canChange = mayChange(app);
   if (pinned ? !(takes && answer.listing?.credential === "missing") : !declared) return null;
   const setIt = () => {
     read.setOpen(true);
@@ -78,8 +81,8 @@ export function SetupCard({ app, read, toolCount, onPublished }: CardProps) {
     <section className="mb-4 flex max-w-[900px] flex-col gap-2.5 rounded-md border border-link/40 bg-accent-bg px-4 py-3" data-setup-card>
       <p className="m-0 text-body font-semibold text-foreground">{setupLead(app.name, of.w)}</p>
       <ol className="m-0 flex list-none flex-col gap-2 p-0">
-        <Step n={1} done={pinned} waits={false} text={pinned ? pinnedStep(of.w) : pinStep(of.w)} action={!pinned && <Button size="sm" onClick={() => setPinOpen(true)}>{pinButton(of.w)}</Button>} />
-        {takes && <Step n={2} done={false} waits={!pinned} text={listingStep(app.name, of.lister, !pinned)} action={pinned && <Button size="sm" onClick={setIt}>{SET_IT}</Button>} />}
+        <Step n={1} done={pinned} waits={false} text={pinned ? pinnedStep(of.w) : pinStep(of.w)} action={canChange && !pinned && <Button size="sm" onClick={() => setPinOpen(true)}>{pinButton(of.w)}</Button>} />
+        {takes && <Step n={2} done={false} waits={!pinned} text={listingStep(app.name, of.lister, !pinned)} action={canChange && pinned && <Button size="sm" onClick={setIt}>{SET_IT}</Button>} />}
       </ol>
       {!pinned && declared && <PinDialog app={app} declared={declared} toolCount={toolCount} open={pinOpen} onOpenChange={setPinOpen} onPublished={onPublished} />}
     </section>

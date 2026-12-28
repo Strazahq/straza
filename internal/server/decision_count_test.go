@@ -174,7 +174,7 @@ func countFixture(t *testing.T, app *App, since time.Time) {
 		return decisionSeed{ceType: held, when: when, hold: hold, summary: sum, count: 1}
 	}
 	ended := func(when time.Time, hold, state string) decisionSeed {
-		return decisionSeed{ceType: held, when: when, hold: hold, state: state, count: 1}
+		return decisionSeed{ceType: held, when: when, hold: hold, state: state, summary: sum, count: 1}
 	}
 	call := func(ceType string, when time.Time, effect, reason string) decisionSeed {
 		if ceType == hook {
@@ -213,6 +213,9 @@ func countFixture(t *testing.T, app *App, since time.Time) {
 
 // resetCounted empties every cached counted view of app.
 func resetCounted(app *App) {
+	app.decisions.own.mu.Lock()
+	app.decisions.own.held = nil
+	app.decisions.own.mu.Unlock()
 	app.decisions.counted.Range(func(_, v any) bool {
 		c := v.(*countedCache)
 		c.mu.Lock()
@@ -245,7 +248,7 @@ func walkAndCount(t *testing.T, app *App) (walk, counted decisionsPayload) {
 }
 
 // sameAsWalk fails the test when the counted 24 hours of app answer other
-// buckets, stopped rows, approvals or servers than the walk.
+// buckets, stopped or approved rows, approvals or servers than the walk.
 func sameAsWalk(t *testing.T, app *App) decisionsPayload {
 	t.Helper()
 	walk, counted := walkAndCount(t, app)
@@ -254,6 +257,9 @@ func sameAsWalk(t *testing.T, app *App) decisionsPayload {
 	}
 	if !reflect.DeepEqual(counted.Stopped, walk.Stopped) {
 		t.Errorf("counted stopped = %+v\nwant the walk's %+v", counted.Stopped, walk.Stopped)
+	}
+	if !reflect.DeepEqual(counted.Approved, walk.Approved) || counted.ApprovedOther != walk.ApprovedOther {
+		t.Errorf("counted approved = %+v and %d others\nwant the walk's %+v and %d", counted.Approved, counted.ApprovedOther, walk.Approved, walk.ApprovedOther)
 	}
 	if counted.Approvals != walk.Approvals {
 		t.Errorf("counted approvals = %+v, want the walk's %+v", counted.Approvals, walk.Approvals)
@@ -304,6 +310,9 @@ func TestDecisionCountMatchesTheWalk(t *testing.T) {
 		// The fixture reaches the counters it names.
 		if want := (approvalsPayload{Approved: 2, Denied: 3, Expired: 2}); counted.Approvals != want {
 			t.Errorf("approvals = %+v, want %+v", counted.Approvals, want)
+		}
+		if len(counted.Approved) != 1 || counted.Approved[0].Tool != "get-sum" || counted.Approved[0].Count != 2 {
+			t.Errorf("approved = %+v, want get-sum of demo-tools twice", counted.Approved)
 		}
 		if len(counted.Stopped) != decisionStoppedMax || len(counted.Servers) != decisionServersMax {
 			t.Errorf("stopped = %d rows and servers = %d rows, want %d and %d", len(counted.Stopped), len(counted.Servers), decisionStoppedMax, decisionServersMax)

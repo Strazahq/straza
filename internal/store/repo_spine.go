@@ -107,9 +107,9 @@ const outboxSetAside = -1
 // via publish in created_at order, and marks the successes published, all in
 // ONE transaction. On Postgres the claim is FOR UPDATE SKIP LOCKED:
 // concurrent pods take DISJOINT row sets and share the drain instead of
-// duplicating every publish, and a pod that dies mid-pass rolls back and its
-// rows return to the pool. SQLite's single connection serializes passes
-// entirely.
+// duplicating every publish, and a pod that dies mid-pass, or whose node
+// does, rolls back and its rows return to the pool, within txLockIdle at
+// the latest. SQLite's single connection serializes passes entirely.
 //
 // A publish error ends the pass: rows already published are still marked
 // (publish-then-mark keeps at-least-once; consumers dedupe by CE id), the
@@ -131,10 +131,14 @@ func (r outboxRepo) DrainClaimed(ctx context.Context, controlOnly bool, limit in
 	var aside []OutboxEvent
 	var pubErr error
 	err := r.s.tx(ctx, func(tx *sql.Tx) error {
+		if err := r.s.boundIdle(ctx, tx); err != nil {
+			return err
+		}
 		rows, err := tx.QueryContext(ctx, r.s.q(q), limit)
 		if err != nil {
 			return err
 		}
+		claimed := time.Now()
 		var events []OutboxEvent
 		for rows.Next() {
 			e, err := scanOutbox(rows)
@@ -156,15 +160,22 @@ func (r outboxRepo) DrainClaimed(ctx context.Context, controlOnly bool, limit in
 			// transaction and the pass goes on, and the rows set aside are
 			// returned only once it committed.
 			err := publish(e)
-			if errors.Is(err, ErrUnpublishable) {
-				aside = append(aside, e)
-				continue
-			}
-			if err != nil {
+			if err != nil && !errors.Is(err, ErrUnpublishable) {
 				pubErr = err
 				break
 			}
-			ids = append(ids, e.ID)
+			if err != nil {
+				aside = append(aside, e)
+			} else {
+				ids = append(ids, e.ID)
+			}
+			// The transaction runs no statement while it publishes. It
+			// marks what it has at half of the bound, and the next pass
+			// claims the rest. The other half leaves room for one more
+			// publish, which the relay ends after 5 seconds.
+			if r.s.d == dialectPostgres && time.Since(claimed) > txLockIdle/2 {
+				break
+			}
 		}
 		published = len(ids)
 		for _, e := range aside {
@@ -192,11 +203,13 @@ func (r outboxRepo) DrainClaimed(ctx context.Context, controlOnly bool, limit in
 	return published, aside, pubErr
 }
 
-// CountUnpublished counts unpublished outbox rows, capped at ceil.
+// CountUnpublished counts the outbox rows the relay still tries, capped at
+// ceil. A row the drain set aside stays unpublished for good, so counting it
+// would use up the backlog limit without a backlog.
 func (r outboxRepo) CountUnpublished(ctx context.Context, ceil int) (int, error) {
 	var n int
 	err := r.s.queryRow(ctx, `SELECT count(*) FROM
-		(SELECT 1 FROM events_outbox WHERE published = FALSE LIMIT $1) t`, ceil).Scan(&n)
+		(SELECT 1 FROM events_outbox WHERE published = FALSE AND attempts >= 0 LIMIT $1) t`, ceil).Scan(&n)
 	return n, err
 }
 
@@ -315,9 +328,17 @@ func (r auditRepo) AppendChained(ctx context.Context, events []ChainEvent, genes
 	return appended, err
 }
 
+// chainedIDsSQL is the query for the ids of the IN list in that are in
+// audit_log. It names the condition of the partial index idx_audit_ce_id,
+// because Postgres proves it only from a list of at most 100 values and
+// SQLite from no list at all, and without it each reads the whole table.
+func chainedIDsSQL(in string) string {
+	return `SELECT ce_id FROM audit_log WHERE ce_id <> '' AND ce_id IN ` + in
+}
+
 // existingCEIDs returns which of the keys of the batch's non-empty CE ids
-// are already chained, in one query, keyed as ceIDKey keys them.
-func existingCEIDs(ctx context.Context, tx *sql.Tx, s *sqlStore, events []ChainEvent) (map[string]bool, error) {
+// are already chained, in one query on db, keyed as ceIDKey keys them.
+func existingCEIDs(ctx context.Context, db querier, s *sqlStore, events []ChainEvent) (map[string]bool, error) {
 	var ph []string
 	var args []any
 	for _, e := range events {
@@ -331,9 +352,7 @@ func existingCEIDs(ctx context.Context, tx *sql.Tx, s *sqlStore, events []ChainE
 	if len(args) == 0 {
 		return existing, nil
 	}
-	rows, err := tx.QueryContext(ctx,
-		s.q(`SELECT ce_id FROM audit_log WHERE ce_id IN (`+strings.Join(ph, ", ")+`)`),
-		args...)
+	rows, err := db.QueryContext(ctx, s.q(chainedIDsSQL("("+strings.Join(ph, ", ")+")")), args...)
 	if err != nil {
 		return nil, err
 	}

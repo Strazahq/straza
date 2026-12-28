@@ -4,10 +4,10 @@
 import type { ApprovalRow, AuditRow } from "./api";
 import { callOf, decidersOf, secondsLeft, timeLeft } from "./approval-model";
 import { deciderWords } from "./approval-words";
-import { parseCE } from "./audit-words";
+import { LOSS_EVENTS, parseCE } from "./audit-words";
 import type { Outcome } from "./chip-words";
 import { TOOL_WORD } from "./policy-model";
-import { DENIED_BY_DEFAULT, NOBODY_DECIDED, WAITING_PLAIN, approvedBy, cutID, deniedBy, noRoleReaches, ruleLine, throughRole, waitingFor } from "./session-words";
+import { DENIED_BY_DEFAULT, NOBODY_DECIDED, RULE_CHANGED, WAITING_PLAIN, approvedBy, cutID, deniedBy, noRoleReaches, ruleLine, throughRole, waitingFor } from "./session-words";
 
 // ACTIVITY_LIMIT is how many records the page reads, the most the audit
 // route takes in one answer.
@@ -37,7 +37,8 @@ export type ActivityCall =
 // ActivityRow is one call. line is the sentence under the call and note
 // the small line under it, each "" when the row has none. waiting says the
 // call needs approval and its request is still pending, and approval is
-// that request's id.
+// that request's id. waited is how many milliseconds a held call waited,
+// from its request to the answer, null when one of the two is not recorded.
 export type ActivityRow = {
   seq: number;
   time: string;
@@ -48,6 +49,7 @@ export type ActivityRow = {
   note: string;
   waiting: boolean;
   approval: string;
+  waited: number | null;
 };
 
 export type ActivityFilter = "all" | "waiting" | "denied";
@@ -71,22 +73,24 @@ const NO_ACCESS = "no access row for this session's roles admits it";
 const NOT_POLICY_RULES = ["revoked", "attestation"];
 
 // MATCH_WINDOW_MS bounds how long after its request record a decision
-// record still counts as that held call. The server takes twice the gateway
-// hold and at least ten minutes. The console does not know the hold, so it
-// takes the ten minutes.
+// record still counts as that held call. strazad counts the calls of a
+// conversation with the same ten minutes, callMatchWindow in
+// internal/server/call_follow.go.
 const MATCH_WINDOW_MS = 10 * 60 * 1000;
 
+// Rec is a record as it is read. time is when its call was made, and at the
+// record's own time, by which a request and its decision pair.
 type Rec = { r: AuditRow; type: string; time: string; at: number; d: Record<string, unknown> };
 
 const text = (v: unknown) => (v === undefined || v === null ? "" : String(v));
 
 // notACall says a decision record decided no call: a served catalog, which
-// the server counts apart from the calls, a client's loss record, the
-// hook's hand-over of a call to the gateway, whose own record is the call,
-// or the gateway's record of how a call ended, which carries no effect.
+// the server counts apart from the calls, a record of lost audit records,
+// the hook's hand-over of a call to the gateway, whose own record is the
+// call, or the gateway's record of how a call ended, which carries no effect.
 function notACall(p: Rec): boolean {
   const event = text(p.d.event);
-  return (p.type === GATEWAY && (event === "tools.list" || event === "resources.list" || !p.d.effect)) || event === "audit.dropped" ||
+  return (p.type === GATEWAY && (event === "tools.list" || event === "resources.list" || !p.d.effect)) || LOSS_EVENTS.includes(event) ||
     (p.type === HOOK && text(p.d.reason).startsWith(GATEWAY_DEFERRED));
 }
 
@@ -136,7 +140,7 @@ export function sessionActivity(records: AuditRow[], pending: ApprovalRow[] | nu
     const ce = parseCE(r.ce);
     const d = (ce && ce.data) || {};
     if (!ce || d.session !== session) continue;
-    mine.push({ r, type: text(ce.type), time: text(ce.time), at: Date.parse(text(ce.time)), d });
+    mine.push({ r, type: text(ce.type), time: r.at || text(ce.time), at: Date.parse(text(ce.time)), d });
   }
   mine.sort((a, b) => a.r.seq - b.r.seq);
   const resolutions = new Map<string, Rec>();
@@ -149,16 +153,18 @@ export function sessionActivity(records: AuditRow[], pending: ApprovalRow[] | nu
     let line = "";
     if (res) {
       const who = res.r.decidedByUsername || cutID(text(res.d.decidedBy));
-      line = res.d.state === "approved" ? approvedBy(who) : res.d.state === "denied" ? deniedBy(who) : res.d.state === "expired" ? NOBODY_DECIDED : "";
+      line = res.d.state === "approved" ? approvedBy(who) : res.d.state === "denied" ? deniedBy(who) : res.d.state === "expired" ? (res.d.reason ? RULE_CHANGED : NOBODY_DECIDED) : "";
     } else {
       const a = waitingOn.get(id);
       line = a && secondsLeft(a.expiresAt, now) > 0 ? waitingFor(deciderWords(decidersOf(a)), timeLeft(a, now)) : WAITING_PLAIN;
     }
     const rule = text(p.d.ruleId || req.d.rule);
+    const waited = res ? res.at - req.at : NaN;
     return {
       seq: p.r.seq, time: p.time, record: p.r, outcome: "approval",
       call: p === req ? callOfSummary(text(req.d.summary)) : callOfData(p.type, p.d),
       line, note: rule ? ruleLine(rule, text(p.d.setName || req.d.set)) : "", waiting: !res, approval: res ? "" : id,
+      waited: Number.isNaN(waited) ? null : waited,
     };
   };
 
@@ -178,7 +184,7 @@ export function sessionActivity(records: AuditRow[], pending: ApprovalRow[] | nu
     if (ruleId) note = ruleLine(ruleId, text(p.d.setName));
     else if (outcome === "allowed" && gateway && p.d.role) note = throughRole(text(p.d.role));
     else if (outcome === "denied" && !reason) note = DENIED_BY_DEFAULT;
-    return { seq: p.r.seq, time: p.time, record: p.r, outcome, call: callOfData(p.type, p.d), line, note, waiting: false, approval: "" };
+    return { seq: p.r.seq, time: p.time, record: p.r, outcome, call: callOfData(p.type, p.d), line, note, waiting: false, approval: "", waited: null };
   };
 
   const open = new Map<string, Rec[]>();

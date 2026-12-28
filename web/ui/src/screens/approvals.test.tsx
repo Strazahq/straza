@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { Approvals } from "./approvals";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError, type ApprovalRow, getConfig, listApprovals, listApproverDevices, listRoles } from "@/lib/api";
-import { OPEN_SELF_SERVICE, OWN_REQUEST, decideAction } from "@/lib/approval-words";
+import { OPEN_SELF_SERVICE, OWN_REQUEST, reviewAction } from "@/lib/approval-words";
 import { snapshot } from "@/lib/session";
 
 vi.mock("@/lib/api", async (orig) => ({
@@ -40,14 +40,14 @@ describe("the Approvals page and a person's own request", () => {
   const cases: [string, () => void, boolean][] = [
     ["says where to confirm it while the server refuses an unsigned own decision", () => vi.mocked(getConfig).mockResolvedValue({ approval: { unsigned_own_decisions: false } }), false],
     ["keeps the strict words when the seat may not read the configuration", () => vi.mocked(getConfig).mockRejectedValue(new ApiError("requires the config area", 403)), false],
-    ["offers Deny and Approve once the server accepts an unsigned own decision", () => vi.mocked(getConfig).mockResolvedValue({ approval: { unsigned_own_decisions: true } }), true],
+    ["offers Review once the server accepts an unsigned own decision", () => vi.mocked(getConfig).mockResolvedValue({ approval: { unsigned_own_decisions: true } }), true],
   ];
   it.each(cases)("%s", async (_name, arrange, buttons) => {
     arrange();
     mount();
     const row = await ownRow();
     if (buttons) {
-      expect(await within(row).findByRole("button", { name: decideAction("approve", mineOwn) })).toBeTruthy();
+      expect(await within(row).findByRole("button", { name: reviewAction(mineOwn) })).toBeTruthy();
       expect(row.querySelector("[data-own-request]")).toBe(null);
       return;
     }
@@ -69,14 +69,13 @@ describe("a request on the Approvals page", () => {
     vi.mocked(getConfig).mockResolvedValue({ approval: { unsigned_own_decisions: false } });
   });
 
-  it("names a tool Straza does not classify by its name alone, in the Call cell, the dialog's title and its call", async () => {
+  it("names a tool Straza does not classify by its name alone, in the Call cell and the dialog's title", async () => {
     mount();
     const row = await screen.findByRole("button", { name: "Open refund_order for joe" });
     expect((row.querySelector('[data-column="call"]') as HTMLElement).textContent).toBe("refund_order");
     await userEvent.click(row);
     const dialog = await screen.findByRole("dialog");
-    expect(dialog.querySelector("h2")?.textContent).toBe("joe wants to call a tool refund_order");
-    expect((dialog.querySelector("[data-card-tool]") as HTMLElement).textContent).toBe("refund_order");
+    expect(dialog.querySelector("h2")?.firstChild?.textContent).toBe("refund_order");
   });
 
   it("gives the focus back to the row that opened the request's dialog, after Escape", async () => {

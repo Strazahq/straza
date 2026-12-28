@@ -8,7 +8,7 @@ keywords: policyset policy grammar yaml keys match rules approve confirm serverC
 ---
 
 
-A PolicySet is one YAML document that selects sessions and holds the rules for their tool calls. The grammar is version `straza.dev/v1beta1`, and the parser refuses a key it does not know, so a typo fails at once instead of matching nothing. `strazactl policy validate -f` checks a file on your machine with no server, and `strazactl drafts check -f` adds the server's checks of the roles the set names. [Policies]({{< relref "concepts/policy-model.md" >}}) explains how rules combine. Every example on this page passes the offline check.
+A PolicySet is one YAML document that selects sessions and holds the rules for their tool calls. The grammar is version `straza.dev/v1beta1`, and the parser refuses a key it does not know, so a typo fails at once instead of matching nothing. `strazactl policy validate -f` checks a file on your machine with no server, and `strazactl drafts check -f` adds the server's checks of the roles the set names. [Policies]({{< relref "concepts/policy-model.md" >}}) explains how rules combine.
 
 
 ```yaml
@@ -53,7 +53,7 @@ spec:
 | `spec.capture` | The [recording](#capture) of conversations. Absent by default, so this set records nothing. | `capture: {conversations: true}` |
 | `spec.escape` | A [Rego module](#escape). Absent by default. | The example under Escape |
 
-Priority only picks which firing rule a decision reports, and it never turns a deny into an allow.
+Priority never turns a deny into an allow. When several rules fire, it picks the one a decision reports. Among approve and confirm rules, it picks the one that sets who decides and how. The decision reports that rule even over a plain allow of a higher priority.
 
 ## Match
 
@@ -64,13 +64,13 @@ Priority only picks which firing rule a decision reports, and it never turns a d
 | `match.users` | A list of usernames. Empty by default. | `users: [alice]` |
 | `match.identity.userType` | A list of `human`, `agent` and `service`. Absent by default. | `userType: [agent]` |
 | `match.identity.agencyMode` | A list of `interactive`, `supervised` and `autonomous`. Absent by default. | `agencyMode: [autonomous]` |
-| `match.identity.swarmId` | A list of the fleet names your identity manager sets. Absent by default. | `swarmId: [scan-fleet-1]` |
+| `match.identity.swarmId` | A list of the fleet names your IGA sets. Absent by default. | `swarmId: [scan-fleet-1]` |
 
-Values inside one list combine with OR, and the lists combine with AND. An empty `match` selects every session.
+Values inside one list combine with OR, and the lists combine with AND.
 
-`match.roles` takes application roles, the roles that carry tool access. A session holds every role its roles compose, so naming the application role covers every way a person holds it. The server's check refuses a business role, an approver role and a Straza role in `match.roles`, and each refusal names the fix, such as "Name the application roles it composes instead". A name that is not a role yet stays legal and matches nobody until the role exists.
+`match.roles` takes application roles, the roles that carry tool access. A session holds every role its roles compose, so naming the application role covers every way a person holds it. The server's check refuses a business role, an approver role and a Straza role here, and says why. For a business role it names the fix, "Name the application roles it composes instead". A name that is no role yet is allowed and matches nobody until the role exists.
 
-`match.identity` needs at least one of its three lists. Your identity manager sets the user type, agency mode and swarm ID of each identity, as [AI agents as identities]({{< relref "guides/connect-identity/nhi-provisioning.md" >}}) shows. An identity that carries none of them matches no identity selector, so a set scoped to `userType: [agent]` does not reach it. A deny that must also catch such identities belongs in a set with no identity selector, and it then applies to people as well, because a deny overrides every allow.
+`match.identity` needs at least one of its three lists. Your IGA sets the user type, agency mode and swarm ID of each identity, as [AI agents as identities]({{< relref "guides/connect-identity/nhi-provisioning.md" >}}) shows. An identity that carries none of them matches no identity selector, so a set scoped to `userType: [agent]` does not reach it. To deny such identities too, put the deny in a set with no identity selector. It then applies to people as well, because a deny overrides every allow.
 
 `match.groups` was retired, and the parser refuses it with a sentence that tells you to select on roles instead.
 
@@ -99,15 +99,21 @@ Values inside one list combine with OR, and the lists combine with AND. An empty
 | `effect` | `allow` or `deny`. Absent by default, so the side of the pattern that matched decides. | `effect: deny` |
 | `reason` | Text the agent and the person deciding read. A deny without one reads "Straza: blocked by policy rule" followed by the set and the rule. | `reason: "Straza: no curl"` |
 
-A rule applies to a call when the call's event kind is in `events`, its tool is in `tools` when the rule lists any, and, for a rule with `apps`, the call is an MCP call to one of those servers. A rule with `apps` never applies to a local tool. `toolNames` is read for an MCP call, and in a rule that lists `other` in `tools` it holds the harness's own tool names, as [Harness tools by name](#harness-tools-by-name) describes.
+A rule applies to a call when all of these are true:
 
-Once a rule applies, it checks `require` first. A session below the required attestation, or on a harness the list does not name, gets a deny from this rule with its reason. Harness names include `claude-code`, `codex` and `gemini`. `require.deviceCert` cannot be met today, because no device certificate is issued yet, so a rule that sets it denies wherever it gates an allow, and the server's check warns that "require.deviceCert is not implemented yet".
+- The call's event kind is in `events`.
+- Its tool is in `tools`, or the rule has no `tools`.
+- It calls an MCP server in `apps`, or the rule has no `apps`. A rule with `apps` never applies to a local tool.
 
-The pattern lists come next, deny side first. A match on a deny side is a deny, a match on an allow side is an allow, and a rule whose lists match nothing does not fire. A rule with no lists uses its `effect`. An interpreter list is read only when the shell command runs a known interpreter, such as `bash`, `python3` or `node`.
+When a rule applies, its `require` is checked first. A session below the required attestation, or on a harness the list does not name, gets a deny from this rule with its reason. Harness names include `claude-code`, `codex` and `gemini`.
 
-The parser refuses a rule that can never fire with "rule needs an effect, a matcher block, or require (it can never fire)". It also refuses `effect: allow` beside deny-side lists only, and the reverse.
+No session can meet `require.deviceCert`, because Straza issues no device certificates yet. A rule that sets it denies every call it applies to, and the server's check warns that "require.deviceCert is not implemented yet".
 
-`obligations` was retired. A set that carries it is refused, and the sentence names the two replacements, `capture.mode: redact` on the set and `approve.notify` on the rule.
+The pattern lists come next, the deny lists first. A match in a deny list is a deny, a match in an allow list is an allow, and without a match the rule does not fire. A rule with no lists uses its `effect`. An interpreter list counts only when the shell command runs a known interpreter, such as `bash`, `python3` or `node`.
+
+The parser refuses a rule that can never fire with "rule needs an effect, a matcher block, or require (it can never fire)". It also refuses `effect: allow` in a rule that has only deny lists, and `effect: deny` in a rule that has only allow lists.
+
+`obligations` was retired. Straza refuses a set that carries it and names the two replacements, `capture.mode: redact` on the set and `approve.notify` on the rule.
 
 ## Modes
 
@@ -116,12 +122,12 @@ A mode acts only when the rule's allow wins, because a deny is final. Every mode
 
 | Mode | What happens before the call runs | When it fails |
 |---|---|---|
-| `serverCheck` | The client on the machine asks strazad to decide the call again. | The client cannot reach strazad, so the call is denied whatever the offline grace, with "Straza: security layer unreachable for a server-checked action". |
-| `classify` | The built-in classifier inspects the call, with no model and no settings. | An error or a blown deadline is a deny. |
+| `serverCheck` | The client on the machine asks strazad to decide the call again. | If the client cannot reach strazad, the call is denied even within the offline grace, with "Straza: security layer unreachable for a server-checked action". |
+| `classify` | The built-in classifier inspects a shell command, with no model and no settings. Any other call passes. | An error or a missed deadline is a deny. |
 | `approve` | A person decides, on a hold or on a ticket, as the [approve block](#approve) sets. | A timeout, a refusal or an unreachable approval service is a deny. |
-| `confirm` | The requester alone confirms the call, which guards against an agent's mistake or a prompt injection and not against the person. | A timeout or a refusal is a deny. An autonomous session gets a deny at once, because no person stands behind it to confirm. |
+| `confirm` | The requester alone confirms the call. This guards against an agent's mistake or a prompt injection, and not against the requester. | A timeout or a refusal is a deny. An autonomous session gets a deny at once, because no person stands behind it to confirm. |
 
-A confirm rule shares the approve block, but the requester is the only one who decides. The parser therefore refuses `roles`, `deciders` and `selfApproval` under it, with "mode confirm may not set approve.roles (the requester is the decider)" and the same sentence for the other two keys. A local tool call that a confirm rule holds is denied with a reason that starts "Straza: this call needs the requester's confirmation, on" and names where the requester confirms and the request's reference.
+A confirm rule takes the same [approve block](#approve), but the requester is the only one who decides. The parser therefore refuses `roles`, `deciders` and `selfApproval` under it, with "mode confirm may not set approve.roles (the requester is the decider)" and a similar sentence for the other two keys. When a confirm rule holds a local tool call, the call is denied. The reason starts "Straza: this call needs the requester's confirmation, on", names where the requester confirms and gives the request's reference.
 
 ## Approve
 
@@ -140,27 +146,44 @@ A confirm rule shares the approve block, but the requester is the only one who d
 | `bind` | `fingerprint` or `predicate`, for a ticket only. The default is `fingerprint`. | `bind: fingerprint` |
 | `notify` | A list of `console`, `slack` and `push`. Empty by default, so every configured channel announces. | `notify: [console, push]` |
 
-The approve block is legal only beside `mode: approve` or `mode: confirm`, and the parser refuses it elsewhere with "approve block requires mode: approve or mode: confirm".
+The parser refuses the block in a rule with another mode or none, with "approve block requires mode: approve or mode: confirm". It also refuses `timeoutSeconds` and `retryTTLSeconds` on a ticket.
 
-An approve rule with no `roles`, no `deciders` and no `selfApproval` routes each request to the person behind the agent, which is the agent's sponsor, or the person themself when they run their own agent. An agent with no usable sponsor is denied at once, and the server's check warns about such a rule with "no approver named". The server's check also refuses an `approve.roles` entry that is not an approver role or `straza-admin`, with a sentence that says "only approver roles or straza-admin may decide". For an autonomous session the engine turns `selfApproval` off, whatever the rule says.
+An approve rule with no `roles`, no `deciders` and no `selfApproval` sends each request to the person behind the agent. That is the agent's sponsor, or the person themself when they run their own agent. An agent with no usable sponsor is denied at once, and the server's check warns about such a rule with "no approver named".
 
-A hold waits for the decision. The held MCP call keeps its connection open, and a local tool call is denied at once with the request's reference, so the agent sends it again after the approval. One approval runs one call, either the held call or one identical retry by the same person in the same session within `retryTTLSeconds` of the decision. The parser refuses `timeoutSeconds` and `retryTTLSeconds` under `class: ticket`.
+In `approve.roles`, the server's check refuses an application, business or Straza role with "only approver roles or straza-admin may decide", and an unknown name with "create it first". For an autonomous session `selfApproval` is always off, whatever the rule says.
 
-A ticket never waits. `ticketTTLSeconds` is the window in which a person decides. `grantTTLSeconds` is the time after the approval in which the grant runs one later call. That call must match the approved one under a rule with the same id, and it may come from any session of the requester.
+A hold waits for the decision. The held MCP call keeps its connection open until someone decides or `timeoutSeconds` runs out. If `approval.gatewayHoldSeconds`, 120 by default, runs out first, the call answers that the approval is pending. A local tool call is denied at once with the request's reference. After either answer, the agent sends it again once approved. One approval runs one call, the held call or one identical retry by the same person in the same session within `retryTTLSeconds` of the decision.
 
-`binding` sets what an approval covers for an MCP call. `call` covers the tool and its exact arguments, and `tool` covers the tool with any arguments, for a tool whose arguments change on every call. A shell command's approval covers the command. An approval of a file, web fetch or subagent call covers its harness tool, its paths or web address, and its whole input, such as the content or the prompt. `binding` does not change that. An approval of a Python kit call, or of a call whose harness sent no input, covers only its tool and its paths, because no content reaches the server.
+A ticket never waits. `ticketTTLSeconds` is the window in which a person decides. `grantTTLSeconds` is the time after the approval in which one later call may run. That call must match the approved one under the same rule of the same set, and it may come from any session of the requester.
 
-`bind: predicate` is reserved and works exactly like `fingerprint`, and the server's check says so. `notify` narrows which channels announce a request, and every surface where a person decides keeps working whatever it lists. [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) says what happens when each window runs out.
+The call decides what an approval covers, and `binding` matters only for MCP calls.
+
+| Call | What the approval covers |
+|---|---|
+| An MCP call, `binding: call` | The tool and its exact arguments |
+| An MCP call, `binding: tool` | The tool with any arguments, for a tool whose arguments change on every call |
+| A shell command | The command |
+| Text that Codex types into a running shell | The whole input, which names the shell |
+| A file, web fetch or subagent call | The harness tool, its paths or web address, and its whole input, such as the content or the prompt |
+| Such a call from the Python kit, or from a harness that sent no input | Only the tool and its paths or address |
+| A tool sent as `other` | Its name and the arguments sent |
+
+`bind: predicate` is reserved and works exactly like `fingerprint`, and the server's check says so.
+
+`notify` limits which channels announce a request. A person can still decide on every surface. [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) says what happens when each window runs out.
 
 ## Patterns
 
 
 - A pattern is a glob, or a Go regular expression when it starts with `re:`. Either one must match the whole value.
 - In a glob, `?` matches one character. In a command or a tool name, `*` matches any run of characters, spaces included.
-- In a path, `*` stops at `/` and `**` crosses it. `${workspace}` stands for the session's workspace, and a relative path in a call is read against it.
+- In a path, `*` stops at `/` and `**` crosses it.
+- `/etc/**` covers everything in the folder and not the folder itself, so add `/etc` when a search of the whole folder must match too. A search names the folder it starts in, so a deny on `/home/joe/secrets/**` does not stop a search of `/home/joe`.
+- `${workspace}` stands for the session's workspace, and a relative path in a call is read against it. A path inside the workspace also matches by its full name, so a deny on `/etc/**` holds for an agent that was started in `/etc`.
 - A command pattern runs against the command as written, against its words joined with single spaces, and against each word alone, so quoting and extra spaces do not slip past a deny.
 - A call that touches several paths is denied when any path matches a deny, and allowed only when every path matches an allow.
 - Matching is case-sensitive, except the drive letter of a Windows path.
+- Write a Windows path with `/` or with a backslash, so `C:/Users/**` and `C:\Users\**` mean the same. A pattern that starts with `re:` is used as you wrote it, so use `/` and a lowercase drive letter.
 
 ## Events
 
@@ -177,7 +200,7 @@ A ticket never waits. `ticketTTLSeconds` is the window in which a person decides
 | `session.end` | A session or a turn ends | No | claude-code, codex, gemini, python-sdk |
 | `compact.pre` | Before the harness compacts its context | No | claude-code |
 
-A rule with no `events` fires on `tool.pre`, which every harness sends. The MCP gateway checks a call once, as `tool.pre`, so a rule for MCP calls whose events leave out `tool.pre` never fires there. The console's rule editor and the server's check both warn when a kind you pick never fires on a harness, and name the harnesses whose sessions then pass the rule. `GET /v1/admin/policies/event-support` serves the same table. An event kind Straza does not know is denied before any rule is read.
+The MCP gateway checks a call once, as `tool.pre`, so a rule for MCP calls whose events leave out `tool.pre` never fires there. When none of the kinds you pick fires on a harness, the console's rule editor and the server's check both warn, and name the harnesses whose sessions the rule does not cover. `GET /v1/admin/policies/event-support` returns the same table. An event kind Straza does not know is denied before any rule is read.
 
 ## Tools
 
@@ -198,7 +221,7 @@ An MCP call that no rule matches runs when one of the caller's roles has access 
 ## Harness tools by name
 
 
-A harness can have tools Straza does not classify, such as a tool Claude Code added after your Straza release, or a business tool of your own LangChain agent. Such a tool reaches policy as `other` with its own name. The enterprise profile denies it, and the reason names the tool and the rule that allows it. A rule that lists `other` in `tools` and names the tool in `toolNames` allows, holds or denies exactly that tool:
+A harness can have tools Straza does not classify, such as a tool Claude Code added after your Straza release, or a business tool of your own LangChain agent. Such a tool reaches policy as `other` with its own name. The enterprise profile denies it, and the reason names the tool and the rule that would allow it. A rule that lists `other` in `tools` and names the tool in `toolNames` allows, holds or denies exactly that tool:
 
 ```yaml
 - id: allow-subagent-handback
@@ -212,13 +235,17 @@ A harness can have tools Straza does not classify, such as a tool Claude Code ad
 ```
 
 - Names are exact and case-sensitive. The server refuses a pattern such as `Sub*`, because a pattern matches no tool here.
-- The rule governs only the tools it names, so its `require` never reaches another tool.
-- When a later Straza release classifies a tool you named, for example as `task.spawn`, the rule keeps governing it, and a deny from the rule or from the `task.spawn` rules wins.
-- A tool Straza already classifies, such as `Bash`, cannot be newly allowed by name, because the rules of its kind would then no longer narrow it. Allow it with a rule for its kind. Denying it by name works.
+- The rule governs only the tools it names, so its `require` never affects another tool.
+- When a later Straza release classifies a tool you named, for example as `task.spawn`, your rule still governs it beside the `task.spawn` rules. A deny from either wins.
+- You cannot newly allow a tool by name when Straza already classifies it, such as `Bash`, because the rules for its kind would then no longer narrow it. Allow it with a rule for its kind. Denying it by name works.
 - The rule lists only `other` in `tools` and carries no `apps`, `command`, `paths` or `interpreters` block.
 - A client older than this feature sends no name, so its unknown tools stay denied, with a reason that says to update the client.
 
-To find the tools a harness added, list the tool records and keep the ones whose `tool` is `other`. Their `toolName` names the tool, and `arguments` shows what it was asked:
+strazad sends its table of harness tool names to every machine with the policy, so for a new harness tool you upgrade strazad and no client. A client of release 2.5 or older ignores the table.
+
+When strazad knows a tool and the client on a machine does not, the machine checks the call against the rules for `other` and for the tool's kind. A deny from either set of rules denies the call. Otherwise an approval or a confirmation from either holds it, and then an allow from either lets it run.
+
+To find the tools a harness added, list the tool records whose `tool` is `other`. Their `toolName` names the tool, and `arguments` shows what it was asked:
 
 ```sh
 strazactl audit tail --type straza.audit.tool --limit 500 | grep '"tool":"other"'
@@ -243,6 +270,8 @@ Recording is off unless a set that matches the session turns it on. When matched
 
 The module runs after the rules and can only add denies. Straza reads its `deny` rules and nothing else, and refuses a module that declares an `allow` rule. The input is the call as `input.event`, the identity behind the session as `input.subject` and the rules' decision as `input.decision`. A deny message reaches the agent with `Straza: ` in front of it.
 
+A client that knows a tool only from [strazad's table](#harness-tools-by-name) asks the module twice, about the call as `other` and as the tool's kind. If a rule allows only one of the two, `input.decision` is that rule's decision both times.
+
 ```yaml
 escape:
   rego: |
@@ -255,7 +284,7 @@ escape:
     }
 ```
 
-The modules that apply to one decision share a deadline of 100 ms, and a decision whose modules run past it is a deny. A module may not reach the network, the file system or the process environment, and may not call a built-in whose single call can run far past the deadline. The refused built-ins are `http.send`, `net.lookup_ip_addr`, `json.match_schema`, `json.verify_schema`, `opa.runtime`, `strings.render_template`, `rego.parse_module`, `graph.reachable_paths`, `bits.lsh`, `net.cidr_contains_matches`, `glob.match` and the six `graphql` built-ins. The refusal names the set, the built-in, its line and the reason:
+The modules that apply to one decision share a deadline of 100 ms. When they run past it, the decision is a deny. A module may not reach the network, the file system or the process environment, or call a built-in that can run far past the deadline in a single call. The refused built-ins are `http.send`, `net.lookup_ip_addr`, `json.match_schema`, `json.verify_schema`, `opa.runtime`, `strings.render_template`, `rego.parse_module`, `graph.reachable_paths`, `bits.lsh`, `net.cidr_contains_matches`, `glob.match` and the six `graphql` built-ins. The refusal names the policy set, the built-in, its line and the reason:
 
 ```text
 policy: set rego-glob: its Rego module calls glob.match on line 4, and Straza refuses that built-in because a single call of it can run far past the 100 ms decision deadline or crash the process, and Straza checks that deadline only between calls. Remove the call from the module

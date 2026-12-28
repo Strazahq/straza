@@ -10,6 +10,8 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -24,6 +26,9 @@ import (
 // and the turn is marked truncated (the CE keeps the original contentHash,
 // so the chain still witnesses the full text).
 const ConversationMaxContent = 64 << 10
+
+// agentIDMax is the most bytes of a delegate's id that a stored turn keeps.
+const agentIDMax = 256
 
 // ConversationConsumer mirrors straza.audit.{prompt,reply} into the
 // conversation_turns read model.
@@ -84,7 +89,7 @@ func (c *ConversationConsumer) Run(ctx context.Context) error {
 		}
 		var turns []store.ConversationTurn
 		for _, m := range msgs {
-			if turn, ok := c.parse(m.Data()); ok {
+			if turn, ok := c.turn(m); ok {
 				turns = append(turns, turn)
 			}
 		}
@@ -125,7 +130,7 @@ func (c *ConversationConsumer) Run(ctx context.Context) error {
 // does.
 func (c *ConversationConsumer) landEach(ctx context.Context, msgs []jetstream.Msg) {
 	for _, m := range msgs {
-		turn, ok := c.parse(m.Data())
+		turn, ok := c.turn(m)
 		if !ok {
 			_ = m.Ack()
 			continue
@@ -140,7 +145,7 @@ func (c *ConversationConsumer) landEach(ctx context.Context, msgs []jetstream.Ms
 			_ = m.Ack()
 		case errors.Is(err, store.ErrInvalidData), errors.Is(err, store.ErrConflict) && turn.CEID == "":
 			c.log.Warn("conversation: turn refused by the store and dropped from transcripts; the audit chain keeps it",
-				"ce", turn.CEID, "session", turn.SessionID, "err", err)
+				"ce", logID(turn.CEID), "session", turn.SessionID, "err", err)
 			_ = m.Term()
 		default:
 			_ = m.Nak()
@@ -148,13 +153,27 @@ func (c *ConversationConsumer) landEach(ctx context.Context, msgs []jetstream.Ms
 	}
 }
 
-// externalize persists bodies to the body store and flags the turns:
+// logIDMax is the most bytes of a record id that a log line holds.
+const logIDMax = 64
+
+// logID answers a record id as a log line names it: whole up to logIDMax
+// bytes, and past that cut on a character boundary and ended with "…". The
+// client chooses the id, so its length is bounded only by the record's.
+func logID(id string) string {
+	if len(id) <= logIDMax {
+		return id
+	}
+	return strings.ToValidUTF8(id[:logIDMax], "") + "…"
+}
+
+// externalize persists bodies to the body store and names them on the turns:
 // body BEFORE row (a row must only ever reference a durable body), with one
-// Put per unique hash (content-addressing dedupes within the batch too).
-// The key is the FULL-content hash even for a truncated turn (the cap is
-// deterministic, so the mapping stays unique). Self-verification by key
-// therefore holds for untruncated bodies, and truncated ones carry their
-// flag. No-op without a configured store.
+// Put per unique text in the batch. A body is named by the hash of its own
+// bytes and never by ContentHash, the hash of the original text that the
+// client sends: a masked and a word for word recording, or two cuts, of one
+// original share that hash, and a client could send it with any text, so the
+// later turn would replace the text of the earlier one. No-op without a
+// configured store.
 func (c *ConversationConsumer) externalize(ctx context.Context, turns []store.ConversationTurn) error {
 	if c.bodies == nil {
 		return nil
@@ -162,21 +181,31 @@ func (c *ConversationConsumer) externalize(ctx context.Context, turns []store.Co
 	done := map[string]bool{}
 	for i := range turns {
 		t := &turns[i]
-		if !done[t.ContentHash] {
-			if err := c.bodies.Put(ctx, t.ContentHash, []byte(t.Content)); err != nil {
+		hash := textHash(t.Content)
+		if !done[hash] {
+			if err := c.bodies.Put(ctx, bodystore.BodyName(hash), []byte(t.Content)); err != nil {
 				return err
 			}
-			done[t.ContentHash] = true
+			done[hash] = true
 		}
-		t.BodyExternal = true
+		t.BodyExternal, t.BodyHash = true, hash
 	}
 	return nil
 }
 
-// parse extracts one stored turn from a capture CE; ok=false drops the
-// message (malformed or not a prompt/reply; the chain writer already
-// preserved the raw bytes).
-func (c *ConversationConsumer) parse(data []byte) (store.ConversationTurn, bool) {
+// turn is parse of a message, which the stream took at the time it names.
+func (c *ConversationConsumer) turn(m jetstream.Msg) (store.ConversationTurn, bool) {
+	took := time.Now()
+	if meta, err := m.Metadata(); err == nil {
+		took = meta.Timestamp
+	}
+	return c.parse(m.Data(), took)
+}
+
+// parse extracts one stored turn from a capture CE that strazad took at
+// took; ok=false drops the message (malformed or not a prompt/reply; the
+// chain writer already preserved the raw bytes).
+func (c *ConversationConsumer) parse(data []byte, took time.Time) (store.ConversationTurn, bool) {
 	var ce struct {
 		ID   string `json:"id"`
 		Type string `json:"type"`
@@ -189,6 +218,10 @@ func (c *ConversationConsumer) parse(data []byte) (store.ConversationTurn, bool)
 			Truncated   bool   `json:"truncated"`
 			ContentHash string `json:"contentHash"`
 			AgentType   string `json:"agentType"` // delegate class (spec/events rev 13); "" = main lane
+			// Raw, because a value of the wrong type is stored as none and
+			// never costs the turn.
+			AgentID  json.RawMessage `json:"agentId"`
+			AnswerAt json.RawMessage `json:"answerAt"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(data, &ce); err != nil {
@@ -210,23 +243,85 @@ func (c *ConversationConsumer) parse(data []byte) (store.ConversationTurn, bool)
 		Content:   ce.Data.Content,
 		Truncated: ce.Data.Truncated,
 		AgentType: ce.Data.AgentType,
+		AgentID:   keptAgentID(ce.Data.AgentID),
+	}
+	if kind == "reply" {
+		var at int
+		_ = json.Unmarshal(ce.Data.AnswerAt, &at) // an error leaves 0, no place
+		turn.AnswerAt = AnswerStart(turn.Content, at)
 	}
 	if turn.Mode == "" {
 		turn.Mode = "verbatim"
 	}
 	if t, err := time.Parse(time.RFC3339Nano, ce.Time); err == nil {
-		turn.At = t.UTC()
+		turn.At = events.ClientTime(t, took)
 	}
 	turn.ContentHash = ce.Data.ContentHash
-	if turn.ContentHash == "" {
-		sum := sha256.Sum256([]byte(turn.Content))
-		turn.ContentHash = "sha256:" + hex.EncodeToString(sum[:])
+	if !isContentHash(turn.ContentHash) {
+		turn.ContentHash = textHash(turn.Content)
 	}
 	if len(turn.Content) > ConversationMaxContent {
-		// The cut is by byte and may split a multibyte character; the
-		// dangling lead bytes are dropped (Postgres refuses invalid UTF-8).
-		turn.Content = strings.ToValidUTF8(turn.Content[:ConversationMaxContent], "")
+		turn.Content, turn.AnswerAt = cutContent(turn.Content, turn.AnswerAt)
 		turn.Truncated = true
 	}
 	return turn, true
+}
+
+// keptAgentID answers the delegate id that raw, a JSON value a client
+// chose, holds, and "" when it is not a string, is over agentIDMax bytes or
+// holds a control character.
+func keptAgentID(raw json.RawMessage) string {
+	var id string
+	if json.Unmarshal(raw, &id) != nil || len(id) > agentIDMax || strings.ContainsFunc(id, unicode.IsControl) {
+		return ""
+	}
+	return id
+}
+
+// AnswerStart answers at when the final answer of a reply can begin there in
+// content: above 0, below its length and on a character boundary. Any other
+// value answers 0, which means that content is not split.
+func AnswerStart(content string, at int) int {
+	if at <= 0 || at >= len(content) || !utf8.RuneStart(content[at]) {
+		return 0
+	}
+	return at
+}
+
+// cutContent cuts content, which is longer than ConversationMaxContent, to
+// at most that many bytes and answers it with the place of its answer.
+// answerAt is that place in content, 0 when content is not split. A split
+// content keeps its answer whole and loses the end of the notes before it.
+// One whose answer fills the limit alone keeps the first part of the answer
+// and no place, as a content that is not split keeps its first part.
+func cutContent(content string, answerAt int) (string, int) {
+	answer := content[answerAt:]
+	if answerAt == 0 || len(answer) >= ConversationMaxContent {
+		return headOf(answer, ConversationMaxContent), 0
+	}
+	notes := headOf(content[:answerAt], ConversationMaxContent-len(answer))
+	return notes + answer, len(notes)
+}
+
+// headOf answers the first n bytes of text, which holds at least n. The cut
+// may split a multibyte character, whose dangling lead bytes are dropped,
+// because Postgres refuses invalid UTF-8.
+func headOf(text string, n int) string {
+	return strings.ToValidUTF8(text[:n], "")
+}
+
+// textHash answers "sha256:" and the lowercase hex SHA-256 of text.
+func textHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// isContentHash says whether h is "sha256:" and a lowercase hex SHA-256, the
+// only form a Straza client sends. A client chooses the value, and the read
+// model indexes it, so any other text is replaced by the hash of the content
+// the record carries. The audit chain keeps the record as it was sent.
+func isContentHash(h string) bool {
+	digits, ok := strings.CutPrefix(h, "sha256:")
+	return ok && len(digits) == hex.EncodedLen(sha256.Size) &&
+		strings.Trim(digits, "0123456789abcdef") == ""
 }

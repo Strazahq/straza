@@ -37,7 +37,7 @@ vi.mock("@/lib/drafts-api", async (orig) => ({
 vi.mock("@/components/draft-publish", () => ({ DraftPublish: (p: DraftPublishProps) => (p.open ? <div role="dialog" data-stub-publish={p.draft.id} /> : null) }));
 vi.mock("@/lib/utils", async (orig) => ({ ...(await orig<typeof import("@/lib/utils")>()), downloadText: vi.fn() }));
 // The session's admin grants: full, so the editor asks what a call does.
-vi.mock("@/lib/session", () => ({ snapshot: () => ({ user: "alice", roles: [], grants: "full", expiresIn: 300, sessionID: "s1" }) }));
+vi.mock("@/lib/session", () => ({ mayWrite: () => true, snapshot: () => ({ user: "alice", roles: [], grants: "full", expiresIn: 300, sessionID: "s1" }) }));
 
 const roles: RoleRow[] = [
   { id: "r-1", name: "dev-tools", kind: "application", description: "Tool reach for the developer seat." },

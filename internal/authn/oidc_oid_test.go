@@ -121,7 +121,7 @@ func TestExternalVerifierLinksOnOID(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			v, err := NewExternalVerifier(ctx, tc.issuer, idp.discoveryURL(), "straza", users, tc.jit)
+			v, err := newDiscovered(ctx, tc.issuer, idp.discoveryURL(), "straza", users, tc.jit)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -175,7 +175,7 @@ func TestOverviewCountedReads(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				r.exec(t, `DELETE FROM audit_hourly_cursor`)
 				if tt.cursor != none {
-					r.exec(t, `INSERT INTO audit_hourly_cursor (id, seq, holds, updated_at) VALUES (1, ?, '[]', ?)`, tt.cursor, r.timeArg(time.Now().Add(-tt.moved)))
+					r.exec(t, `INSERT INTO audit_hourly_cursor (id, seq, holds, updated_at, approved_seq) VALUES (1, ?, '[]', ?, ?)`, tt.cursor, r.timeArg(time.Now().Add(-tt.moved)), tt.cursor)
 				}
 				view.decisions.mu.Lock()
 				view.decisions.at = time.Time{}
@@ -184,7 +184,7 @@ func TestOverviewCountedReads(t *testing.T) {
 				view.decisions.minutes.at = time.Time{}
 				view.decisions.minutes.mu.Unlock()
 				resetCounted(view)
-				out, err := view.overviewDecisions(ctx, tt.window)
+				out, err := view.overviewDecisions(ctx, overviewPeriod{window: tt.window})
 				if err != nil {
 					t.Fatalf("overviewDecisions: %v", err)
 				}
@@ -254,7 +254,7 @@ func TestOverviewCountingThrough(t *testing.T) {
 			if s.behind {
 				r.write(t, quietCE, time.Now().Add(-time.Minute))
 			}
-			out, err := r.app.overviewDecisions(ctx, "7d")
+			out, err := r.app.overviewDecisions(ctx, overviewPeriod{window: "7d"})
 			if err != nil {
 				t.Fatalf("%s: %v", s.name, err)
 			}

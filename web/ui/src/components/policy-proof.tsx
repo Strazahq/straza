@@ -18,6 +18,11 @@ import { absTime } from "@/lib/words";
 const EVERY_MS = 5000;
 const WATCH_MS = 120000;
 
+// PAGE is how many of the newest records that name the policy one ask reads.
+// The end of an allowed call is a record after its decision, so the newest
+// one alone would hide it.
+const PAGE = 25;
+
 // VERSION_CHARS is how much of the snapshot id the banner names, the same
 // prefix the wire line of a record shows.
 const VERSION_CHARS = 8;
@@ -46,16 +51,21 @@ export function PolicyProof({ name, snapshot, at }: { name: string; snapshot?: s
 
     const ask = async () => {
       try {
-        const rows = await listAudit("q=" + encodeURIComponent(policyQuery(name)) + "&limit=1");
+        const rows = await listAudit("q=" + encodeURIComponent(policyQuery(name)) + "&order=desc&limit=" + PAGE);
         if (!alive) return;
-        const row = (rows || [])[0];
-        const ce = row ? parseCE(row.ce) : null;
-        const why = whyOf(ce);
-        if (!row || !ce || !why || !ce.time || Date.parse(ce.time) <= Date.parse(at)) return;
-        const data = (ce.data || {}) as Record<string, unknown>;
-        const who = row.username || String(data.user || "");
-        end();
-        setWatch({ kind: "hit", text: firstDecision(clockOf(ce.time), who, decisionCall(data) || String(data.tool || ""), outcomeWords(why.outcome)) });
+        // The page is newest first, so the first decision is its last row
+        // past the publish. The end of a call names the policy too and
+        // reads as no decision.
+        for (const row of [...(rows || [])].reverse()) {
+          const ce = parseCE(row.ce);
+          const why = whyOf(ce);
+          if (!ce || !why || !ce.time || Date.parse(ce.time) <= Date.parse(at)) continue;
+          const data = (ce.data || {}) as Record<string, unknown>;
+          const who = row.username || String(data.user || "");
+          end();
+          setWatch({ kind: "hit", text: firstDecision(clockOf(ce.time), who, decisionCall(data) || String(data.tool || ""), outcomeWords(why.outcome)) });
+          return;
+        }
       } catch (e) {
         if (!alive) return;
         end();

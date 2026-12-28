@@ -1,33 +1,24 @@
-// The table of the Credentials tab: one line per server and owner that says
-// where the call goes, who it is for, what the server uses, the state of
-// that and what one press does. The four group bands come from the rank in
-// credential-rows.ts. The one sentence a row needs sits behind a help icon
-// beside its status.
+// The table of the MCP servers page: one block for each server, with a line
+// for the person and one for each of their agents that says which account the
+// server is called with and what one press does about it. The one sentence a
+// line needs sits behind a help icon beside its account. In a box too narrow
+// for the columns each line folds under the server's name.
 import * as React from "react";
-import { Loader2Icon } from "lucide-react";
-import type { ColumnDef } from "@tanstack/react-table";
+import { Loader2Icon, ServerIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
-import { Chip, type Tone } from "@/components/chip";
-import { DataTable, plain } from "@/components/data-table";
+import { Chip, Pill, type Tone } from "@/components/chip";
 import { RefusedError } from "@/components/error-state";
 import { HelpTip } from "@/components/help-tip";
-import { KindTile } from "@/components/kind-icon";
+import { KIND_ICON } from "@/components/kind-icon";
+import { cn } from "@/lib/utils";
 import { dayWord } from "@/lib/words";
 import type { Ask } from "./credential-dialogs";
-import { BANDS, type CredentialRow, expired, keyOf, oneProcess, ownOf, rank, thingOf, viaSponsor } from "./credential-rows";
+import { type Block, type CredentialRow, OWN_CLIENT, expired, keyOf, lent, onYours, oneProcess, thingOf } from "./credential-rows";
 import * as W from "./credential-words";
 
-const MUTED = "text-caption text-muted-foreground";
-const NAME = "min-w-0 truncate font-mono text-caption text-foreground";
-// WIDTHS hold every cell on one line at 1280 px. The Uses column takes what
-// is left, and MIN_WIDTH is the fixed columns plus 200 px for it, below
-// which the table scrolls inside its own box.
-const WIDTHS = { server: "180px", for: "200px", status: "240px", actions: "380px" };
-const MIN_WIDTH = "1200px";
-const LABELS = { server: W.COL_SERVER, for: W.COL_FOR, uses: W.COL_USES, status: W.COL_STATUS, actions: W.COL_ACTIONS };
-// The bands are never folded here, so one empty set serves every render.
-const OPEN_BANDS = new Set<string>();
+const HEAD = "bg-secondary px-4 py-2 text-left text-caption font-semibold text-muted-foreground";
+const CELL = "@4xl:table-cell @4xl:border-t @4xl:border-border @4xl:px-4 @4xl:py-2.5 @4xl:align-middle";
 
 // RowNote is one error block under one row, for an action that failed
 // without a dialog of its own to say it in: which row, the heading that
@@ -49,56 +40,48 @@ export type Cells = {
   toggle: (row: CredentialRow) => void;
 };
 
-// CellsContext hands every cell the Cells of the render. The columns are
-// built once, so each cell keeps its elements across renders and the button
-// that opened a dialog is still in the page when the focus goes back to it.
-const CellsContext = React.createContext<Cells | null>(null);
-const useCells = () => React.useContext(CellsContext) as Cells;
-
-type Props = {
-  // shown are the rows of the table, already in band order.
-  shown: CredentialRow[];
-  // none are the servers in reach that need no credential at all.
-  none: string[];
-  // owner is the agent the filter narrowed to, or "" for the person.
-  owner: string;
-  cells: Cells;
-};
-
-// CredentialTable draws the rows with their bands and, under them, the
-// servers that need nothing.
-export function CredentialTable({ shown, none, owner, cells }: Props) {
-  const foot = none.length > 0 && (
-    <div className="flex flex-col gap-2" data-credentials-foot>
-      <p className="text-caption leading-snug text-muted-foreground">{W.noneLine(none, owner)}</p>
-    </div>
-  );
+// CredentialTable draws the blocks in the order it is given.
+export function CredentialTable({ blocks, cells }: { blocks: Block[]; cells: Cells }) {
   return (
-    <CellsContext.Provider value={cells}>
-      <DataTable
-        rows={shown}
-        columns={COLUMNS}
-        labels={LABELS}
-        rowKey={keyOf}
-        rowName={nameOf}
-        dataAttr="data-credential"
-        emptyText={W.EMPTY_FILTER}
-        columnsMenu={false}
-        widths={WIDTHS}
-        minWidth={MIN_WIDTH}
-        groups={{
-          key: (r) => String(rank(r, cells.rows)),
-          header: (key, members) => (
-            <span className="flex items-center gap-2 px-2 py-1 text-dense" data-band={BANDS[Number(key)]}>
-              <b className="font-semibold text-foreground">{BANDS[Number(key)]}</b>
-              <span className="font-mono text-caption text-muted-foreground" data-band-count>{members.length}</span>
-            </span>
-          ),
-          collapsed: OPEN_BANDS,
-        }}
-        foot={foot || undefined}
-      />
-    </CellsContext.Provider>
+    <div className="@container">
+      <div className="overflow-hidden rounded-md border border-border bg-card">
+        <table className="block w-full border-separate border-spacing-0 text-dense @4xl:table @4xl:table-fixed" data-servers>
+          <colgroup className="hidden @4xl:table-column-group">
+            <col style={{ width: "19%" }} />
+            <col style={{ width: "18%" }} />
+            <col style={{ width: "19%" }} />
+            <col />
+          </colgroup>
+          <thead className="hidden @4xl:table-header-group">
+            <tr>
+              <th scope="col" className={HEAD}>{W.COL_SERVER}</th>
+              <th scope="col" className={HEAD}>{W.COL_CALLER}</th>
+              <th scope="col" className={HEAD}>{W.COL_ACCOUNT}</th>
+              <th scope="col" className={HEAD}><span className="sr-only">{W.COL_ACTIONS}</span></th>
+            </tr>
+          </thead>
+          {blocks.map((b) => (
+            <tbody key={b.app} className="block border-t border-border pt-3 pb-1.5 first-of-type:border-t-0 @4xl:table-row-group" data-server={b.app}>
+              {b.rows.map((r, i) => (
+                <tr key={keyOf(r)} className="flex flex-wrap items-center gap-x-2 gap-y-2 px-4 pb-2.5 @4xl:table-row" data-credential={nameOf(r)}>
+                  {i === 0 && (
+                    <th scope="rowgroup" rowSpan={b.rows.length} className={cn("w-full min-w-0 text-left text-body font-semibold @4xl:w-auto", CELL, "@4xl:align-top")}>
+                      <span className="flex min-w-0 items-center gap-2.5 @4xl:min-h-8">
+                        <ServerIcon className="size-[18px] shrink-0 text-muted-foreground" aria-hidden="true" />
+                        <span className="min-w-0 truncate" title={b.app}>{b.app}</span>
+                      </span>
+                    </th>
+                  )}
+                  <td className={cn("min-w-0", CELL)} data-column="caller"><span className="flex min-w-0 items-center @4xl:min-h-8"><Caller who={r.who} /></span></td>
+                  <td className={cn("min-w-0", CELL)} data-column="account"><Account row={r} c={cells} /></td>
+                  <td className={cn("w-full empty:hidden @4xl:w-auto @4xl:empty:table-cell", CELL)} data-column="actions"><Actions row={r} c={cells} /></td>
+                </tr>
+              ))}
+            </tbody>
+          ))}
+        </table>
+      </div>
+    </div>
   );
 }
 
@@ -106,9 +89,13 @@ export function CredentialTable({ shown, none, owner, cells }: Props) {
 // the row is not the person's own.
 export const nameOf = (r: CredentialRow) => (r.who ? r.app + " for " + r.who : r.app);
 
-// lent says an agent's row has nothing of its own and runs on the person's
-// own row for the same server.
-const lent = (r: CredentialRow, rows: CredentialRow[]) => !!r.who && !r.connected && viaSponsor(r, ownOf(rows, r.app));
+// Caller is who calls the server on this row. A long name wraps, since it is
+// never cut.
+function Caller({ who }: { who: string }) {
+  return who
+    ? <Pill agent icon={KIND_ICON.agent} className="max-w-full whitespace-normal wrap-anywhere" data-caller={who}>{who}</Pill>
+    : <Pill data-caller="">{W.YOU}</Pill>;
+}
 
 // setterOf reads who set a credential the way the person reads it: their
 // own username is "you".
@@ -117,44 +104,48 @@ function setterOf(row: CredentialRow, me: string): string {
   return who === me ? "you" : who;
 }
 
-// Said is the Status cell: the word and its tone, the few muted words after
-// it, and the sentence behind its help icon, each empty where a row has
-// none. The word alone says the state, so the tone only repeats it.
-type Said = { word: string; tone: Tone; muted: string; help: string };
+// Said is the Account cell: the word, its tone and the sentence behind its
+// help icon, empty where the word says it all. The tone only repeats the
+// word: green for an account that works, amber for one that is missing, and
+// plain where the person has nothing to do with it.
+type Said = { word: string; tone: Tone; help: string };
 
-function statusOf(row: CredentialRow, c: Cells): Said {
+function accountOf(row: CredentialRow, c: Cells): Said {
   const { app, who } = row;
-  const said = (word: string, tone: Tone, muted: string, help: string): Said => ({ word, tone, muted, help });
-  if (!row.reached) return said(W.OUT_OF_REACH, "plain", "", W.leftover(app, who, thingOf(row)));
-  if (oneProcess(row)) return said(W.SHARED_ONLY, "plain", W.SHARED_LINE, "");
-  if (row.kind !== "token" && row.kind !== "oauth") return said(W.SHARED, "plain", W.SHARED_LINE, "");
-  if (row.kind === "oauth" && row.connected) return said(W.SIGNED_IN, "ok", W.RENEWS_LINE, "");
+  const said = (word: string, tone: Tone, help = ""): Said => ({ word, tone, help });
+  const oauth = row.kind === "oauth";
+  if (!row.reached) return said(W.OUT_OF_REACH, "plain", W.leftover(app, who, thingOf(row), onYours(row, c.rows)));
+  if (row.kind === "none") return said(W.NO_ACCOUNT, "plain");
+  if (oneProcess(row) || (row.kind !== "token" && !oauth)) return said(W.SHARED_ACCOUNT, "plain");
   if (row.connected && expired(row)) {
     const day = dayWord(row.expires_at);
-    return said(W.EXPIRED, "danger", day, W.expiredSentence(app, day, who));
+    return said(W.EXPIRED, "warn", oauth ? W.signInExpired(day) : W.expiredSentence(app, day, who));
   }
   if (row.connected) {
+    if (oauth) return said(who ? W.ITS_SIGN_IN : W.YOUR_SIGN_IN, "ok");
     const since = row.updated_at ? dayWord(row.updated_at) : "";
-    const muted = row.expires_at ? W.untilLine(dayWord(row.expires_at)) : since ? W.sinceLine(since) : "";
-    return said(W.SET, "ok", muted, W.setSentence(who, since, setterOf(row, c.me)));
+    const until = row.expires_at ? dayWord(row.expires_at) : "";
+    return said(who ? W.ITS_TOKEN : W.YOUR_TOKEN, "ok", W.setSentence(who, since, setterOf(row, c.me), until));
   }
-  if (!who) {
-    if (row.kind === "oauth") return said(W.NOT_SIGNED_IN, "warn", "", W.ownNotSignedIn(app, row.provider || ""));
-    return said(W.NOT_SET, "warn", "", W.ownNotSet(app));
-  }
-  if (lent(row, c.rows)) return said(W.USES_YOURS, "ok", "", W.lentSentence(who, app));
-  if (row.agents === "shared") return said(W.SHARED_ACCOUNT, "plain", "", W.sharedAccountSentence(who, app));
+  if (!who) return oauth ? said(W.NOT_SIGNED_IN, "warn", W.ownNotSignedIn(app, row.provider || "")) : said(W.NO_TOKEN, "warn", W.ownNotSet(app));
+  if (lent(row, c.rows)) return said(oauth ? W.YOUR_SIGN_IN : W.YOUR_TOKEN, "ok", W.lentSentence(who, app));
+  if (row.agents === "shared") return said(W.SHARED_ACCOUNT, "plain", W.sharedAccountSentence(who, app));
+  if (row.agents === OWN_CLIENT) return said(W.ITS_ACCOUNT, "ok", W.ownAccountSentence(who, app));
   const sponsor = row.agents === "sponsor";
-  if (row.kind === "oauth") return said(W.CANNOT_SIGN_IN, "warn", "", W.cannotSignIn(who, app, sponsor));
-  return said(W.NOT_SET, "warn", "", W.agentNotSet(who, app, sponsor));
+  return oauth ? said(W.CANNOT_SIGN_IN, "warn", W.cannotSignIn(who, app, sponsor)) : said(W.NO_TOKEN, "warn", W.agentNotSet(who, app, sponsor));
 }
 
-function StatusCell({ row }: { row: CredentialRow }) {
-  const said = statusOf(row, useCells());
+// AccountChip is the word alone, for the row of a server on Home.
+export function AccountChip({ row, rows }: { row: CredentialRow; rows: CredentialRow[] }) {
+  const said = accountOf(row, { rows, me: "" } as Cells);
+  return <Chip tone={said.tone} data-account={said.word}>{said.word}</Chip>;
+}
+
+function Account({ row, c }: { row: CredentialRow; c: Cells }) {
+  const said = accountOf(row, c);
   return (
     <span className="flex items-center gap-1.5 whitespace-nowrap">
-      <Chip tone={said.tone} data-status={said.word}>{said.word}</Chip>
-      {said.muted && <span className={MUTED} data-status-line>{said.muted}</span>}
+      <Chip tone={said.tone} data-account={said.word}>{said.word}</Chip>
       {said.help && <HelpTip label={W.whyName(nameOf(row))} text={said.help} />}
     </span>
   );
@@ -185,12 +176,12 @@ function AgentSwitch({ row, c }: { row: CredentialRow; c: Cells }) {
   );
 }
 
-type Variant = "default" | "outline" | "ghost";
+type Variant = "outline" | "ghost";
 
-// ActionsCell is what one press does to the row, as small buttons on one
-// line. None of them is red: the confirm a removal opens carries the red.
-function ActionsCell({ row }: { row: CredentialRow }) {
-  const c = useCells();
+// Actions is what one press does to the row. A button with an edge is one the
+// row waits for, and a quiet one is not. None of them is red: the confirm a
+// removal opens carries the red.
+function Actions({ row, c }: { row: CredentialRow; c: Cells }) {
   const key = keyOf(row);
   const busy = c.busy === key;
   const out: React.ReactNode[] = [];
@@ -204,73 +195,26 @@ function ActionsCell({ row }: { row: CredentialRow }) {
   const sponsorSwitch = !row.who && row.agents === "sponsor" ? <AgentSwitch key="switch" row={row} c={c} /> : null;
 
   if (!row.reached) {
-    if (row.kind === "token" || row.kind === "oauth") out.push(button(W.REMOVE, "ghost", () => c.ask({ row, kind: "leftover" })));
-  } else if (row.kind === "token") {
-    if (!row.connected) out.push(button(W.PASTE, row.who ? "outline" : "default", paste));
-    else if (expired(row)) out.push(button(W.PASTE_NEW, "default", paste), button(W.REMOVE, "ghost", remove));
+    if (row.connected) out.push(button(W.DISCONNECT, "ghost", () => c.ask({ row, kind: "leftover", on: onYours(row, c.rows) })));
+  } else if (row.kind === "token" && !oneProcess(row)) {
+    // An agent that runs on something else may still get a token of its own.
+    const runs = lent(row, c.rows) || (!!row.who && row.agents === "shared");
+    if (!row.connected) out.push(button(W.PASTE, runs ? "ghost" : "outline", paste));
+    else if (expired(row)) out.push(button(W.PASTE, "outline", paste), button(W.REMOVE, "ghost", remove));
     else out.push(sponsorSwitch, button(W.REPLACE, "ghost", paste), button(W.REMOVE, "ghost", remove));
   } else if (row.kind === "oauth" && !row.who) {
-    const provider = row.provider || "";
-    if (!row.connected) out.push(button(W.signInWith(provider), "default", () => c.signIn(row), true));
-    else out.push(sponsorSwitch, button(W.DISCONNECT, "ghost", () => c.ask({ row, kind: "disconnect" })));
+    const signIn = (label: string) => button(label, "outline", () => c.signIn(row), true);
+    const disconnect = () => button(W.DISCONNECT, "ghost", () => c.ask({ row, kind: "disconnect" }));
+    if (!row.connected) out.push(signIn(W.SIGN_IN));
+    else if (expired(row)) out.push(signIn(W.SIGN_IN_AGAIN), disconnect());
+    else out.push(sponsorSwitch, disconnect());
   }
   const note = c.note && c.note.key === key ? c.note : null;
-  if (!out.length && !note) return null;
+  if (!out.some(Boolean) && !note) return null;
   return (
-    <span className="flex flex-col items-end gap-2 whitespace-normal">
-      {out.length > 0 && <span className="flex items-center justify-end gap-1.5 whitespace-nowrap">{out}</span>}
+    <span className="flex flex-col gap-2 @4xl:items-end">
+      {out.some(Boolean) && <span className="flex flex-wrap items-center gap-x-1.5 gap-y-2 @4xl:justify-end">{out}</span>}
       {note && <RefusedError subject="" heading={note.heading} message={note.text} />}
     </span>
   );
 }
-
-// UsesCell is the Uses column: what the server uses for the row's owner.
-function UsesCell({ row }: { row: CredentialRow }) {
-  const words = W.usesWords(row.kind, row.who, row.provider, lent(row, useCells().rows));
-  return <span className="block truncate text-text-2" title={words}>{words}</span>;
-}
-
-// COLUMNS are the five columns: where the call goes, who it is for, what
-// the server uses, the state, and what to press.
-const COLUMNS: ColumnDef<CredentialRow>[] = [
-  {
-    id: "server",
-    header: plain<CredentialRow>(W.COL_SERVER),
-    cell: ({ row }) => (
-      <span className="flex min-w-0 items-center gap-2" data-server={row.original.app}>
-        <KindTile kind="server" size="sm" />
-        <span className={NAME} title={row.original.app}>{row.original.app}</span>
-      </span>
-    ),
-  },
-  {
-    id: "for",
-    header: plain<CredentialRow>(W.COL_FOR),
-    cell: ({ row }) => {
-      const who = row.original.who;
-      if (!who) return <span className="text-foreground">{W.YOU}</span>;
-      return (
-        <span className="flex min-w-0 items-center gap-2" data-for={who}>
-          <KindTile kind="agent" size="sm" />
-          <span className={NAME} title={who}>{who}</span>
-        </span>
-      );
-    },
-  },
-  {
-    id: "uses",
-    header: plain<CredentialRow>(W.COL_USES),
-    cell: ({ row }) => <UsesCell row={row.original} />,
-  },
-  {
-    id: "status",
-    header: plain<CredentialRow>(W.COL_STATUS),
-    cell: ({ row }) => <StatusCell row={row.original} />,
-  },
-  {
-    id: "actions",
-    header: plain<CredentialRow>(""),
-    enableHiding: false,
-    cell: ({ row }) => <ActionsCell row={row.original} />,
-  },
-];

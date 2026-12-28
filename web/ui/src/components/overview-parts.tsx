@@ -88,7 +88,7 @@ export function Panel({ name, title, help, lead, right, flush, reveal, children 
           {lead}
           <HelpTip label={title} text={help} />
         </h2>
-        {right && <span className="ml-auto flex items-center gap-2.5 text-caption text-muted-foreground">{right}</span>}
+        {right && <span className="ml-auto flex min-w-0 items-center gap-2.5 text-caption text-muted-foreground">{right}</span>}
         {collapsible && <Button type="button" variant="outline" size="sm" className="panel-disclosure" aria-expanded={open} aria-controls={id + "-body"} aria-label={(open ? "Hide " : "Show ") + title.toLowerCase()} onClick={() => setOpen(!open)}><ChevronDownIcon className={cn("size-3.5", open && "rotate-180")} aria-hidden="true" />{open ? "Hide details" : "Show details"}</Button>}
       </header>
       <div id={id + "-body"} hidden={!open} className={cn(flush ? "" : "flex flex-col gap-2.5 px-3.5 py-3", !open && "hidden")}>{children}</div>

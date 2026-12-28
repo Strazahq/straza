@@ -28,6 +28,13 @@ describe("the Recording card", () => {
     expect(card()).toBe("Recording" + words + "Open transcript");
   });
 
+  it("marks a count that the server cut", () => {
+    const cut = ready(Array(1000).fill("redact"));
+    if (cut.kind === "ready") cut.data.more = true;
+    render(<SessionRecording id={ID} allowed read={cut} />);
+    expect(card()).toBe("RecordingRecorded, secrets masked1000+ turns so far.Open transcript");
+  });
+
   it("says no policy records the session", () => {
     render(<SessionRecording id={ID} allowed read={ready([])} />);
     expect(card()).toBe("RecordingNot recordedNo policy records this session.");

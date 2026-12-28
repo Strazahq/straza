@@ -26,6 +26,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/events"
+	"github.com/strazahq/straza/internal/filesend"
 	"github.com/strazahq/straza/internal/manager"
 	"github.com/strazahq/straza/internal/policy"
 )
@@ -153,12 +154,24 @@ func TestGrantExamplesMatchSchema(t *testing.T) {
 	runCorpus(t, "spec/grant/grant.schema.json", "spec/grant/examples", ".json", nil)
 }
 
+// TestFileSendExamplesMatchSchema walks the two JSON objects of the file-send
+// spec. The file object is read by filesend.File, and the data of the answer
+// "send the file" has no parser of its own. The bodies of the second request
+// are no JSON, and internal/filesend reads them.
+func TestFileSendExamplesMatchSchema(t *testing.T) {
+	runCorpus(t, "spec/file-send/file-object.schema.json", "spec/file-send/examples/file-object", ".json",
+		func(raw []byte) error { return json.Unmarshal(raw, new(filesend.File)) })
+	runCorpus(t, "spec/file-send/send-file-data.schema.json", "spec/file-send/examples/send-file-data", ".json", nil)
+}
+
 // TestSchemaTitles pins the title of a published schema, the name a code
 // generator gives the top-level type it writes from the schema.
 func TestSchemaTitles(t *testing.T) {
 	for _, tc := range []struct{ schema, title string }{
 		{"spec/events/events.schema.json", "StrazaEvent"},
 		{"spec/grant/grant.schema.json", "StrazaGrant"},
+		{"spec/file-send/file-object.schema.json", "StrazaFileObject"},
+		{"spec/file-send/send-file-data.schema.json", "StrazaSendFileData"},
 	} {
 		if got := compileSchema(t, tc.schema).Title; got != tc.title {
 			t.Errorf("%s title = %q, want %q", tc.schema, got, tc.title)

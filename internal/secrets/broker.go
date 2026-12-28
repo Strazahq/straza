@@ -3,6 +3,7 @@ package secrets
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -11,6 +12,21 @@ import (
 	"github.com/strazahq/straza/internal/manager"
 	"github.com/strazahq/straza/internal/store"
 )
+
+// ErrNotLoaded marks a change of a stored credential that landed in the
+// store although the reload of the cache after it failed. A write that
+// answers the row answers the stored one beside it. What the change touched
+// answers no secret until a later reload succeeds, so the caller arranges
+// one and does not make the change again.
+var ErrNotLoaded = errors.New("secrets: the change was stored, but the credentials could not be loaded into memory")
+
+// rowTries bounds the writes of a change that finds, at each write, that
+// someone else changed the row since it was read.
+const rowTries = 5
+
+// errRowMoving ends a change after rowTries writes that each found the row
+// changed. Nothing of it was stored.
+var errRowMoving = fmt.Errorf("secrets: the credential changed before each of %d writes, so nothing was stored", rowTries)
 
 // Broker resolves the server's own static secret, role-bound static secrets
 // and each user's own rows, OAuth grants and pasted tokens, for the gateway
@@ -32,6 +48,7 @@ type Broker struct {
 	appRow  map[string]cached                 // app id → the app-scoped row (the server's own secret)
 	listing map[string]cached                 // app id → the listing credential, answered by ListingSecret alone
 	grants  map[string]map[string]cachedGrant // app id → user id → the user's own row
+	behind  bool                              // the store may hold a write that no load has read since
 }
 
 type cached struct {
@@ -72,42 +89,65 @@ func (b *Broker) Refresh(ctx context.Context) error {
 // reloadAfterWrite reloads the cache after a write of the row of scope and
 // owner on appID has landed in the store. The write stands whatever
 // happens to the request, so the reload runs on after the request ends,
-// bounded by reloadTimeout. When the reload fails, what the write touched
-// answers no secret before another reload can start, and its calls are
-// refused until a later reload succeeds, never with the value the write
-// replaced or removed. A person's row stays present with no secret, and
-// the server's, roles' and listing rows the write touched leave the cache.
-// The rest of the server's rows are still answered.
+// bounded by reloadTimeout. When the reload fails, it answers ErrNotLoaded
+// and what the write touched answers no secret before another reload can
+// start, and its calls are refused until a later reload succeeds, never
+// with the value the write replaced or removed. A person's row stays
+// present with no secret, and the server's, roles' and listing rows the
+// write touched leave the cache. The rest of the server's rows are still
+// answered.
 func (b *Broker) reloadAfterWrite(ctx context.Context, appID, scope, owner string) error {
+	return b.reloadRows(ctx, store.Credential{AppID: appID, Scope: scope, OwnerID: owner})
+}
+
+// reloadRows is reloadAfterWrite for one write that touched several rows:
+// one reload for all of them.
+func (b *Broker) reloadRows(ctx context.Context, rows ...store.Credential) error {
+	return b.reloadWithin(context.WithoutCancel(ctx), rows...)
+}
+
+// reloadWithin is reloadRows for a writer whose ctx says how long the reload
+// may run on.
+func (b *Broker) reloadWithin(ctx context.Context, rows ...store.Credential) error {
 	b.reload.Lock()
 	defer b.reload.Unlock()
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), reloadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, reloadTimeout)
 	defer cancel()
 	err := b.load(ctx)
 	if err != nil {
+		err = fmt.Errorf("%w: %w", ErrNotLoaded, err)
 		b.mu.Lock()
-		switch scope {
-		case store.CredScopeUser:
-			// The person's row stays present and unusable, with no payload
-			// and no agents opt-in, so a caller refuses rather than falling
-			// back to another row while the store may hold this one.
-			if b.grants[appID] == nil {
-				b.grants[appID] = map[string]cachedGrant{}
-			}
-			g := b.grants[appID][owner]
-			g.payload, g.allowAgents = nil, false
-			b.grants[appID][owner] = g
-		case store.CredScopeListing:
-			delete(b.listing, appID)
-		default:
-			// The server's row or a role's row. Both go, because a role
-			// whose row is forgotten would fall back to the server's row.
-			delete(b.appRow, appID)
-			delete(b.byApp, appID)
+		b.behind = true
+		for _, row := range rows {
+			b.forget(row.AppID, row.Scope, row.OwnerID)
 		}
 		b.mu.Unlock()
 	}
 	return err
+}
+
+// forget takes what a write of the row of scope and owner on appID touched
+// out of the cache, as reloadAfterWrite describes. The caller holds mu.
+func (b *Broker) forget(appID, scope, owner string) {
+	switch scope {
+	case store.CredScopeUser:
+		// The person's row stays present and unusable, with no payload
+		// and no agents opt-in, so a caller refuses rather than falling
+		// back to another row while the store may hold this one.
+		if b.grants[appID] == nil {
+			b.grants[appID] = map[string]cachedGrant{}
+		}
+		g := b.grants[appID][owner]
+		g.payload, g.allowAgents = nil, false
+		b.grants[appID][owner] = g
+	case store.CredScopeListing:
+		delete(b.listing, appID)
+	default:
+		// The server's row or a role's row. Both go, because a role
+		// whose row is forgotten would fall back to the server's row.
+		delete(b.appRow, appID)
+		delete(b.byApp, appID)
+	}
 }
 
 // load reads every app's credential rows and installs them. The caller
@@ -175,15 +215,28 @@ func (b *Broker) load(ctx context.Context) error {
 	b.appRow = nextApp
 	b.listing = nextListing
 	b.grants = nextGrants
+	b.behind = false
 	b.mu.Unlock()
 	return nil
+}
+
+// catchUp reloads the cache when the reload after a write failed, or a write
+// failed that may have landed, and no reload succeeded since.
+func (b *Broker) catchUp(ctx context.Context) error {
+	b.mu.RLock()
+	behind := b.behind
+	b.mu.RUnlock()
+	if !behind {
+		return nil
+	}
+	return b.Refresh(ctx)
 }
 
 // AppSecret returns the app-level credential used for inventory and health:
 // the server's own (app-scoped) secret when one is stored, else the first
 // role row in role-name order, else nil. Its callers send the secret as it
 // is, so it answers nil when the picked row was stored for service_token,
-// which is only ever traded at the token address. In-memory only
+// which only ever gets or signs the server's own token. In-memory only
 // (request-path safe).
 func (b *Broker) AppSecret(appID string) *manager.Secret {
 	b.mu.RLock()
@@ -284,7 +337,7 @@ func staticScope(appID, roleID string) (scope, owner string) {
 
 // isSharedKind reports whether a credential kind is that of a server's or
 // a role's row: a static secret, sent as it is, or a service_token secret,
-// traded at the token address.
+// which gets or signs the server's own token.
 func isSharedKind(kind string) bool {
 	return kind == store.CredStatic || kind == store.CredServiceToken
 }
@@ -331,6 +384,8 @@ func (b *Broker) ForUser(appID, userID string) manager.UserCredential {
 // SetToken seals and upserts one user's pasted token for an app (control
 // plane: the connect token lane), then refreshes the cache. The meta
 // carries the expiry the user typed, who set the row and the agents opt-in.
+// It answers store.ErrOwnerNotActive, and stores nothing, when the user's
+// account is not active.
 func (b *Broker) SetToken(ctx context.Context, appID, userID, value string, meta GrantMeta) (store.Credential, error) {
 	metaJSON, err := json.Marshal(meta)
 	if err != nil {
@@ -341,15 +396,15 @@ func (b *Broker) SetToken(ctx context.Context, appID, userID, value string, meta
 
 // SetAllowAgents records the owner's opt-in on their own row for an app,
 // whichever user kind it is, then refreshes the cache. It answers
-// store.ErrNotFound when the user has no row on the app.
+// store.ErrNotFound when the user has no row on the app. A row that changed
+// between the read and the write, as when it is renewed or stored again at
+// the same moment, is read again, rowTries times at most, so the opt-in
+// lands beside the newest value and never puts an older one back.
 func (b *Broker) SetAllowAgents(ctx context.Context, appID, userID string, allow bool) (store.Credential, error) {
-	existing, err := b.store.Credentials().ListByApp(ctx, appID)
-	if err != nil {
-		return store.Credential{}, err
-	}
-	for _, c := range existing {
-		if c.Scope != store.CredScopeUser || c.OwnerID != userID || !isUserKind(c.Kind) {
-			continue
+	for range rowTries {
+		c, err := b.heldRow(ctx, appID, userID)
+		if err != nil {
+			return store.Credential{}, err
 		}
 		var meta GrantMeta
 		if c.OAuthMeta != "" {
@@ -362,12 +417,31 @@ func (b *Broker) SetAllowAgents(ctx context.Context, appID, userID string, allow
 		if err != nil {
 			return store.Credential{}, err
 		}
-		c.OAuthMeta = string(metaJSON)
-		row, err := b.store.Credentials().Update(ctx, c)
+		next := c
+		next.OAuthMeta = string(metaJSON)
+		row, err := b.store.Credentials().Update(ctx, c, next)
+		if errors.Is(err, store.ErrNotFound) {
+			continue
+		}
 		if err != nil {
 			return store.Credential{}, err
 		}
 		return row, b.reloadAfterWrite(ctx, appID, store.CredScopeUser, userID)
+	}
+	return store.Credential{}, errRowMoving
+}
+
+// heldRow reads one user's own row on an app from the store, or answers
+// store.ErrNotFound when the user holds none.
+func (b *Broker) heldRow(ctx context.Context, appID, userID string) (store.Credential, error) {
+	rows, err := b.store.Credentials().ListByApp(ctx, appID)
+	if err != nil {
+		return store.Credential{}, err
+	}
+	for _, c := range rows {
+		if c.Scope == store.CredScopeUser && c.OwnerID == userID && isUserKind(c.Kind) {
+			return c, nil
+		}
 	}
 	return store.Credential{}, store.ErrNotFound
 }
@@ -413,7 +487,9 @@ func (b *Broker) UserRowFor(ctx context.Context, appID, userID string) (UserRow,
 }
 
 // SetGrant seals and upserts one user's OAuth grant for an app (control
-// plane: connect callback and refresh worker), then refreshes the cache.
+// plane: connect callback), then refreshes the cache. It answers
+// store.ErrOwnerNotActive, and stores nothing, when the user's account is
+// not active. The refresh worker stores a renewed grant with renewGrant.
 func (b *Broker) SetGrant(ctx context.Context, appID, userID string, g Grant, meta GrantMeta) (store.Credential, error) {
 	plain, err := json.Marshal(g) // #nosec G117 -- serialized only to be sealed by put below
 	if err != nil {
@@ -435,7 +511,8 @@ func userRow(appID, userID, kind string, metaJSON []byte) store.Credential {
 
 // DeleteGrant removes one user's own row for an app (disconnect), OAuth
 // grant or pasted token, then refreshes the cache. Deleting an absent row
-// is a no-op.
+// is a no-op. A delete that failed may have landed with its answer lost, so
+// the cache is refreshed then too.
 func (b *Broker) DeleteGrant(ctx context.Context, appID, userID string) error {
 	existing, err := b.store.Credentials().ListByApp(ctx, appID)
 	if err != nil {
@@ -443,11 +520,47 @@ func (b *Broker) DeleteGrant(ctx context.Context, appID, userID string) error {
 	}
 	for _, c := range existing {
 		if c.Scope == store.CredScopeUser && c.OwnerID == userID && isUserKind(c.Kind) {
-			if err := b.store.Credentials().Delete(ctx, c.ID); err != nil {
+			err := b.store.Credentials().Delete(ctx, c.ID)
+			loaded := b.reloadAfterWrite(ctx, appID, store.CredScopeUser, userID)
+			if err != nil {
 				return err
 			}
-			return b.reloadAfterWrite(ctx, appID, store.CredScopeUser, userID)
+			return loaded
 		}
 	}
 	return nil
+}
+
+// DeleteUserRows removes every own row of one user, on every app, in one
+// statement, then refreshes the cache once. It answers the removed rows,
+// also with ErrNotLoaded, and refreshes nothing when the user held none. On
+// any other error the delete may have landed with its answer lost, so the
+// user's rows answer no secret until the next reload reads what the store
+// holds.
+func (b *Broker) DeleteUserRows(ctx context.Context, userID string) ([]store.Credential, error) {
+	rows, err := b.store.Credentials().DeleteByOwner(ctx, store.CredScopeUser, userID)
+	if err != nil {
+		b.forgetUser(userID)
+		return nil, err
+	}
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	return rows, b.reloadRows(ctx, rows...)
+}
+
+// forgetUser takes every cached row of one user out of the answers and marks
+// the cache behind. It waits for a reload under way, which may have read the
+// rows ahead of the write that failed.
+func (b *Broker) forgetUser(userID string) {
+	b.reload.Lock()
+	defer b.reload.Unlock()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.behind = true
+	for appID, users := range b.grants {
+		if _, held := users[userID]; held {
+			b.forget(appID, store.CredScopeUser, userID)
+		}
+	}
 }

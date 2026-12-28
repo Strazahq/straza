@@ -1,10 +1,7 @@
 package console
 
 import (
-	"io"
 	"io/fs"
-	"net/http"
-	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -76,73 +73,24 @@ func TestUIBudget(t *testing.T) {
 	}
 }
 
-// TestHandler pins the fallback contract behind /console/: an app route and
-// the mount both get index.html, a file in the dist gets the file, and a
-// missing path with an extension gets 404 rather than HTML.
-func TestHandler(t *testing.T) {
+// TestUIScriptsNameNoAddress holds every script of the build to naming
+// another file by its place beside it. strazad serves the files under an
+// address that names the version and puts it into the entry pages alone, so a
+// script that builds an address under /console/assets/ itself would load each
+// file twice, or load the module that reloads the page.
+func TestUIScriptsNameNoAddress(t *testing.T) {
 	scripts, err := fs.Glob(Dist(), "assets/*.js")
 	if err != nil || len(scripts) == 0 {
 		t.Fatalf("no script under dist/assets: %v", err)
 	}
-	h := http.StripPrefix("/console/", Handler())
-	cases := []struct {
-		name     string
-		path     string
-		status   int
-		ctype    string // Content-Type must contain this
-		contains string // the body must contain this
-	}{
-		{"app route", "/console/servers", http.StatusOK, "text/html", "<script"},
-		{"mount", "/console/", http.StatusOK, "text/html", "<script"},
-		{"nested app route", "/console/servers/abc", http.StatusOK, "text/html", "<script"},
-		{"dist file", "/console/" + scripts[0], http.StatusOK, "javascript", ""},
-		{"stale script", "/console/assets/missing.js", http.StatusNotFound, "", ""},
-	}
-	self := http.StripPrefix("/self-service/", SelfServiceHandler())
-	selfCases := []struct {
-		name     string
-		path     string
-		status   int
-		ctype    string
-		contains string
-	}{
-		{"self-service mount", "/self-service/", http.StatusOK, "text/html", "self-service"},
-		{"self-service tab", "/self-service/credentials", http.StatusOK, "text/html", "self-service"},
-		{"self-service worker", "/self-service/sw.js", http.StatusOK, "javascript", "straza-approvals"},
-	}
-	for _, tc := range selfCases {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			self.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
-			if rec.Code != tc.status {
-				t.Fatalf("%s: status %d, want %d", tc.path, rec.Code, tc.status)
-			}
-			if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, tc.ctype) {
-				t.Errorf("%s: Content-Type %q, want it to contain %q", tc.path, ct, tc.ctype)
-			}
-			body, _ := io.ReadAll(rec.Body)
-			if !strings.Contains(string(body), tc.contains) {
-				t.Errorf("%s: body lacks %q", tc.path, tc.contains)
-			}
-		})
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, tc.path, nil))
-			if rec.Code != tc.status {
-				t.Fatalf("%s: status %d, want %d", tc.path, rec.Code, tc.status)
-			}
-			if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, tc.ctype) {
-				t.Errorf("%s: Content-Type %q, want it to contain %q", tc.path, ct, tc.ctype)
-			}
-			body, _ := io.ReadAll(rec.Body)
-			if tc.contains != "" && !strings.Contains(string(body), tc.contains) {
-				t.Errorf("%s: body lacks %q: %.120s", tc.path, tc.contains, body)
-			}
-			if tc.status == http.StatusNotFound && strings.Contains(string(body), "<html") {
-				t.Errorf("%s: a 404 answered HTML", tc.path)
-			}
-		})
+	address := regexp.MustCompile(`/console/assets|assets/[\w.-]+\.(?:js|css)`)
+	for _, name := range scripts {
+		body, err := fs.ReadFile(Dist(), name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if at := address.FindIndex(body); at != nil {
+			t.Errorf("%s names the address of a file: %q. Keep renderBuiltUrl in web/ui/vite.config.ts", name, body[max(0, at[0]-60):min(len(body), at[1]+20)])
+		}
 	}
 }

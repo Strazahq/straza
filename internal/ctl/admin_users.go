@@ -52,6 +52,26 @@ func (c *Client) SetUserStatus(ctx context.Context, id, status string) (User, er
 		map[string]string{"status": status}, &out)
 }
 
+// DisabledInStraza reports whether the disable of an administrator refuses the
+// user id. It outlives a status that an identity manager set active later. A
+// lock is no disable.
+func (c *Client) DisabledInStraza(ctx context.Context, id string) (bool, error) {
+	var rows []struct {
+		Kind     string `json:"kind"`
+		TargetID string `json:"target_id"`
+		Origin   string `json:"origin"`
+	}
+	if err := c.Do(ctx, http.MethodGet, "/v1/admin/revocations", nil, &rows); err != nil {
+		return false, err
+	}
+	for _, r := range rows {
+		if r.Kind == "user" && r.TargetID == id && r.Origin == "admin-disable" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // SetUserPassword rotates a user's built-in-issuer password. The
 // value travels in the request body only; the API never echoes it.
 func (c *Client) SetUserPassword(ctx context.Context, id, password string) (User, error) {

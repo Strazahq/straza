@@ -110,11 +110,16 @@ type serverCallsPayload struct {
 // included, and the calls policy stopped most often, the holds that ended
 // and the busiest servers over the same window.
 type decisionsPayload struct {
-	Since     time.Time               `json:"since"`
-	Buckets   []decisionBucketPayload `json:"buckets"`
-	Stopped   []stoppedCallPayload    `json:"stopped"`
-	Approvals approvalsPayload        `json:"approvals"`
-	Servers   []serverCallsPayload    `json:"servers"`
+	Since   time.Time               `json:"since"`
+	Buckets []decisionBucketPayload `json:"buckets"`
+	Stopped []stoppedCallPayload    `json:"stopped"`
+	// Approved lists the tools with the most approved requests, and
+	// ApprovedOther counts the approved requests of every other tool, so
+	// both add up to Approvals.Approved.
+	Approved      []approvedToolPayload `json:"approved"`
+	ApprovedOther int                   `json:"approvedOther,omitempty"`
+	Approvals     approvalsPayload      `json:"approvals"`
+	Servers       []serverCallsPayload  `json:"servers"`
 	// Minutes is the last hour by the minute: decisionMinutes entries ending
 	// with the current minute. Only a read that asks for the hour window
 	// carries it.
@@ -235,8 +240,9 @@ type decisionsCache struct {
 	denialsCut bool
 	minutes    minutesCache
 	// counted holds a *countedCache for each length of counted view, by
-	// its hours.
+	// its hours, and own the periods of the readers' own.
 	counted sync.Map
+	own     ownPeriods
 }
 
 // minutesCache holds the last hour for minutesCacheTTL: its buckets, its
@@ -250,9 +256,9 @@ type minutesCache struct {
 	block decisionsPayload
 }
 
-// stoppedGroup accumulates one (app, tool, outcome) group of stopped calls:
-// how many, the newest record of the group, and that record's reason once
-// it was read.
+// stoppedGroup accumulates one (app, tool, outcome) group of stopped calls
+// or of approved requests: how many, the newest record of the group, and
+// that record's reason once it was read.
 type stoppedGroup struct {
 	app, tool, outcome string
 	count              int
@@ -261,12 +267,15 @@ type stoppedGroup struct {
 }
 
 // decisionTotals is what a window's count found beside its buckets and its
-// stopped groups: the holds that ended, the busiest servers, and the tools
-// denied by default.
+// stopped groups: the holds that ended, the tools with the most approved
+// requests and how many the other tools had, the busiest servers, and the
+// tools denied by default.
 type decisionTotals struct {
-	approvals approvalsPayload
-	servers   []serverCallsPayload
-	denied    denialTally
+	approvals     approvalsPayload
+	approved      []approvedToolPayload
+	approvedOther int
+	servers       []serverCallsPayload
+	denied        denialTally
 }
 
 // decisionsBlock counts the last decisionHours hour-aligned hours, ending
@@ -284,7 +293,8 @@ func (a *App) decisionsBlock(ctx context.Context) (decisionsPayload, error) {
 	if err != nil {
 		return decisionsPayload{}, err
 	}
-	out := decisionsPayload{Since: since, Buckets: buckets, Stopped: topStopped(groups), Approvals: totals.approvals, Servers: totals.servers}
+	out := decisionsPayload{Since: since, Buckets: buckets, Stopped: topStopped(groups), Approved: totals.approved,
+		ApprovedOther: totals.approvedOther, Approvals: totals.approvals, Servers: totals.servers}
 	denied := totals.denied
 	denials := make([]defaultDenial, 0, len(denied.groups))
 	for _, d := range denied.groups {
@@ -312,7 +322,8 @@ func (a *App) minutesBlock(ctx context.Context) (decisionsPayload, error) {
 	if err != nil {
 		return decisionsPayload{}, err
 	}
-	c.block = decisionsPayload{Minutes: buckets, Stopped: topStopped(groups), Approvals: totals.approvals, Servers: totals.servers}
+	c.block = decisionsPayload{Minutes: buckets, Stopped: topStopped(groups), Approved: totals.approved,
+		ApprovedOther: totals.approvedOther, Approvals: totals.approvals, Servers: totals.servers}
 	c.at = now
 	return c.block, nil
 }
@@ -367,26 +378,35 @@ func (a *App) countDecisions(ctx context.Context, since time.Time, step time.Dur
 	}
 	counts := fold.take()
 	groups := foldStopped(counts)
-	for _, g := range stoppedOrder(groups) {
+	for _, g := range busiest(groups, decisionStoppedMax) {
 		if g.reason, err = a.recordReason(ctx, g.seq); err != nil {
 			return nil, nil, decisionTotals{}, err
 		}
 	}
 	totals := decisionTotals{approvals: foldApprovals(counts), servers: foldServers(counts), denied: denied}
+	if totals.approved, totals.approvedOther, err = a.approvedTools(ctx, foldApprovedTools(counts), totals.approvals.Approved); err != nil {
+		return nil, nil, decisionTotals{}, err
+	}
 	return foldBuckets(counts, since, step, n), groups, totals, nil
 }
 
-// recordReason answers the reason sentence the record seq carries, read as
-// the Audit page opens one record. A record that is gone or does not
-// decode answers no reason.
-func (a *App) recordReason(ctx context.Context, seq int64) (string, error) {
+// recordText answers the text of the record seq, read as the Audit page
+// opens one record, and none for a record that is gone.
+func (a *App) recordText(ctx context.Context, seq int64) (string, error) {
 	recs, err := a.store.Audit().ListFiltered(ctx, store.AuditFilter{}, seq-1, 1)
 	if err != nil || len(recs) == 0 || recs[0].Seq != seq {
 		return "", err
 	}
+	return recs[0].CE, nil
+}
+
+// recordReason answers the reason sentence the record seq carries. A record
+// that is gone or does not decode answers no reason.
+func (a *App) recordReason(ctx context.Context, seq int64) (string, error) {
+	text, err := a.recordText(ctx, seq)
 	var ce decisionCE
-	if json.Unmarshal([]byte(recs[0].CE), &ce) != nil {
-		return "", nil
+	if err != nil || json.Unmarshal([]byte(text), &ce) != nil {
+		return "", err
 	}
 	return ce.Data.Reason, nil
 }
@@ -421,14 +441,21 @@ func foldBuckets(counts map[foldKey]foldCount, since time.Time, step time.Durati
 	return buckets
 }
 
-// foldStopped groups the stopped calls of counts by app, tool and outcome,
-// with the newest record of each group. A counter that holds no call names
-// no record of the group. A hook-lane call has no app, so the empty name is
-// a group of its own rather than a dropped row.
+// foldStopped groups the stopped calls of counts.
 func foldStopped(counts map[foldKey]foldCount) map[string]*stoppedGroup {
+	return foldGroups(counts, func(k foldKey) bool {
+		return k.Kind == foldCall && (k.Outcome == outcomeApproval || k.Outcome == outcomeDenied)
+	})
+}
+
+// foldGroups groups the counters of counts that match by app, tool and
+// outcome, with the newest record of each group. A counter that holds no
+// call names no record of the group. A hook-lane call has no app, so the
+// empty name is a group of its own rather than a dropped row.
+func foldGroups(counts map[foldKey]foldCount, match func(foldKey) bool) map[string]*stoppedGroup {
 	groups := map[string]*stoppedGroup{}
 	for k, c := range counts {
-		if c.N <= 0 || k.Kind != foldCall || (k.Outcome != outcomeApproval && k.Outcome != outcomeDenied) {
+		if c.N <= 0 || !match(k) {
 			continue
 		}
 		key := k.App + "\x00" + k.Tool + "\x00" + k.Outcome
@@ -443,10 +470,10 @@ func foldStopped(counts map[foldKey]foldCount) map[string]*stoppedGroup {
 	return groups
 }
 
-// stoppedOrder answers the busiest decisionStoppedMax groups, count first
-// and then app, tool and outcome, so the list is stable between two reads
-// of the same window.
-func stoppedOrder(groups map[string]*stoppedGroup) []*stoppedGroup {
+// busiest answers the limit groups with the highest counts, count first and
+// then app, tool and outcome, so the list is stable between two reads of
+// the same window.
+func busiest(groups map[string]*stoppedGroup, limit int) []*stoppedGroup {
 	out := make([]*stoppedGroup, 0, len(groups))
 	for _, g := range groups {
 		if g.count > 0 {
@@ -456,17 +483,17 @@ func stoppedOrder(groups map[string]*stoppedGroup) []*stoppedGroup {
 	slices.SortFunc(out, func(x, y *stoppedGroup) int {
 		return cmp.Or(cmp.Compare(y.count, x.count), cmp.Compare(x.app, y.app), cmp.Compare(x.tool, y.tool), cmp.Compare(x.outcome, y.outcome))
 	})
-	if len(out) > decisionStoppedMax {
-		out = out[:decisionStoppedMax]
+	if len(out) > limit {
+		out = out[:limit]
 	}
 	return out
 }
 
-// topStopped renders the groups stoppedOrder answers. Each entry quotes the
-// reason of its group's newest record, verbatim, because the operator acts
-// on the words the record stored.
+// topStopped renders the busiest decisionStoppedMax groups. Each entry
+// quotes the reason of its group's newest record, verbatim, because the
+// operator acts on the words the record stored.
 func topStopped(groups map[string]*stoppedGroup) []stoppedCallPayload {
-	top := stoppedOrder(groups)
+	top := busiest(groups, decisionStoppedMax)
 	out := make([]stoppedCallPayload, 0, len(top))
 	for _, g := range top {
 		out = append(out, stoppedCallPayload{App: g.app, Tool: g.tool, Outcome: g.outcome, Count: g.count, Reason: g.reason, Seq: g.seq})

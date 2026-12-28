@@ -10,6 +10,236 @@ Straza numbers its binaries, its API and its wire formats.
 
 ## [Unreleased]
 
+## [2.6.0] - 2026-12-28
+
+With Straza 2.6.0, an agent can send files through a REST API server, for example an app bundle to Google
+Play or a screenshot to App Store Connect. The Transcripts page lists your agents, people and
+conversations. The self-service page and the approval window are new. A new approver phone can wait until
+its person allows it on the phone they already have.
+The first start runs migrations 56 to 60. Older clients keep working, and changes to the client itself
+need the 2.6.0 client.
+[Upgrade from 2.5.0 to 2.6.0](https://docs.straza.ai/guides/operate/backup-and-upgrade/#upgrade-from-250-to-260)
+lists each step.
+
+### Upgrade notes
+
+#### First, with your own NATS server or the Helm chart
+
+1. Upgrade your own NATS server to 2.14.4 or newer, or on the 2.12 line to 2.12.14 or newer. Stop it the
+   normal way first. An older one can run out of memory when strazad deletes old copies of recorded
+   text, and after a hard kill it may not start again.
+2. The Helm chart and the Compose files name `nats:2.15.4` now, and the chart gives it 512Mi of memory.
+   Change `nats.image` if your values set it, copy the image to a registry of your own, and check that a
+   namespace memory quota has room.
+
+#### On every install
+
+3. If an event sink receives recorded prompts and replies, first let it catch up, and replay its parked
+   events. Straza now deletes copies older than `governance.captureRetention`, even those the sink has
+   not received.
+4. If you registered client hashes with `strazactl attestation add --artifact self`, also register the
+   2.6.0 client before you install it, without `--harness`. An entry without it applies to every client
+   on its platform, so register the binaries of people's machines too.
+5. Upgrade strazad before the clients, and all replicas in one go. An older replica lets a new approver
+   device approve before its person allowed it. Afterwards, check in
+   `strazactl approvers list` that people know every device under their name. Ask everyone to
+   reload their open Straza pages, because a browser cannot answer an approval from a page that was
+   opened before the upgrade.
+6. Read the log of the first start. It lists usernames that differ only in upper and lower case. Delete
+   the one nobody uses. It also names live policy sets whose key you must correct before you publish
+   them again.
+7. Read your policy rules that hold a `paths` list. Some patterns now match files they missed, so a deny
+   starts to block and an allow starts to allow. This happens on each machine once its client is upgraded.
+8. Once a client is upgraded, a rule that denies all unclassified tools no longer covers the five Codex
+   tools under Added. Before you upgrade the clients, add a deny by name for each one you want to keep
+   denied.
+9. Upgrade the clients. Rename a person's own MCP server called `straza` first, because the new client
+   denies its tools. Let a machine that was offline for long connect once before you upgrade it, or it
+   can lose the audit records it kept.
+10. Publish a server that sends files, signs its own token or names a `subject` or `audience` only when
+    every replica runs 2.6.0. For files, also upgrade the clients that use it, and raise the limit for
+    request bodies in a proxy in front of strazad.
+
+#### When you go back to 2.5.0
+
+11. With `capture.bodyStore.type: s3`, plan the upgrade as one way. 2.5.0 reports the text recorded since
+    the upgrade as missing, and a later upgrade does not find it again.
+12. A device that still waits for its person to allow it is deleted on the way back. The person sets it
+    up again.
+
+### Added
+
+- A tool of a REST API server can send a file. The agent names a path in its working folder. When the
+  tool needs approval, the approver sees the file's name, type, size and the start of its SHA-256.
+  [Send a file](https://docs.straza.ai/guides/serve-mcp-apps/send-a-file/) shows the steps.
+- A tool can send a file to an upload address that the API hands out first, as App Store Connect does.
+  Straza accepts only an address the API gave the same caller, and sends no credential there.
+- The import of an OpenAPI file turns upload operations into tools that send a file. Before you publish
+  them, you tick a list that shows what each may send from the agent's machine.
+- A REST API server can sign its own token with a private key you store, for an API such as App Store
+  Connect that hands out none. In the console, pick `A token Straza signs`.
+- A REST API server that gets its token with a private key can name the account the token acts for and
+  another audience, with `subject` and `audience` in its document.
+- The Transcripts page opens on a list of agents and people, and a second tab lists the conversations.
+  You can narrow both by type, sponsor, harness, machine and folder.
+- An opened conversation shows each prompt, the tool calls that followed and the reply. A subagent opens
+  as a conversation of its own.
+- A recording keeps the task of a Claude Code subagent. For Claude Code and Codex, it also says where a
+  reply's final answer begins.
+- The admin API has `GET /v1/admin/conversations` and five routes below it, and `GET /v1/admin/audit` takes
+  `conversation`, `from` and `to`.
+- A new approver phone or browser waits until its person allows it on a phone they already have, with a
+  six-digit code. This starts for each person once that phone runs build 39 or later of the
+  approver app. Until that build is in the App Store and on Google Play, a new device approves at once,
+  as before.
+  [Allow a new device](https://docs.straza.ai/guides/approve/phone/#allow-a-new-device) shows both sides.
+- The publish dialog of a draft shows each new address and the files a server may send once, and asks for
+  the values of its sign-in that are still open. A Google key file of another account is noticed
+  before you publish.
+- A tool of a REST API server returns an answer in UTF-16 that starts with a byte order mark as text, for
+  example the CSV reports of Google Play. Straza dropped such an answer before.
+- The self-service page has a new layout with Home, Approvals, MCP servers and Devices, and offers a short
+  tour. An admin who signs in without a link to a page lands in the console. Old links keep working.
+- The approval window opens with the call, its parameters and what a yes covers. It says whether the agent
+  is blocked or carries on.
+- The Overview lists the tools with the most approved calls, and you can choose a period of your own
+  within the last 62 days. After the upgrade, strazad counts those days again in the background.
+- When an approver denies a call and types a reason, the agent reads it with the denial.
+- An approval shows nested arguments as a table instead of JSON, in the console and on the self-service
+  page.
+- The audit log says who read recorded text, with `transcripts.read` and `transcripts.list`. When strazad
+  cannot write that record, it does not send the text.
+- The audit log also records a publish refused because it needs a second person, refused uploads of
+  records, failed replays, secrets deleted with their role or server, and each step back of
+  `strazad migrate --to`.
+- The console marks an AI agent as `not governed` when it has no way to start a session, for example an
+  agent of Copilot Studio that Entra put into a role's group.
+- strazad sends the clients the names of the tools built into each coding tool. When Codex, Claude Code
+  or Gemini CLI renames one, you upgrade strazad and not every machine, once the clients run 2.6.0.
+- Rules for a kind of tool now also cover five more Codex tools: `collaborationspawn_agent`, `webrun`,
+  `write_stdin`, `list_mcp_resources` and `read_mcp_resource`.
+- The Helm chart has `ingress.annotations`, for example to raise the size limit of a proxy.
+- On Kubernetes, each line of the server log names its pod.
+- The first start of a standalone server in a terminal shows the passwords in a block of their own. Its
+  starter policy denies `echo straza-should-block-this`, so you can try a denied call safely.
+
+### Changed
+
+- An agent reads one sentence at session start: what to do when Straza denies a call. On Gemini CLI it
+  also reads whether the session is recorded.
+- The line a person sees at session start is short: `Straza active: dana @ straza.example.com`, and a
+  notice when the conversation is recorded. A script that looks for `Straza governance active` has to
+  look for `Straza active`.
+- In a run without a screen, `claude -p` or `codex exec`, nobody is told about the recording at the start.
+- An agent without hooks, such as one in a pod or with the Python kit, gets its session from a managed
+  install even when you registered no hash. A hash that you do register is still enforced.
+- People remove a phone in the Straza app on that phone, and no longer on the self-service page. An
+  administrator revokes a lost phone in the console, on the **Approver devices** tab under Approvals.
+- strazad starts while your identity provider is down and keeps trying to reach it. The gauge
+  `straza_identity_provider_ready` shows the state.
+- With a `governance.captureRetention` under 30 days, the audit stream now keeps a record for 60 days, so
+  it can take more disk, up to `events.auditStreamMaxBytes`.
+- A machine that is offline for long keeps its newest 32 MiB of audit records, and `straza status` shows
+  how many were lost.
+
+### Fixed
+
+- A path rule also matches a file inside the agent's working folder by its full name. An agent started in
+  `/etc` could read `/etc/hosts` under a deny on `/etc/**`.
+- A path pattern for Windows may use either slash and either case of the drive letter, and a pattern may
+  hold letters such as `ž`.
+- With several windows of a coding tool open, the MCP calls of each window are recorded under its own
+  session. When you revoke the session of one window, its MCP calls stop too.
+- One refused or failed MCP call no longer ends the others of the same window. The agent reads the status
+  that a proxy or the server gave.
+- `straza mcp` also keeps trying at its start when a proxy answers with an error of its own, such as 521,
+  when the window's session ran out, and when the one server it serves is paused or waits for its secret.
+- After a restart of strazad, an unused window no longer starts a new session by itself.
+- When strazad refuses a session, every call of that window says why, and `straza doctor` shows it.
+- After a role change, the open windows of an agent that is connected through the Straza client learn
+  within seconds that their tools changed, also after a break and with more than one strazad replica.
+- `strazactl signing-keys` also names the Entra service app of the role groups when it says where to upload
+  a certificate. Without that upload the sync stopped.
+- A call to an MCP server that is paused, stopped or waits for its secret says so, and names who can fix
+  it.
+- A new secret for a running command or container server takes effect at once.
+- Two administrators who edit the same MCP server at once no longer undo each other. The second save is
+  refused, and the fields keep what was typed.
+- A large whole number in an MCP server's answer reaches the agent exactly. Before, one above 2^53 could
+  arrive off by one or more.
+- When a rule changes between holding a call and issuing a ticket, the next call opens a new request
+  instead of failing.
+- An approval request with a very long text reaches Slack, and a link to a request opens it even when it
+  is not among the newest 100.
+- An approved call whose credential is missing keeps its approval until the credential is there.
+- An approval shows the values of a long nested call whole when they fit, for example the names of 18
+  videos in one change.
+- When you may not decide an approval request, the refusal says who can.
+- When NATS loses audit records after a power failure, strazad finds them in its database and sends them
+  again. `straza_audit_resent_total` counts them.
+- When NATS cannot read a position it saved, the log names the step that fixes it.
+  [Doctor and logs](https://docs.straza.ai/guides/operate/doctor-and-logs/) has the commands.
+- On Postgres, when the node of one replica dies, the others go on within about a minute instead of 15
+  minutes or more.
+- strazad also deletes its copies of recorded text after `governance.captureRetention`, including those
+  on the audit stream and those a sink had parked.
+- The Overview opens fast with millions of stored sessions.
+- A console tab that was open during an upgrade reloads itself once.
+- The self-service page says when a sign-in to an MCP server has expired and offers to sign in again.
+- With the midPoint resource from this repository, a person who is assigned a Straza role again can sign
+  in again.
+  Read [Import the midPoint objects](https://docs.straza.ai/guides/connect-identity/midpoint/#import-the-midpoint-objects)
+  before you replace an older copy.
+
+### Security
+
+- A browser that was set up to approve still showed and answered approvals after its person had signed out.
+  It now does so only while that person is signed in to Straza there, and its notifications no longer name
+  the call. Phones work as before. If you wrote a client of the approver API that is no phone, it now has
+  to send the person's session in the `Straza-Session` header.
+- A client that sent many large requests, even without a valid token, could stop a strazad with 512 MiB
+  of memory within a second. strazad now reads and discards the rest of a refused request.
+- `Alice` and `alice` are one username now, at sign-in, over SCIM and in the Entra sync. Before, a name in
+  another case could become a second account that stayed active when the person was disabled.
+- On Codex CLI and Gemini CLI, the tools of a person's own MCP server named `straza` ran without a policy
+  decision. The client now denies them.
+- Straza refuses to publish a policy whose empty `match.roles` or `match.users` would make it apply to
+  everyone, and a rule whose `apps` or `tools` is empty. It also refuses a fraction in `priority` or in
+  the seconds of an approval, which it cut to a whole number before.
+- A call that waited for an approval is checked again before it runs, against the caller's roles, access
+  and the current policy.
+- An approval no longer counts after its approver is disabled, locked or deleted, or after the rule names
+  other approvers. A former sponsor's approval ends once the requester has another sponsor.
+- An approval counts only for a call with exactly the same numbers, even very long ones.
+- An approver sees invisible characters in a command or its arguments as escapes, for example `\uFE03`.
+- The preview of a held call masks more secrets, among them GitHub's fine-grained tokens, and shows each
+  path as the agent sent it.
+- When you disable a person or revoke a machine, it stops within a minute even when its connection had
+  died without notice. This needs the 2.6.0 client.
+- A session revoke reaches `straza mcp` and git in a plain terminal too, and the audit log records the MCP
+  calls the agent still tries. This needs the 2.6.0 client too.
+- When SCIM or Entra deactivates a person whom an administrator had already disabled, Straza removes their
+  stored sign-ins, tokens and password as for anyone else. For an account deactivated over SCIM before the
+  upgrade, send the deactivation again.
+- A SCIM request that deactivates a person takes effect even when Straza refuses another field of it.
+- strazad reads the signing keys of your identity provider again every ten minutes, so a key you remove
+  there stops signing people in. If somebody stole the key, also revoke the sessions that began under it.
+- A stored sign-in or token that someone removed no longer comes back through a renewal that was already
+  running.
+- When you change an agent's sponsor, its next call uses the new sponsor's connection.
+- With `capture.bodyStore.type: s3`, a text recorded with its secrets masked and the same text recorded
+  word for word no longer share one object. Texts that shared one before the upgrade still do, until the
+  bucket's lifecycle rule removes it.
+- The hash of a hook configuration that an administrator retired stays retired after a restart.
+- With several strazad replicas, a removed role stops working in a running session no later than its next
+  renewal. Before, it could go on for minutes.
+- A revoke that a client could not save, for example on a full disk, still holds after a restart of
+  `straza service`.
+- An MCP server's answer of many small values can no longer use up the pod's memory. With the chart's
+  512Mi, an answer of almost only single digits is dropped above about 7 MiB.
+- Only people who may change a server see the fingerprint of its secret.
+- A draft check says when a change sends a stored secret to a new place, for every kind of server.
+
 ## [2.5.0] - 2026-12-15
 
 Straza 2.5.0 lets you add a REST API as an MCP server from its OpenAPI file, with a shared secret,
@@ -1104,7 +1334,8 @@ The first public release.
 - Signed release archives for Linux, macOS and Windows, the container image
   `ghcr.io/strazahq/straza` and the Helm chart under `deploy/helm/straza`.
 
-[Unreleased]: https://github.com/strazahq/straza/compare/v2.5.0...HEAD
+[Unreleased]: https://github.com/strazahq/straza/compare/v2.6.0...HEAD
+[2.6.0]: https://github.com/strazahq/straza/compare/v2.5.0...v2.6.0
 [2.5.0]: https://github.com/strazahq/straza/compare/v2.4.0...v2.5.0
 [2.4.0]: https://github.com/strazahq/straza/compare/v2.3.0...v2.4.0
 [2.3.0]: https://github.com/strazahq/straza/compare/v2.2.0...v2.3.0

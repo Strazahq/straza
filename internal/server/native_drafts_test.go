@@ -307,6 +307,17 @@ func TestDraftingToolRefusedWithoutTheRole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The role goes from the store as the assignment route removes it,
+	// because a server rebuilds an entry of other roles than the token's
+	// from the store.
+	asg, err := r.app.store.Roles().ListAssignments(context.Background(), store.SubjectUser, joe.ID)
+	if err != nil || len(asg) != 1 {
+		t.Fatalf("joe's assignments = %v %v, want one", asg, err)
+	}
+	if err := r.app.store.Roles().Unassign(context.Background(), asg[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	r.app.resolver.Bump()
 	r.app.subjects.put(claims.Session, policy.Subject{User: "joe", Roles: []string{}}, time.Time{})
 	params, _ := json.Marshal(map[string]any{"name": "straza__draft_submit",
 		"arguments": map[string]any{"documents": []string{draftApp("weather", weatherURL, "The weather.")}}})
@@ -322,7 +333,7 @@ func TestDraftingToolRefusedWithoutTheRole(t *testing.T) {
 		t.Errorf("the record = %v, want a deny with the role sentence", rec)
 	}
 	for _, tool := range []string{nativeToolDraftSubmit, nativeToolDraftStatus} {
-		res := r.app.callNativeStraza(context.Background(), tool, json.RawMessage(`{"documents":["x"],"draft":"1"}`), claims)
+		res := r.app.callNativeStraza(context.Background(), tool, json.RawMessage(`{"documents":["x"],"draft":"1"}`), claims, nil)
 		want := strings.Replace(wantRoleRefusal, "straza__draft_submit", "straza__"+tool, 1)
 		if text := res.Content[0].(*mcp.TextContent).Text; !res.IsError || text != want {
 			t.Errorf("the handler of %s without the cached role answered %q", tool, text)
@@ -473,6 +484,40 @@ func TestDraftSubmitAndStatus(t *testing.T) {
 	}
 	if len(refused) == 0 || sc["next"] != fmt.Sprintf(wantStale, stID) {
 		t.Errorf("status of a stale draft = %v", sc)
+	}
+}
+
+// TestDraftStatusCarriesRules pins the rules of a folded line in what
+// straza__draft_status answers: an agent's draft that adds two rules to
+// guard, a set that binds the agent, reads one agent.guardrail line in the
+// set's own sentence, naming both rules in the order the draft writes them.
+func TestDraftStatusCarriesRules(t *testing.T) {
+	t.Parallel()
+	r := newDoorRig(t)
+	bot, tok := r.agent(t, "folder")
+	r.bindGuard(t, bot, r.root)
+	allow := func(id string) string {
+		return "    - id: " + id + "\n      events: [tool.pre]\n      tools: [file.read]\n      effect: allow\n"
+	}
+	text, isErr, sc := submit(t, r.base, tok, map[string]any{"documents": []string{draftSet("guard") + allow("read-b") + allow("read-a")}})
+	if isErr {
+		t.Fatalf("submit = %q", text)
+	}
+	id, _ := sc["draft"].(string)
+	r.awaitChecked(t, id)
+	_, _, sc = status(t, r.base, tok, id)
+	risks, _ := sc["risks"].([]any)
+	var lines []map[string]any
+	var rules []any
+	for _, f := range risks {
+		if line, _ := f.(map[string]any); line["code"] == "agent.guardrail" {
+			lines = append(lines, line)
+			rules, _ = line["rules"].([]any)
+		}
+	}
+	const sentence = "guard binds the agent that wrote this draft, and this draft adds or widens these rules in it."
+	if len(lines) != 1 || lines[0]["sentence"] != sentence || !slices.Equal(rules, []any{"read-b", "read-a"}) {
+		t.Errorf("the agent.guardrail lines of the status = %v, want one that reads %q with the rules read-b and read-a", lines, sentence)
 	}
 }
 

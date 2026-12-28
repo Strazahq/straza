@@ -49,14 +49,15 @@ func TestRecheckWhoseRequestEndsSaysWhy(t *testing.T) {
 			up.stall(t)
 
 			// A call dials the stopped server on the key the pass pings, and
-			// its dial stays in flight for the handshake's bound, the SDK's
-			// cancel notice and the DELETE.
+			// its dial stays in flight for twice the time the pass has.
+			rt.ConnectTimeout = 2 * shortPing
 			go func() {
 				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 				defer cancel()
 				_, _ = rt.Call(ctx, CallInput{Tool: "echo"})
 			}()
 			waitFor(t, 2*time.Second, "the call's handshake at the upstream", func() bool { return up.count("initialize") == 2 })
+			rt.ConnectTimeout = shortPing
 
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()

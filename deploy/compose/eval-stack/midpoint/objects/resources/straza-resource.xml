@@ -234,9 +234,33 @@
             <activation>
                 <!-- Native activation: the connector maps __ENABLE__ to the
                      SCIM `active` PATCH itself (never as a SCIM path).
-                     midPoint disable => active:false => Straza kill switch. -->
+                     midPoint disable => active:false => Straza kill switch.
+                     Losing the last role that carries the account deletes it,
+                     which Straza answers by deactivating the row it keeps.
+                     midPoint then finds that row and links it again, so a role
+                     assigned later meets an account that exists and is
+                     disabled. The status is therefore strong and is sent on
+                     every computation: the user's own status while a role
+                     assigns the account, and disabled while none does. A plain
+                     strong copy of the user's status would enable the linked
+                     account of a leaver whose midPoint user stays enabled. -->
                 <existence><outbound/></existence>
-                <administrativeStatus><outbound/></administrativeStatus>
+                <administrativeStatus>
+                    <outbound>
+                        <strength>strong</strength>
+                        <expression>
+                            <script>
+                                <code><![CDATA[
+import com.evolveum.midpoint.xml.ns._public.common.common_3.ActivationStatusType
+
+// input is the user's effective status. legal and assigned say whether a
+// role assigns the account.
+legal && assigned ? input : ActivationStatusType.DISABLED
+                                ]]></code>
+                            </script>
+                        </expression>
+                    </outbound>
+                </administrativeStatus>
             </activation>
             <correlation>
                 <correlators>

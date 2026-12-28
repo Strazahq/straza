@@ -95,7 +95,7 @@ describe("the confirm blocks", () => {
 
 describe("the publish body", () => {
   it("sends every key of a count block with each line's own name, for the count typed once", () => {
-    const body = publishBody(2, { ...VERDICT, risks: SETS }, acks({}, { [block(SETS).id]: " 3 " }));
+    const body = publishBody(2, { ...VERDICT, risks: SETS }, confirmBlocks(SETS), acks({}, { [block(SETS).id]: " 3 " }));
     expect(body).toEqual({
       revision: 2, risk_digest: VERDICT.risk_digest,
       ticked: ["k-set-a", "k-set-b", "k-set-c"],
@@ -104,25 +104,25 @@ describe("the publish body", () => {
   });
 
   it("sends every key of a ticked group and no text for its lines", () => {
-    const body = publishBody(2, { ...VERDICT, risks: WIDER }, acks({ [block(WIDER).id]: true }, {}));
+    const body = publishBody(2, { ...VERDICT, risks: WIDER }, confirmBlocks(WIDER), acks({ [block(WIDER).id]: true }, {}));
     expect(body).toEqual({ revision: 2, risk_digest: VERDICT.risk_digest, ticked: ["k-wide-x", "k-wide-y"], typed: {} });
   });
 
   it("echoes the keys of a verdict with no groups in its order, with each line's own text", () => {
     const [host, reach] = confirmBlocks(VERDICT.risks);
-    const body = publishBody(2, VERDICT, acks({ [reach.id]: true }, { [host.id]: " API.githubcopilot.com " }));
+    const body = publishBody(2, VERDICT, confirmBlocks(VERDICT.risks), acks({ [reach.id]: true }, { [host.id]: " API.githubcopilot.com " }));
     expect(body).toEqual({ revision: 2, risk_digest: VERDICT.risk_digest, ticked: ["k-host", "k-reach"], typed: { "k-host": "api.githubcopilot.com" } });
   });
 
   it("leaves out a block left, typed wrong or blocked", () => {
-    expect(publishBody(2, VERDICT, acks({}, {}))).toEqual({ revision: 2, risk_digest: VERDICT.risk_digest, ticked: [], typed: {} });
-    expect(publishBody(2, { ...VERDICT, risks: SETS }, acks({}, { [block(SETS).id]: "2" })).ticked).toEqual([]);
-    expect(publishBody(2, { ...VERDICT, risks: [CUT_RISK] }, acks({ [block([CUT_RISK]).id]: true }, { [block([CUT_RISK]).id]: "" })).ticked).toEqual([]);
+    expect(publishBody(2, VERDICT, confirmBlocks(VERDICT.risks), acks({}, {}))).toEqual({ revision: 2, risk_digest: VERDICT.risk_digest, ticked: [], typed: {} });
+    expect(publishBody(2, { ...VERDICT, risks: SETS }, confirmBlocks(SETS), acks({}, { [block(SETS).id]: "2" })).ticked).toEqual([]);
+    expect(publishBody(2, { ...VERDICT, risks: [CUT_RISK] }, confirmBlocks([CUT_RISK]), acks({ [block([CUT_RISK]).id]: true }, { [block([CUT_RISK]).id]: "" })).ticked).toEqual([]);
   });
 
   it("sends a verdict with no risks as an empty acknowledgment", () => {
     const v: DraftVerdict = { ...VERDICT, risks: [], risk_digest: "" };
-    expect(publishBody(3, v, acks({}, {}))).toEqual({ revision: 3, risk_digest: "", ticked: [], typed: {} });
+    expect(publishBody(3, v, [], acks({}, {}))).toEqual({ revision: 3, risk_digest: "", ticked: [], typed: {} });
   });
 });
 
@@ -272,12 +272,12 @@ describe("the documents of the items", () => {
   it("reads an App document's facts in the server page's words", () => {
     const facts = appFacts(manifestOf(GITHUB_APP) || {}, 20);
     expect(facts).toEqual([
+      ["Description", "GitHub's remote MCP server"],
       ["Transport", "Streamable HTTP"],
       ["Address", "https://api.githubcopilot.com/mcp/"],
       ["Type", "Each person's own token"],
       ["Sent as", "Authorization: Bearer <the person's token>"],
       ["Agents with nothing of their own", "Run on their sponsor's token once the sponsor allowed it."],
-      ["Description", "GitHub's remote MCP server"],
       ["Tools exposed", "All tools, including ones it adds later."],
       ["Rate limit", "20 calls per second, per session, the default."],
     ]);
@@ -300,6 +300,27 @@ describe("the documents of the items", () => {
     ]);
     expect(appFacts(rest, null).at(-1)).toEqual(["Rate limit", "The default for a REST API server."]);
     expect(appFacts({ ...rest, straza: { ...rest.straza, limits: { rps: 5 } } }, 20).at(-1)).toEqual(["Rate limit", "5 calls per second, per session."]);
+  });
+
+  // A reviewer reads for whom a token acts, and where it comes from, after
+  // the type of the credential.
+  const TOKENS: [string, object, [string, string][]][] = [
+    ["a client secret", { grant: "secret", tokenUrl: "https://login.bücher.example/token", clientId: "invoices" },
+      [["Proves itself with", "a client secret"], ["Token address", "https://login.xn--bcher-kva.example/token"], ["Client id", "invoices"], ["Scopes", "none"]]],
+    ["a private key with a subject", { grant: "assertion", tokenUrl: "https://oauth2.googleapis.com/token", clientId: "sa@p.iam.gserviceaccount.com", scopes: ["a", "b"], subject: "anna@example.com" },
+      [["Proves itself with", "a private key"], ["Token address", "https://oauth2.googleapis.com/token"], ["Client id", "sa@p.iam.gserviceaccount.com"], ["Scopes", "a b"], ["Subject", "anna@example.com"]]],
+    ["a token Straza signs", { grant: "self_signed", keyId: "2X9R4HXF34", issuer: "57246542", subject: "user", audience: "appstoreconnect-v1", claims: { tenant: "42", bid: "com.example.app" } },
+      [["Proves itself with", "a token Straza signs"], ["Key id", "2X9R4HXF34"], ["Issuer", "57246542"], ["Subject", "user"], ["Audience", "appstoreconnect-v1"], ["Fixed claims", "bid=com.example.app, tenant=42"]]],
+    ["a grant the console does not know", { grant: "mtls_bound" }, [["Proves itself with", "mtls_bound"]]],
+  ];
+  it.each(TOKENS)("reads a new server's own token with %s after its type", (_case, serviceToken, want) => {
+    const rest = { straza: { runtime: { kind: "rest", rest: { baseUrl: "https://api.example.com", tools: [] } }, credential: { kind: "service_token", serviceToken } } };
+    expect(appFacts(rest, 20).slice(2, -1)).toEqual([["Type", "Server's own token"], ...want, ["Sent as", "Authorization: Bearer <token>"]]);
+  });
+
+  it("reads a changed token address in its punycode form on both sides", () => {
+    const at = (tokenUrl: string) => ({ straza: { runtime: { kind: "rest" }, credential: { kind: "service_token", serviceToken: { grant: "secret", tokenUrl, clientId: "invoices" } } } });
+    expect(appRows(at("https://login.example.com"), at("https://login.bücher.example"))).toEqual([["Token address", "https://login.example.com", "https://login.xn--bcher-kva.example"]]);
   });
 
   const EXPOSED: [string, string[] | undefined, string | null][] = [

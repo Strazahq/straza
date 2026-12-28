@@ -16,6 +16,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -36,7 +37,7 @@ func TestMultiPodHA(t *testing.T) {
 
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		NoLog: true, NoSigs: true,
 	})
 	if err != nil {

@@ -184,10 +184,13 @@ func (a *App) handlePushSubscribe(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil || claims.Session == "" {
+		reason, known := pushRejection(raw, claims, err)
+		a.pushRefused.refuse(a.reqlog(r.Context()), reason, known)
 		apiError(w, http.StatusUnauthorized, "session token rejected")
 		return
 	}
 	if a.denylist.blocked(claims) {
+		a.pushRefused.refuse(a.reqlog(r.Context()), "session revoked", claims)
 		apiError(w, http.StatusUnauthorized, "session revoked")
 		return
 	}

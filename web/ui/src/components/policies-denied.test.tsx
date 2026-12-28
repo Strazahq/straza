@@ -11,12 +11,12 @@ import {
 } from "@/lib/harness-words";
 import { navigate } from "@/lib/router";
 import { readFailed } from "@/lib/say";
-import { snapshot } from "@/lib/session";
+import { mayWrite } from "@/lib/session";
 import { absTime } from "@/lib/words";
 
 vi.mock("@/lib/api", async (orig) => ({ ...(await orig<typeof import("@/lib/api")>()), listDefaultDenials: vi.fn() }));
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
-vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), snapshot: vi.fn() }));
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayWrite: vi.fn() }));
 
 const tool = (name: string, count: number, lastSeq: number, harnesses: string[]): DeniedTool => ({ name, harnesses, count, lastSeq, lastTime: "2026-11-11T08:00:00Z" });
 
@@ -37,7 +37,7 @@ const ready = () => waitFor(() => expect(document.querySelector("[data-denied]")
 describe("the Denied by default view", () => {
   beforeEach(() => {
     vi.mocked(listDefaultDenials).mockReset().mockResolvedValue(answer);
-    vi.mocked(snapshot).mockReturnValue({ user: "alice", roles: [], grants: "full", expiresIn: 300, sessionID: "s1" });
+    vi.mocked(mayWrite).mockReturnValue(true);
     vi.mocked(navigate).mockClear();
     take("policies-new");
     take("audit");
@@ -169,7 +169,7 @@ describe("the Denied by default view", () => {
   });
 
   it("offers no rule to a session that may not write policy", async () => {
-    vi.mocked(snapshot).mockReturnValue({ user: "joe", roles: [], grants: "audit:read", expiresIn: 300, sessionID: "s2" });
+    vi.mocked(mayWrite).mockReturnValue(false);
     mount();
     await ready();
     expect(screen.queryAllByRole("button", { name: new RegExp("^" + WRITE_RULE) })).toEqual([]);

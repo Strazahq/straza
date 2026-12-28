@@ -53,7 +53,7 @@ func TestGatewayHoldDeniedLookup(t *testing.T) {
 			app, _ := testApp(t)
 			log, buf := captureLogger()
 			ctx := ctxWithCapture(context.Background(), log, "gw-denied")
-			o := app.gateApproveWithin(ctx, tc.gate, authn.Claims{Session: "sess-1", Subject: "user-1"}, policy.Subject{User: "kim"}, ev, gatewayHoldDecision(), "", json.RawMessage(`{"key":"root"}`), approval.Object{}, tc.words, time.Second)
+			o := app.gateApproveWithin(ctx, tc.gate, authn.Claims{Session: "sess-1", Subject: "user-1"}, policy.Subject{User: "kim"}, ev, gatewayHoldDecision(), "", json.RawMessage(`{"key":"root"}`), approval.Object{}, tc.words, time.Second, sameAccess)
 			if o.reason != tc.wantReason || o.run != tc.wantRun || (tc.wantRef != "" && o.ref != tc.wantRef) || o.pending {
 				t.Errorf("outcome = %+v, want reason %q, run %v, ref %q", o, tc.wantReason, tc.wantRun, tc.wantRef)
 			}
@@ -95,7 +95,7 @@ func TestGatewayHoldDenialStands(t *testing.T) {
 		defer cancel()
 		e := ev
 		e.Args = json.RawMessage(args)
-		return app.gateApprove(cctx, app.approval, claims, policy.Subject{User: "kim"}, e, gatewayHoldDecision(), "", e.Args, approval.Object{}, false)
+		return app.gateApprove(cctx, app.approval, claims, policy.Subject{User: "kim"}, e, gatewayHoldDecision(), "", e.Args, approval.Object{}, false, sameAccess)
 	}
 
 	first := call(`{"key":"root"}`)

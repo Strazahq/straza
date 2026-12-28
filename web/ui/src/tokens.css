@@ -106,6 +106,7 @@
   --fs-caption: 13px;  /* labels, badges, table headers */
   --fs-dense:   14px;  /* table body */
   --fs-body:    15px;  /* prose */
+  --fs-read:    16px;  /* the text of a recorded conversation */
   --fs-section: 17px;  /* section headings */
   --fs-title:   20px;  /* page title */
   --fs-stat:    28px;  /* stat number */

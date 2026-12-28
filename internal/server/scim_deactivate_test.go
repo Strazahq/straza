@@ -38,6 +38,21 @@ func scimSend(t *testing.T, method, url, token, body string) (int, string, map[s
 	return resp.StatusCode, resp.Header.Get(requestIDHeader), out
 }
 
+// UpdateRenaming, the attribute write of a SCIM PUT and PATCH, fails while
+// "users.attributes" is armed, before it writes anything. While
+// "users.attributes.lost" is armed it commits and then answers the armed
+// error, as a commit whose answer the connection lost does.
+func (u faultUsers) UpdateRenaming(ctx context.Context, row store.User) (store.User, []string, error) {
+	if err := u.f.fault("users.attributes"); err != nil {
+		return store.User{}, nil, err
+	}
+	written, moved, err := u.UserRepo.UpdateRenaming(ctx, row)
+	if lost := u.f.fault("users.attributes.lost"); err == nil && lost != nil {
+		return written, moved, lost
+	}
+	return written, moved, err
+}
+
 // TestSCIMDeactivationCommitsWithItsRevocation pins the SCIM deactivation
 // an identity manager such as midPoint sends, a PATCH of active false, a PUT
 // with active false and a DELETE, which write the disabled status, the
@@ -92,6 +107,7 @@ func TestSCIMDeactivationCommitsWithItsRevocation(t *testing.T) {
 	}{
 		{name: "a healthy store"},
 		{name: "the status write is refused", arm: []string{"users.write"}, err: pgDown},
+		{name: "the attribute write and the status write are refused", arm: []string{"users.attributes", "users.write"}, err: pgDown},
 		{name: "the revocation row is refused", arm: []string{"revocations"}, err: pgDown},
 		{name: "the event is refused", arm: []string{"outbox:straza.revocation.user"}, err: pgDown},
 		{name: "a commit whose connection failed before its answer", arm: []string{"users.write.lost"}, err: lostConn, landed: true},
@@ -241,6 +257,150 @@ func TestSCIMDeactivationCommitsWithItsRevocation(t *testing.T) {
 	}
 }
 
+// TestSCIMDeactivationOutlivesTheAttributeWrite pins a SCIM PUT and PATCH
+// whose attribute write, which stands before the status write, fails. A
+// request that asks for active false still deactivates: the user is refused
+// and reads disabled, its session is revoked, and exactly one user.killed
+// record of origin scim says so. A request that does not ask for it changes
+// nothing. Either way the answer is a 500 that says what may not be stored
+// and to send the request again, one Error record names the user and the
+// cause, and the resend lands without a second user.killed record. A write
+// that was stored and lost its answer is a 200 with no Error record and one
+// user.update record that names every field, which the resend does not
+// repeat.
+func TestSCIMDeactivationOutlivesTheAttributeWrite(t *testing.T) {
+	t.Parallel()
+	log, buf := captureLogger()
+	app, base, fs := testAppFaultLog(t, log)
+	kim := seedIdentity(t, app)
+	grantAdmin(t, app, kim.ID)
+	token := mintProvisioningToken(t, base, loginDeviceFlow(t, base, "kim", "hunter2!"))
+	ctx := context.Background()
+	lostConn := &pgconn.PgError{Severity: "FATAL", Code: "08006", Message: "connection failure during the commit"}
+	patch := func(ops string) string {
+		return `{"schemas":["` + scim.SchemaPatch + `"],"Operations":[` + ops + `]}`
+	}
+	const (
+		off   = `{"op":"replace","path":"active","value":false}`
+		on    = `{"op":"replace","path":"active","value":true}`
+		title = `{"op":"replace","path":"title","value":"Engineer"}`
+	)
+	put := func(username, active string) string {
+		return `{"schemas":["` + scim.SchemaUser + `"],"userName":"` + username + `","externalId":"idm-` + username + `","title":"Engineer"` + active + `}`
+	}
+	notStored := func(id string) string {
+		return "The write to Straza's database failed, so the changes to this user may not be stored. " +
+			"Send the request again. If it fails again, the strazad log names the cause under user id " + id + "."
+	}
+	deactivatedOnly := func(id string) string {
+		return "The user is deactivated, but the write of the other changes in this request to Straza's database failed, so they may not be stored. " +
+			"Send the request again. If it fails again, the strazad log names the cause under user id " + id + "."
+	}
+	for i, tc := range []struct {
+		name, method, body string // body "" is put with active
+		active             string
+		arm                string
+		err                error
+		ends               bool // the request deactivates the user
+		title              string
+		stored             bool // the failed attribute write was stored
+	}{
+		{name: "PATCH active false", method: http.MethodPatch, body: patch(off), arm: "users.attributes", err: pgDown, ends: true},
+		{name: "PATCH active false and a title", method: http.MethodPatch, body: patch(title + "," + off), arm: "users.attributes", err: pgDown, ends: true, title: "Engineer"},
+		{name: "PATCH active false whose attribute commit lost its answer", method: http.MethodPatch, body: patch(title + "," + off), arm: "users.attributes.lost", err: lostConn, ends: true, title: "Engineer", stored: true},
+		{name: "PATCH of a title whose commit lost its answer", method: http.MethodPatch, body: patch(title), arm: "users.attributes.lost", err: lostConn, title: "Engineer", stored: true},
+		{name: "PUT with active false whose attribute commit lost its answer", method: http.MethodPut, active: `,"active":false`, arm: "users.attributes.lost", err: lostConn, ends: true, title: "Engineer", stored: true},
+		{name: "PUT with active false", method: http.MethodPut, active: `,"active":false`, arm: "users.attributes", err: pgDown, ends: true, title: "Engineer"},
+		{name: "PUT with active false and data the store refuses", method: http.MethodPut, active: `,"active":"False"`, arm: "users.attributes", err: store.ErrInvalidData, ends: true, title: "Engineer"},
+		{name: "PATCH of a title", method: http.MethodPatch, body: patch(title), arm: "users.attributes", err: pgDown, title: "Engineer"},
+		{name: "PATCH active true", method: http.MethodPatch, body: patch(on), arm: "users.attributes", err: pgDown},
+		{name: "PATCH active false that a later operation takes back", method: http.MethodPatch, body: patch(off + "," + on), arm: "users.attributes", err: pgDown},
+		{name: "PUT with active true", method: http.MethodPut, active: `,"active":true`, arm: "users.attributes", err: pgDown, title: "Engineer"},
+		{name: "PUT without active", method: http.MethodPut, arm: "users.attributes", err: pgDown, title: "Engineer"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			username := fmt.Sprintf("half%d", i)
+			body := tc.body
+			if body == "" {
+				body = put(username, tc.active)
+			}
+			id := scimCreateUser(t, base, token, `{"schemas":["`+scim.SchemaUser+`"],"userName":"`+username+`","externalId":"idm-`+username+`","active":true}`)
+			session, _ := storedSession(t, app, id, "", "console")
+			// holds checks who the user is after the request and what was
+			// recorded about it.
+			holds := func(when string) {
+				t.Helper()
+				status, sessionStatus, records := store.UserActive, store.SessionActive, 0
+				if tc.ends {
+					status, sessionStatus, records = store.UserDisabled, store.SessionRevoked, 1
+				}
+				if row, err := app.store.Users().GetByID(ctx, id); err != nil || row.Status != status {
+					t.Errorf("%s: the user reads %q (%v), want %s", when, row.Status, err, status)
+				}
+				if ses, err := app.store.Sessions().GetByID(ctx, session); err != nil || ses.Status != sessionStatus {
+					t.Errorf("%s: the user's session is %q (%v), want %s", when, ses.Status, err, sessionStatus)
+				}
+				if app.denylist.userBlocked(id) != tc.ends {
+					t.Errorf("%s: this server refuses the user = %v, want %v", when, !tc.ends, tc.ends)
+				}
+				killed := eventsNaming(t, app, "straza.audit.identity", "user", id)
+				if len(killed) != records {
+					t.Errorf("%s: straza.audit.identity records = %v, want %d", when, killed, records)
+				}
+				for _, rec := range killed {
+					if rec["action"] != "user.killed" || rec["origin"] != "scim" || rec["reason"] != "deactivated via SCIM" {
+						t.Errorf("%s: record = %v, want user.killed of origin scim", when, rec)
+					}
+				}
+				updates := 0
+				for _, rec := range eventsNaming(t, app, "straza.audit.admin", "user", id) {
+					if changed, _ := rec["changed"].([]any); rec["action"] == actionUserUpdate && slices.Contains(changed, any("status")) {
+						updates++
+					}
+				}
+				if updates != records {
+					t.Errorf("%s: user.update records that name the status = %d, want %d", when, updates, records)
+				}
+				titled := 0
+				for _, rec := range eventsNaming(t, app, "straza.audit.admin", "user", id) {
+					if changed, _ := rec["changed"].([]any); rec["action"] == actionUserUpdate && slices.Contains(changed, any("title")) {
+						titled++
+					}
+				}
+				if tc.stored && titled != 1 {
+					t.Errorf("%s: user.update records that name the title = %d, want 1", when, titled)
+				}
+			}
+			buf.Reset()
+			fs.arm(tc.arm, tc.err)
+			code, _, out := scimSend(t, tc.method, base+"/scim/v2/Users/"+id, token, body)
+			fs.disarm()
+			want := notStored(id)
+			if tc.ends {
+				want = deactivatedOnly(id)
+			}
+			if tc.stored {
+				if recs := errorRecords(buf); code != http.StatusOK || out["title"] != tc.title || len(recs) != 0 {
+					t.Errorf("%s = %d %v with the Error records %q, want 200 with the title and none", tc.name, code, out, recs)
+				}
+			} else if code != http.StatusInternalServerError || out["detail"] != want {
+				t.Errorf("%s = %d %v, want 500 with the detail %q", tc.name, code, out, want)
+			}
+			if recs := errorRecords(buf); !tc.stored && (len(recs) != 1 || !strings.Contains(recs[0], "user="+id) || !strings.Contains(recs[0], tc.err.Error())) {
+				t.Errorf("Error records = %q, want one that names the user and %q", recs, tc.err)
+			}
+			holds("after the failure")
+			if code, _, out := scimSend(t, tc.method, base+"/scim/v2/Users/"+id, token, body); code != http.StatusOK {
+				t.Fatalf("the resend = %d %v, want 200", code, out)
+			}
+			holds("after the resend")
+			if row, err := app.store.Users().GetByID(ctx, id); err != nil || row.Title != tc.title {
+				t.Errorf("the title reads %q (%v) after the resend, want %q", row.Title, err, tc.title)
+			}
+		})
+	}
+}
+
 // TestSCIMDeactivationPastTheBound pins the one record of a SCIM
 // deactivation whose write answers only after adminWriteBound: the answer
 // is the bound's SCIM 503, and the request leaves exactly one Error record
@@ -304,9 +464,9 @@ func TestSCIMDeactivationPastTheBound(t *testing.T) {
 	}
 }
 
-// beforeGrantList is the point where a leavingStore runs an armed hook
-// before a read of a user's own credential rows.
-const beforeGrantList = "before grant list"
+// beforeGrantRemoval is the point where a leavingStore runs an armed hook
+// before the statement that removes a user's own credential rows.
+const beforeGrantRemoval = "before grant removal"
 
 func (s *leavingStore) Credentials() store.CredentialRepo {
 	return leavingCredentials{s.Store.Credentials(), s}
@@ -317,24 +477,22 @@ type leavingCredentials struct {
 	s *leavingStore
 }
 
-func (c leavingCredentials) ListByOwner(ctx context.Context, scope, owner string) ([]store.Credential, error) {
-	if scope == store.CredScopeUser {
-		if err := c.s.run(ctx, beforeGrantList); err != nil {
-			return nil, err
-		}
+func (c leavingCredentials) DeleteByOwner(ctx context.Context, scope, owner string) ([]store.Credential, error) {
+	if err := c.s.run(ctx, beforeGrantRemoval); err != nil {
+		return nil, err
 	}
-	return c.CredentialRepo.ListByOwner(ctx, scope, owner)
+	return c.CredentialRepo.DeleteByOwner(ctx, scope, owner)
 }
 
-// TestSCIMDeactivationOnAHungGrantList pins the bound of the grant removal
+// TestSCIMDeactivationOnAHungGrantRemoval pins the bound of the grant removal
 // that follows a clean SCIM deactivation. A store that stops answering the
-// read of the user's grants holds the request only until that removal's own
-// bound, auditInsertTimeout, ends the read, so the answer is the write
+// delete of the user's grants holds the request only until that removal's own
+// bound, auditInsertTimeout, ends the delete, so the answer is the write
 // bound's SCIM 503 after about adminWriteBound plus auditInsertTimeout. The
-// read sees a deadline, and the kill switch before it has run: the user
+// delete sees a deadline, and the kill switch before it has run: the user
 // reads disabled with one user.killed record. It shrinks the bound, so it
 // does not run in parallel.
-func TestSCIMDeactivationOnAHungGrantList(t *testing.T) {
+func TestSCIMDeactivationOnAHungGrantRemoval(t *testing.T) {
 	old := adminWriteBound
 	adminWriteBound = 300 * time.Millisecond
 	t.Cleanup(func() { adminWriteBound = old })
@@ -345,7 +503,7 @@ func TestSCIMDeactivationOnAHungGrantList(t *testing.T) {
 	id := scimCreateUser(t, base, token, `{"schemas":["`+scim.SchemaUser+`"],"userName":"hang","externalId":"idm-hang","active":true}`)
 	grantUserApp(t, app, "gh-hang", id)
 	var bounded atomic.Bool
-	ls.arm(beforeGrantList, func(ctx context.Context) error {
+	ls.arm(beforeGrantRemoval, func(ctx context.Context) error {
 		_, ok := ctx.Deadline()
 		bounded.Store(ok)
 		return untilBound(ctx)
@@ -355,13 +513,13 @@ func TestSCIMDeactivationOnAHungGrantList(t *testing.T) {
 		`{"schemas":["`+scim.SchemaPatch+`"],"Operations":[{"op":"replace","path":"active","value":false}]}`)
 	took := time.Since(start)
 	if detail, _ := out["detail"].(string); code != http.StatusServiceUnavailable || !strings.Contains(detail, "did not finish within") {
-		t.Errorf("PATCH whose grant list hangs = %d %v, want the bound's 503", code, out)
+		t.Errorf("PATCH whose grant removal hangs = %d %v, want the bound's 503", code, out)
 	}
 	if limit := adminWriteBound + auditInsertTimeout + 2*time.Second; took > limit {
-		t.Errorf("PATCH whose grant list hangs answered after %v, want within %v", took, limit)
+		t.Errorf("PATCH whose grant removal hangs answered after %v, want within %v", took, limit)
 	}
 	if !bounded.Load() {
-		t.Error("the grant list ran on a context without a deadline")
+		t.Error("the grant removal ran on a context without a deadline")
 	}
 	if row, err := app.store.Users().GetByID(context.Background(), id); err != nil || row.Status != store.UserDisabled {
 		t.Errorf("the user reads %q (%v), want disabled", row.Status, err)

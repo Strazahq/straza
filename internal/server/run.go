@@ -7,12 +7,14 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events"
 	"github.com/strazahq/straza/internal/spine"
 	"github.com/strazahq/straza/internal/version"
 )
@@ -30,9 +32,14 @@ func (a *App) Run(ctx context.Context) error {
 	spoolDone := make(chan struct{})
 	go func() { a.runAuditSpool(spoolCtx); close(spoolDone) }() // #nosec G118
 	stopAudit := func() { stopSpool(); <-spoolDone }
-	go a.runRelay(ctx)     // #nosec G118
-	go a.runManager(ctx)   // #nosec G118
-	go a.runRefresher(ctx) // #nosec G118 (OAuth grant rotation)
+	a.warnNameVariants(ctx)
+	go a.runRelay(ctx) // #nosec G118
+	// The manager ends with ctx, and Run ends it itself when a listener dies.
+	// Both stop paths wait for it in awaitManager.
+	mgrCtx, stopManager := context.WithCancel(ctx)
+	defer stopManager()
+	managerDone := make(chan struct{})
+	go func() { a.runManager(mgrCtx); close(managerDone) }() // #nosec G118
 	// The recorders end with ctx, and Run ends them itself when a listener
 	// dies, so both stop paths wait for the pass a recorder is in.
 	recCtx, stopRecorders := context.WithCancel(ctx)
@@ -41,16 +48,23 @@ func (a *App) Run(ctx context.Context) error {
 	a.goRecorder(recCtx, a.runKeyRotation)    // signing key reload and rotation, control plane
 	a.goRecorder(recCtx, a.runDraftsChecker)  // drafts checker, control plane
 	a.goRecorder(recCtx, a.runObjects)        // object lists, control plane
+	a.goRecorder(recCtx, a.runRefresher)      // OAuth grant rotation, control plane
+	a.goRecorder(recCtx, a.runAuditGaps)      // records the event bus lost, control plane
+	a.goRecorder(recCtx, a.runStreamPurge)    // recorded text in NATS, control plane
 	if a.watcher != nil {
 		go a.runAppsWatcher(ctx) // #nosec G118
 	}
 	if a.cfg.Identity.Entra.Enabled() {
 		a.goRecorder(recCtx, a.runEntraSync) // role groups in Entra, control plane
 	}
+	if a.external != nil {
+		go a.runIdentityProvider(ctx) // #nosec G118 (discovery and signing keys of the identity provider, control plane)
+	}
 	go a.runAuditConsumer(ctx)        // #nosec G118
 	go a.runConversationConsumer(ctx) // #nosec G118 (conversation-turns read model, capture)
 	go a.runRetentionJanitor(ctx)     // #nosec G118 (retention janitors, control plane)
 	go a.runDecisionCount(ctx)        // #nosec G118 (hourly decision count, control plane)
+	go a.runCallFollow(ctx)           // #nosec G118 (tool calls of recorded conversations, control plane)
 	go a.runRevocationConsumer(ctx)   // #nosec G118
 	go a.runConvergeConsumer(ctx)     // #nosec G118
 	go a.runApprovalService(ctx)      // #nosec G118
@@ -97,6 +111,7 @@ func (a *App) Run(ctx context.Context) error {
 	// the discovery base, and the default enroll target all stand on it.
 	a.log.Info("strazad serving", "addr", a.Addr(), "profile", a.cfg.Profile,
 		"publicUrl", a.cfg.Server.PublicURL, "tls", useTLS, "version", version.Version)
+	a.showFirstStart()
 
 	drain := func() error {
 		var first error
@@ -118,6 +133,7 @@ func (a *App) Run(ctx context.Context) error {
 				err = e
 			}
 		}
+		awaitManager(shutdownCtx, managerDone)
 		<-recorded
 		stopAudit()
 		a.close()
@@ -132,6 +148,7 @@ func (a *App) Run(ctx context.Context) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		stopRecorders()
+		stopManager()
 		recorded := a.drainRecorders()
 		_ = a.http.Shutdown(shutdownCtx)
 		if a.approverHTTP != nil {
@@ -140,6 +157,7 @@ func (a *App) Run(ctx context.Context) error {
 		for i := 0; i < serving-1; i++ {
 			<-errCh //nolint:errcheck // the sibling answers http.ErrServerClosed after the Shutdown above, and the first error is the one returned
 		}
+		awaitManager(shutdownCtx, managerDone)
 		<-recorded
 		stopAudit()
 		a.close()
@@ -161,6 +179,25 @@ func (a *App) close() {
 	}
 }
 
+// managerStopGrace is how long a stop waits for the manager once the
+// listeners are down. A server that answers takes far less, and one that hangs
+// would only keep strazad from starting again.
+const managerStopGrace = 2 * time.Second
+
+// awaitManager waits until the manager has stopped, so that each remote MCP
+// server hears that its sessions ended before the process does. It waits at
+// most managerStopGrace, and never past the end of ctx, the time the
+// listeners have to shut down. The calls that were running hold their session
+// open until they end, and the listeners' shutdown has waited for those.
+func awaitManager(ctx context.Context, stopped <-chan struct{}) {
+	ctx, cancel := context.WithTimeout(ctx, managerStopGrace)
+	defer cancel()
+	select {
+	case <-stopped:
+	case <-ctx.Done():
+	}
+}
+
 // recorderDrainTimeout bounds how long a stop waits for the recorders: the
 // two bounded tries of one record insert, and a margin.
 const recorderDrainTimeout = 2*auditInsertTimeout + 2*time.Second
@@ -168,7 +205,8 @@ const recorderDrainTimeout = 2*auditInsertTimeout + 2*time.Second
 // goRecorder starts a worker whose pass changes the store and then writes
 // the chained record of that change. A stop waits for these workers in
 // drainRecorders, so one that arrives between the two steps does not lose
-// the record.
+// the record. The refresher counts as one, because a sign-in it renewed is
+// lost when the renewed value is not written.
 func (a *App) goRecorder(ctx context.Context, run func(context.Context)) {
 	a.recorders.Add(1)
 	go func() { // #nosec G118 -- a process-lifetime worker that Run waits for
@@ -275,39 +313,64 @@ func (a *App) runAppsWatcher(ctx context.Context) {
 	a.watcher.Run(ctx)
 }
 
-// The Error lines of an audit or conversation consumer that stopped.
+// The Error lines of an audit or conversation consumer that stopped, and of
+// one whose saved position NATS cannot read. The line of a sink takes its
+// name, its stream twice and the folder of its position.
 const (
 	auditConsumerStopped = "The audit consumer stopped at an error and is started again. " +
 		"Records in the stream STRAZA_AUDIT wait there. If this line repeats, check that NATS is reachable and that the stream exists. " +
 		"strazad makes the stream only when it starts, so restart strazad when the stream is gone. " +
-		"Records that were in a deleted stream and not yet chained are lost to the chain. " +
+		"Records that were in a deleted stream and not yet chained are sent again once the stream is back. " +
 		"Where NATS runs inside strazad, restart strazad too."
 	conversationConsumerStopped = "The conversation consumer stopped at an error and is started again. " +
 		"Prompts and replies in the stream STRAZA_AUDIT wait there. If this line repeats, check that NATS is reachable and that the stream exists. " +
 		"strazad makes the stream only when it starts, so restart strazad when the stream is gone. " +
 		"Prompts and replies that were in a deleted stream and not yet stored are lost to the transcripts. " +
 		"Where NATS runs inside strazad, restart strazad too."
+	auditConsumerUnreadable = "The audit consumer cannot start, because NATS cannot read the position it saved for it. " +
+		"Records wait in the stream STRAZA_AUDIT and none is lost. " +
+		"Make sure that the NATS volume has free space, then move the folder streams/STRAZA_AUDIT/obs/audit-chain away from it. " +
+		"strazad then makes the consumer again by itself and skips the records that it has already."
+	conversationConsumerUnreadable = "The conversation consumer cannot start, because NATS cannot read the position it saved for it. " +
+		"Recorded prompts and replies wait in the stream STRAZA_AUDIT and none is lost. " +
+		"Make sure that the NATS volume has free space, then move the folder streams/STRAZA_AUDIT/obs/conversation-turns away from it. " +
+		"strazad then makes the consumer again by itself and skips the ones that it has already."
+	sinkUnreadable = "The sink %s cannot start, because NATS cannot read the position it saved for it. " +
+		"Its events wait in the stream %s. " +
+		"Make sure that the NATS volume has free space, then move the folder streams/%s/obs/%s away from it. " +
+		"strazad then makes the consumer again by itself, and the sink sends its receiver everything again that the stream still holds."
 )
 
 // runAuditConsumer consumes the audit stream into the hash-chained audit_log.
 func (a *App) runAuditConsumer(ctx context.Context) {
-	restartConsumer(ctx, a.log, auditConsumerStopped, time.Second, time.Now, a.auditCons.Run)
+	restartConsumer(ctx, a.log, consumerLine(auditConsumerStopped, auditConsumerUnreadable), time.Second, time.Now, a.auditCons.Run)
+}
+
+// consumerLine answers which Error line a consumer that stopped at an error
+// gets: unreadable when NATS cannot read its saved position, else stopped.
+func consumerLine(stopped, unreadable string) func(error) string {
+	return func(err error) string {
+		if events.ConsumerStateUnreadable(err) {
+			return unreadable
+		}
+		return stopped
+	}
 }
 
 // runConversationConsumer maintains the conversation-turns read model (capture).
 func (a *App) runConversationConsumer(ctx context.Context) {
-	restartConsumer(ctx, a.log, conversationConsumerStopped, time.Second, time.Now, a.turnsCons.Run)
+	restartConsumer(ctx, a.log, consumerLine(conversationConsumerStopped, conversationConsumerUnreadable), time.Second, time.Now, a.turnsCons.Run)
 }
 
 // restartConsumer runs run until ctx is done. When run returns before ctx
-// is done, it logs msg at Error with the error and the backoff, and runs it
-// again after the backoff. The backoff starts at pause and doubles while it
-// is under thirty times pause, so a pause of one second grows to 32 seconds
-// as the revocation consumer's does. A run that lasted one minute or longer
-// by now sets the backoff back to pause. A second run is sound for both
-// consumers: each binds its durable JetStream consumer again, and the
-// stream keeps every unacked record.
-func restartConsumer(ctx context.Context, log *slog.Logger, msg string, pause time.Duration, now func() time.Time, run func(context.Context) error) {
+// is done, it logs what line answers for the error at Error, with the error
+// and the backoff, and runs it again after the backoff. The backoff starts at
+// pause and doubles while it is under thirty times pause, so a pause of one
+// second grows to 32 seconds as the revocation consumer's does. A run that
+// lasted one minute or longer by now sets the backoff back to pause. A second
+// run is sound for both consumers: each binds its durable JetStream consumer
+// again, and the stream keeps every unacked record.
+func restartConsumer(ctx context.Context, log *slog.Logger, line func(error) string, pause time.Duration, now func() time.Time, run func(context.Context) error) {
 	backoff := pause
 	for {
 		start := now()
@@ -320,7 +383,7 @@ func restartConsumer(ctx context.Context, log *slog.Logger, msg string, pause ti
 		if now().Sub(start) >= time.Minute {
 			backoff = pause
 		}
-		log.Error(msg, "err", err, "backoff", backoff)
+		log.Error(line(err), "err", err, "backoff", backoff)
 		select {
 		case <-ctx.Done():
 			return
@@ -332,31 +395,44 @@ func restartConsumer(ctx context.Context, log *slog.Logger, msg string, pause ti
 	}
 }
 
-// runRetentionJanitor runs the hourly retention purges, the transcript
-// storage watermark pass and the prune of the hourly decision count
-// (control plane).
+// runRetentionJanitor runs retentionPass at the start and then every hour.
 func (a *App) runRetentionJanitor(ctx context.Context) {
-	retention := a.cfg.EffectiveCaptureRetention()
-	outboxRetention := a.cfg.EffectiveOutboxBulkRetention()
 	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
-		if n, err := a.store.Conversations().PurgeBefore(ctx, time.Now().Add(-retention)); err == nil && n > 0 {
-			a.log.Info("transcript retention purge", "turns", n)
-		}
-		a.transcriptWatermarkPass(ctx)
-		// Published bulk outbox rows: chain + read models hold
-		// the records; control rows stay (the change feed reads them).
-		if n, err := a.store.Outbox().PruneBulkPublished(ctx, time.Now().Add(-outboxRetention)); err == nil && n > 0 {
-			a.log.Info("outbox bulk prune", "rows", n)
-		}
-		a.pruneDecisionCount(ctx)
+		a.retentionPass(ctx, time.Now())
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		}
 	}
+}
+
+// outboxPruneFailedMsg is the line of a pass that could not delete the copy
+// of the recorded text in events_outbox.
+const outboxPruneFailedMsg = "The published audit events could not be deleted from events_outbox, where recorded text would outlive governance.captureRetention. " +
+	"The next pass, one hour on, tries again. If this line repeats, check that the database answers."
+
+// retentionPass runs the retention purges of the database as of now, the
+// transcript storage watermark pass and the prune of the hourly decision
+// count. The outbox holds copies of recorded text, so it keeps them no longer
+// than the turns are kept. runStreamPurge deletes the copies in NATS.
+func (a *App) retentionPass(ctx context.Context, now time.Time) {
+	retention := a.cfg.EffectiveCaptureRetention()
+	cutoff := now.Add(-retention)
+	a.purgeTranscripts(ctx, cutoff)
+	a.transcriptWatermarkPass(ctx)
+	// Control rows stay, because the change feed reads them.
+	kept := min(a.cfg.EffectiveOutboxBulkRetention(), retention)
+	if n, err := a.pruneOutbox(ctx, now.Add(-kept)); err != nil {
+		if ctx.Err() == nil {
+			a.log.Warn(outboxPruneFailedMsg, "err", err)
+		}
+	} else if n > 0 {
+		a.log.Info("outbox bulk prune", "rows", n)
+	}
+	a.pruneDecisionCount(ctx)
 }
 
 // runRevocationConsumer keeps the kill-switch consumer alive with backoff.
@@ -462,13 +538,15 @@ func (a *App) runSentinel(ctx context.Context) {
 func (a *App) runSink(ctx context.Context, runner *spine.SinkRunner) {
 	// Sinks restart like the revocation consumer: the durable cursor
 	// means a restart resumes exactly where it stopped (no loss).
+	line := consumerLine("sink runner stopped; restarting",
+		fmt.Sprintf(sinkUnreadable, runner.SinkName(), runner.Stream(), runner.Stream(), runner.Durable()))
 	backoff := time.Second
 	for {
 		err := runner.Run(ctx)
 		if ctx.Err() != nil {
 			return
 		}
-		a.log.Error("sink runner stopped; restarting", "sink", runner.Label(), "err", err, "backoff", backoff)
+		a.log.Error(line(err), "sink", runner.Label(), "err", err, "backoff", backoff)
 		select {
 		case <-ctx.Done():
 			return

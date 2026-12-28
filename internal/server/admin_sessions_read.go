@@ -108,7 +108,7 @@ func (a *App) sessionRows(ctx context.Context, sessions []store.Session) ([]sess
 	out := make([]sessionPayload, len(sessions))
 	for i, s := range sessions {
 		out[i] = sessionPayload{ID: s.ID, UserID: s.UserID, Waiting: waiting[s.ID],
-			Harness: joinHarness(s.HarnessName, s.HarnessVersion), ClientVersion: s.ClientVersion, ClientCommit: s.ClientCommit, Host: s.Host, Folder: s.Folder, Attestation: s.AttestationLevel,
+			Harness: joinHarness(s.HarnessName, s.HarnessVersion), ClientVersion: s.ClientVersion, ClientCommit: s.ClientCommit, Host: s.Host, Folder: s.Folder, Conversation: s.Conversation, Attestation: s.AttestationLevel,
 			Status: s.Status, StartedAt: s.StartedAt, LastSeen: s.LastSeen}
 		if u, ok := owners[s.UserID]; ok {
 			out[i].Username, out[i].UserKind, out[i].Sponsor = u.Username, u.Kind(), u.Sponsor

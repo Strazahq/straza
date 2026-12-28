@@ -9,6 +9,7 @@ import (
 	"runtime/debug"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/spine"
@@ -88,10 +89,14 @@ func TestAuditIngestBacklogGate(t *testing.T) {
 // records back for its byte budget, an upload answers 429 with Retry-After
 // and stores nothing, and once the relay caught up the same upload answers
 // 200. The relay goes into debt the way it does in production, through one
-// pass over rows whose bytes are more than its budget for one second.
+// pass over rows whose bytes are more than its budget for one second. Its
+// clock moves only when the test moves it, so the hold lasts as long as the
+// checks of it take.
 func TestAuditIngestRelayHeld(t *testing.T) {
 	t.Parallel()
-	app, base := testApp(t) // the test config turns the rate and backlog gates off
+	clk := &edgeClock{t: time.Now()}
+	// The test config turns the rate and backlog gates off.
+	app, base := testAppPreRun(t, []func(*App){func(a *App) { a.relay.SetClock(clk.now) }})
 	seedIdentity(t, app)
 	token, _ := checkinToken(t, app, base)
 
@@ -122,6 +127,7 @@ func TestAuditIngestRelayHeld(t *testing.T) {
 		t.Fatal("the upload refused with 429 was stored")
 	}
 
+	clk.set(clk.now().Add(time.Minute))
 	waitFor(t, "the relay catches up", func() bool { return !app.relay.Held() })
 	if resp := postBatch(t, base, token); resp.StatusCode != http.StatusOK {
 		t.Fatalf("upload after the relay caught up = %d, want 200", resp.StatusCode)

@@ -24,11 +24,15 @@ import (
 type subjectCache struct {
 	mu sync.RWMutex
 	m  map[string]cachedSubject // session id → subject
-	// misses remembers per session a rebuild that produced no hit, and
-	// rebuilding holds the one rebuild in flight per session, closed when
-	// it ends (subject_rebuild.go). putIf and every drop clear a miss.
-	misses     map[string]rebuildMiss
+	// misses remembers per session, by token id, each rebuild for a token
+	// that produced no hit, and rebuilding holds the one rebuild in flight
+	// per session, closed when it ends (subject_rebuild.go). Every drop
+	// clears the misses of the session's tokens.
+	misses     map[string]map[string]rebuildMiss // session id → token id → miss
 	rebuilding map[string]chan struct{}
+	// missCount is how many misses misses holds over every session, which
+	// every add and every delete keeps.
+	missCount int
 	// now is the clock that roles resolve on at check-in and that ends a
 	// cached subject at its edge. Tests replace it before the server runs.
 	now func() time.Time
@@ -61,7 +65,7 @@ type sessionFacts struct {
 }
 
 func newSubjectCache() *subjectCache {
-	return &subjectCache{m: map[string]cachedSubject{}, misses: map[string]rebuildMiss{},
+	return &subjectCache{m: map[string]cachedSubject{}, misses: map[string]map[string]rebuildMiss{},
 		rebuilding: map[string]chan struct{}{}, now: time.Now}
 }
 
@@ -81,7 +85,9 @@ func (c *subjectCache) put(sessionID string, s policy.Subject, until time.Time) 
 // whether there was one, and whether it cached e. An apply drops sessions
 // under the same lock after it bumped the resolution epoch, so a check-in
 // whose ok compares the epoch it resolved in never caches roles that an
-// apply dropped while they were read.
+// apply dropped while they were read. It keeps the misses of the session's
+// tokens, because a rebuild caches through it too, and a check-in mints a
+// token that has none.
 func (c *subjectCache) putIf(sessionID string, e cachedSubject, ok func() bool) (policy.Subject, bool, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -90,7 +96,6 @@ func (c *subjectCache) putIf(sessionID string, e cachedSubject, ok func() bool) 
 	}
 	prev, had := c.m[sessionID]
 	c.m[sessionID] = e
-	delete(c.misses, sessionID)
 	return prev.sub, had, true
 }
 
@@ -124,8 +129,9 @@ func (c *subjectCache) live(e cachedSubject) bool {
 // edge rule of get, only while the entry holds the roles the token's rol
 // claim hashes and the Entra agent id its eai claim names. A token minted
 // for other roles or another id, by a check-in on another replica after
-// either changed, reads as missing, so the request path answers its
-// check-in-again 401 and never serves a subject the token does not carry.
+// either changed, reads as missing, so the request path rebuilds the entry
+// or answers its check-in-again 401, and never serves a subject the token
+// does not carry.
 func (c *subjectCache) forToken(claims authn.Claims) (cachedSubject, bool) {
 	e, ok := c.lookup(claims.Session)
 	if !ok || e.rolesHash != claims.RolesHash || e.facts.entraAgentID != claims.EntraAgentID {
@@ -137,13 +143,37 @@ func (c *subjectCache) forToken(claims authn.Claims) (cachedSubject, bool) {
 func (c *subjectCache) drop(sessionID string) {
 	c.mu.Lock()
 	delete(c.m, sessionID)
-	delete(c.misses, sessionID)
+	c.forgetSessionMissesLocked(sessionID)
 	c.mu.Unlock()
 }
 
-// dropHolding drops every cached subject whose roles hold one of roles and
+// rolesMoved is the edge of an entry that expire ended, before any time a
+// server's clock can show, so no setting of that clock revives it.
+var rolesMoved = time.Unix(0, 0)
+
+// expire ends the session's cached subject and forgets the misses of its
+// tokens, after the roles it holds changed. Every reader takes the entry for
+// missing from now on, as after a drop, and the entry stays only for putIf,
+// so that the check-in or rebuild that replaces it can tell the session's
+// open windows that their tools changed.
+func (c *subjectCache) expire(sessionID string) {
+	c.mu.Lock()
+	c.expireLocked(sessionID)
+	c.mu.Unlock()
+}
+
+// expireLocked is expire for a caller that holds c.mu.
+func (c *subjectCache) expireLocked(sessionID string) {
+	if e, ok := c.m[sessionID]; ok {
+		e.until = rolesMoved
+		c.m[sessionID] = e
+	}
+	c.forgetSessionMissesLocked(sessionID)
+}
+
+// dropHolding expires every cached subject whose roles hold one of roles and
 // answers how many. A subject's roles are its resolved closure, so a
-// subject that holds a role through another role is dropped too, and its
+// subject that holds a role through another role is expired too, and its
 // next call checks in again and resolves its roles anew.
 func (c *subjectCache) dropHolding(roles map[string]bool) int {
 	if len(roles) == 0 {
@@ -155,8 +185,7 @@ func (c *subjectCache) dropHolding(roles map[string]bool) int {
 	for id, e := range c.m {
 		for _, r := range e.sub.Roles {
 			if roles[r] {
-				delete(c.m, id)
-				delete(c.misses, id)
+				c.expireLocked(id)
 				n++
 				break
 			}
@@ -173,6 +202,7 @@ func (c *subjectCache) dropAll() int {
 	n := len(c.m)
 	c.m = map[string]cachedSubject{}
 	clear(c.misses)
+	c.missCount = 0
 	return n
 }
 

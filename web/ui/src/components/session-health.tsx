@@ -1,9 +1,9 @@
 import type * as React from "react";
-import { ChevronRightIcon, type LucideIcon, ShieldAlertIcon, ShieldCheckIcon } from "lucide-react";
+import { ChevronRightIcon, type LucideIcon, ShieldAlertIcon, ShieldCheckIcon, ShieldIcon } from "lucide-react";
 import { Facts } from "@/components/draft-parts";
 import { SessionCard } from "@/components/session-card";
 import type { SessionRow } from "@/lib/api";
-import { CLIENT_ROW, HEALTH, HOOK_ROW, IDS_AND_HASHES, ID_FACT, NOT_MEASURED_ROW, healthOf } from "@/lib/session-words";
+import { CLIENT_ROW, HEALTH, HOOK_ROW, IDS_AND_HASHES, ID_FACT, NOT_MEASURED_ROW, NO_HOOKS_ROW, healthOf, managedWithoutHooks } from "@/lib/session-words";
 import { absTime } from "@/lib/words";
 import { cn } from "@/lib/utils";
 
@@ -11,6 +11,7 @@ type Look = { icon: LucideIcon; tone: string };
 const OK: Look = { icon: ShieldCheckIcon, tone: "text-ok" };
 const WARN: Look = { icon: ShieldAlertIcon, tone: "text-warn" };
 const DANGER: Look = { icon: ShieldAlertIcon, tone: "text-danger" };
+const NEUTRAL: Look = { icon: ShieldIcon, tone: "text-muted-foreground" };
 const CLIENT_LOOK: Record<string, Look> = { managed: OK, advisory: WARN, none: DANGER };
 const HOOK_LOOK: Record<string, Look> = { current: OK, allowed: WARN, unmeasured: WARN, mismatch: DANGER };
 
@@ -51,7 +52,11 @@ export function SessionHealth({ row }: { row: SessionRow }) {
       ) : (
         <>
           <HealthRow pair={CLIENT_ROW[att]} look={CLIENT_LOOK[att]} data-health-row={"client-" + att} />
-          <HealthRow pair={HOOK_ROW[wiring]} look={HOOK_LOOK[wiring]} data-health-row={"hook-" + wiring} />
+          {managedWithoutHooks(row) ? (
+            <HealthRow pair={NO_HOOKS_ROW} look={NEUTRAL} data-health-row="hook-none" />
+          ) : (
+            <HealthRow pair={HOOK_ROW[wiring]} look={HOOK_LOOK[wiring]} data-health-row={"hook-" + wiring} />
+          )}
         </>
       )}
       <details className="group" data-ids-fold>

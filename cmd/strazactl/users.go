@@ -58,10 +58,18 @@ func usersCmd(client func() *ctl.Client) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// An active user gets no status write: the server would record
-			// an identity update that changed nothing, and a lock is not
-			// lifted by the status at all.
-			if u.Status == "active" {
+			// An active user gets no status write, because the server would
+			// record an identity update that changed nothing, and the status
+			// lifts no lock. The exception is a user whom an identity manager
+			// set active over a disable in Straza. The disable then still
+			// refuses the user, and only this write lifts it alone.
+			disabled := u.Status != "active"
+			if !disabled {
+				if disabled, err = client().DisabledInStraza(cmd.Context(), u.ID); err != nil {
+					return err
+				}
+			}
+			if !disabled {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s is already active. A lock is lifted with `strazactl users unlock %s`\n", args[0], args[0])
 				return nil
 			}

@@ -49,7 +49,7 @@ Enrolling the phone comes after this page, in [Approve on a phone]({{< relref "g
 
 strazad serves the phone on a dedicated HTTPS listener that answers only the approver routes, on port 8443 by default. Standalone mints a certificate at first boot and keeps the key pair under the data directory. In enterprise, turn on auto-mint or supply a certificate yourself. [Standalone and enterprise compared]({{< relref "reference/standalone-and-enterprise.md#approver" >}}) shows both defaults.
 
-The enrollment QR supplies the public-key pin, so a self-signed certificate works. Its hostname must still match the advertised host, and the certificate must stay valid. An auto-minted pair lasts 820 days. Replacing it changes the pin, and every phone must enroll again.
+The enrollment QR supplies the public-key pin, so a self-signed certificate works. Its hostname must still match the advertised host, and the certificate must stay valid. An auto-minted pair lasts 820 days. Replacing it changes the pin, and every phone must enroll again. Revoke the old phones first, as [Replace the approver certificate]({{< relref "guides/operate/tls-and-exposure.md#replace-the-approver-certificate" >}}) shows.
 
 {{< only form="cli" >}}The console shows the listener's address and pin only when it mints an enroll token, so read them from the version endpoint.{{< /only >}}
 
@@ -79,7 +79,7 @@ The settings live under `server.approverTLS`. The small line under each setting 
 
 {{< fails >}}
 `Set server.approverTLS.listen to a free port, or server.approverTLS.autoMint: false to run without the dedicated approver surface`
-: Another process holds the port, so boot is refused. Give the listener another `listen`, or turn the dedicated listener off.
+: Another process holds the port, so boot is refused. Give the listener another `listen`, or turn it off as [Undo](#undo) shows.
 
 `approver TLS state is half-present:`
 : One half of the key pair is missing, and strazad refuses to mint a second pair behind the phones' backs. Restore the missing file from backup. Deleting both files mints a new pair at the next boot, which changes the pin, so every phone must enroll again.
@@ -92,10 +92,10 @@ The QR names one address, and the phone must be able to open it from wherever th
 
 - On a home or office network, the server's LAN address works while the phone is on the same Wi-Fi.
 - Away from it, a WireGuard or Tailscale profile on the phone makes the same private address reachable. A request raised while the profile is off waits and then expires.
-- For a server reached through a tunnel or a reverse proxy on a public hostname, set that hostname.
+- For a server reached on a public hostname through a tunnel or a proxy that passes the TLS connection on unopened, set that hostname. A proxy that ends TLS itself needs `server.approverPublicUrl` instead, as described below.
 
 
-In Docker, Podman or a Kubernetes pod, strazad can guess only an address on the container's own network. Set `server.approverTLS.publicUrl` there before the first start, as [Pair phones with this server]({{< relref "guides/operate/docker.md#pair-phones-with-this-server" >}}) shows for Docker.
+In Docker, Podman or a Kubernetes pod, strazad can guess only an address on the container's own network. Set `server.approverTLS.publicUrl` there before the first start, as [Pair phones with this server]({{< relref "guides/operate/docker.md#pair-phones-with-this-server" >}}) shows for Docker. If the certificate strazad already minted does not name the host you set, strazad refuses to create the QR code until you [replace the certificate]({{< relref "guides/operate/tls-and-exposure.md#replace-the-approver-certificate" >}}).
 
 {{< fails >}}
 `strazad runs in a container and guessed the address 172.17.0.2, which a phone outside the container cannot dial. Set server.approverTLS.publicUrl (env STRAZA_APPROVER_TLS_PUBLIC_URL) to an https URL the phone reaches, publish that port, restart strazad, and mint again`
@@ -105,7 +105,7 @@ In Docker, Podman or a Kubernetes pod, strazad can guess only an address on the 
 
 A proxy or ingress may terminate TLS for the approver surface on its own public hostname, with a public certificate. Then set `server.approverPublicUrl` to that hostname, and leave the dedicated listener off with `server.approverTLS.autoMint: false` and no `server.approverTLS.publicUrl`. A `server.approverTLS.publicUrl`, which auto-mint fills in on its own, wins over `server.approverPublicUrl`.
 
-The QR then carries no pin, and the phone trusts the system store. The console's enroll sheet says `public certificate` under `How the phone trusts it`. Mixing the two, a public hostname with a pin that belongs to the listener behind the proxy, is refused by design. The phone would pin a key that the host it dials never presents.
+The QR then carries no pin, and the phone trusts the system store. The console's enroll sheet says `public certificate` under `How the phone trusts it`. Do not set `server.approverTLS.publicUrl` to the hostname of a proxy that ends TLS. strazad accepts it, and the QR then carries the pin of the listener behind the proxy, a key that the host the phone dials never presents.
 
 
 These four situations cover most deployments.
@@ -113,7 +113,7 @@ These four situations cover most deployments.
 | Situation | The push | The decision |
 |---|---|---|
 | Server on a home network, phone on the same Wi-Fi | Arrives through the push service | Travels directly to the server |
-| Phone away, with its VPN profile on | Arrives over the VPN | Travels over the VPN |
+| Phone away, with its VPN profile on | Arrives through the push service | Travels over the VPN |
 | Phone away, with its VPN profile off | Still arrives | Cannot travel, so the request waits and is denied at timeout |
 | Fully air-gapped server | Nothing is pushed | The app decides by polling while it is on the network |
 
@@ -131,7 +131,7 @@ Each push lane is a different route from your server to a phone.
 | Your own APNs | iOS phones, direct | a .p8 key plus a key id, a team id and a topic | Apple |
 
 
-The relay covers both platforms at once, and it is the only way to reach an iOS phone without an Apple key of your own. Turning it on beside a direct Firebase or APNs sender refuses boot, so a preference between two senders for one platform is never silent.
+The relay covers both platforms at once, and it is the only way to reach the iOS app without an Apple key of your own. Turning it on beside a direct Firebase or APNs sender refuses boot, so a preference between two senders for one platform is never silent.
 
 Each lane below has a table of its settings. The small line under each setting is its environment variable.
 
@@ -188,10 +188,10 @@ When two replicas start at the same moment, the first to create the token file k
 
 | Setting | What it sets |
 |---|---|
-| `approval.push.webpush.vapidKeyFile`<span class="knob">STRAZA_APPROVAL_PUSH_WEBPUSH_VAPID_KEY_FILE</span> | The whole switch of the lane. Point it at a path under the data directory. |
+| `approval.push.webpush.vapidKeyFile`<span class="knob">STRAZA_APPROVAL_PUSH_WEBPUSH_VAPID_KEY_FILE</span> | Turns the lane on. Point it at a path under the data directory. On the Helm chart, set `webpush.existingSecret` instead, because the pod's data directory is temporary. |
 | `approval.push.webpush.contact`<span class="knob">STRAZA_APPROVAL_PUSH_WEBPUSH_CONTACT</span> | Optional. A `mailto:` or `https:` address a push service may use to reach you. Refused when it is set without the key file. |
 
-At the first boot that finds no file at the key path, strazad mints a P-256 key, writes it with mode 0600 and logs `webpush VAPID key minted`. When two replicas share the data directory and start at the same moment, one mints the key, and the other loads it whole and logs `webpush VAPID key loaded`. The public half rides every enroll QR. The self-service page in a browser, an iOS home-screen app and an ntfy app registered with keys all subscribe against it.
+At the first boot that finds no file at the key path, strazad mints a P-256 key, writes it with mode 0600 and logs `webpush VAPID key minted`. When two replicas share the data directory and start at the same moment, one mints the key, and the other loads it whole and logs `webpush VAPID key loaded`. The public half rides every enroll QR. The self-service page in a browser, an iOS home-screen app and an ntfy app registered with keys all subscribe against it, once the host of their push service is in [`approval.push.allowedPushHosts`](#unifiedpush-and-ntfy).
 
 
 {{< now title="Back up the VAPID key" >}}The key is the deployment's push identity. Replacing it strands every subscription made against the old one, and none of them registers again on its own. Back the file up with the sealing key and the approver TLS pair, and never rotate it casually. [Keys, certificates and tokens]({{< relref "security/keys-certificates-and-tokens.md" >}}) lists it with the rest.{{< /now >}}
@@ -231,7 +231,7 @@ With your own Firebase project, strazad sends to Android phones itself.
 | `approval.push.fcm.apiKey`<span class="knob">STRAZA_APPROVAL_PUSH_FCM_API_KEY</span> | The API key, a public identifier. |
 | `approval.push.fcm.senderId`<span class="knob">STRAZA_APPROVAL_PUSH_FCM_SENDER_ID</span> | The sender id, a public identifier. |
 
-The service account file is the credential. It signs every send and stays on the server, and a copy of it sends pushes for your app. The four public identifiers reach the phone at enrollment, so the app can initialize Firebase for your project without a config file baked into it. They are all-or-nothing, and a partial set refuses boot naming the missing ones.
+The service account file is the credential. It signs every send and stays on the server, and a copy of it sends pushes for your app. The four public identifiers reach the phone at enrollment, so the app can initialize Firebase for your project without a config file baked into it. Set all four. Boot refuses a partial set and names the missing ones, but `projectId` alone passes, and phones then get no Firebase config.
 
 
 The Firebase console locations below were not checked against a Firebase project for this page.
@@ -278,7 +278,7 @@ push      on       fcm off · webpush on · apns off · relay on · allowed host
 The row is the push channel as the demo stack's channel route answered it, in the console's words. A gap between the two numbers in `Reaches` means a phone that decides only while its app is open. Here no device is enrolled yet.
 
 
-A configured lane's row carries **Send a test**. It pushes a content-free line through the real delivery path and reports each registered route's outcome. A phone that shows nothing is then a route problem and never a policy one.
+A configured lane's row carries **Send a test**. It pushes a content-free line through the real delivery path and reports each registered route's outcome. A target that reads `failed` is a route problem and never a policy one. If one reads `delivered` and the phone shows nothing, check its notification permission and close the Android app, which shows no notification while it is open.
 
 {{< shot name="channels-push-test" caption="The push row of the Channels tab, with **Send a test** at its end." >}}
 {{< /console >}}
@@ -297,23 +297,23 @@ The strazad log is the positive control at boot. With the relay on, it prints `p
 ```
 
 
-From a shell on the phone's network, the listener answers `/readyz` and nothing else without a device credential. On the demo stack a request to `/v1/approver/pending` without one is refused with 401, and a request for the root path is answered 404. Both are the expected shape and prove that the address and the port are reachable.
+From a shell on the phone's network, the listener answers `/readyz` without a device credential, and otherwise only the requests that enroll a device or renew its credential. On the demo stack a request to `/v1/approver/pending` without one is refused with 401, and a request for the root path is answered 404. Both are the expected shape and prove that the address and the port are reachable.
 
 ### Follow one request in the log
 
 
-When an approver's phone shows nothing, take the request's id from the `ID` column of `strazactl approvals list` and search the strazad log for it. For a request that waits for a decision, strazad writes these lines, each with that id in `id`.
+When an approver's phone shows nothing, take the request's id from the `ID` column of `strazactl approvals list` and search the strazad log for it. When push announces the request, strazad writes these lines, each with that id in `id`. If no replica's log has such a line, the rule's `approve.notify` leaves out `push`, or no push lane is configured.
 
 | Line | Level | When |
 |---|---|---|
 | `approval push decide: announced` | Info | Once for each push of the request, with `trigger` set to `created` or `reminder` |
 | `approval push decide: user skipped` | Debug | For each person with a push route whom the request's rule leaves out, with the `reason` |
 | `approval push: sent` | Info | For each route whose lane accepted the push |
-| `approval push: relay send failed`, or the same line with another lane's name | Warn | For each route whose send failed, on most lanes with the cause in `err` |
+| `approval push: relay send failed`, or the same line with another lane's name | Warn | For each failed send, with the cause in `err`. A UnifiedPush host removed from the list logs `unifiedpush endpoint host not allowed, skipped` instead |
 
 The announced line counts who gets the push. `users_with_route` counts the people who registered a push route, `eligible` those of them who get this push, `routes` the sends strazad started for them, and `lookup_failed` the people strazad could not read. When `eligible` is 0, strazad sends this request to no phone. The skipped lines appear only at log level `debug`.
 
-Each send line also has `push`, which is `decide` for a request that waits, or `status` for the notice that tells the requester it was decided or expired. Then come the `device`, the `user` and the route's `kind`, and `via` names the lane that sent it: `relay`, `apns`, `fcm`, `webpush` or `unifiedpush`. `apns_id` follows when the lane knows Apple's id for the send. A `status` push writes no announced line. **Send a test** writes the same send lines, with an `id` that starts with `test:`.
+Each send line also has `push`, which is `decide` for a request or a new device that waits, or `status` for the notice that tells the requester it was decided or expired. Then come the `device`, the `user` and the route's `kind`, and `via` names the lane that sent it: `relay`, `apns`, `fcm`, `webpush` or `unifiedpush`. `apns_id` follows when the lane knows Apple's id for the send. For a new device, `id` is the device's id, and the announced line has `trigger` set to `device`. A `status` push writes no announced line. **Send a test** sends a `status` push too, with an `id` that starts with `test:`.
 
 strazad does not try a failed push again later. Only a refused relay token or an expired APNs provider token gets one immediate retry with a new token. The approver still finds the request in the app when they open it.
 
@@ -335,4 +335,4 @@ A device keeps one push route of each kind. When the app registers a new APNs to
 ## Undo {.nostep}
 
 
-`server.approverTLS.autoMint: false` with no `listen` removes the dedicated listener at the next boot. Enrolled phones then cannot decide until you enroll them again against another address. To turn the relay off again, set `approval.push.relay.enabled: false`, as [The hosted relay](#the-hosted-relay) shows.
+To remove the dedicated listener, set `server.approverTLS.autoMint: false`, take out its `listen`, `certFile`, `keyFile` and `publicUrl`, and restart. If only some of the four stay, strazad refuses to boot. Enrolled phones then cannot decide until people enroll them again against another address. Revoke the old phones before that, as [Replace the approver certificate]({{< relref "guides/operate/tls-and-exposure.md#replace-the-approver-certificate" >}}) shows. To turn the relay off again, set `approval.push.relay.enabled: false`, as [The hosted relay](#the-hosted-relay) shows.

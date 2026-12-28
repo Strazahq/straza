@@ -66,7 +66,7 @@ func (s flakyOutboxStore) Outbox() store.OutboxRepo { return s.outbox }
 // retry leaves exactly one Error line, with its subject and action and no
 // other field of the record, and one increment of
 // straza_outbox_records_lost_total. An event that is not such a record is
-// tried once and counts nothing, as before.
+// tried once, counts nothing and leaves one Warn line.
 func TestEmitEventRetriesOnce(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -96,6 +96,13 @@ func TestEmitEventRetriesOnce(t *testing.T) {
 			}
 			if got := counterValue(t, app, "straza_outbox_records_lost_total"); got != tc.counted {
 				t.Errorf("straza_outbox_records_lost_total = %v, want %v", got, tc.counted)
+			}
+			wantWarns := 0
+			if tc.rows == 0 && tc.counted == 0 {
+				wantWarns = 1
+			}
+			if got := warnLines(buf, `msg="outbox insert failed"`, "subject="+tc.subject); got != wantWarns {
+				t.Errorf("%d Warn lines of an event that was not written, want %d", got, wantWarns)
 			}
 			lines := errorRecords(buf)
 			if tc.counted == 0 {

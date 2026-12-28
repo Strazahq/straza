@@ -17,8 +17,8 @@ import (
 // registry the two ends meet in.
 
 // Await blocks until the record resolves, expires, or ctx is done (gateway
-// lane). It relies on the resolution broadcast to wake; a missed broadcast just
-// falls through to the expiry timer and denies (fail closed, acceptable).
+// lane). The resolution broadcast wakes it. When the broadcast was missed, the
+// expiry timer wakes it and the record as stored then decides.
 func (s *Service) Await(ctx context.Context, id string) (Record, error) {
 	cur, err := s.st.Approvals().GetByID(ctx, id)
 	if err != nil {

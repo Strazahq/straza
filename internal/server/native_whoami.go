@@ -67,10 +67,11 @@ type whoamiAnswer struct {
 
 // whoami answers the calling session's identity and access, or the refusal
 // when this replica no longer holds its check-in. sub is the subject the
-// gateway decided the call for. The tools are exactly the session's
-// tools/list, from the same catalog and overlay.
-func (a *App) whoami(ctx context.Context, claims authn.Claims, sub policy.Subject) (*mcp.CallToolResult, string) {
-	e, ok := a.subjectFor(ctx, claims)
+// gateway decided the call for, and held the entry toolSubject takes. The
+// tools are exactly the session's tools/list, from the same catalog and
+// overlay.
+func (a *App) whoami(ctx context.Context, claims authn.Claims, sub policy.Subject, held *cachedSubject) (*mcp.CallToolResult, string) {
+	e, ok := a.toolSubject(ctx, claims, held)
 	if !ok {
 		return nil, whoamiNoSession
 	}
@@ -179,17 +180,4 @@ func joinOr(items []string, none string) string {
 		return none
 	}
 	return strings.Join(items, ", ")
-}
-
-// whoamiOffered reports whether the gateway serves whoami and sub's policy
-// lets it call the tool, by the probe its tools/list makes, so the start
-// text names the tool only where the session can call it.
-func (a *App) whoamiOffered(sub policy.Subject) bool {
-	eng := a.snapshots.Current().Engine
-	if a.gateway == nil || eng == nil {
-		return false
-	}
-	d := eng.Evaluate(policy.Event{Kind: policy.EventToolPre, Tool: policy.ToolMCPCall,
-		App: nativeAppName, ToolName: nativeToolWhoami, Granted: true}, sub)
-	return d.Effect == policy.EffectAllow
 }

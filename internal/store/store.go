@@ -21,7 +21,8 @@ var (
 	ErrNotFound = errors.New("store: not found")
 	ErrConflict = errors.New("store: conflict (duplicate key)")
 	// ErrInvalidData is a row the database refuses on its values (Postgres
-	// SQLSTATE class 22, data exception); a retry cannot help.
+	// SQLSTATE class 22, data exception, and 54000, a value too long for its
+	// index entry); a retry cannot help.
 	ErrInvalidData = errors.New("store: invalid data (the database refuses the row's values)")
 	// ErrEnrollTokenUsed is an approver enroll token that was used already.
 	ErrEnrollTokenUsed = errors.New("store: the approver enroll token was used already")
@@ -52,6 +53,8 @@ type Store interface {
 	Settings() SettingsRepo
 	AttestationHashes() AttestationRepo
 	Conversations() ConversationRepo
+	ConversationList() ConversationListRepo
+	SessionCalls() SessionCallRepo
 	Approvals() ApprovalRepo
 	Approvers() ApproverRepo
 	Drafts() DraftRepo
@@ -145,6 +148,8 @@ type SessionRepo interface {
 	Create(ctx context.Context, s Session) (Session, error)
 	GetByID(ctx context.Context, id string) (Session, error)
 	List(ctx context.Context, status string) ([]Session, error) // status "" = all
+	// Counts counts every session, and the active ones among them.
+	Counts(ctx context.Context) (total, active int, err error)
 	ListByUser(ctx context.Context, userID string) ([]Session, error)
 	// Page is the keyset window over sessions in the order srt names,
 	// narrowed by f (see SessionFilter); c is the row it continues after.
@@ -184,6 +189,7 @@ type ClosedSession struct {
 
 // OutboxRepo is the producer side of the event spine. Every write bounds its record with boundCE.
 type OutboxRepo interface {
+	OutboxGapRepo
 	Insert(ctx context.Context, e OutboxEvent) (OutboxEvent, error)
 	// InsertBatch stores a whole accepted ingest batch in one transaction,
 	// preserving submission order for the drain. All-or-nothing: on error no
@@ -206,15 +212,19 @@ type OutboxRepo interface {
 	// (FOR UPDATE SKIP LOCKED on Postgres, so pods take disjoint sets and
 	// SHARE the drain), publish each, mark the successes, one transaction.
 	// Returns the published count, the rows set aside for ErrUnpublishable,
-	// which no drain claims again, and any other publish error.
+	// which no drain claims again, and any other publish error. On Postgres
+	// a pass whose publishes are slow ends early without an error, so a
+	// count below limit does not mean that no row is left.
 	DrainClaimed(ctx context.Context, controlOnly bool, limit int, publish func(OutboxEvent) error) (int, []OutboxEvent, error)
-	// CountUnpublished counts unpublished rows up to ceil (bounded scan:
-	// the ingest backpressure gate needs "over the limit?", never the true
-	// depth of a huge backlog).
+	// CountUnpublished counts the unpublished rows a drain still claims, so
+	// none that was set aside, up to ceil (bounded scan: the ingest
+	// backpressure gate needs "over the limit?", never the true depth of a
+	// huge backlog).
 	CountUnpublished(ctx context.Context, ceil int) (int, error)
 	// PruneBulkPublished deletes PUBLISHED bulk rows (straza.audit.>) older
-	// than cutoff, in batches: the chain and read models hold the records, and
-	// control rows stay forever because they are the change feed.
+	// than cutoff, in batches. Published does not mean chained, so the caller
+	// passes a cutoff up to which every record was looked up in audit_log.
+	// Control rows stay forever because they are the change feed.
 	PruneBulkPublished(ctx context.Context, cutoff time.Time) (int64, error)
 	MarkPublished(ctx context.Context, ids []string) error
 	IncAttempts(ctx context.Context, id string) error
@@ -263,9 +273,9 @@ type ConversationSearch struct {
 	Limit       int
 }
 
-// ConversationSummary is one captured session's inbox row (the console
-// Transcripts landing): who talked, when, how much, and a preview of the
-// latest turn.
+// ConversationSummary is one captured session's inbox row, which
+// GET /v1/admin/transcripts answers: who talked, when, how much, and a
+// preview of the latest turn.
 type ConversationSummary struct {
 	SessionID string
 	UserID    string
@@ -278,7 +288,9 @@ type ConversationSummary struct {
 // ApprovalRepo manages human-approval records. Writes happen on the
 // escalation lane, not the fast PDP path.
 type ApprovalRepo interface {
-	Insert(ctx context.Context, a Approval) (Approval, error)
+	// Insert stores a, whose ID is assigned when empty, with events in the
+	// same transaction.
+	Insert(ctx context.Context, a Approval, events ...OutboxEvent) (Approval, error)
 	GetByID(ctx context.Context, id string) (Approval, error)
 	// List returns records by state ("" = all, bounded newest-first; a concrete
 	// state like "pending" narrows to that state).
@@ -329,17 +341,20 @@ type ApprovalRepo interface {
 	// consumed_at records now. consumedBy records the consuming session. A row
 	// with no grant_expires_at is never matched.
 	MarkConsumed(ctx context.Context, id, consumedBy string, now, asOf time.Time) (bool, error)
-	// FindConsumableHold resolves the approved, unused hold of (userID,
+	// FindConsumableHolds returns the approved, unused holds of (userID,
 	// sessionID, setName, ruleID, argvHash) whose use deadline is still ahead, the
-	// candidate for a retry of the held call. A hold stays session-bound.
-	// ErrNotFound when none; the use itself is MarkConsumed by id.
-	FindConsumableHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time) (Approval, error)
-	// FindConsumableGrant resolves the live ticket grant bound to (userID,
-	// setName, ruleID, argvHash) for the retry/plan-gate path: an approved, unconsumed
-	// ticket still inside its consume window. Grants follow the requester, the
-	// rule in its policy set and the fingerprint (session-agnostic), so a fresh session can find
-	// one an earlier session raised. ErrNotFound when none.
-	FindConsumableGrant(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time) (Approval, error)
+	// candidates for a retry of the held call. A hold stays session-bound.
+	// Up to limit rows, the soonest deadline first, none when there is no
+	// such hold or a later denial of the call followed it; the use itself is
+	// MarkConsumed by id.
+	FindConsumableHolds(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, now time.Time, limit int) ([]Approval, error)
+	// FindConsumableGrants returns the live ticket grants bound to (userID,
+	// setName, ruleID, argvHash) for the retry/plan-gate path: approved, unconsumed
+	// tickets still inside their consume window, ordered and bounded as
+	// FindConsumableHolds. Grants follow the requester, the rule in its
+	// policy set and the fingerprint (session-agnostic), so a fresh session
+	// can find one an earlier session raised.
+	FindConsumableGrants(ctx context.Context, userID, setName, ruleID, argvHash string, now time.Time, limit int) ([]Approval, error)
 	// FindLatestTicketByKey returns the most recent ticket-class row for
 	// (userID, setName, ruleID, argvHash) regardless of state (ErrNotFound when none);
 	// the terminal deny-final lookup: a still-in-window denial blocks a fresh
@@ -355,6 +370,9 @@ type ApprovalRepo interface {
 	// ClaimExpired atomically flips one still-pending, past-expiry row to
 	// expired; the bool reports whether this caller claimed it.
 	ClaimExpired(ctx context.Context, id string, now time.Time) (bool, error)
+	// ClosePending atomically flips one still-pending row to expired before
+	// its time; the bool reports whether this caller closed it.
+	ClosePending(ctx context.Context, id string, now time.Time) (bool, error)
 	// ListTicketsForReminder returns pending, ticket-class rows whose expiry
 	// falls in (now, dueBefore] and that have NOT yet been reminded (the
 	// reminder_pushed_at marker is absent from channel_refs), the near-expiry
@@ -381,16 +399,18 @@ type ApprovalRepo interface {
 // (enroll/decide ride the sanctioned slow lane, never the fast PDP path).
 type ApproverRepo interface {
 	// InsertDevice registers an approver device (ID is assigned with the apd_
-	// prefix when empty).
-	InsertDevice(ctx context.Context, d ApproverDevice) (ApproverDevice, error)
+	// prefix when empty), with events in the same transaction.
+	InsertDevice(ctx context.Context, d ApproverDevice, events ...OutboxEvent) (ApproverDevice, error)
 	GetDevice(ctx context.Context, id string) (ApproverDevice, error)
 	// ListDevices returns enrolled approver devices in enrolment order, each
-	// with its push-registration count; userID "" lists every user's. The
+	// with its push-registration count and in every state, the ended ones
+	// included; userID "" lists every user's. The
 	// discoverability half of the device kill switch: DeleteDevice needs the
 	// apd_ id, and the enroll response that carried it went to the phone.
 	ListDevices(ctx context.Context, userID string) ([]ApproverDeviceInfo, error)
-	// DeleteDevice removes a device row (revocation). ErrNotFound when absent.
-	DeleteDevice(ctx context.Context, id string) error
+	// DeleteDevice removes a device row (revocation), with events in the same
+	// transaction. ErrNotFound when absent, and then it writes no event.
+	DeleteDevice(ctx context.Context, id string, events ...OutboxEvent) error
 	// TouchDevice updates last_seen_at (best-effort liveness; ignores absence).
 	TouchDevice(ctx context.Context, id string, at time.Time) error
 	// SetDeviceTokenID records tokenID as the device's current approver
@@ -405,10 +425,33 @@ type ApproverRepo interface {
 	// is its current one. A device that is gone answers no error.
 	ClearDevicePrevToken(ctx context.Context, id, tokenID string) error
 	// SetDeviceApp records the app version and build the device reported
-	// last. ErrNotFound when the device is gone.
-	SetDeviceApp(ctx context.Context, id, version string, build int) error
+	// last, with events in the same transaction, while the build of its row
+	// is still from. The bool reports whether it did, and is false when
+	// another request changed the build first or the device is gone.
+	SetDeviceApp(ctx context.Context, id string, from int, version string, build int, events ...OutboxEvent) (bool, error)
+	// SetDeviceState moves the device from the state from to the state to,
+	// with events in the same transaction. The bool reports whether it did,
+	// and is false when the device is in another state or gone. Then it
+	// writes no event.
+	SetDeviceState(ctx context.Context, id, from, to string, events ...OutboxEvent) (bool, error)
+	// ListWaitingDevices returns the pending and the ended devices of one
+	// person, newest first.
+	ListWaitingDevices(ctx context.Context, userID string) ([]ApproverDevice, error)
+	// DeleteWaitingBefore deletes every pending and ended device enrolled
+	// before cutoff, each with the events that record makes of its row in
+	// one transaction, and returns the rows it deleted, so of several
+	// replicas one gets each row. It never deletes an allowed device. A row
+	// that fails stays, and the error names it beside the rows that went.
+	DeleteWaitingBefore(ctx context.Context, cutoff time.Time, record func(ApproverDevice) ([]OutboxEvent, error)) ([]ApproverDevice, error)
+	// DeleteWaitingOf is DeleteWaitingBefore for one person's pending and
+	// ended devices of any age.
+	DeleteWaitingOf(ctx context.Context, userID string, record func(ApproverDevice) ([]OutboxEvent, error)) ([]ApproverDevice, error)
 
 	InsertEnrollToken(ctx context.Context, t ApproverEnrollToken) (ApproverEnrollToken, error)
+	// GetEnrollToken reads an enroll token by its hash and spends nothing,
+	// so it answers a used and an expired one as they are stored.
+	// ErrNotFound when it is unknown.
+	GetEnrollToken(ctx context.Context, tokenHash string) (ApproverEnrollToken, error)
 	// ConsumeEnrollToken atomically marks an unused, unexpired token used and
 	// returns it; one-time. ErrEnrollTokenUsed when it was used already, also
 	// past its expiry until the purge removes it, and ErrNotFound when it is
@@ -443,12 +486,13 @@ type ApproverRepo interface {
 	// device that re-registered after the invalidation must keep ringing. The
 	// bool reports whether a row was actually deleted.
 	DeletePushBefore(ctx context.Context, deviceID, kind, tokenOrEndpoint string, notAfter time.Time) (bool, error)
-	// ListPushTargets returns every push registration joined to the id of the
-	// user who owns its device, the routing input for approval push delivery.
+	// ListPushTargets returns every push registration of an allowed device,
+	// joined to the id of the user who owns the device, the routing input for
+	// approval push delivery.
 	// One row per registration; a registration whose device row is gone is
 	// omitted (the inner join drops it, so a revoked device stops receiving).
 	ListPushTargets(ctx context.Context) ([]ApproverPushTarget, error)
-	// CountDevices reports how many approver devices are enrolled: the
+	// CountDevices reports how many allowed approver devices are enrolled: the
 	// channel-status surface's "enrolled devices vs push routes" diagnostic
 	// (a device without a push registration decides but never rings).
 	CountDevices(ctx context.Context) (int, error)
@@ -537,6 +581,9 @@ type SettingsRepo interface {
 	Get(ctx context.Context, key string) (string, error)
 	Delete(ctx context.Context, key string) error
 	List(ctx context.Context) (map[string]string, error)
+	// ListPrefix answers the pairs whose key begins with prefix, so that a
+	// caller does not read the key of every agent to find a few of its own.
+	ListPrefix(ctx context.Context, prefix string) (map[string]string, error)
 }
 
 // Open constructs the Store selected by cfg. It does not run migrations;

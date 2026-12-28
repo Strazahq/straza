@@ -42,6 +42,13 @@ export function refused(err: ApiError): string {
   return REFUSED_BY + bare(err.message) + ". Fix what it names, then try again.";
 }
 
+// storedNotLoaded says that a change of a credential landed while the
+// Straza server that took it could not load it yet. A screen then shows
+// Straza's own sentence alone and asks for nothing again. Only the code
+// tells this answer from the other 503 answers of the same route, after
+// which nothing was stored.
+export const storedNotLoaded = (err: ApiError | null): boolean => (err?.body as { code?: string } | undefined)?.code === "stored_not_loaded";
+
 // checkFailed is refused for a read-only check (validate, simulate): the
 // server stores nothing on these calls, so an unanswered one changed nothing
 // and the draft on screen is still the one to retry.

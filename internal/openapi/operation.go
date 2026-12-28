@@ -36,6 +36,7 @@ type reader struct {
 	seen            map[schemaKey]converted
 	items           map[unsafe.Pointer]*pathItem
 	open            map[string]bool // the references being converted, inside each other
+	mode            fileMode        // where the schema that is being converted stands
 	// server is the name the tool names are measured beside and checked
 	// under: the Document's, or openapi when it has none, which Manifest
 	// then refuses.
@@ -100,6 +101,9 @@ type draft struct {
 	full      string         // the tool name before any cut
 	bodyParam map[string]any // a Swagger 2 body parameter
 	form      []map[string]any
+	guessed   []string
+	headers   []string
+	plain     *draft // the same draft with the body that a form with a file took the place of
 }
 
 var (
@@ -299,6 +303,7 @@ func (r *reader) convert(path, method string, op map[string]any, item *pathItem)
 	if why := r.params(&dr, op, item, slashes); why != "" {
 		return dr, why
 	}
+	r.unsentHeaders(&dr, raw)
 	return dr, r.body(&dr, op)
 }
 
@@ -306,14 +311,15 @@ func (r *reader) convert(path, method string, op map[string]any, item *pathItem)
 // tool would pass the file's budget, or the manifest's rules for one tool
 // refuse it. The bytes of a tool are counted from what it holds without
 // writing it, so a reference bomb is never unfolded. Only a tool it takes
-// counts against the budget.
+// counts against the budget. When the rules refuse a form with a file that
+// took the place of a plain body, the tool has the plain body instead.
 func (r *reader) admit(dr *draft) string {
 	name, short := r.name(dr.full, dr.Rest.Request.Method, dr.Rest.Request.Path)
 	if short {
 		dr.notes |= noteShortened
 	}
-	dr.Rest.Name, dr.Notes = name, dr.notes.list()
-	size := sat(dr.size, sat(int64(len(name)), r.tagsJSON(dr.Notes)))
+	dr.Rest.Name, dr.Notes, dr.Names = name, dr.notes.list(), dr.names()
+	size := sat(dr.size, sat(int64(len(name)), sat(r.tagsJSON(dr.Notes), sat(r.tagsJSON(dr.guessed), r.tagsJSON(dr.headers)))))
 	if sat(r.used, size) > r.budget {
 		return reasonBudget
 	}
@@ -321,6 +327,10 @@ func (r *reader) admit(dr *draft) string {
 	// element for each 16 bytes it holds.
 	r.spend(int(size/16) + 1)
 	if why := manager.CheckRestTool(r.server, dr.Rest); why != "" {
+		if dr.plain != nil {
+			*dr = *dr.plain
+			return r.admit(dr)
+		}
 		return fmt.Sprintf(reasonRefused, why)
 	}
 	r.used += size

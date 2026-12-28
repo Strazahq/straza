@@ -57,7 +57,7 @@ On the demo stack the console addresses are `http://localhost:8420/console/signi
 
 {{< fails >}}
 `identity provider ... does not advertise a device_authorization_endpoint. Enable the OAuth 2.0 device authorization grant for client "straza"`
-: `straza enroll --use-device-code` stops with this sentence when the device grant is off. Turn on OAuth 2.0 Device Authorization Grant on the client.
+: With `governance.minSignIn` lowered to `code`, `straza enroll --use-device-code` stops with this sentence when Keycloak offers no device sign-in. Turn on OAuth 2.0 Device Authorization Grant on the client. While the setting is `browser`, the enterprise default, Straza refuses the command whatever Keycloak offers.
 
 A sentence that starts `Your identity provider refused the sign-in and said:`
 : Keycloak refused the browser sign-in and sent its reason, which the sentence quotes. When Standard flow is off, turn it on.
@@ -84,16 +84,16 @@ oidc:
 {{< only form="cli" >}}The console's Settings, tab Configuration, shows **Identity provider** and **Sign-in creates users** and changes neither. You set them in the file.{{< /only >}}
 
 
-`jitProvision` stays `false` in enterprise, because provisioning decides who exists. A person Keycloak knows and the identity manager has not provisioned is refused at login with the reason "identity not provisioned". [Standalone and enterprise compared]({{< relref "reference/standalone-and-enterprise.md#new-users" >}}) shows the default of each profile.
+`jitProvision` stays `false` in enterprise, because provisioning decides who exists. A person Keycloak knows and the identity manager has not provisioned is refused with `login not accepted`, and strazad's log names the cause as `identity not provisioned`. [Standalone and enterprise compared]({{< relref "reference/standalone-and-enterprise.md#new-users" >}}) shows the default of each profile.
 
 
-strazad runs OIDC discovery against the issuer at boot and refuses to start when the issuer is unreachable. Refusing to start is safer than serving logins it cannot verify.
+strazad reads the realm's discovery document when it starts. When Keycloak is down, strazad starts anyway, logs a warning and asks again by itself. Nobody can sign in through Keycloak until it answers, and then sign-ins work without a restart. Enrolled machines and agents with a key keep working meanwhile.
 
 
 Set `oidc.discoveryUrl`, or `STRAZA_OIDC_DISCOVERY_URL`, when strazad cannot reach the issuer's own address. The demo stack needs it, because strazad runs in a container and reaches Keycloak by the internal name `keycloak`. The document fetched there must name `oidc.issuer` exactly, byte for byte, or strazad refuses to boot, and every token must still carry that issuer. Left empty, the default, strazad fetches the document at the issuer.
 
 
-A fresh enterprise deployment has no administrator. `oidc.bootstrapAdmin` names one Keycloak username whose first verified login is provisioned despite `jitProvision: false` and assigned `straza-admin`. It works only while no `straza-admin` assignment exists, so the setting goes inert as soon as your identity manager manages that role. Remove the line after the bootstrap. The demo stack points it at a transient `seed-bootstrap` user, which its seeder locks once the admin the identity manager assigned has landed.
+On a fresh enterprise deployment, no admin can sign in yet. `oidc.bootstrapAdmin` names one Keycloak username whose first verified login is provisioned despite `jitProvision: false` and assigned `straza-admin`. It works only while nobody but the break-glass admin holds `straza-admin`, so the setting goes inert as soon as your identity manager assigns that role. Remove the line after the bootstrap. The demo stack points it at a transient `seed-bootstrap` user, which its seeder locks once the admin the identity manager assigned has landed.
 
 ## How a token finds its account {.nostep}
 
@@ -101,7 +101,7 @@ A fresh enterprise deployment has no administrator. `oidc.bootstrapAdmin` names 
 strazad maps a verified ID token to a local account in this order:
 
 1. The token's `sub` is matched against the account's `externalId`.
-2. If nothing matches, `preferred_username` is matched against the account's `userName`. A match fills in `externalId` with this `sub`, which links the account once. A username already bound to a different subject is refused with a sentence that says the account "is linked to another identity at your identity provider", and is never taken over.
+2. If nothing matches, `preferred_username` is matched against the account's `userName`, in any upper and lower case. A match fills in `externalId` with this `sub`, which links the account once. A username already bound to a different subject is refused with a sentence that says the account "is linked to another identity at your identity provider", and is never taken over.
 3. If nothing matches and JIT is off, the login is refused.
 
 Keep Keycloak usernames equal to the `userName` your identity manager provisions, and midPoint keeps them equal when it masters both sides. If your identity manager sends `externalId`, it must be the Keycloak subject. Otherwise leave it out, and the first login links the account.
@@ -112,9 +112,9 @@ Keep Keycloak usernames equal to the `userName` your identity manager provisions
 Clients never hardcode the identity provider. They ask strazad where to sign in, read the realm's discovery document, and open the browser at the realm's sign-in page.
 
 {{< console >}}
-Open your strazad address followed by `/console/` and press **Sign in**. The line above the button names the realm's host, such as `You sign in at localhost:8480.` The tab goes to Keycloak. Sign in as yourself, and Keycloak sends the tab back to the console, which says `Signing you in`. When the browser is still signed in at Keycloak, it can send you straight back without asking for your password. The console admits a person who holds an admin role, and anyone else lands on the self-service page.
+Open your strazad address followed by `/console/` and press **Sign in**. The tab goes to Keycloak. Sign in as yourself, and Keycloak sends the tab back to the console. When the browser is still signed in at Keycloak, it can send you straight back without asking for your password. The console admits a person who holds an admin role, and anyone else lands on the self-service page.
 
-{{< shot name="signin" caption="The console's sign-in card, taken on a standalone server, where the line names the server's own sign-in page." >}}
+{{< shot name="signin" caption="The console's sign-in card." >}}
 
 A console sign-in opens a session in the browser tab and enrolls no device.
 {{< /console >}}
@@ -132,7 +132,7 @@ strazactl has no sign-in of its own. It runs on an admin API token that a person
 
 {{< clicks "Settings" "Mint a token" >}}
 
-Pick `expires in 30 days`, then **Custom** under **The job**, and set the `identity` area to read, which the next step needs. [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) walks the sheet. Copy the token, which is shown once, and hand it to strazactl in your terminal:
+Fill in **Name**, pick `30 days` under **Lifetime**, then **Custom** under **The job**, and set the `identity` area to read, which the next step needs. [Mint an admin API token]({{< relref "guides/console/settings.md#mint-an-admin-api-token" >}}) walks the sheet. Press **Mint token**, copy the token, which is shown once, and hand it to strazactl in your terminal:
 
 {{< command terminal="Terminal" purpose="your workstation" >}}
 ```sh
@@ -147,7 +147,7 @@ read -rs STRAZA_API_TOKEN && export STRAZA_API_TOKEN
 
 {{< fails >}}
 `Cookie not found`
-: Keycloak shows this when the browser lost its login cookie mid-flow. On the demo stack Keycloak binds the cookie to the name `localhost`, so a browser that opens the address as `127.0.0.1` loses it. Open the address exactly as printed.
+: Keycloak shows this when the browser lost its login cookie mid-flow. On the demo stack, open Keycloak at `http://localhost:8480`, because a browser that opens it at `127.0.0.1` loses the cookie.
 
 `The sign-in did not come back from your identity provider. If it showed an error about a redirect address, your administrator must add https://straza.example.com/console/signin to Straza's registration there. Press Sign in to try again.`
 : The console says this, with your server's address, after Keycloak refused its redirect address. Add that address to the client's Valid redirect URIs, as the client step shows.
@@ -180,28 +180,28 @@ strazactl users list
 ## Undo
 
 
-Signing out ends the console's session, and revoking the token ends what strazactl can do with it.
+Signing out ends the console's session.
 
 {{< console >}}
-**Sign out** in the header menu ends the console's tab session. The card then says `Signed out. The session was revoked on the server. Your identity provider may still have you signed in, so on a shared computer sign out there too.`
+**Sign out** in the header menu ends the console's tab session. The card then says `Signed out. Straza revoked the session. Your identity provider may still have you signed in. On a shared computer, sign out there too.`
 {{< /console >}}
 
 {{< cli >}}
 `unset STRAZA_API_TOKEN` takes the token out of your terminal. Then revoke it in the console, because the token holds no right to revoke itself:
-{{< /cli >}}
 
 {{< clicks "Settings" "Revoke" "Revoke token" >}}
 
 Press **Revoke** on the token's row, then **Revoke token**. The next call on it is refused.
+{{< /cli >}}
 
 ## Caveats {.nostep}
 
 
 
-Disabling a person in Keycloak stops new logins and enrollments and nothing more. strazad verifies the Keycloak token at login only, and it verifies its own session tokens against its own keys. Your IGA's SCIM deactivation cuts the person's running Straza sessions and refuses every check-in from their machines until your IGA reactivates them. A leaver flow therefore triggers both: Keycloak for the authentication cut, and SCIM for the authorization cut.
+Disabling a person in Keycloak stops new logins and enrollments and nothing more. strazad verifies the Keycloak token at login only, and it verifies its own session tokens against its own keys. Your IGA's SCIM deactivation cuts the person's running Straza sessions and removes their machine enrollments and approver devices. A reactivation does not bring them back, so the person enrolls again. A leaver flow therefore triggers both: Keycloak for the authentication cut, and SCIM for the authorization cut.
 
 
-While Keycloak is down, nobody signs in through it. The break-glass admin still signs in through **Emergency sign-in** on the console's sign-in card, which opens Straza's own sign-in page instead of your identity provider, and mints a token there when strazactl is needed. [Standalone and enterprise compared]({{< relref "reference/standalone-and-enterprise.md#break-glass" >}}) shows the break-glass admin in both profiles.
+While Keycloak is down, nobody signs in through it. The break-glass admin still signs in through **Emergency sign-in** on the console's sign-in card, which opens Straza's own sign-in page, and mints a token there when strazactl is needed. In the enterprise profile that admin starts without a password, so set one beforehand with `strazad break-glass set-password` on the server host. [Standalone and enterprise compared]({{< relref "reference/standalone-and-enterprise.md#break-glass" >}}) shows the break-glass admin in both profiles.
 
 
 The demo stack's issuer is `http://localhost:8480/realms/straza`, the address your browser and the command-line tools use. Containers cannot reach that address, so strazad fetches the discovery document at `keycloak:8080` through `oidc.discoveryUrl`. Keycloak serves the token and key endpoints of that document on the internal address.

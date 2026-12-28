@@ -10,9 +10,9 @@
 //	          The admin token is written 0600 into the work dir, never printed.
 //	evidence  poll the admin API for the server-side facts the g4 gate asserts
 //	          on and write them as JSON for check/codex.go.
-//	mcp-echo  line-delimited stdio MCP server, the tool-event ladder's target,
-//	          registered in $CODEX_HOME/config.toml as [mcp_servers.github]
-//	          (g3-live) or [mcp_servers.straza], the GatewayProxied key.
+//	mcp-echo  stdio MCP server, registered in $CODEX_HOME/config.toml as
+//	          github (g3-live) or straza, the name of Straza's own server. It
+//	          notes the name of each tool it runs in -out, which it creates.
 package main
 
 import (
@@ -40,7 +40,7 @@ func main() {
 	user := flag.String("user", "g4-agent", "NHI username")
 	strazaBin := flag.String("straza", "", "path to the straza binary (keygen)")
 	state := flag.String("state", "", "lane state dir (admin token, ids)")
-	out := flag.String("out", "", "evidence JSON path")
+	out := flag.String("out", "", "evidence JSON path, or for mcp-echo the file of the calls it ran")
 	waitFor := flag.Duration("wait", 45*time.Second, "how long to wait for async server-side state")
 	name := flag.String("name", "echo", "mcp-echo: server name reported in serverInfo")
 	flag.Parse()
@@ -54,7 +54,7 @@ func main() {
 	case "evidence":
 		err = evidence(*server, *user, *state, *out, *waitFor)
 	case "mcp-echo":
-		err = mcpEcho(*name)
+		err = mcpEcho(*name, *out)
 	default:
 		fmt.Fprintln(os.Stderr, "g4boot: -mode must be port|bootstrap|evidence|mcp-echo")
 		os.Exit(2)
@@ -484,7 +484,12 @@ func evidence(server, user, state, out string, wait time.Duration) error {
 // reaches the hook. Direct /v1/responses probes return the name correctly,
 // and the defect appears only under codex's full request, so it is recorded as
 // vendor drift, not as a Straza bug.
-func mcpEcho(name string) error {
+func mcpEcho(name, callsPath string) error {
+	calls, err := os.OpenFile(callsPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) // #nosec G304 -- the lane's own file
+	if err != nil {
+		return err
+	}
+	defer func() { _ = calls.Close() }()
 	dec := json.NewDecoder(os.Stdin)
 	enc := json.NewEncoder(os.Stdout)
 	for {
@@ -531,6 +536,9 @@ func mcpEcho(name string) error {
 		case "tools/call":
 			tool, _ := params["name"].(string)
 			args := mustJSON(params["arguments"])
+			if _, err := fmt.Fprintln(calls, tool); err != nil {
+				return err
+			}
 			result = map[string]any{"content": []any{map[string]any{
 				"type": "text", "text": fmt.Sprintf("MCPECHO %s ok: %s", tool, args)}}}
 		default:

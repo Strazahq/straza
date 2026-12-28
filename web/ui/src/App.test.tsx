@@ -24,10 +24,11 @@ vi.mock("@/lib/use-session", () => ({
 vi.mock("@/lib/session", () => ({
   adminAreas: () => stub.areas,
   adminServers: () => stub.servers,
+  mayWrite: (area: string) => stub.areas === null || !!(stub.areas as Record<string, true>)[area],
   onAuthLost: () => () => {},
 }));
 vi.mock("@/components/sign-in", () => ({
-  SignIn: ({ returnTo }: { returnTo: string }) => <div data-sign-in>{"Sign in to go back to " + returnTo}</div>,
+  SignIn: () => <div data-sign-in />,
 }));
 vi.mock("@/lib/api", () => ({
   listApps: vi.fn(async () => [{ id: "a1", name: "midpoint", runtime: "remote", status: "running", tools: [], reached_by: ["dev"] }]),
@@ -54,7 +55,7 @@ vi.mock("@/screens/overview", () => ({
 }));
 // mounts counts how often the Settings stand-in mounts, to tell a tab change
 // that keeps the screen from one that builds it again.
-const mounts = vi.hoisted(() => ({ settings: 0, user: 0 }));
+const mounts = vi.hoisted(() => ({ settings: 0, user: 0, transcripts: 0 }));
 vi.mock("@/screens/settings", async () => {
   const React = await import("react");
   return {
@@ -88,9 +89,15 @@ vi.mock("@/screens/role-page", () => ({
 vi.mock("@/screens/audit", () => ({
   Audit: ({ preset }: { preset?: { session?: string } }) => <h1 tabIndex={-1}>{"Audit" + (preset?.session ? " of " + preset.session : "")}</h1>,
 }));
-vi.mock("@/screens/transcripts", () => ({
-  Transcripts: ({ session }: { session?: string }) => <h1 tabIndex={-1}>{"Transcripts" + (session ? " of " + session : "")}</h1>,
-}));
+vi.mock("@/screens/transcripts", async () => {
+  const React = await import("react");
+  return {
+    Transcripts: ({ rest }: { rest: string[] }) => {
+      React.useEffect(() => { mounts.transcripts++; }, []);
+      return <h1 tabIndex={-1}>{["Transcripts", ...rest].join(" ")}</h1>;
+    },
+  };
+});
 vi.mock("@/screens/users", () => ({
   Users: () => <h1 tabIndex={-1}>Users</h1>,
 }));
@@ -204,6 +211,18 @@ describe("the console shell", () => {
     await screen.findByRole("heading", { level: 1, name: "Draft 41" });
     act(() => navigate("drafts", ["42"]));
     await screen.findByRole("heading", { level: 1, name: "Draft 42" });
+  });
+
+  it("keeps Transcripts mounted across the lists, a user's page and the reader", async () => {
+    at(BASE + "transcripts");
+    render(<App />);
+    await screen.findByRole("heading", { level: 1, name: "Transcripts" });
+    const before = mounts.transcripts;
+    act(() => navigate("transcripts", ["user", "u-1"]));
+    await screen.findByRole("heading", { level: 1, name: "Transcripts user u-1" });
+    act(() => navigate("transcripts", ["0199cf12"]));
+    await screen.findByRole("heading", { level: 1, name: "Transcripts 0199cf12" });
+    expect(mounts.transcripts).toBe(before);
   });
 
   it("opens the Users list from its address and a user's page from users/<id>", async () => {
@@ -339,11 +358,11 @@ describe("the console shell", () => {
     expect((await screen.findByRole("heading", { level: 1, name: "Audit" })).textContent).toBe("Audit");
   });
 
-  it("renders the sign-in card with the page label and leaves the address alone when signed out", () => {
+  it("renders the sign-in card and leaves the address alone when signed out", () => {
     stub.state = { kind: "signed-out", reason: { kind: "none", detail: "" } };
     at(BASE + "users");
     render(<App />);
-    expect(screen.getByText("Sign in to go back to Users")).toBeTruthy();
+    expect(document.querySelector("[data-sign-in]")).not.toBeNull();
     expect(window.location.pathname).toBe(BASE + "users");
     expect(screen.queryByRole("navigation", { name: "Areas" })).toBeNull();
   });

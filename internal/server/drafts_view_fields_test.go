@@ -117,8 +117,8 @@ func TestVerdictForCutsTheFieldsBesideTheWords(t *testing.T) {
 
 // TestCutFindingDropsTheFieldsBesideTheWords pins that cutFinding reads the
 // fields beside a line's words as it reads the words: a server named in its
-// rows or its server field, or a set or role named in its rule or tools,
-// cuts the line, and a cut line carries none of those fields.
+// rows or its server field, or a set or role named in its rule, rules or
+// tools, cuts the line, and a cut line carries none of those fields.
 func TestCutFindingDropsTheFieldsBesideTheWords(t *testing.T) {
 	t.Parallel()
 	base := drafts.Finding{Code: "policy.local-allow", Class: drafts.ClassRisk, Ack: drafts.AckTick, Object: "PolicySet/guard", Sentence: "A rule allows a tool.", BindsProposer: true}
@@ -144,10 +144,30 @@ func TestCutFindingDropsTheFieldsBesideTheWords(t *testing.T) {
 		{"a row on such a server", with(func(f *drafts.Finding) {
 			f.Rows = []drafts.ToolRow{{Server: "github", Tool: "a"}, {Server: "jira", Tool: "b"}}
 		}), nil, cut(cutLineWords)},
+		{"files whose tools name nothing the reader may not read", with(func(f *drafts.Finding) {
+			f.Files, f.Note = []drafts.FileRow{{Tool: "put", Types: []string{"*/*"}, MaxBytes: 5}}, "A note."
+		}), []string{"payroll"}, with(func(f *drafts.Finding) {
+			f.Files, f.Note = []drafts.FileRow{{Tool: "put", Types: []string{"*/*"}, MaxBytes: 5}}, "A note."
+		})},
+		{"lines that name such a server", with(func(f *drafts.Finding) {
+			f.Sentence, f.Lines = "The tool put of jira also takes image/gif.", []string{"The tool put of jira also takes image/gif."}
+		}), nil, cut(cutLineWords)},
+		{"files of a tool named as such a role", with(func(f *drafts.Finding) {
+			f.Files, f.Note = []drafts.FileRow{{Tool: "put"}, {Tool: "payroll"}}, "A note."
+		}), []string{"payroll"}, cut(objectLineWords)},
+		{"files of a tool named as such a server", with(func(f *drafts.Finding) {
+			f.Files, f.Note = []drafts.FileRow{{Tool: "jira"}}, "A note."
+		}), nil, cut(cutLineWords)},
 		{"the server field", with(func(f *drafts.Finding) { f.Rule, f.Server = "r", "jira" }), nil, cut(cutLineWords)},
 		{"a rule named as such a set", with(func(f *drafts.Finding) { f.Rule = "payroll" }), []string{"payroll"}, cut(objectLineWords)},
 		{"a tool named as such a role", with(func(f *drafts.Finding) { f.Tools = []string{"payroll"} }), []string{"payroll"}, cut(objectLineWords)},
 		{"a line cut by its object alone", base, []string{"guard"}, drafts.Finding{Code: base.Code, Class: base.Class, Ack: base.Ack, Sentence: objectLineWords}},
+		{"rules that name nothing the reader may not read", with(func(f *drafts.Finding) { f.Rules = []string{"pay-a", "pay-b"} }), []string{"payroll"},
+			with(func(f *drafts.Finding) { f.Rules = []string{"pay-a", "pay-b"} })},
+		{"the rules of a set the reader may not read", with(func(f *drafts.Finding) {
+			f.Object, f.Sentence, f.Rules = "PolicySet/payroll", "These rules of payroll allow calls.", []string{"pay-a", "pay-b"}
+		}), []string{"payroll"}, drafts.Finding{Code: base.Code, Class: base.Class, Ack: base.Ack, Sentence: objectLineWords}},
+		{"a rule in rules named as such a set", with(func(f *drafts.Finding) { f.Rules = []string{"pay-a", "payroll"} }), []string{"payroll"}, cut(objectLineWords)},
 	} {
 		if got := cutFinding(tc.f, []string{"jira"}, tc.hidden); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s:\n got %+v\nwant %+v", tc.name, got, tc.want)

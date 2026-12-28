@@ -1,4 +1,4 @@
-// The paste sheet of the Credentials tab: the
+// The paste sheet of the MCP servers page: the
 // token a person creates at the server, for themselves or for an agent they
 // sponsor. The value is read from its box once, on save, and is never held
 // in state, so nothing on the page and nothing in a React tree keeps it
@@ -12,6 +12,7 @@ import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetT
 import { RefusedError } from "@/components/error-state";
 import { Field } from "@/components/wizard/parts";
 import { type ApiError, type ConnectAnswer, connectToken } from "@/lib/api";
+import { storedNotLoaded } from "@/lib/say";
 import { type CredentialRow, keyOf } from "./credential-rows";
 import * as W from "./credential-words";
 import { failedWhy } from "./words";
@@ -20,18 +21,20 @@ type Props = {
   // row is the server the token is for, or null while the sheet is closed.
   row: CredentialRow | null;
   onClose: () => void;
-  // onSaved hands the tab the server's answer, which redraws the row.
+  // onSaved hands the page the server's answer, which redraws the row.
   onSaved: (row: CredentialRow, answer: ConnectAnswer) => void;
+  // onLanded hands on an answer that storedNotLoaded reads.
+  onLanded: (err: ApiError) => void;
 };
 
 // PasteSheet is the sheet a Paste a token, Replace or Paste a new token
 // button opens.
-export function PasteSheet({ row, onClose, onSaved }: Props) {
+export function PasteSheet({ row, onClose, onSaved, onLanded }: Props) {
   const [busy, setBusy] = React.useState(false);
   return (
     <Sheet open={!!row} onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
       <SheetContent className="w-full gap-0 p-0 sm:max-w-[520px]" data-paste-sheet={row ? keyOf(row) : undefined}>
-        {row && <Body key={keyOf(row)} row={row} busy={busy} setBusy={setBusy} onClose={onClose} onSaved={onSaved} />}
+        {row && <Body key={keyOf(row)} row={row} busy={busy} setBusy={setBusy} onClose={onClose} onSaved={onSaved} onLanded={onLanded} />}
       </SheetContent>
     </Sheet>
   );
@@ -39,7 +42,7 @@ export function PasteSheet({ row, onClose, onSaved }: Props) {
 
 type BodyProps = Props & { row: CredentialRow; busy: boolean; setBusy: (busy: boolean) => void };
 
-function Body({ row, busy, setBusy, onClose, onSaved }: BodyProps) {
+function Body({ row, busy, setBusy, onClose, onSaved, onLanded }: BodyProps) {
   const box = React.useRef<HTMLInputElement>(null);
   const day = React.useRef<HTMLInputElement>(null);
   const [miss, setMiss] = React.useState("");
@@ -70,7 +73,8 @@ function Body({ row, busy, setBusy, onClose, onSaved }: BodyProps) {
       // A 401 is the session module's: it ends the login and the page
       // redraws as signed out, so the sheet says nothing of its own.
       const err = e as ApiError;
-      if (err.status !== 401) setRefusal(failedWhy(err));
+      if (storedNotLoaded(err)) onLanded(err);
+      else if (err.status !== 401) setRefusal(failedWhy(err));
     } finally {
       setBusy(false);
     }

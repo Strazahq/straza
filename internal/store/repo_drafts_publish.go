@@ -236,14 +236,11 @@ func (p *publishTx) run(ctx context.Context) (PublishResult, error) {
 }
 
 // publishLock takes the publish lock on tx. On Postgres it is a
-// transaction advisory lock that serializes publishes and settles across
-// replicas. sqlite's one connection already serializes every transaction.
+// transaction advisory lock, taken through lockTx, that serializes publishes
+// and settles across replicas. sqlite's one connection already serializes
+// every transaction.
 func (r draftRepo) publishLock(ctx context.Context, tx *sql.Tx) error {
-	if r.s.d != dialectPostgres {
-		return nil
-	}
-	_, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1)`, draftPublishLockKey)
-	return err
+	return r.s.lockTx(ctx, tx, draftPublishLockKey)
 }
 
 // forUpdate is the clause that locks the rows a check reads until the

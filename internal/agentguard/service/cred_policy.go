@@ -24,18 +24,18 @@ import (
 // snapshot's compile time, which never goes backward.
 type heldSnapshot struct {
 	id      string
-	eng     *policy.Engine
+	eng     *snapshotPolicy
 	maxAge  int64
 	created int64
 }
 
-// Policy returns the verified engine of ses's snapshot pin, its maxAge and
-// the id of the snapshot the engine was built from, read under the same
+// Policy returns the verified policy of ses's snapshot pin, its maxAge and
+// the id of the snapshot the policy was built from, read under the same
 // lock as the pin. When the account does not hold that snapshot, a live
 // session fetches it with its own token, and a failed fetch is answered
 // again for the snapshot lag without asking the server. The error's text
 // is the deny sentence.
-func (s *credStore) Policy(ctx context.Context, ses Session) (*policy.Engine, int64, string, error) {
+func (s *credStore) Policy(ctx context.Context, ses Session) (*snapshotPolicy, int64, string, error) {
 	a := s.account(ses.UID)
 	rec, _, err := a.ready()
 	if err != nil {
@@ -145,7 +145,7 @@ func openSnapshot(signed []byte, wantID string, keys map[string]string) (*heldSn
 		return nil, err
 	}
 	sum := sha256.Sum256(signed)
-	return &heldSnapshot{id: hex.EncodeToString(sum[:]), eng: eng, maxAge: snap.MaxAgeSecs, created: snap.CreatedUnix}, nil
+	return &heldSnapshot{id: hex.EncodeToString(sum[:]), eng: newSnapshotPolicy(eng, snap), maxAge: snap.MaxAgeSecs, created: snap.CreatedUnix}, nil
 }
 
 // heldID returns the id of the verified snapshot a holds, "" for none.
@@ -245,8 +245,12 @@ func (s *credStore) fetchAndAdopt(ctx context.Context, a *account, token, curren
 	// it in memory, as saveSessions keeps a change it does not write.
 	if s.ctx.Err() == nil {
 		if err := writeFileAtomic(filepath.Join(a.dir, snapshotFile), body); err != nil {
+			if !a.unwritten.unstored.Swap(true) {
+				s.log.Warn("the newer policy could not be stored on disk, so it is not in force on this machine. Calls go on under the policy it holds until the time that straza status shows, and then stop. Free space in the state directory or fix its ownership", "uid", a.uid, "err", err)
+			}
 			return currentID, fmt.Errorf("%w: %s: %w", errSnapshotNotKept, a.dir, writeCause(err))
 		}
+		a.unwritten.unstored.Store(false)
 	}
 	a.adoptSnap(s, snap)
 	return snap.id, nil

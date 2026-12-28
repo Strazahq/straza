@@ -63,6 +63,8 @@ func TestMapErrInvalidData(t *testing.T) {
 		want error
 	}{
 		{"pgx data exception", errors.New(`ERROR: invalid byte sequence for encoding "UTF8": 0xe2 (SQLSTATE 22021)`), ErrInvalidData},
+		{"pgx value too long for its index", errors.New(`ERROR: index row size 4016 exceeds btree version 4 maximum 2704 for index "idx_conversation_turns_hash" (SQLSTATE 54000)`), ErrInvalidData},
+		{"pgx statement too complex stays transient", errors.New("ERROR: stack depth limit exceeded (SQLSTATE 54001)"), nil},
 		{"pgx unique violation", errors.New("ERROR: duplicate key value (SQLSTATE 23505)"), ErrConflict},
 		{"sqlite unique violation", errors.New("constraint failed: UNIQUE constraint failed: users.id"), ErrConflict},
 		{"pgx connection failure stays transient", errors.New("connection reset (SQLSTATE 08006)"), nil},

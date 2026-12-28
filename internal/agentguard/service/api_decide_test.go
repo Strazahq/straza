@@ -38,10 +38,18 @@ func shellReq(command string) localapi.DecideRequest {
 	}
 }
 
+// decideRoute is the route on which a client asks for req.
+func decideRoute(req localapi.DecideRequest) string {
+	if req.SendsFile {
+		return localapi.RouteDecideFile
+	}
+	return localapi.RouteDecide
+}
+
 // decideVia sends req to POST decide as uid 1000 and returns the answer.
 func decideVia(t *testing.T, a *api, req localapi.DecideRequest) localapi.DecideAnswer {
 	t.Helper()
-	w := serveAs(a, "1000", http.MethodPost, localapi.RouteDecide, req)
+	w := serveAs(a, "1000", http.MethodPost, decideRoute(req), req)
 	var ans localapi.DecideAnswer
 	if err := json.Unmarshal(w.Body.Bytes(), &ans); err != nil || w.Code != http.StatusOK {
 		t.Fatalf("decide = %d %q", w.Code, w.Body.String())
@@ -80,7 +88,9 @@ func TestDecideOfflineGate(t *testing.T) {
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
-			a, _ := testAPI(gateDouble(t, row.maxAge, row.expires, Renewal{}), false)
+			f := gateDouble(t, row.maxAge, row.expires, Renewal{})
+			a, _ := testAPI(f, false)
+			stopClock(a, f, row.expires)
 			ans := decideVia(t, a, shellReq(row.command))
 			d := ans.Decision
 			offline := d.Effect == policy.EffectDeny && strings.Contains(d.Reason, "expired") &&
@@ -324,7 +334,7 @@ spec:
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			f := gateDouble(t, 0, row.expires, Renewal{})
-			f.engine = apiEngine(t, doc, 0)
+			f.engine, f.listed = apiEngine(t, doc, 0), true
 			a, _ := testAPI(f, false)
 			req := mangled
 			req.GatewayProxied = row.proxied

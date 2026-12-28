@@ -2,11 +2,11 @@ import * as React from "react";
 import { UserRoundIcon, ArrowUpRightIcon } from "lucide-react";
 import { StrazaMark } from "@/components/straza-mark";
 import { Chip } from "@/components/chip";
+import { navItem } from "@/components/nav-item";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { type Route, type RouteKey, approvalsBadgeTitle, draftsBadgeTitle, serversBadgeTitle, groupedRoutes } from "@/lib/routes";
 import { isPlainClick, navigate, pathFor } from "@/lib/router";
 import { type VersionInfo, version as readVersion } from "@/lib/public";
-import { cn } from "@/lib/utils";
 
 type Props = {
   routes: Route[];
@@ -54,10 +54,7 @@ export function Sidebar({ routes, active, servers = 0, drafts = "", approvals = 
               key={r.key}
               href={pathFor(r.key)}
               aria-current={on ? "page" : undefined}
-              className={cn(
-                "flex min-h-9 items-center gap-3 rounded-md px-3 py-2 text-dense outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-                on ? "bg-accent-bg font-semibold text-link [&>svg]:text-link" : "text-text-2 hover:bg-secondary/60 hover:text-foreground",
-              )}
+              className={navItem(on)}
               onClick={(e) => {
                 if (!isPlainClick(e)) return;
                 e.preventDefault();
@@ -73,7 +70,7 @@ export function Sidebar({ routes, active, servers = 0, drafts = "", approvals = 
           );
         })}</section>)}
       </nav>
-      <div className="personal-destination"><a href="/self-service/" data-self-service><UserRoundIcon aria-hidden="true" /><strong>Self-service</strong><ArrowUpRightIcon aria-hidden="true" /><span>Your requests, credentials and approval devices</span></a></div>
+      <div className="personal-destination"><a href="/self-service/" data-self-service><UserRoundIcon aria-hidden="true" /><strong>Self-service</strong><ArrowUpRightIcon aria-hidden="true" /></a></div>
       <div className="mt-auto flex flex-col items-start gap-1.5 border-t border-border px-5 py-3 text-caption text-muted-foreground" data-version>
         {version ? (
           <>

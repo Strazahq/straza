@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -16,21 +17,23 @@ import (
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/drafts"
+	"github.com/strazahq/straza/internal/filesend"
 	"github.com/strazahq/straza/internal/manager"
 	"github.com/strazahq/straza/internal/store"
 )
 
 // manifestFacts fills the facts of app that mf says: the credential kind
 // and agents value, the OAuth provider with the scopes a person's sign-in
-// asks for and where a secret is injected, a service token's token address
-// and grant, the runtime with the names of its environment entries and
+// asks for and where a secret is injected, a service token's token address,
+// grant and identity, the runtime with the names of its environment entries and
 // never their values, a rest server's facts (restFacts), the exposure
 // globs, the address the verbatim server block's registry record gives,
-// and the pinned object type. It is the one reading of a manifest for live
+// the pinned object type and the git block's two addresses. It is the one reading of a manifest for live
 // servers and draft items alike.
 func manifestFacts(app drafts.App, mf manager.Manifest) drafts.App {
 	app.Credential, app.Agents = mf.CredentialKind(), mf.AgentsSource()
 	app.Provider, app.InjectAs, app.Scopes, app.TokenURL, app.TokenGrant, app.TokenScopes = "", "", nil, "", "", nil
+	app.TokenKeyID, app.TokenIssuer, app.TokenSubject, app.TokenAudience, app.TokenClaims = "", "", "", "", nil
 	if c := mf.Straza.Credential; c != nil {
 		if c.OAuth != nil {
 			app.Provider, app.Scopes = c.OAuth.Provider, slices.Clone(c.OAuth.Scopes)
@@ -38,8 +41,9 @@ func manifestFacts(app drafts.App, mf manager.Manifest) drafts.App {
 		if c.Inject != nil {
 			app.InjectAs = c.Inject.As
 		}
-		if c.ServiceToken != nil {
-			app.TokenURL, app.TokenGrant, app.TokenScopes = c.ServiceToken.TokenURL, c.ServiceToken.Grant, slices.Clone(c.ServiceToken.Scopes)
+		if st := c.ServiceToken; st != nil {
+			app.TokenURL, app.TokenGrant, app.TokenScopes = st.TokenURL, st.Grant, slices.Clone(st.Scopes)
+			app.TokenKeyID, app.TokenIssuer, app.TokenSubject, app.TokenAudience, app.TokenClaims = st.KeyID, st.Issuer, st.Subject, st.Audience, maps.Clone(st.Claims)
 		}
 	}
 	rt := mf.Straza.Runtime
@@ -60,6 +64,10 @@ func manifestFacts(app drafts.App, mf manager.Manifest) drafts.App {
 	app.Exposure = slices.Clone(mf.ExposedTools())
 	app.RegistryURL = registryURL(mf.Server)
 	app.Pinned = pinnedFacts(mf)
+	app.GitURL, app.GitUpstream = "", ""
+	if g := mf.Straza.Git; g != nil {
+		app.GitURL, app.GitUpstream = g.URL, g.Upstream
+	}
 	return app
 }
 
@@ -94,7 +102,8 @@ func restFacts(app drafts.App, r *manager.RestSpec) drafts.App {
 			}
 			app.Destructive[t.Name] = t.Access == "destructive"
 		}
-		app.Tools = append(app.Tools, drafts.RestTool{Name: t.Name, Access: t.Access, Request: t.Request.Method + " " + t.Request.Path, Key: requestKey(t)})
+		hosts, from := addressFacts(t)
+		app.Tools = append(app.Tools, drafts.RestTool{Name: t.Name, Access: t.Access, Request: requestWords(t), Key: requestKey(t), Files: fileFacts(t.Body, "body", nil), Hosts: hosts, From: from})
 		for _, p := range t.Params {
 			if p.Fixed == nil && p.Description == "" {
 				app.UndescribedParams++
@@ -104,6 +113,27 @@ func restFacts(app drafts.App, r *manager.RestSpec) drafts.App {
 	sort.Strings(app.Offered)
 	sort.Strings(app.ReadOnly)
 	return app
+}
+
+// fileFacts adds to out the files that the body schema s at field marks, in
+// the order of their names: a mark stands below properties and items alone,
+// and a document whose mark is broken was refused before.
+func fileFacts(s map[string]any, field string, out []drafts.RestFile) []drafts.RestFile {
+	if v, marked := s["x-straza-file"]; marked {
+		if m, err := filesend.ParseMark(v); err == nil {
+			out = append(out, drafts.RestFile{Field: field, Types: m.Types, MaxBytes: m.MaxBytes})
+		}
+		return out
+	}
+	props, _ := s["properties"].(map[string]any)
+	for _, name := range slices.Sorted(maps.Keys(props)) {
+		p, _ := props[name].(map[string]any)
+		out = fileFacts(p, field+"."+name, out)
+	}
+	if items, ok := s["items"].(map[string]any); ok {
+		out = fileFacts(items, field+"[]", out)
+	}
+	return out
 }
 
 // maskedHeaders names, sorted without regard to case, the fixed headers hs
@@ -168,13 +198,13 @@ func maskedParams(ts []manager.RestTool) []drafts.MaskedParam {
 }
 
 // requestKey is the request key of the rest tool t: the hex sha256 of the
-// JSON of its method and path, its encoding, each parameter's argument key,
-// place, wire name, type, list, slashes, fixed value and allowed values,
-// sorted by place and wire name, which no two parameters of a tool share,
-// and its body schema as schemaShape keeps it. A parameter's required mark
-// and description, the tool's description, its response headers and its
-// answer limit stay out. Every value came from a manifest that JSON
-// carries, so the encoding cannot fail.
+// JSON of its method and path, or the hosts of its address, its encoding,
+// each parameter's argument key, place, wire name, type, list, slashes, fixed
+// value and allowed values, sorted by place and wire name, which no two
+// parameters of a tool share, and its body schema as schemaShape keeps it. A
+// parameter's required mark and description, the tool's description, its
+// response headers and its answer limit stay out. Every value came from a
+// manifest that JSON carries, so the encoding cannot fail.
 func requestKey(t manager.RestTool) string {
 	type param struct {
 		Key, In, Name, Type, List string
@@ -190,8 +220,31 @@ func requestKey(t manager.RestTool) string {
 	sum := sha256.New()
 	enc := json.NewEncoder(sum)
 	enc.SetEscapeHTML(false)
-	_ = enc.Encode([]any{t.Request.Method + " " + t.Request.Path, t.Request.Encoding, params, schemaShape(t.Body)})
+	_ = enc.Encode([]any{requestWords(t), t.Request.Encoding, params, schemaShape(t.Body)})
 	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// requestWords names the request of the rest tool t: its method and its path,
+// or the hosts of the address it sends to.
+func requestWords(t manager.RestTool) string {
+	if hosts, _ := addressFacts(t); hosts != nil {
+		return t.Request.Method + " an address at " + filesend.OrWords(hosts)
+	}
+	return t.Request.Method + " " + t.Request.Path
+}
+
+// addressFacts answers the hosts of the request.address of the rest tool t,
+// sorted, and the tools that hand the address out, sorted by tool, and none for
+// a tool with a path.
+func addressFacts(t manager.RestTool) (hosts []string, from []drafts.RestSource) {
+	a := t.Request.Address
+	if a == nil {
+		return nil, nil
+	}
+	for _, tool := range slices.Sorted(maps.Keys(a.From)) {
+		from = append(from, drafts.RestSource{Tool: tool, Place: a.From[tool]})
+	}
+	return slices.Sorted(slices.Values(a.Hosts)), from
 }
 
 // schemaShape answers the body schema v without the description and the

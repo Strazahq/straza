@@ -1,0 +1,36 @@
+# Google Drive for one person of a workspace (revision 17): the signed request
+# for a token names the person as sub, so the token acts for that person. The
+# workspace's administrator allows the service account to do so, for the
+# scopes below.
+# The claim sub is that of Google's page "Using OAuth 2.0 for Server to Server
+# Applications", https://developers.google.com/identity/protocols/oauth2/service-account,
+# and the path is that of files.list of the Drive API, version 3. The
+# description is written for this example. Derived from the published pages,
+# not fired. The account, the project and the person are made up.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: drive
+server:
+  name: example/drive
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://www.googleapis.com
+      tools:
+        - name: files_list
+          access: read
+          description: Lists the files that the person can see.
+          request: {method: GET, path: /drive/v3/files}
+          params:
+            pageSize: {in: query, type: integer, description: How many files to answer at most.}
+  credential:
+    kind: service_token
+    serviceToken:
+      grant: assertion
+      tokenUrl: https://oauth2.googleapis.com/token
+      clientId: drive@example-project.iam.gserviceaccount.com
+      scopes: [https://www.googleapis.com/auth/drive.readonly]
+      subject: kim@example.com

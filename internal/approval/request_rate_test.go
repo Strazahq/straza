@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/server/ratelimit"
 )
 
 // TestRequestRate pins the rate of new approval rows: a session opens five
@@ -104,6 +105,27 @@ func TestRoutableSpendsNoRate(t *testing.T) {
 	}
 }
 
+// TestARefusalOfThePersonSpendsNoSessionRate pins that a request over the
+// person's rate leaves the rate of its session as it was.
+func TestARefusalOfThePersonSpendsNoSessionRate(t *testing.T) {
+	s := &Service{rate: ratelimit.New()}
+	for i := range userRequestBurst {
+		if !s.allowRequest(RequestInput{SessionID: fmt.Sprintf("s-%d", i), UserID: "u-nova"}) {
+			t.Fatalf("request %d of the person is refused", i)
+		}
+	}
+	for range sessionRequestBurst {
+		if s.allowRequest(RequestInput{SessionID: "s-new", UserID: "u-nova"}) {
+			t.Fatal("a request over the person's rate passed")
+		}
+	}
+	for i := range sessionRequestBurst {
+		if !s.allowRequest(RequestInput{SessionID: "s-new", UserID: "u-kim"}) {
+			t.Fatalf("the session has %d requests left after the refusals, want %d", i, sessionRequestBurst)
+		}
+	}
+}
+
 // listAll returns every approval row.
 func (h *harness) listAll(t *testing.T) []Record {
 	t.Helper()
@@ -112,4 +134,47 @@ func (h *harness) listAll(t *testing.T) []Record {
 		t.Fatalf("List: %v", err)
 	}
 	return all
+}
+
+// TestALostInsertSpendsNoRate pins that only a request that opened spends
+// from the rate. Calls that lose the insert to the same call of another
+// caller, or whose insert fails, leave the session its five new requests.
+func TestALostInsertSpendsNoRate(t *testing.T) {
+	ctx := context.Background()
+	h := newHarness(t)
+	nova := h.seedUser(t, "nova")
+	other := serviceOn(h.st, h.bus, h.resolver)
+	call := func(name string) RequestInput {
+		in := req("s-1", nova.ID, "nova", holdSpec())
+		in.ArgvHash = "sha256:" + name
+		return in
+	}
+	for i := range sessionRequestBurst {
+		in := call(fmt.Sprintf("lost-%d", i))
+		var first Record
+		h.svc.st = &hookedStore{Store: h.st, onInsert: func() {
+			var err error
+			if first, err = other.Request(ctx, in); err != nil {
+				t.Errorf("the first caller's Request: %v", err)
+			}
+		}}
+		if rec, err := h.svc.Request(ctx, in); err != nil || rec.ID != first.ID {
+			t.Fatalf("the call that lost got %s, %v, want the open request %s", rec.ID, err, first.ID)
+		}
+	}
+	h.svc.st = &hookedStore{Store: h.st, insertErr: pgDown}
+	for i := range sessionRequestBurst {
+		if _, err := h.svc.Request(ctx, call(fmt.Sprintf("failed-%d", i))); !errors.Is(err, pgDown) {
+			t.Fatalf("the call whose insert failed = %v, want the store's error", err)
+		}
+	}
+	h.svc.st = h.st
+	for i := range sessionRequestBurst {
+		if _, err := h.svc.Request(ctx, call(fmt.Sprintf("new-%d", i))); err != nil {
+			t.Fatalf("new request %d = %v, want it opened", i, err)
+		}
+	}
+	if _, err := h.svc.Request(ctx, call("over")); !errors.Is(err, ErrTooManyRequests) {
+		t.Errorf("the request over the rate = %v, want ErrTooManyRequests", err)
+	}
 }

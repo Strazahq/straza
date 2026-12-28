@@ -48,8 +48,9 @@ func (s *Service) RefreshChallenge(ctx context.Context, deviceID string) (string
 // RefreshSigned verifies a device-key-signed refresh and returns the identity a
 // fresh token must bind (userID, deviceID), mirroring DecideSigned, minus the
 // mint (the token service lives in the server layer, matching the enroll/decide
-// split). Order: device row (revocation) → bound user active and off the
-// revocation denylist → ECDSA-P256 verify
+// split). Order: device row (revocation, which a device that stopped waiting
+// to be allowed reads as, while one that still waits renews) → bound user
+// active and off the revocation denylist → ECDSA-P256 verify
 // over the REFRESH-scoped canonical message (a distinct domain from the decide
 // message, so a decide signature can never be replayed as a refresh) → atomic
 // single-use challenge consume (replay gate). Fail closed on every step.
@@ -60,6 +61,9 @@ func (s *Service) RefreshSigned(ctx context.Context, in RefreshInput) (userID, d
 			return "", "", ErrDeviceRevoked
 		}
 		return "", "", fmt.Errorf("%w: %w", ErrStoreUnavailable, err)
+	}
+	if err := DeviceStanding(dev, s.now()); errors.Is(err, ErrDeviceRevoked) {
+		return "", "", err
 	}
 	u, err := s.st.Users().GetByID(ctx, dev.UserID)
 	if err != nil && store.IsUnavailable(err) {
@@ -91,6 +95,11 @@ func (s *Service) RefreshSigned(ctx context.Context, in RefreshInput) (userID, d
 	}
 	if !won {
 		return "", "", ErrChallengeInvalid
+	}
+	if dev.LastSeenAt == nil {
+		// The device holds its key, so it counts as one in use
+		// (CanConfirm). A failed write is made up for by its next call.
+		_ = s.st.Approvers().TouchDevice(ctx, dev.ID, s.now())
 	}
 	return dev.UserID, dev.ID, nil
 }

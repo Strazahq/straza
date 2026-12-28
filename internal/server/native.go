@@ -55,9 +55,9 @@ const (
 	nativeObjectArgsMsg = "Straza: %[1]s on %[2]s works on one %[3]s per call, and an approval covers one %[3]s, so approval_request needs action.args with the %[3]s in the argument %[4]s. Add action.args with the exact arguments of the later call, then request again"
 
 	// nativeUnknownToolMsg refuses a described MCP call whose tool this
-	// session cannot call: no access row admits it, its server is missing
-	// or stopped, or the session's policy hides it. The four read the same,
-	// so the answer cannot tell them apart. It names the server and the
+	// session cannot call: no access row admits it, there is no such tool,
+	// or the session's policy hides it. The three read the same, so the
+	// answer cannot tell them apart. It names the server and the
 	// tool, each cut by cutUnresolved.
 	nativeUnknownToolMsg = "Straza: %s:%s is not a tool this session can call, so no approval can be requested for it. Check the app and tool name, or ask an admin for access to the tool."
 
@@ -210,8 +210,9 @@ func (a *App) appendNativeCatalog(c *sessionCatalog, roles []string) {
 // approval_request is not dispatched here: the gateway runs its two steps,
 // describeApprovalRequest and openApprovalTicket, on either side of its record.
 // The gateway runs approval_await and draft_submit in two steps too
-// (nativeCall), and here each runs both steps with no record between.
-func (a *App) callNativeStraza(ctx context.Context, tool string, args json.RawMessage, claims authn.Claims) *mcp.CallToolResult {
+// (nativeCall), and here each runs both steps with no record between. held
+// is the entry toolSubject takes.
+func (a *App) callNativeStraza(ctx context.Context, tool string, args json.RawMessage, claims authn.Claims, held *cachedSubject) *mcp.CallToolResult {
 	switch tool {
 	case nativeToolApprovalStatus:
 		return a.nativeApprovalStatus(ctx, args, claims)
@@ -220,7 +221,7 @@ func (a *App) callNativeStraza(ctx context.Context, tool string, args json.RawMe
 	case nativeToolDraftSubmit:
 		return a.nativeDraftSubmit(ctx, args, claims)
 	case nativeToolDraftStatus:
-		return a.nativeDraftStatus(ctx, args, claims)
+		return a.nativeDraftStatus(ctx, args, claims, held)
 	default:
 		return nativeToolError("Straza: unknown built-in tool " + tool)
 	}
@@ -258,7 +259,7 @@ func (act nativeAction) event() (policy.Event, string) {
 	}
 	ev := policy.Event{
 		Kind: policy.EventToolPre, Tool: act.Tool, App: act.App, ToolName: act.ToolName,
-		Command: act.Command, Argv: act.Argv, Args: act.Args,
+		Command: act.Command, Argv: act.Argv, Args: nullIsNone(act.Args),
 	}
 	tagInterpreter(&ev) // recompute the interpreter tag server-side, as the PEP does
 	return ev, ""
@@ -292,7 +293,7 @@ func (a *App) describeApprovalRequest(ctx context.Context, args json.RawMessage,
 	if refusal != "" {
 		return ticket, refusal
 	}
-	d, obj, refusal := a.decideDescribed(ctx, ev, claims, sub)
+	d, obj, shown, refusal := a.decideDescribed(ctx, ev, claims, sub)
 	switch {
 	case refusal != "":
 		return ticket, refusal
@@ -337,13 +338,13 @@ func (a *App) describeApprovalRequest(ctx context.Context, args json.RawMessage,
 	// shell-shaped actions preview from the command.
 	prev := a.commandArgsPreview(ev.Command)
 	if ev.Tool == policy.ToolMCPCall && ev.Args != nil {
-		prev = a.callPreview(ev.App, ev.ToolName, ev.Args)
+		prev = a.callPreview(ev.App, ev.ToolName, shown)
 	}
 	req := approval.RequestInput{
 		SessionID: claims.Session, UserID: claims.Subject, Username: username,
 		RuleID: d.RuleID, SetName: d.SetName,
 		ArgvHash: key, Lane: "gateway",
-		Summary: approveSummary(ev), Justification: in.Reason,
+		Summary: approveSummary(ev), Justification: a.describedHiding(in, args).words(in.Reason),
 		ArgsPreview: prev.preview, ArgsTruncated: prev.truncated, ArgsBytes: prev.bytes,
 		Spec:    *d.Approve,
 		Confirm: d.Confirm,
@@ -365,24 +366,28 @@ func (a *App) describeApprovalRequest(ctx context.Context, args json.RawMessage,
 // described MCP call meets every step of its real call's decision through
 // the engine and the schema check (decideCall in describe mode), so the
 // tool must be one this session can call. A described command meets the
-// engine alone, because the hook lane's own steps already ran for it.
-func (a *App) decideDescribed(ctx context.Context, ev policy.Event, claims authn.Claims, sub policy.Subject) (policy.Decision, approval.Object, string) {
+// engine alone, because the hook lane's own steps already ran for it. shown
+// are the arguments that the preview is made of (callFiles.preview).
+func (a *App) decideDescribed(ctx context.Context, ev policy.Event, claims authn.Claims, sub policy.Subject) (d policy.Decision, obj approval.Object, shown json.RawMessage, refusal string) {
 	if ev.Tool != policy.ToolMCPCall {
-		return a.snapshots.Current().Engine.Evaluate(ev, sub), approval.Object{}, ""
+		return a.snapshots.Current().Engine.Evaluate(ev, sub), approval.Object{}, ev.Args, ""
 	}
 	v := a.decideCall(ctx, gatewayCall{claims: claims, sub: sub, name: ev.App + "__" + ev.ToolName, args: ev.Args,
 		describe: &describeMode{app: ev.App, tool: ev.ToolName}})
 	if v.refusal == "" {
-		return v.decision, approvalObject(v.gate), ""
+		if shown = ev.Args; v.send {
+			shown = v.args
+		}
+		return v.decision, approvalObject(v.gate), shown, ""
 	}
 	// The gate refuses a call that names no object on a tool whose reach is
 	// argument, and approval_request then says where the object goes.
 	if v.gate.Refusal != "" && ev.Args == nil {
 		if oc, ok := a.manager.ObjectsFor(ev.App, ev.ToolName); ok && oc.Reach.Reach == manager.ReachArgument {
-			return policy.Decision{}, approval.Object{}, fmt.Sprintf(nativeObjectArgsMsg, ev.ToolName, ev.App, oc.Type, oc.Reach.Argument)
+			return policy.Decision{}, approval.Object{}, nil, fmt.Sprintf(nativeObjectArgsMsg, ev.ToolName, ev.App, oc.Type, oc.Reach.Argument)
 		}
 	}
-	return policy.Decision{}, approval.Object{}, v.refusal
+	return policy.Decision{}, approval.Object{}, nil, v.refusal
 }
 
 // openApprovalTicket is the second step of approval_request, which runs
@@ -401,11 +406,11 @@ func (a *App) openApprovalTicket(ctx context.Context, in approval.RequestInput) 
 		// unroutable counter for a route that changed, is the trail.
 		return nativeToolError(a.approveRequestRefused(ctx, "native", in.RuleID, err))
 	}
-	return nativeToolOK(map[string]any{
+	return nativeToolOK(withDeniedReason(map[string]any{
 		"ref":        rec.ID,
 		"state":      string(rec.State),
 		"expires_at": rec.ExpiresAt.UTC().Format(time.RFC3339),
-	})
+	}, rec))
 }
 
 type nativeRefArgs struct {
@@ -511,7 +516,7 @@ func nativeStatusPayload(rec approval.Record) map[string]any {
 	if rec.DecidedByName != "" {
 		m["decided_by"] = rec.DecidedByName
 	}
-	return m
+	return withDeniedReason(m, rec)
 }
 
 func withTimedOut(m map[string]any, timedOut bool) map[string]any {

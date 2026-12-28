@@ -4,7 +4,7 @@ import { HelpTip } from "@/components/help-tip";
 import type { ChangeWhich } from "@/components/server-change-sheet";
 import { OriginLine } from "@/components/origin-line";
 import { HeaderList } from "@/components/rest/fixed-headers";
-import { NOT_KNOWN, useCredentialFacts } from "@/components/server-credential";
+import { NOT_KNOWN, type UseAccount, useCredentialFacts } from "@/components/server-credential";
 import { Tag } from "@/components/chip";
 import { KIND_ICON } from "@/components/kind-icon";
 import { type ApiError, type AppRow, type Credential, listUsers, query } from "@/lib/api";
@@ -213,11 +213,16 @@ type Props = {
   app: AppRow;
   upstreamTimeout: number | null;
   remoteRps: number | null;
-  // globalAdmin says the session holds the apps grant, which a change of a
-  // REST API server's address needs.
+  // globalAdmin says the session may write the apps area, which a change of
+  // a REST API server's address needs.
   globalAdmin: boolean;
-  onChange: (which: ChangeWhich) => void;
+  // onChange opens a card's Change sheet, null for a session that may not
+  // change this server.
+  onChange: ((which: ChangeWhich) => void) | null;
   onRefused: (err: ApiError) => void;
+  // onUseAccount opens the Change sheet of Server authentication with the
+  // account of a pasted key filled in, and answers whether it was published.
+  onUseAccount?: UseAccount;
   onInspectAccess?: () => void;
   onTest?: () => void;
 };
@@ -233,8 +238,8 @@ type Props = {
 // says who changes it to anyone else. Its Credential carries Change for
 // its own admin too, since strazad refuses them no change of
 // straza.credential between none and one shared secret.
-export function ServerOverview({ app, upstreamTimeout, remoteRps, globalAdmin, onChange, onRefused, onInspectAccess, onTest }: Props) {
-  const credential = useCredentialFacts(app, onRefused);
+export function ServerOverview({ app, upstreamTimeout, remoteRps, globalAdmin, onChange, onRefused, onUseAccount, onInspectAccess, onTest }: Props) {
+  const credential = useCredentialFacts(app, onRefused, onChange && globalAdmin ? onUseAccount : undefined);
   const holders = useHolders(app.admin_role);
   const change = !app.manifest ? null : onChange;
   const kind = runtimeOf(app);

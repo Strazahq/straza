@@ -13,6 +13,7 @@ import (
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/events"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 // TestSentinelEndToEnd runs the whole sentinel loop against a real JetStream:
@@ -23,7 +24,7 @@ import (
 func TestSentinelEndToEnd(t *testing.T) {
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		NoLog: true, NoSigs: true,
 	})
 	if err != nil {

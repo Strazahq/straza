@@ -1,0 +1,88 @@
+# Decision-table fixtures: a path inside the workspace matches by its absolute
+# name and by ${workspace}, and a glob may spell a Windows path either way
+# (spec/policyset revision 30).
+profile: standalone
+policies:
+  - |
+    apiVersion: straza.dev/v1beta1
+    kind: PolicySet
+    metadata: { name: folders }
+    spec:
+      rules:
+        - id: folders
+          events: [tool.pre]
+          tools: [file.read, file.write, net.fetch]
+          paths:
+            deny:
+              - "/etc/**"
+              - "/home/kim/secrets/**"
+              - "**/keys/**"
+              - "re:/srv/raw/.*"
+              - "C:/Users/kim/private/**"
+              - 'D:\payroll\**'
+              - '\\files\hr\**'
+              - "${workspace}/locked/**"
+              - "/srv/výplaty/**"
+          effect: deny
+          reason: this folder is closed
+cases:
+  - name: folder-denied-from-elsewhere
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: /work/proj, paths: [/etc/hosts] }
+    want: { effect: deny, ruleId: folders }
+  - name: folder-denied-when-it-is-the-workspace
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: /etc, paths: [/etc/hosts] }
+    want: { effect: deny, ruleId: folders }
+  - name: relative-path-denied-when-the-folder-is-the-workspace
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: /etc, paths: [hosts] }
+    want: { effect: deny, ruleId: folders }
+  - name: folder-denied-below-the-workspace
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.write, workspace: /home/kim, paths: [secrets/api.key] }
+    want: { effect: deny, ruleId: folders }
+  - name: any-depth-denied-when-the-folder-is-the-workspace
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: /srv/app/keys, paths: [/srv/app/keys/id] }
+    want: { effect: deny, ruleId: folders }
+  - name: regular-expression-denied-inside-the-workspace
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: /srv/raw, paths: [a.csv] }
+    want: { effect: deny, ruleId: folders }
+  - name: workspace-name-still-matches
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.write, workspace: /work/proj, paths: [locked/a] }
+    want: { effect: deny, ruleId: folders }
+  - name: workspace-name-holds-only-inside-it
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.write, workspace: /work/proj, paths: [/work/other/locked/a] }
+    want: { effect: allow, default: true }
+  - name: uppercase-drive-in-the-pattern
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: 'C:\work', paths: ['C:\Users\kim\private\a.txt'] }
+    want: { effect: deny, ruleId: folders }
+  - name: uppercase-drive-inside-the-workspace
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: 'c:\Users\kim', paths: ['private\a.txt'] }
+    want: { effect: deny, ruleId: folders }
+  - name: backslashes-in-the-pattern
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: 'C:\work', paths: ['d:\payroll\2026\dec.xlsx'] }
+    want: { effect: deny, ruleId: folders }
+  - name: file-share
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: 'C:\work', paths: ['\\files\hr\pay.xlsx'] }
+    want: { effect: deny, ruleId: folders }
+  - name: letters-outside-ascii
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: /work/proj, paths: [/srv/výplaty/12.csv] }
+    want: { effect: deny, ruleId: folders }
+  - name: an-address-is-no-file-in-the-workspace
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: net.fetch, workspace: /home/kim/secrets, paths: ['https://example.com/a'] }
+    want: { effect: allow, default: true }
+  - name: another-drive-stays-open
+    subject: { user: kim }
+    event: { kind: tool.pre, tool: file.read, workspace: 'C:\work', paths: ['E:\payroll\dec.xlsx'] }
+    want: { effect: allow, default: true }

@@ -1,0 +1,13 @@
+# Golden scenario: the chart's Ingress as it renders without annotations, on
+# top of the standalone smoke.
+profile: standalone
+replicaCount: 1
+image:
+  repository: straza
+  tag: dev
+  pullPolicy: Never
+ingress:
+  enabled: true
+  className: nginx
+  host: straza.example.com
+  tls: true

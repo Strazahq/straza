@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/store"
 	"github.com/strazahq/straza/internal/wire"
 )
@@ -170,7 +171,7 @@ func (o *relayFaultOutbox) DrainClaimed(ctx context.Context, controlOnly bool, l
 // each turn, although both listeners probe.
 func TestReadyzRelayBothListeners(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,

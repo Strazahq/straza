@@ -6,7 +6,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError, type DraftDetail, type DraftFinding } from "@/lib/api";
 import { CONTACT, CONTACT_FAILED, GROUP, NOT_CHECKED_AGAIN, RISK_TAIL, nowAfter } from "@/lib/drafts-words";
 import { absTime, agoWord } from "@/lib/words";
-import { COVERAGE, COVERS_DETAIL, COVERS_RISK, CUT_RISK, DETAIL, REACH_RISK, VERDICT, detailWith } from "@/test/drafts-fixture";
+import { CODEX_CALLS, COVERAGE, COVERS_DETAIL, COVERS_RISK, CUT_RISK, DETAIL, DRAFT_22, GUARD_22, LOCAL_22, REACH_RISK, VERDICT, detailWith, oldServer } from "@/test/drafts-fixture";
+import { APPLE_HOST, GOOGLE_TOKEN_HOST, PACKAGES, PLAY_HOST, TWO_SERVERS } from "@/test/publish-fixture";
 
 // The checks of a draft: a heading row of counts, every class of line in
 // the server's words with an empty class left out, how each block of the
@@ -26,10 +27,10 @@ const undo = () => document.querySelector("[data-confirm] [data-undo]")?.textCon
 describe("the checks", () => {
   it("draws each class under its heading with the server's sentence, fix and words", () => {
     mount(DETAIL, undefined, undefined, true);
-    expect(within(group("risk") as HTMLElement).getByText(VERDICT.risks[0].sentence)).toBeTruthy();
+    expect(within(group("risk") as HTMLElement).getByText(VERDICT.risks[1].sentence)).toBeTruthy();
     expect(group("risk")?.querySelector("h3")?.textContent).toBe(GROUP.risk + "· " + RISK_TAIL);
-    expect(line("host.new").querySelector("[data-ack-words]")).toBeNull();
-    expect(acks()).toEqual(["Type api.githubcopilot.com when you publish.", "Tick to confirm."]);
+    expect(line("reach.new").querySelector("[data-ack-words]")).toBeNull();
+    expect(acks()).toEqual([]);
     expect(undo()).toBe("Publishing the old version again does not undo it.");
     expect(group("warning")?.textContent).toContain("Assign them after publishing, or let the identity manager do it.");
     expect(group("warning")?.textContent).toContain(nowAfter("reached", "leaves the role"));
@@ -55,12 +56,12 @@ describe("the checks", () => {
     expect(group("info")).toBeNull();
   });
 
-  it("names the count to type for a typed line of a group, and one tick for a group of ticks", () => {
+  it("names the count to type for the typed lines of a group, and leaves out what the rows above say", () => {
     const typed = (key: string, object: string): DraftFinding => ({ code: "policy.guardrail-changed", class: "risk", ack: "typed", typed: object, group: "policy.guardrail-changed", object: "PolicySet/" + object, key, sentence: object + " stops asking for approval." });
     const tick = (key: string): DraftFinding => ({ code: "reach.new", class: "risk", ack: "tick", group: "reach.new", object: "Role/" + key, key, sentence: key + " reaches more." });
     mount(detailWith({ verdict: { risks: [typed("a", "set-a"), typed("b", "set-b"), tick("r1"), tick("r2")] } }));
-    expect(acks()).toEqual(["Type 2 when you publish, the number of policies it loosens.", "Tick to confirm."]);
-    expect(document.querySelectorAll("[data-ack-words]").length).toBe(2);
+    expect(acks()).toEqual(["Type 2 when you publish, the number of policies it loosens."]);
+    expect(document.querySelectorAll("[data-ack-words]").length).toBe(1);
   });
 
   it("says a block of ticks undoes on publishing the old version, and a block this reader cannot confirm once", () => {
@@ -80,7 +81,7 @@ describe("the checks", () => {
     const cells = [...row.children].map((c) => c.textContent);
     expect(cells).toEqual(["ObjectsTicketsontracker", "Fortracker-triage1 holder", "NowT-1", "", "After publishing+ T-2+ T-3T-1"]);
     expect([...row.querySelectorAll("[data-added]")].map((c) => c.getAttribute("data-name"))).toEqual(["T-2", "T-3"]);
-    expect(acks()).toEqual(["Tick to confirm."]);
+    expect(acks()).toEqual([]);
   });
 
   it("counts the holders in the plural", () => {
@@ -130,6 +131,98 @@ describe("the checks", () => {
   it("offers no Contact on a decided draft or a server that is not remote", () => {
     mount(detailWith({ draft: { state: "published" } }));
     expect(screen.queryByRole("button", { name: CONTACT })).toBeNull();
+  });
+});
+
+// A folded line that names its rules: its sentence, then one tag per rule
+// with that rule's calls as the hover, read from the set the draft writes.
+describe("a line that lists files", () => {
+  const files = (over: Partial<DraftFinding>): DraftFinding => ({
+    code: "server.sends-files", class: "risk", ack: "tick", object: "App/pics", key: "k-files", sentence: "The tool put sends files from the agent's machine to api.example.com.",
+    after: "put */* up to 100 MB", ...over,
+  });
+  it.each<[string, Partial<DraftFinding>, string[], boolean]>([
+    ["shows them as the rows of the publish dialog in place of the words after publishing", { files: [{ tool: "put", types: ["*/*"], max_bytes: 100_000_000 }], note: "A note." }, ["put", "every type", "100 MB"], false],
+    ["shows the words of a server that sends no list", {}, [], true],
+  ])("%s", (_case, over, cells, words) => {
+    mount({ ...DETAIL, verdict: { ...DETAIL.verdict, risks: [files(over)] } });
+    const g = group("risk") as HTMLElement;
+    expect([...g.querySelectorAll("[data-file-row] > :first-child, [data-file-type], [data-file-size]")].map((c) => c.textContent)).toEqual(cells);
+    expect(!!line("server.sends-files")).toBe(words);
+    expect(g.textContent?.includes("After publishing: put */* up to 100 MB.")).toBe(words);
+    expect(g.textContent?.includes("A note.")).toBe(!!over.note);
+  });
+});
+
+// The lines about one address, and the files, read as the rows the publish
+// dialog confirms them in, and count as often as it asks.
+describe("the rows of a new server", () => {
+  const rows = () => [...document.querySelectorAll("[data-server-rows]")].map((s) => [s.getAttribute("data-server-rows"), [...s.querySelectorAll("h4")].map((h) => h.textContent), [...s.querySelectorAll("[data-address]")].map((a) => a.getAttribute("data-address")), !!s.querySelector("[data-object], [data-tag]")]);
+  it.each(PACKAGES)("draws the addresses and files of %s once, with no line of its own for them", (name, store, d) => {
+    mount(d);
+    const hosts = store === "play" ? [PLAY_HOST, GOOGLE_TOKEN_HOST] : [APPLE_HOST];
+    expect(rows()).toEqual([["App/" + name, [hosts.length === 1 ? "New address" : "New addresses", "Files it may send"], hosts, false]]);
+    expect(group("risk")?.querySelectorAll("[data-finding]").length).toBe(0);
+    expect(within(group("risk") as HTMLElement).queryByRole("textbox")).toBeNull();
+    expect(document.querySelector("[data-confirm]")).toBeNull();
+  });
+  it("names each server where the lines are about several", () => {
+    mount(TWO_SERVERS);
+    expect(rows()).toEqual([["App/desk", ["New address"], ["api.example.com"], true], ["App/shelf", ["New address"], ["api.example.com"], true]]);
+  });
+});
+
+// The two lines of a server that signs its own tokens. The console words
+// no code of its own, so a new code shows with the server's sentence.
+describe("the lines of a server that signs its own tokens", () => {
+  it.each<[string, Partial<DraftFinding>, string]>([
+    ["server.token-signed", { sentence: "Straza will sign its own tokens for asc with the stored private key and send them to api.appstoreconnect.apple.com, which it does not do today." }, ""],
+    ["server.token-identity", { sentence: "Straza will sign the tokens of asc with another audience.", before: "audience appstoreconnect-v1", after: "audience other" }, nowAfter("audience appstoreconnect-v1", "audience other")],
+  ])("shows %s with its sentence and both sides", (code, over, sides) => {
+    const f = { code, class: "risk", ack: "tick", object: "App/asc", key: "k-" + code, ...over } as DraftFinding;
+    mount({ ...DETAIL, verdict: { ...DETAIL.verdict, risks: [f] } });
+    expect(line(code).textContent).toBe(over.sentence + sides);
+  });
+});
+
+describe("a line of several tools", () => {
+  it("gives each tool a line of its own, and leaves out the words of both sides", () => {
+    const lines = ["The tool a of pics also takes image/gif.", "The tool b of pics takes files up to 4 MB, up from 2 MB."];
+    const f: DraftFinding = { code: "server.files-wider", class: "risk", ack: "tick", object: "App/pics", key: "k-wider", sentence: lines.join(" "), before: "a image/png up to 5 MB", after: "a image/png, image/gif up to 5 MB", lines };
+    mount({ ...DETAIL, verdict: { ...DETAIL.verdict, risks: [f] } });
+    const l = line("server.files-wider");
+    expect([...l.querySelectorAll("[data-line]")].map((s) => s.textContent)).toEqual(lines);
+    expect(l.textContent).not.toContain("After publishing");
+  });
+});
+
+describe("a line that names its rules", () => {
+  const tags = (el: Element) => [...el.querySelectorAll("[data-rule-tag]")].map((t) => [t.textContent, t.getAttribute("title")]);
+
+  it("follows its sentence with one tag per rule, each titled with its calls, in the server's order", () => {
+    mount(DRAFT_22);
+    const guard = line("agent.guardrail");
+    expect(guard.querySelector("span")?.textContent).toBe(GUARD_22.sentence);
+    expect(tags(guard)).toEqual(CODEX_CALLS);
+    for (const t of guard.querySelectorAll("[data-rule-tag]")) expect(t.className).toContain("font-mono");
+    expect(guard.querySelector("[data-ack-words]")?.textContent).toBe("Type juno-codex-builtins when you publish to accept it.");
+  });
+
+  it("gives no title to a rule the set's document does not hold", () => {
+    mount(DRAFT_22);
+    expect(tags(line("policy.local-allow"))).toEqual([CODEX_CALLS[0], CODEX_CALLS[1], ["codex-gone", null]]);
+  });
+
+  it("says no Now and no After publishing on a line that names its rules", () => {
+    mount(DRAFT_22);
+    expect(line("policy.local-allow").textContent).not.toContain("After publishing");
+    expect(line("policy.local-allow").textContent).toBe(LOCAL_22.sentence + "codex-agent-discoverycodex-timecodex-gone");
+  });
+
+  it("draws a line with no rules as before: its sentence and its After, and no tag", () => {
+    mount(oldServer(DRAFT_22));
+    expect(line("policy.local-allow").textContent).toBe(LOCAL_22.sentence + nowAfter("", LOCAL_22.after as string));
+    expect(document.querySelector("[data-rule-tag]")).toBeNull();
   });
 });
 

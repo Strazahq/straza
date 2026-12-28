@@ -1,0 +1,275 @@
+# Forms that take a file, in the shapes that published descriptions use.
+openapi: 3.1.0
+info: {title: File Form, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /attachments:
+    post:
+      operationId: addAttachment
+      description: Uploads an attachment. The 100MB size limit on attachments is enforced here.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: {type: string, format: binary, description: Required for a file.}
+                name: {type: string}
+                internal: {type: boolean}
+                parent: {type: string}
+              required: [parent]
+  /avatar:
+    post:
+      operationId: setAvatar
+      description: Replaces the avatar.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                pic: {type: string, format: binary, description: The maximum file size is 1MB.}
+              required: [pic]
+  /stickers:
+    post:
+      operationId: addSticker
+      description: Adds a sticker.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                name: {type: string, maxLength: 30}
+                description: {type: [string, 'null']}
+                file: {type: string, contentEncoding: binary}
+              required: [name, file]
+  /content:
+    post:
+      operationId: addContent
+      description: Uploads a file.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                attributes:
+                  type: object
+                  description: The name and the parent folder.
+                  properties:
+                    name: {type: string}
+                    parent: {type: object, properties: {id: {type: string}}}
+                file: {type: string, format: binary}
+              required: [attributes, file]
+  /files:
+    post:
+      operationId: addFile
+      description: Uploads a file.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                expand: {type: array, description: Fields to expand., items: {type: string, maxLength: 5000}}
+                file: {type: string, format: binary}
+                link: {anyOf: [{type: object, properties: {create: {type: boolean}}}, {type: string}], description: The link.}
+                embeds: {type: array, items: {type: object, properties: {title: {type: string}}}}
+                purpose: {type: string, enum: [logo, icon]}
+              required: [file, purpose]
+  /release-files:
+    post:
+      operationId: addReleaseFile
+      description: Uploads a file of a release.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: {type: string, format: uri, description: The multipart-encoded file contents to upload.}
+                name: {type: string}
+              required: [file]
+  /chunks:
+    post:
+      operationId: addChunks
+      description: Uploads chunks.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: {type: array, items: {type: string, format: uri}, description: The chunks to upload.}
+              required: [file]
+  /list:
+    post:
+      operationId: addList
+      description: Uploads files.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                files: {type: array, items: {type: string, format: binary}}
+              required: [files]
+  /unnamed:
+    post:
+      operationId: addUnnamed
+      description: Adds attachments to an issue.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: array
+              items: {type: object, properties: {bytes: {type: string, format: byte}, name: {type: string}}}
+  /no-schema:
+    post:
+      operationId: addNoSchema
+      description: Uploads a file.
+      requestBody:
+        content:
+          multipart/form-data: {}
+  /media-type:
+    post:
+      operationId: addMediaType
+      description: Uploads a picture.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                picture: {type: string, contentMediaType: image/png}
+                data: {type: string, contentMediaType: application/octet-stream}
+                raw: {}
+  /encoding:
+    post:
+      operationId: addEncoding
+      description: Uploads a profile.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                picture: {type: string, format: binary}
+                archive: {type: string}
+                bytes: {type: string, format: binary}
+                note: {type: string}
+            encoding:
+              picture: {contentType: 'image/png, image/jpeg'}
+              archive: {contentType: application/zip}
+              bytes: {contentType: application/octet-stream}
+              note: {contentType: text/plain}
+  /encoding-lists:
+    post:
+      operationId: addEncodingLists
+      description: Uploads a profile.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                cover: {type: string, format: byte, description: URL or base64 of the cover.}
+                either: {type: string}
+                meta: {type: string, format: binary}
+                mixed: {type: string, format: binary}
+                note: {type: string}
+                typed: {type: string, contentMediaType: 'text/plain, image/png'}
+            encoding:
+              either: {contentType: 'text/plain, image/png'}
+              meta: {contentType: application/json}
+              mixed: {contentType: 'text/plain, application/json, image/png'}
+              note: {contentType: 'text/plain, application/json'}
+  /named-fields:
+    post:
+      operationId: addNamedFields
+      description: Uploads a picture.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                image: {type: string, description: URL or base64 of the image.}
+                logo: {type: string, description: The logo.}
+  /scalars:
+    post:
+      operationId: addScalars
+      description: Sends a form.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                title: {type: string}
+                count: {type: integer}
+  /columns:
+    put:
+      operationId: setColumns
+      description: Sets the columns.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                columns: {type: array, items: {type: string}}
+  /merged:
+    post:
+      operationId: addMerged
+      description: Posts a message.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/Message'}
+                - {type: object, properties: {'files[0]': {type: string, contentEncoding: binary}, 'files[1]': {type: string, contentEncoding: binary}}}
+  /loop:
+    post:
+      operationId: addLoop
+      description: Uploads a node.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                node: {$ref: '#/components/schemas/Node'}
+                upload: {$ref: '#/components/schemas/Upload', description: The upload.}
+  /extra:
+    post:
+      operationId: addExtra
+      description: Uploads with extra fields.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: {type: string, format: binary}
+              additionalProperties: {type: object}
+  /method:
+    post:
+      operationId: addMethod
+      description: Uploads with a method.
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                file: {type: string, format: binary}
+                _method: {type: string}
+components:
+  schemas:
+    Message: {type: object, properties: {content: {type: string}, mentions: {type: object, properties: {parse: {type: string}}}}}
+    Node: {type: object, description: A node., properties: {child: {$ref: '#/components/schemas/Node'}}}
+    Upload: {type: string, format: binary, maxLength: 2000}

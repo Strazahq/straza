@@ -1,5 +1,10 @@
 import { afterEach } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, configure } from "@testing-library/react";
+
+// A query that waits gives up after five seconds and not after the library's
+// one. A busy machine needs more than one second to render a screen, and a
+// query that finds its element does not wait any longer than before.
+configure({ asyncUtilTimeout: 5000 });
 
 afterEach(() => cleanup());
 

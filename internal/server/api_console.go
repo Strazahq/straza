@@ -3,6 +3,7 @@ package server
 import (
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/manager"
@@ -271,18 +272,19 @@ type overviewPayload struct {
 	Decisions decisionsPayload `json:"decisions"`
 }
 
-// handleOverviewGet assembles the console dashboard in one call. Full-table
-// counts are fine at admin-dashboard scale and keep the store interface
-// unchanged; revisit with dedicated count queries if an instance ever hosts
-// enough rows to notice. window=hour adds the last hour's minutes to the
-// decisions block and makes its stopped calls, approvals and servers the
-// last hour's, window=7d and window=30d read the last 7 and 30 days, and
-// any other window is refused with 400.
+// handleOverviewGet assembles the console dashboard in one call. The
+// database counts the users and the sessions, because every open page asks
+// again and again and an old session is never deleted. The MCP servers and
+// the policies are few, so their rows are read and counted here.
+// window=hour adds the last hour's minutes to the
+// decisions block and makes its stopped and approved calls, approvals and
+// servers the last hour's, window=7d and window=30d read the last 7 and 30
+// days, from and to read a period of the reader's own, and any other period
+// is refused with 400.
 func (a *App) handleOverviewGet(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
-	window := r.URL.Query().Get("window")
-	if _, counted := countedHours[window]; !counted && window != overviewWindowHour {
-		apiError(w, http.StatusBadRequest, overviewWindowMsg)
+	period, ok := overviewPeriodOf(w, r, time.Now())
+	if !ok {
 		return
 	}
 	out := overviewPayload{Profile: a.cfg.Profile, SnapshotID: a.snapshots.Current().ID}
@@ -292,28 +294,14 @@ func (a *App) handleOverviewGet(w http.ResponseWriter, r *http.Request) {
 		out.Push.Connected = a.pushHub.count()
 	}
 
-	users, err := a.store.Users().List(ctx)
-	if err != nil {
+	var err error
+	if out.Users.Total, out.Users.Active, err = a.store.Users().Counts(ctx); err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "overview: users unavailable", err)
 		return
 	}
-	out.Users.Total = len(users)
-	for _, u := range users {
-		if u.Status == store.UserActive {
-			out.Users.Active++
-		}
-	}
-
-	sessions, err := a.store.Sessions().List(ctx, "")
-	if err != nil {
+	if out.Sessions.Total, out.Sessions.Active, err = a.store.Sessions().Counts(ctx); err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "overview: sessions unavailable", err)
 		return
-	}
-	out.Sessions.Total = len(sessions)
-	for _, s := range sessions {
-		if s.Status == store.SessionActive {
-			out.Sessions.Active++
-		}
 	}
 
 	apps, err := a.store.Apps().List(ctx)
@@ -365,10 +353,13 @@ func (a *App) handleOverviewGet(w http.ResponseWriter, r *http.Request) {
 	// without any grant on the audit area. It reads the chain mirror, which
 	// is a control-plane read like the counts above and never a decision
 	// path.
-	decisions, err := a.overviewDecisions(ctx, window)
+	decisions, err := a.overviewDecisions(ctx, period)
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "overview: decisions unavailable", err)
 		return
+	}
+	if !mayRead(ctx, "approvals") && !mayRead(ctx, "audit") {
+		decisions.Approved = withoutReasons(decisions.Approved)
 	}
 	out.Decisions = decisions
 

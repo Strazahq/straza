@@ -41,7 +41,8 @@ type AuditRepo interface {
 	FirstSeqSince(ctx context.Context, since time.Time) (int64, error)
 	// FileTypes files every record whose ce_type is still NULL under
 	// audit.TypeOf of its text, oldest first, one transaction per batch, and
-	// answers how many it filed. strazad calls it once at start.
+	// answers how many it filed. With no such record it answers 0 without
+	// the chain's lock. strazad calls it once at start.
 	FileTypes(ctx context.Context) (int, error)
 }
 
@@ -64,14 +65,14 @@ type AuditHourlyRepo interface {
 	// removes NUL bytes from holds. It cleans the kind, app, tool and
 	// outcome of every delta first and merges the deltas that then share a
 	// key, so one odd name cannot fail every later try. A row keeps the
-	// greater LastSeq. A new name of the kinds call, catalog and result, in
-	// an hour that holds HourlyNamesPerHour of them, is counted in the
-	// kind's ".rest" row of the hour, which has no app and no tool. Such a
-	// new name with N below zero goes to that row whatever the hour holds,
-	// and with N zero it is dropped. A row of those kinds that ends at zero
-	// in an hour the batch touched is deleted. Every call delta also adds
-	// to the hour's total row of its outcome, and every catalog delta to
-	// the hour's total row "catalog".
+	// greater LastSeq. A new name of the kinds call, catalog, result and
+	// approved, in an hour that holds HourlyNamesPerHour of them, is counted
+	// in the kind's ".rest" row of the hour, which has no app and no tool.
+	// Such a new name with N below zero goes to that row whatever the hour
+	// holds, and with N zero it is dropped. A row of those kinds that ends
+	// at zero in an hour the batch touched is deleted. Every call delta also
+	// adds to the hour's total row of its outcome, and every catalog delta
+	// to the hour's total row "catalog".
 	Apply(ctx context.Context, from, to int64, deltas []HourlyDelta, holds string) error
 	// Prune deletes the rows of the hours before before and answers how
 	// many it deleted.
@@ -86,6 +87,10 @@ type AuditHourlyRepo interface {
 	// is left out. Groups come by sum, greatest first, then by app, tool
 	// and outcome, at most limit of them.
 	Stopped(ctx context.Context, since, until time.Time, limit int) ([]HourlyGroup, error)
+	// Approved answers the requests a person approved, per app and tool, in
+	// the order and with the bound of Stopped. Requests whose tool is not
+	// known are left out.
+	Approved(ctx context.Context, since, until time.Time, limit int) ([]HourlyGroup, error)
 	// Servers answers per app its calls, its denied calls and its results
 	// of outcome error, timeout or tool_error. An app with no calls above
 	// zero is left out. Apps come by calls, most first, then by app, at
@@ -148,7 +153,9 @@ type AuditFilter struct {
 	Effect string
 	// UserID and Username narrow the page to one principal's records: rows
 	// whose data.user, data.userId or data.actorId equals UserID, or whose
-	// data.user or data.actor equals Username. Both empty means no filter.
+	// data.user or data.actor equals Username, and those of
+	// AuditTargetUserActions whose target is either. Both empty means no
+	// filter.
 	UserID   string
 	Username string
 	// Type narrows to the records filed under exactly this type. A record

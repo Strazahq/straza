@@ -9,8 +9,8 @@ import (
 )
 
 // The gateway speaks a policy deny to the model as a tool error whose text
-// starts with "Straza: ": the session banner promises agents that prefix marks
-// a policy decision to relay, never retry. Rule authors and the console's
+// starts with "Straza: ", so the agent sees that Straza denied the call and
+// that the rule of the start text applies. Rule authors and the console's
 // Block flow write the prefix themselves, and the engine synthesizes
 // "Straza: blocked by policy rule <set>/<rule>" for a reason-less deny, so the
 // gateway adds the prefix only when it is missing, so a reason-less MCP

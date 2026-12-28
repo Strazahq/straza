@@ -25,7 +25,7 @@ func TestApprovalLookupsBindSet(t *testing.T) {
 		find        find
 	}{
 		{"a ticket's grant", "ticket", "approved", true, func(ctx context.Context, r ApprovalRepo, a Approval, set string, now time.Time) (Approval, error) {
-			return r.FindConsumableGrant(ctx, a.UserID, set, a.RuleID, a.ArgvHash, now)
+			return soonest(r.FindConsumableGrants(ctx, a.UserID, set, a.RuleID, a.ArgvHash, now, 1))
 		}},
 		{"a pending ticket", "ticket", "pending", false, func(ctx context.Context, r ApprovalRepo, a Approval, set string, _ time.Time) (Approval, error) {
 			return r.FindOpenTicketByUser(ctx, a.UserID, set, a.RuleID, a.ArgvHash)
@@ -34,7 +34,7 @@ func TestApprovalLookupsBindSet(t *testing.T) {
 			return r.FindLatestTicketByKey(ctx, a.UserID, set, a.RuleID, a.ArgvHash)
 		}},
 		{"a hold's approval", "hold", "approved", true, func(ctx context.Context, r ApprovalRepo, a Approval, set string, now time.Time) (Approval, error) {
-			return r.FindConsumableHold(ctx, a.UserID, a.SessionID, set, a.RuleID, a.ArgvHash, now)
+			return soonest(r.FindConsumableHolds(ctx, a.UserID, a.SessionID, set, a.RuleID, a.ArgvHash, now, 1))
 		}},
 		{"a pending hold", "hold", "pending", false, func(ctx context.Context, r ApprovalRepo, a Approval, set string, _ time.Time) (Approval, error) {
 			return r.FindPendingByKey(ctx, a.SessionID, set, a.RuleID, a.ArgvHash)
@@ -154,7 +154,7 @@ func TestApprovalSetMigration(t *testing.T) {
 			find func(a Approval, set string) (Approval, error)
 		}{
 			{"a ticket's grant", Approval{Class: "ticket", State: "approved", GrantExpiresAt: &ahead}, func(a Approval, set string) (Approval, error) {
-				return r.FindConsumableGrant(ctx, a.UserID, set, a.RuleID, a.ArgvHash, now)
+				return soonest(r.FindConsumableGrants(ctx, a.UserID, set, a.RuleID, a.ArgvHash, now, 1))
 			}},
 			{"a pending ticket", Approval{Class: "ticket", State: "pending"}, func(a Approval, set string) (Approval, error) {
 				return r.FindOpenTicketByUser(ctx, a.UserID, set, a.RuleID, a.ArgvHash)
@@ -163,7 +163,7 @@ func TestApprovalSetMigration(t *testing.T) {
 				return r.FindLatestTicketByKey(ctx, a.UserID, set, a.RuleID, a.ArgvHash)
 			}},
 			{"a hold's approval", Approval{Class: "hold", State: "approved", GrantExpiresAt: &ahead}, func(a Approval, set string) (Approval, error) {
-				return r.FindConsumableHold(ctx, a.UserID, a.SessionID, set, a.RuleID, a.ArgvHash, now)
+				return soonest(r.FindConsumableHolds(ctx, a.UserID, a.SessionID, set, a.RuleID, a.ArgvHash, now, 1))
 			}},
 			{"a pending hold", Approval{Class: "hold", State: "pending"}, func(a Approval, set string) (Approval, error) {
 				return r.FindPendingByKey(ctx, a.SessionID, set, a.RuleID, a.ArgvHash)
@@ -186,7 +186,7 @@ func TestApprovalSetMigration(t *testing.T) {
 			written[i] = in
 		}
 		twin := written[1]
-		twin.SessionID, twin.SetName = "s-2", "set-b"
+		twin.ID, twin.SessionID, twin.SetName = "", "s-2", "set-b"
 		if _, err := r.Insert(ctx, twin); !errors.Is(err, ErrConflict) {
 			t.Fatalf("below 53, a pending ticket twin in another set = %v, want ErrConflict", err)
 		}
@@ -314,7 +314,7 @@ func TestApprovalSetMigration(t *testing.T) {
 	})
 }
 
-// legacyConsumableGrant is FindConsumableGrant as it read before the set
+// legacyConsumableGrant is FindConsumableGrants as it read before the set
 // joined its key: the requester, the rule id and the key alone.
 func legacyConsumableGrant(ctx context.Context, sq *sqlStore, userID, ruleID, argvHash string, now time.Time) (Approval, error) {
 	return scanApproval(sq.queryRow(ctx, `SELECT `+approvalCols+` FROM approvals
@@ -367,7 +367,7 @@ func TestFindConsumableGrantNarrowsTheLegacyLookup(t *testing.T) {
 		for i := range lookups {
 			user, key, rule, set := pick(users), pick(keys), pick(rules), pick(sets)
 			old, oldErr := legacyConsumableGrant(ctx, sq, user, rule, key, now)
-			got, err := s.Approvals().FindConsumableGrant(ctx, user, set, rule, key, now)
+			got, err := soonest(s.Approvals().FindConsumableGrants(ctx, user, set, rule, key, now, 1))
 			if oldErr != nil && !errors.Is(oldErr, ErrNotFound) || err != nil && !errors.Is(err, ErrNotFound) {
 				t.Fatalf("lookup %d: legacy %v, new %v", i, oldErr, err)
 			}

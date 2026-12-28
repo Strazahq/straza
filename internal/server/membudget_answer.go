@@ -47,8 +47,8 @@ func withAnswerCharge(ctx context.Context) (context.Context, *answerCharge) {
 // so that a dropped answer does not keep its booking while its request
 // ends. From then on, and once the charge is closed, book answers false and
 // counts nothing.
-func (c *answerCharge) book(answerBytes, printedBytes int64, scan bool) bool {
-	cost := answerCost(answerBytes, printedBytes, scan)
+func (c *answerCharge) book(answerBytes, printedBytes, valueBytes int64, scan bool) bool {
+	cost := answerCost(answerBytes, printedBytes, valueBytes, scan)
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	switch {

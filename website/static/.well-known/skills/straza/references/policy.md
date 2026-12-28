@@ -98,7 +98,7 @@ The gateway holds an `mcp.call` until the decision, the rule's `timeoutSeconds` 
 
 ### capture: recording conversations
 
-`capture.conversations: true` records prompts and replies for the matched sessions. `mode: verbatim` is the default, and `mode: redact` masks recognizable credential shapes on the agent's machine before upload. When matched sets disagree, redact wins. A `mode` without `conversations: true` is rejected as inert. The agent is told at session start that recording is active. The walk is at https://docs.straza.ai/guides/write-policy/capture/index.md.
+`capture.conversations: true` records prompts and replies for the matched sessions. `mode: verbatim` is the default, and `mode: redact` masks recognizable credential shapes on the agent's machine before upload. When matched sets disagree, redact wins. A `mode` without `conversations: true` is rejected as inert. The person sees at session start that recording is on. Gemini shows the person no line, so there the agent is told. The walk is at https://docs.straza.ai/guides/write-policy/capture/index.md.
 
 ### priority, combining and defaults
 

@@ -17,7 +17,7 @@ helm lint "$CHART" --set secrets.kekExistingSecret=straza-kek >/dev/null || fail
 # Blank lines are normalized away: helm releases differ on a blank line
 # before each document separator, and a golden must pin OUR chart, not
 # helm's incidental formatting. YAML is indifferent to them.
-for s in turnkey byo standalone apps; do
+for s in turnkey byo standalone apps ingress ingress-annotations; do
   out="$(helm template straza "$CHART" -f "$TESTS/values-$s.yaml" | sed '/^[[:space:]]*$/d')" \
     || fail "scenario $s does not render"
   if [ "${UPDATE:-}" = 1 ]; then
@@ -110,6 +110,14 @@ helm template straza "$CHART" --set oidc.issuer=https://idp --set publicUrl=HTTP
   --set secrets.kekExistingSecret=straza-kek \
   | grep -q 'value: "HTTP://straza.example.com"' \
   || fail "uppercase-scheme publicUrl must render (strazad accepts it at boot)"
+
+# --- ingress annotations ---------------------------------------------------
+# The value goes onto the Ingress alone, and an empty one renders no key.
+if grep -A8 'kind: Ingress' "$GOLDEN/ingress.yaml" | grep -q 'annotations:'; then
+  fail "an empty ingress.annotations must render no annotations"
+fi
+[ "$(diff "$GOLDEN/ingress.yaml" "$GOLDEN/ingress-annotations.yaml" | grep -c '^>')" = 5 ] \
+  || fail "ingress.annotations must add the annotations of the Ingress and nothing else"
 
 # --- webpush VAPID key custody ---------------------------------------------
 # The data dir is an emptyDir: auto-minting the VAPID key there would rotate

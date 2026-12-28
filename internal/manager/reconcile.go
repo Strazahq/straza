@@ -21,9 +21,9 @@ var errNoReadTime = errors.New("manager: no server was judged or stopped, becaus
 	"It is a defect in strazad: report it with this line")
 
 // Stale names the servers whose instance on this replica no longer
-// matches rows: the row is gone, stopped or paused, its manifest changed,
-// or it was parked for a credential that arrived. It reads the pause set.
-// An instance registered at or after since is left alone, because a
+// matches rows: the row is gone, stopped or paused, or its manifest
+// changed. It leaves a changed secret to StartMissing. It reads the pause
+// set. An instance registered at or after since is left alone, because a
 // write after rows were read made it. A zero since is refused. Stale only
 // judges, so it does not wait for adminMu, which a start holds across its
 // probe while the caller holds its config lock: StopNamed looks again under
@@ -59,15 +59,15 @@ func (m *Manager) Stale(ctx context.Context, rows []store.App, since time.Time) 
 }
 
 // runs reports whether inst still serves row as it stands: the same server,
-// neither stopped nor paused, the same manifest but for straza.objects, and
-// not parked for a credential that arrived since. An instance that still
-// serves row takes row's objects block, which it does not run with.
+// neither stopped nor paused and the same manifest but for straza.objects.
+// An instance that still serves row takes row's objects block, which it
+// does not run with.
 func (m *Manager) runs(inst *instance, row store.App, paused map[string]bool) bool {
 	if row.Status == StatusStopped || paused[row.Name] || inst.app.ID != row.ID {
 		return false
 	}
 	objects, same := sameButObjects(inst.app.Manifest, row.Manifest)
-	if !same || m.credentialArrived(inst) {
+	if !same {
 		return false
 	}
 	inst.mu.Lock()
@@ -146,35 +146,42 @@ const (
 // it is stopped or paused, each start bounded by 20 seconds. Under
 // adminMu it reads the row and the pause set again before each start, and
 // skips a row that is gone, stopped, paused or carries another manifest,
-// because the apply that moved it starts it. A server in announce emits
-// straza.apps.deployed once it runs and has its start error in the
-// answer. Every other start is logged. The catalog subscribers hear once
-// when any start ran. It first makes the stored pause set this replica's,
-// also when nothing starts, because an admin verb stores the set it builds
-// from this replica's copy.
+// because the apply that moved it starts it. A live server whose secret
+// changed since its start starts again (startAgain), and one that could not
+// has its RestartDue error in the answer. A server in announce emits
+// straza.apps.deployed once it runs and has its start error there. Every
+// other start is logged. The catalog subscribers hear once when any start
+// ran. It first makes the stored pause set this replica's, also when
+// nothing starts, because an admin verb stores the set it builds from this
+// replica's copy.
 func (m *Manager) StartMissing(ctx context.Context, rows []store.App, announce map[string]bool) map[string]error {
 	m.adminMu.Lock()
 	defer m.adminMu.Unlock()
 	if _, err := m.readPaused(ctx); err != nil {
 		m.opts.Log.Warn("manager: the pause set could not be read, so this replica keeps the copy it had until the next change", "err", err)
 	}
-	var errs map[string]error
+	errs := map[string]error{}
 	fail := func(name, line string, cause, answer error) {
 		if !announce[name] {
 			m.opts.Log.Error(line, "app", name, "err", cause)
 			return
-		}
-		if errs == nil {
-			errs = map[string]error{}
 		}
 		errs[name] = answer
 	}
 	started := false
 	for _, row := range rows {
 		m.mu.RLock()
-		_, live := m.byName[row.Name]
+		inst := m.byName[row.Name]
 		m.mu.RUnlock()
-		if live || row.Status == StatusStopped {
+		if inst != nil && m.secretChanged(inst) {
+			again, err := m.startAgain(ctx, inst)
+			started = started || again
+			if err != nil {
+				errs[row.Name] = err
+			}
+			continue
+		}
+		if inst != nil || row.Status == StatusStopped {
 			continue
 		}
 		paused, err := m.readPaused(ctx)
@@ -198,7 +205,7 @@ func (m *Manager) StartMissing(ctx context.Context, rows []store.App, announce m
 			continue
 		}
 		sctx, cancel := context.WithTimeout(ctx, reconcileStartTimeout)
-		err = m.startInstance(sctx, cur, mf, !announce[row.Name])
+		err = m.startInstance(sctx, cur, mf, !announce[row.Name], nil)
 		cancel()
 		started = true
 		if err != nil {
@@ -209,39 +216,6 @@ func (m *Manager) StartMissing(ctx context.Context, rows []store.App, announce m
 		m.fireChange()
 	}
 	return errs
-}
-
-// restartParked starts a server that parked for want of its credential
-// again, from its row as the store holds it now, read again with the pause
-// set. was, the parked instance's copy of the row, only names the row and
-// its manifest. A row that went, stopped, paused or carries another
-// manifest keeps the parked instance for the apply that judges it, since
-// this replica may not have applied that row's policy yet. The caller holds
-// adminMu.
-func (m *Manager) restartParked(ctx context.Context, was store.App) {
-	paused, err := m.readPaused(ctx)
-	if err != nil {
-		m.opts.Log.Error(rereadFailed, "app", was.Name, "err", err)
-		return
-	}
-	row, err := m.opts.Store.Apps().GetByName(ctx, was.Name)
-	switch {
-	case errors.Is(err, store.ErrNotFound):
-		return
-	case err != nil:
-		m.opts.Log.Error(rereadFailed, "app", was.Name, "err", err)
-		return
-	case row.ID != was.ID || row.Status == StatusStopped || paused[row.Name] || !sameManifest(row.Manifest, was.Manifest):
-		return
-	}
-	mf, err := FromJSON(row.Manifest)
-	if err != nil {
-		m.opts.Log.Error(manifestUnreadable, "app", row.Name, "err", err)
-		return
-	}
-	if err := m.startInstance(ctx, row, mf, true); err != nil {
-		m.opts.Log.Error("manager: restart after secret", "app", row.Name, "err", err)
-	}
 }
 
 // sameManifest reports whether two stored manifests are one, whatever key
@@ -272,23 +246,6 @@ func (m *Manager) readPaused(ctx context.Context) (map[string]bool, error) {
 	m.paused = paused
 	m.mu.Unlock()
 	return paused, nil
-}
-
-// credentialArrived reports whether a command or oci instance parked for want
-// of its credential could start now, because the broker holds the secret its
-// manifest injects. SecretUpdated starts such an instance on the replica
-// that took the secret. Asking the broker keeps a server whose secret is
-// still missing from restarting at every reconcile.
-func (m *Manager) credentialArrived(inst *instance) bool {
-	kind := inst.manifest.Straza.Runtime.Kind
-	inst.mu.Lock()
-	parked := inst.status == StatusPending
-	inst.mu.Unlock()
-	if !parked || (kind != RuntimeCommand && kind != RuntimeOCI) {
-		return false
-	}
-	_, _, row := m.commandEnvSecret(inst)
-	return row != nil
 }
 
 // manifestKey decodes a stored manifest and encodes it again, so two copies

@@ -37,6 +37,7 @@ type apiDouble struct {
 	sessionCalls   []sessionCall
 
 	engine      *policy.Engine
+	policy      *snapshotPolicy // what Policy answers instead of engine, when set
 	maxAge      int64
 	snapshot    string // the snapshot Policy names, the session's pin when empty
 	policyErr   error
@@ -49,8 +50,13 @@ type apiDouble struct {
 	records   []apiRecord
 	recordErr error
 
+	listed bool          // what ToolListed answers
+	noted  []listedTools // every NoteTools call
+
 	transport http.RoundTripper
-	git       gitDouble // scripts the git door's calls
+	uploads   http.RoundTripper // what UploadTransport answers
+	fileID    string            // the one session FileSession holds
+	git       gitDouble         // scripts the git door's calls
 	status    localapi.Status
 	callers   []Caller
 	enroll    func(emit func(localapi.EnrollEvent)) (localapi.EnrollResult, error)
@@ -68,6 +74,13 @@ type decideCall struct {
 	event              policy.Event
 	agentType, agentID string
 	input              *localapi.ToolInput
+}
+
+// listedTools is one list of tools that the API half noted.
+type listedTools struct {
+	caller  Caller
+	harness string
+	names   []string
 }
 
 type apiRecord struct {
@@ -137,7 +150,7 @@ func (f *apiDouble) answer(ctx context.Context, call sessionCall) (Session, erro
 	return s, err
 }
 
-func (f *apiDouble) Policy(ctx context.Context, s Session) (*policy.Engine, int64, string, error) {
+func (f *apiDouble) Policy(ctx context.Context, s Session) (*snapshotPolicy, int64, string, error) {
 	f.mu.Lock()
 	f.policyCalls++
 	snapshot := f.snapshot
@@ -146,7 +159,11 @@ func (f *apiDouble) Policy(ctx context.Context, s Session) (*policy.Engine, int6
 	if snapshot == "" {
 		snapshot = s.SnapshotID
 	}
-	return f.engine, f.maxAge, snapshot, f.policyErr
+	pol := f.policy
+	if pol == nil {
+		pol = &snapshotPolicy{Engine: f.engine}
+	}
+	return pol, f.maxAge, snapshot, f.policyErr
 }
 
 func (f *apiDouble) Decide(ctx context.Context, _ Session, ev policy.Event, agentType, agentID string, input *localapi.ToolInput) (DecideOutcome, error) {
@@ -173,7 +190,28 @@ func (f *apiDouble) RecordWithinCap(c Caller, ceType string, data map[string]any
 	return f.Record(c, ceType, data)
 }
 
+func (f *apiDouble) NoteTools(c Caller, harness string, names []string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.noted = append(f.noted, listedTools{c, harness, names})
+}
+
+func (f *apiDouble) ToolListed(Session, string, string) bool { return f.listed }
+
+// listsNoted returns the lists noted so far.
+func (f *apiDouble) listsNoted() []listedTools {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]listedTools(nil), f.noted...)
+}
+
 func (f *apiDouble) Transport(Session) http.RoundTripper { return f.transport }
+
+func (f *apiDouble) UploadTransport(Session) http.RoundTripper { return f.uploads }
+
+func (f *apiDouble) FileSession(_ Caller, _ localapi.Harness, id string) (Session, bool) {
+	return f.session, id == f.fileID
+}
 
 // recorded returns the records so far.
 func (f *apiDouble) recorded() []apiRecord {

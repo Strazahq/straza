@@ -243,7 +243,7 @@ func TestGatewayClientCredentialsLane(t *testing.T) {
 	}
 
 	// A person is refused as on every oauth server, and nothing is fetched.
-	person := "MCP server ccapp needs your own keycloak sign-in and you have not connected. Run straza connect ccapp, or sign in on your credentials page at https://straza.example/self-service/credentials"
+	person := "MCP server ccapp needs your own keycloak sign-in and you have not connected. Run straza connect ccapp, or sign in on your MCP servers page at https://straza.example/self-service/credentials"
 	if raw := call(aliceTok); !strings.Contains(raw, person) {
 		t.Fatalf("alice = %s", raw)
 	}

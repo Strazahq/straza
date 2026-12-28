@@ -1,8 +1,11 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,5 +73,69 @@ func TestTranscriptBodyResolution(t *testing.T) {
 	}
 	if !out.Turns[2].BodyMissing || out.Turns[2].Content != "" {
 		t.Fatalf("gone-body turn = %+v, want loud body_missing", out.Turns[2])
+	}
+}
+
+// countingBodies counts the bodies that a read takes from the store.
+type countingBodies struct {
+	bodystore.Store
+	reads atomic.Int64
+}
+
+func (c *countingBodies) Get(ctx context.Context, name string) ([]byte, error) {
+	c.reads.Add(1)
+	return c.Store.Get(ctx, name)
+}
+
+// TestTranscriptSaysThereAreMoreTurns pins the end of a session's transcript:
+// at its bound the answer holds every turn and says nothing more, as a client
+// that knows no such field expects, and one turn past it the answer holds the
+// first turns, reads no body of the one it leaves out and says more.
+func TestTranscriptSaysThereAreMoreTurns(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t)
+	user := seedIdentity(t, app)
+	grantAdmin(t, app, user.ID)
+	adminTok, _ := checkinToken(t, app, base)
+	bodies := &countingBodies{Store: bodystore.NewMemory()}
+	app.bodyStore = bodies
+	begin := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		stored, answered int
+		more             bool
+	}{{0, 0, false}, {1, 1, false}, {999, 999, false}, {1000, 1000, false}, {1001, 1000, true}, {1200, 1000, true}} {
+		t.Run(strconv.Itoa(tc.stored), func(t *testing.T) {
+			session := "many-" + strconv.Itoa(tc.stored)
+			turns := make([]store.ConversationTurn, tc.stored)
+			for i := range turns {
+				turns[i] = store.ConversationTurn{CEID: session + "-" + strconv.Itoa(i), SessionID: session, UserID: user.ID, Kind: "prompt",
+					Mode: "verbatim", Content: "turn " + strconv.Itoa(i), ContentHash: "sha256:x", At: begin.Add(time.Duration(i) * time.Second)}
+				if i >= 1000 {
+					turns[i].Content, turns[i].BodyExternal = "", true
+				}
+			}
+			if _, err := app.store.Conversations().InsertBatch(t.Context(), turns); err != nil {
+				t.Fatal(err)
+			}
+			var out map[string]any
+			if code := adminReq(t, http.MethodGet, base+"/v1/admin/sessions/"+session+"/transcript", adminTok, nil, &out); code != http.StatusOK {
+				t.Fatalf("transcript = %d", code)
+			}
+			got, _ := out["turns"].([]any)
+			if len(got) != tc.answered {
+				t.Fatalf("the answer holds %d turns, want %d", len(got), tc.answered)
+			}
+			if more, sent := out["more"]; sent != tc.more || sent && more != true {
+				t.Errorf("more = %v, sent %v, want sent %v", more, sent, tc.more)
+			}
+			if tc.answered > 0 {
+				if last := got[tc.answered-1].(map[string]any); last["content"] != "turn "+strconv.Itoa(tc.answered-1) {
+					t.Errorf("the last turn is %v", last["content"])
+				}
+			}
+			if n := bodies.reads.Load(); n != 0 {
+				t.Errorf("the read took %d bodies of turns it leaves out", n)
+			}
+		})
 	}
 }

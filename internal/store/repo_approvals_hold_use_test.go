@@ -8,11 +8,11 @@ import (
 	"time"
 )
 
-// TestFindConsumableHold pins the retry lookup of a hold's approval on both
+// TestFindConsumableHolds pins the retry lookup of a hold's approval on both
 // drivers: it finds the approved, unused hold of the exact user, session,
 // rule and argv hash whose use deadline is ahead, and no other row. Each case
 // inserts one row on a key of its own and looks it up with the unedited key.
-func TestFindConsumableHold(t *testing.T) {
+func TestFindConsumableHolds(t *testing.T) {
 	forEachStore(t, func(t *testing.T, s Store) {
 		ctx := context.Background()
 		now := time.Now().UTC().Truncate(time.Microsecond)
@@ -48,12 +48,12 @@ func TestFindConsumableHold(t *testing.T) {
 				if err != nil {
 					t.Fatalf("Insert: %v", err)
 				}
-				got, err := s.Approvals().FindConsumableHold(ctx, key.UserID, key.SessionID, key.SetName, key.RuleID, key.ArgvHash, now)
+				got, err := soonest(s.Approvals().FindConsumableHolds(ctx, key.UserID, key.SessionID, key.SetName, key.RuleID, key.ArgvHash, now, 1))
 				switch {
 				case tc.want && (err != nil || got.ID != in.ID):
-					t.Fatalf("FindConsumableHold = %s, %v, want the row %s", got.ID, err, in.ID)
+					t.Fatalf("FindConsumableHolds = %s, %v, want the row %s", got.ID, err, in.ID)
 				case !tc.want && !errors.Is(err, ErrNotFound):
-					t.Fatalf("FindConsumableHold = %s, %v, want ErrNotFound", got.ID, err)
+					t.Fatalf("FindConsumableHolds = %s, %v, want ErrNotFound", got.ID, err)
 				}
 			})
 		}

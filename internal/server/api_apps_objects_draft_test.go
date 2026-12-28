@@ -1,13 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 	"reflect"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -136,6 +141,59 @@ func TestAppObjectsDraft(t *testing.T) {
 			t.Errorf("%s: the drafted manifest differs from live beyond objects:\n%s\n%s", name, b, a)
 		}
 	}
+}
+
+// TestAppObjectsDraftOfAnUnreadServer pins the answer for a server that runs
+// and whose tool list Straza could not read, here one on per-user sign-in
+// that answers its tool list only to a caller's credential: the draft route
+// says that the list was not read and where the reason stands, and never
+// that the server is not running, which would send an administrator to start
+// a server that runs. A stop of the same server gets that sentence.
+func TestAppObjectsDraftOfAnUnreadServer(t *testing.T) {
+	t.Parallel()
+	app, base := testApp(t, withOAuthGithub(startOAuthProviderMock(t, 0)))
+	user := seedIdentity(t, app)
+	grantAdmin(t, app, user.ID)
+	bearer := loginDeviceFlow(t, base, "kim", "hunter2!")
+	route := objectsDraftServer(t, app)
+	inner, err := url.Parse(markedUpstream(t, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := httputil.NewSingleHostReverseProxy(inner)
+	var asked atomic.Int32
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		if bytes.Contains(body, []byte(`"tools/list"`)) && r.Header.Get("Authorization") == "" {
+			asked.Add(1)
+			http.Error(w, "sign in first", http.StatusUnauthorized)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(up.Close)
+	var installed map[string]any
+	if code := rawReq(t, "POST", base+"/v1/admin/apps", bearer, "application/yaml", []byte(oauthManifest(up.URL)), &installed); code != http.StatusCreated {
+		t.Fatalf("install = %d %v", code, installed)
+	}
+	waitAppStatus(t, base, bearer, "github", "degraded")
+	if asked.Load() == 0 {
+		t.Fatal("control: Straza never asked the server for its tools")
+	}
+
+	draft := func(want string) {
+		t.Helper()
+		var out map[string]any
+		if code := adminReq(t, "POST", route+"/v1/admin/apps/github/objects/draft", bearer, nil, &out); code != http.StatusConflict || out["error"] != want {
+			t.Errorf("draft = %d %v, want 409 %q", code, out, want)
+		}
+	}
+	draft("github: its tool list was not read yet. An administrator reads why with strazactl apps show github")
+	if code := adminReq(t, "POST", base+"/v1/admin/apps/github/disable", bearer, nil, nil); code != http.StatusOK {
+		t.Fatalf("disable = %d", code)
+	}
+	draft("github is not running, so Straza cannot read its tool marks. Start it, then draft again.")
 }
 
 // markedUpstream is an MCP server with a listing tool and n more tools that

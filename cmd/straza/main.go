@@ -147,7 +147,8 @@ func mcpCmd() *cobra.Command {
 			"tool catalog, server-side credential injection, rate limits, audit. The Straza\n" +
 			"background service keeps the rotating session token and its proof on the wire\n" +
 			"(the one thing a static MCP config cannot do), so the proxy holds no credential\n" +
-			"and joins the harness's newest governed session.\n\n" +
+			"and, when a harness window with Straza's hooks started it, runs under that\n" +
+			"window's session.\n\n" +
 			"With a server name, it serves that one server from its own gateway endpoint,\n" +
 			"with the server's own tool names and its views, for chat apps that show MCP\n" +
 			"Apps views.",

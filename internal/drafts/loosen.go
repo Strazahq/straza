@@ -109,7 +109,10 @@ func ruleLoosening(name string, r policy.Rule, a policy.Document) []loosening {
 	switch {
 	case sameRule(b, n):
 		return nil
-	case firesLess(b, n) || (len(patternsOf(b)) == 0 && b.Effect == policy.EffectDeny && n.Effect != policy.EffectDeny) || (gateMode(b) && !gateMode(n) && canAllow(n)):
+	case firesLess(b, n) || (len(patternsOf(b)) == 0 && b.Effect == policy.EffectDeny && n.Effect != policy.EffectDeny) || (gateMode(b) && !gateMode(n) && canAllow(n)) ||
+		// A gate that answers no call any more holds none, so the call runs
+		// by the default or by another rule.
+		(gateMode(b) && canAllow(b) && !canAllow(n) && n.Effect != policy.EffectDeny && len(patternsOf(n)) == 0):
 		l.sentence, l.typed = stopWords(name, r, "", "changes the rule"), true
 	case gateMode(b) && gateMode(n) && (b.Mode != n.Mode || looser(gateProbe(b), gateProbe(n)) || self):
 		l.sentence, l.typed = fmt.Sprintf("Rule %s of %s will gate %s with %s where today it is %s.", r.ID, name, kindsWords(n), gateWords(n), gateWords(b)), self

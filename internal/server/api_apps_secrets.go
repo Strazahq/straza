@@ -71,8 +71,8 @@ func (a *App) handleAppSecretSet(w http.ResponseWriter, r *http.Request) {
 		refuse(w, ref)
 		return
 	}
-	// A server that signs its token request with a private key refuses a
-	// value it cannot sign with, for its own row and a role's alike.
+	// A server that signs its token or the request for it with a private key
+	// refuses a value it cannot sign with, for its own row and a role's alike.
 	mf, err := manager.FromJSON(row.Manifest)
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "stored manifest unreadable (reinstall the server)", err)
@@ -80,6 +80,10 @@ func (a *App) handleAppSecretSet(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := manager.CheckServiceKey(mf, req.Value); err != nil {
 		apiError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if sentInRequest(mf) && !manager.HeaderSafe(req.Value) {
+		apiError(w, http.StatusBadRequest, secretLineBreak)
 		return
 	}
 	roleID, scope := "", store.CredScopeApp
@@ -93,22 +97,41 @@ func (a *App) handleAppSecretSet(w http.ResponseWriter, r *http.Request) {
 		kind = store.CredServiceToken
 	}
 	cred, err := a.broker.Set(r.Context(), row.ID, roleID, kind, req.Value)
-	if err != nil {
+	if err != nil && !errors.Is(err, secrets.ErrNotLoaded) {
 		a.fail(w, r, http.StatusInternalServerError, "store secret failed", err)
 		return
 	}
-	// A newly-credentialed app may have been waiting to start; a running one
-	// gets a fresh probe under the new secret.
-	a.manager.SecretUpdated(r.Context(), row.ID)
 	a.emitEvent(r, "straza.audit.admin", map[string]any{
 		"action": "apps.secret.set", "app": row.Name, "role": req.Role, "scope": scope,
 	})
-	// Convergence hint: other pods reload the broker cache so the
-	// rotated secret reaches their upstream calls too.
-	a.emitEvent(r, "straza.apps.updated", map[string]any{"change": "secret", "app": row.Name})
-	writeJSON(w, http.StatusCreated, secretPayload{
+	a.secretChanged(r.Context(), row, err)
+	a.answerStored(w, r, err, http.StatusCreated, secretPayload{
 		ID: cred.ID, App: row.Name, Scope: scope, Role: req.Role, Fingerprint: secrets.Fingerprint(req.Value),
 	})
+}
+
+// secretChanged moves every replica onto a changed secret of the server row,
+// after the change's record is written. loadErr is what broker.Set or
+// broker.Remove answered. The event goes first, on afterCommit's context,
+// because the manager waits for the calls a command process still runs, and
+// a replica that misses the event keeps its old secret. The manager then
+// starts a command or oci server again and probes any other. A secret that
+// this process could not load gets no probe, which would run with none and
+// mark a working server as degraded, but it ends a process that may run on
+// the old value. A server the manager could not start again is started by
+// the next apply, which is armed here, and for a secret that is not loaded
+// by answerStored.
+func (a *App) secretChanged(ctx context.Context, row store.App, loadErr error) {
+	ectx, cancel := afterCommit(ctx)
+	defer cancel()
+	a.emitEventCtx(ectx, "straza.apps.updated", map[string]any{"change": "secret", "app": row.Name})
+	if loadErr != nil {
+		a.manager.SecretNotLoaded(ctx, row.ID)
+		return
+	}
+	if !a.manager.SecretUpdated(ctx, row.ID) {
+		a.retryCredentialLoad()
+	}
 }
 
 // readRoleAccess reads the one access row of the role name of roles from
@@ -180,8 +203,8 @@ func (a *App) handleAppRoleSecretDelete(w http.ResponseWriter, r *http.Request) 
 }
 
 // removeSecret deletes one secret (the app row when roleID is empty),
-// re-probes the app under what remains, and records the removal with the
-// actor.
+// records the removal with the actor, and moves the server onto what
+// remains.
 func (a *App) removeSecret(w http.ResponseWriter, r *http.Request, roleID, roleName string) {
 	row, err := a.appByRef(r)
 	if err != nil {
@@ -197,14 +220,13 @@ func (a *App) removeSecret(w http.ResponseWriter, r *http.Request, roleID, roleN
 		apiError(w, http.StatusNotFound, fmt.Sprintf("no secret is stored for the MCP server %s (%s)", row.Name, which))
 		return
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, secrets.ErrNotLoaded) {
 		a.fail(w, r, http.StatusInternalServerError, "remove secret failed", err)
 		return
 	}
-	a.manager.SecretUpdated(r.Context(), row.ID)
 	a.emitEvent(r, "straza.audit.admin", map[string]any{
 		"action": "apps.secret.remove", "app": row.Name, "role": roleName,
 	})
-	a.emitEvent(r, "straza.apps.updated", map[string]any{"change": "secret", "app": row.Name})
-	writeJSON(w, http.StatusOK, map[string]string{"id": cred.ID, "status": "deleted"})
+	a.secretChanged(r.Context(), row, err)
+	a.answerStored(w, r, err, http.StatusOK, map[string]string{"id": cred.ID, "status": "deleted"})
 }

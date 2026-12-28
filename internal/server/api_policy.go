@@ -178,7 +178,7 @@ func (a *App) handlePolicyApply(w http.ResponseWriter, r *http.Request) {
 			return directChange{}, false
 		}
 		var err error
-		if blockers, err = a.policyBlockers(r, doc); err != nil {
+		if blockers, err = a.policyBlockers(r, doc, text); err != nil {
 			a.fail(w, r, http.StatusInternalServerError, policyLookupFailed, err)
 			return directChange{}, false
 		}
@@ -430,12 +430,13 @@ func (a *App) handlePolicyActivate(w http.ResponseWriter, r *http.Request) {
 		}
 		// Revisions 15, 16, 18 and 26: a set starts governing only when its
 		// approve pools name approver roles, its match.roles application
-		// roles, no rule carries the retired obligations list and its
-		// by-name rules pass their gate. It compiles on its own here too, so
-		// the caller's set is refused as validate refuses it, and only a
-		// live policy that does not compile reaches Check's policy.compile
-		// and its 500. A text that no longer parses is left to intake.
-		if doc, perr := policy.Parse([]byte(text)); perr == nil && (!a.roleGates(w, r, doc) || !a.obligationsGate(w, doc) || !a.byNameGate(w, r, doc) || !compileGate(w, doc)) {
+		// roles, no rule carries the retired obligations list, no key names
+		// nothing and its by-name rules pass their gate. It compiles on its
+		// own here too, so the caller's set is refused as validate refuses
+		// it, and only a live policy that does not compile reaches Check's
+		// policy.compile and its 500. A text that no longer parses is left
+		// to intake.
+		if doc, perr := policy.Parse([]byte(text)); perr == nil && (!a.roleGates(w, r, doc) || !a.obligationsGate(w, doc) || !a.keysGate(w, text) || !a.byNameGate(w, r, doc) || !compileGate(w, doc)) {
 			return directChange{}, false
 		}
 		if !found {

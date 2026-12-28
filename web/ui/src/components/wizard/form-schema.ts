@@ -8,7 +8,7 @@ import * as z from "zod/mini";
 import type { FieldPath } from "react-hook-form";
 import { type Form, NAME_RE, NAME_RULE, needsSecret, sentFor } from "@/lib/manifest";
 import { baseProblem, headerProblem } from "@/lib/rest-model";
-import { PROOF_SECRET, clientIdProblem, scopesProblem, tokenUrlProblem } from "@/lib/rest-wizard-words";
+import { proofOf, tokenFields, tokenProblem } from "@/lib/rest-wizard-words";
 import { headerMissing } from "@/lib/rest-words";
 
 export const MISSING = {
@@ -30,7 +30,7 @@ export const formSchema = z
     name: text, desc: text, mode: text, runtime: text, url: text, base: text, exec: text, args: text, image: text,
     imported: z.custom<Form["imported"]>(),
     cred: text, agents: text, secret: text, sentAs: text, headerName: text, envName: text, provider: text, scopes: text,
-    grant: text, tokenUrl: text, clientId: text, tokenScopes: text,
+    grant: text, tokenUrl: text, clientId: text, tokenScopes: text, keyId: text, issuer: text, subject: text, audience: text,
   })
   .check(z.superRefine((f, ctx) => {
     const say = (path: keyof Form, message: string) => ctx.addIssue({ code: "custom", path: [path], message });
@@ -51,16 +51,13 @@ export const formSchema = z
       const base = baseProblem(f.base.trim());
       if (base) say("base", base);
     }
-    // A server's own token asks for the secret its proof names.
+    // A server's own token asks for the secret its grant takes, and for
+    // the fields of that grant only.
     const own = f.cred === "service_token";
-    if (needsSecret(f) && !f.secret) say("secret", own ? (f.grant === "assertion" ? PROOF_SECRET.assertion : PROOF_SECRET.secret).empty : MISSING.secret);
-    if (own) {
-      const url = tokenUrlProblem(f.tokenUrl);
-      const client = clientIdProblem(f.clientId);
-      const scopes = scopesProblem(f.tokenScopes);
-      if (url) say("tokenUrl", url);
-      if (client) say("clientId", client);
-      if (scopes) say("tokenScopes", scopes);
+    if (needsSecret(f) && !f.secret) say("secret", own ? proofOf(f.grant).takes.empty : MISSING.secret);
+    for (const key of own ? tokenFields(f.grant) : []) {
+      const wrong = tokenProblem(key, f);
+      if (wrong) say(key, wrong);
     }
     if (f.cred === "static" || f.cred === "token") {
       const sent = sentFor(f);
@@ -87,6 +84,6 @@ export const stepsOf = (runtime: string): Step[] =>
 export function stepFields(step: Step, f: Form): FieldPath<Form>[] {
   if (step === "server") return ["mode", "url", "exec", "image", "base", "name"];
   if (step !== "credential") return [];
-  if (f.cred === "service_token") return ["tokenUrl", "clientId", "tokenScopes", "secret"];
+  if (f.cred === "service_token") return [...tokenFields(f.grant), "secret"];
   return f.cred === "token" ? ["headerName", "secret"] : ["secret", "headerName", "envName", "provider"];
 }

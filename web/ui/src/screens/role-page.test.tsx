@@ -55,6 +55,9 @@ const bindings: BindingRow[] = [
 ];
 const sets = { items: [{ name: "dev-guardrails", status: "active", summary: { rules: 11, postures: { allow: 4, hold: 3 } } }] } as PoliciesAnswer;
 
+// The person of this suite may change the server. The seats that may not are
+// in read-only-seat.test.tsx.
+vi.mock("@/lib/session", async (orig) => ({ ...(await orig<typeof import("@/lib/session")>()), mayChange: () => true, mayWrite: () => true }));
 vi.mock("@/lib/api", async (orig) => ({
   ...(await orig<typeof import("@/lib/api")>()),
   listRoles: vi.fn(),

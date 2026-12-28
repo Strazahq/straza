@@ -2,12 +2,13 @@ import * as React from "react";
 import { CodeXmlIcon } from "lucide-react";
 import { ChangeChip, Chip, Pill } from "@/components/chip";
 import { NameChips } from "@/components/draft-checks";
-import { Arrow, Facts } from "@/components/draft-parts";
 import { RoleBody } from "@/components/draft-role-card";
 import { SetBody } from "@/components/draft-set-card";
+import { type FactRow, FactTable, FactText, type Fill, Moved, ValueCell } from "@/components/draft-table";
 import { KindTile } from "@/components/kind-icon";
 import { Button } from "@/components/ui/button";
 import { type ApiError, type DraftDetail, type DraftItem, listApps, listRoles } from "@/lib/api";
+import { type SignIn, VALUE_LABEL, type ValueKey, isOpen, signInOf } from "@/lib/draft-values";
 import { coverageFor } from "@/lib/drafts-access";
 import { type ItemFacts, cardId, itemFacts } from "@/lib/drafts-items";
 import { type Sides, appFacts, appRows, hostOf, iconKind, impliedOf, manifestOf, objectOf, remoteApp, roleOf, secretAsks } from "@/lib/drafts-model";
@@ -22,9 +23,6 @@ import {
   NO_FIELD_CHANGE,
   REMOVED_LINE,
   REMOVED_LINE_PAST,
-  SECRET_LINE,
-  SECRET_LINE_BOTH,
-  SECRET_ROW,
   TOOLS_NOT_READ,
   TOOLS_ROW,
   VIEW_YAML,
@@ -36,24 +34,20 @@ import {
   roleKindPill,
 } from "@/lib/drafts-words";
 import { notify } from "@/lib/notify";
+import { ASKED_LATER, LISTING } from "@/lib/publish-words";
+import { GRANT_LABEL, TOKEN_URL } from "@/lib/rest-wizard-words";
 import { navigate } from "@/lib/router";
 import { routeByKey } from "@/lib/routes";
 import { readFailed } from "@/lib/say";
 import { absTime } from "@/lib/words";
 
 // What changes: one card per item, its kind and change in the header with
-// View as YAML and the link to its live page, and a facts grid under it. A
+// View as YAML and the link to its live page, and its facts as a table. A
 // server reads in the server pages' words, a role says where it reaches, a
 // policy set says who it applies to and lists its policy rules. An open
 // draft is read against live state, a published one against its change
 // record (sidesOf). Every document is text: no link and no image from a
 // draft ever renders.
-
-// Changed is a field a draft writes differently: the value now, the arrow,
-// and the value after publishing.
-const Changed = ({ was, now }: { was: string; now: string }) => (
-  <><span className="break-words text-muted-foreground" data-was>{was}</span><Arrow /><span className="break-words" data-now>{now}</span></>
-);
 
 function Implied({ objects, title }: { objects: string[]; title: string }) {
   if (!objects.length) return null;
@@ -67,33 +61,62 @@ function Implied({ objects, title }: { objects: string[]; title: string }) {
 
 const Note = ({ children, ...data }: { children: React.ReactNode; [key: `data-${string}`]: boolean | undefined }) => <p className="m-0 text-caption text-muted-foreground" {...data}>{children}</p>;
 
-function AppBody({ item, sides, detail, open, remoteRps }: { item: DraftItem; sides: Sides; detail: DraftDetail; open: boolean; remoteRps: number | null }) {
+// withValues puts the fields of a server's sign-in in place of the rows of
+// their values, and a value no row shows after the one before it, or after
+// what says how the token is asked.
+function withValues(rows: FactRow[], sign: SignIn, fill: Fill, was?: (key: ValueKey) => string | undefined): FactRow[] {
+  const out = [...rows];
+  let at = Math.max(...[GRANT_LABEL, TOKEN_URL.label].map((l) => out.findIndex((r) => r.label === l)));
+  for (const key of sign.keys) {
+    const row: FactRow = { label: VALUE_LABEL[key], value: <ValueCell sign={sign} field={key} fill={fill} was={was?.(key)} />, open: isOpen(sign, fill.typed(sign), key) };
+    const have = out.findIndex((r) => r.label === row.label);
+    if (have >= 0) out[(at = have)] = row;
+    else out.splice(++at, 0, row);
+  }
+  return out;
+}
+
+function AppBody({ item, sides, detail, open, remoteRps, fill }: { item: DraftItem; sides: Sides; detail: DraftDetail; open: boolean; remoteRps: number | null; fill?: Fill }) {
   const m = manifestOf(sides.after.doc);
-  if (!m) return <p className="m-0 text-dense text-text-2">{NOT_READABLE_DOC}</p>;
+  if (!m) return <p className="m-0 p-4 text-dense text-text-2">{NOT_READABLE_DOC}</p>;
   const seen = (detail.contacted || {})[objectOf(item)];
   const url = m.straza?.runtime?.remote?.url || "";
   const host = hostOf(url, item.name);
-  const tools = !remoteApp(sides.after.doc) ? null : seen
+  const tools: FactRow | null = !remoteApp(sides.after.doc) ? null : seen
     ? { label: TOOLS_ROW, value: <span className="flex flex-col gap-1"><NameChips names={seen.tools} /><span className="text-caption text-muted-foreground">{contactedLine(host, absTime(seen.at), seen.tools.length)}</span></span> }
     : sides.before || !open ? null : { label: TOOLS_ROW, value: <Chip tone="unknown">{TOOLS_NOT_READ}</Chip> };
-  // An open draft whose check warns that the server has no secret says so
-  // on its card, and that the publish dialog asks for it, with the listing
-  // credential when that is missing too.
-  const ask = detail.draft.state === "open" ? secretAsks(detail.draft, detail.verdict).find((a) => a.name === item.name && a.secret) : undefined;
-  const secret = ask ? { label: SECRET_ROW, value: <span className="text-warn" data-secret-row>{ask.listing ? SECRET_LINE_BOTH : SECRET_LINE}</span> } : null;
+  // An open draft whose check warns that the server has no secret or no
+  // listing credential says that the publish dialog asks for it.
+  const ask = detail.draft.state === "open" ? secretAsks(detail.draft, detail.verdict).find((a) => a.name === item.name) : undefined;
+  const later = <span className="text-muted-foreground" data-asked-later>{ASKED_LATER}</span>;
+  const asked: FactRow[] = [...(ask?.secret ? [{ label: ask.takes.label, value: later }] : []), ...(ask?.listing ? [{ label: LISTING, value: later }] : [])];
+  const sign = fill ? signInOf(item) : null;
+  // withAsked puts what the dialog asks under the last value of the
+  // server's token, else under what is sent.
+  const withAsked = (rows: FactRow[]) => {
+    const labels = sign || signInOf(item) ? Object.values(VALUE_LABEL) : ["Sent as"];
+    const at = rows.reduce((last, r, i) => (labels.includes(r.label) ? i : last), -1);
+    return [...rows.slice(0, at < 0 ? rows.length : at + 1), ...asked, ...rows.slice(at < 0 ? rows.length : at + 1)];
+  };
   if (sides.before) {
-    const rows = appRows(manifestOf(sides.before.doc) || {}, m, remoteRps);
-    const facts = [...rows.map(([label, was, now]) => ({ label, value: <Changed was={was} now={now} /> })), secret, tools].filter((r) => r !== null);
+    const moved = appRows(manifestOf(sides.before.doc) || {}, m, remoteRps).sort((a, b) => Number(b[0] === "Description") - Number(a[0] === "Description"));
+    let rows: FactRow[] = moved.map(([label, was, now, changed]) => ({
+      label, value: changed ? <><span className="min-w-0 break-words" data-now>{now}</span><ChangeChip change="changed" /></> : <Moved was={<FactText label={label} text={was} />} now={<FactText label={label} text={now} />} />,
+    }));
+    // A changed server shows a field for a value that changes and for one
+    // that is open.
+    const before = (key: ValueKey) => moved.find((r) => r[0] === VALUE_LABEL[key])?.[1];
+    if (fill && sign) rows = withValues(rows, { ...sign, keys: sign.keys.filter((k) => before(k) !== undefined || isOpen(sign, {}, k)) }, fill, before);
+    rows = [...withAsked(rows), ...(tools ? [tools] : [])];
     return (
       <>
-        {facts.length > 0 && <Facts rows={facts} />}
-        {!rows.length && <Note data-no-other>{NO_FIELD_CHANGE}</Note>}
+        {rows.length > 0 && <FactTable rows={rows} />}
+        {!moved.length && <div className="p-4"><Note data-no-other>{NO_FIELD_CHANGE}</Note></div>}
       </>
     );
   }
-  const facts = appFacts(m, remoteRps).map(([label, value]) => ({ label, value: <span className="min-w-0 break-words">{value}</span> as React.ReactNode }));
-  if (secret) facts.splice(facts.findIndex((r) => r.label === "Sent as") + 1, 0, secret);
-  return <Facts rows={[...facts, ...(tools ? [tools] : [])]} />;
+  const facts: FactRow[] = appFacts(m, remoteRps).map(([label, value]) => ({ label, value: <FactText label={label} text={value} /> }));
+  return <FactTable rows={[...withAsked(fill && sign ? withValues(facts, sign, fill) : facts), ...(tools ? [tools] : [])]} />;
 }
 
 // LiveLink opens the live page of the object a card names. A server's and a
@@ -144,9 +167,12 @@ type Props = {
   // remoteRps is the rate limit a remote server without its own gets, null
   // where the config did not name it.
   remoteRps: number | null;
+  // fill makes the values of a server's sign-in fields, for a reader who may
+  // revise the draft.
+  fill?: Fill;
 };
 
-export function DraftChanges({ detail, registered, holders, onYaml, remoteRps }: Props) {
+export function DraftChanges({ detail, registered, holders, onYaml, remoteRps, fill }: Props) {
   const d = detail.draft;
   const open = d.state !== "published";
   const implied = impliedOf(detail);
@@ -169,10 +195,10 @@ export function DraftChanges({ detail, registered, holders, onYaml, remoteRps }:
   const card = (f: ItemFacts) => {
     const { item, sides } = f;
     let body: React.ReactNode;
-    if (item.withheld) body = <p className="m-0 text-dense text-text-2">{item.withheld}</p>;
+    if (item.withheld) body = <p className="m-0 p-4 text-dense text-text-2">{item.withheld}</p>;
     else if (item.kind === "PolicySet") body = <SetBody what={f.what} reading={sets.find((x) => x.item === item) || null} past={!open} ctx={{ registered, roleKind }} />;
-    else if (sides.after.op === "remove") body = <><p className="m-0 text-dense text-text-2">{open ? REMOVED_LINE : REMOVED_LINE_PAST}</p>{removals === 1 && along}</>;
-    else if (item.kind === "App") body = <AppBody item={item} sides={sides} detail={detail} open={open} remoteRps={remoteRps} />;
+    else if (sides.after.op === "remove") body = <div className="flex flex-col gap-3 p-4"><p className="m-0 text-dense text-text-2">{open ? REMOVED_LINE : REMOVED_LINE_PAST}</p>{removals === 1 && along}</div>;
+    else if (item.kind === "App") body = <AppBody item={item} sides={sides} detail={detail} open={open} remoteRps={remoteRps} fill={fill} />;
     else {
       body = (
         <RoleBody
@@ -186,7 +212,7 @@ export function DraftChanges({ detail, registered, holders, onYaml, remoteRps }:
     }
     const kindPill = item.kind === "Role" ? (f.role ? roleKindPill(f.role.kind) : KIND_PILL.Role) : KIND_PILL[item.kind];
     return (
-      <article key={f.object} id={cardId(f.object)} tabIndex={-1} className="scroll-mt-40 rounded-md border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring/50" data-item={f.object}>
+      <article key={f.object} id={cardId(f.object)} tabIndex={-1} className="scroll-mt-40 overflow-hidden rounded-md border border-border bg-card outline-none focus-visible:ring-2 focus-visible:ring-ring/50" data-item={f.object}>
         <header className="flex flex-wrap items-center gap-x-2.5 gap-y-2 border-b border-border px-4 py-3">
           <Tile kind={iconKind(item.kind, f.role)} />
           <h3 className="m-0 min-w-0 font-mono text-body font-semibold break-all text-foreground">{item.name}</h3>
@@ -198,7 +224,7 @@ export function DraftChanges({ detail, registered, holders, onYaml, remoteRps }:
             {f.live && <LiveLink item={item} />}
           </span>
         </header>
-        <div className="flex flex-col gap-3 p-4">{body}</div>
+        {body}
       </article>
     );
   };

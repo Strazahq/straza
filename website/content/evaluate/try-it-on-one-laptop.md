@@ -7,14 +7,14 @@ pagetype: tutorial
 weight: 70
 draft: false
 summary: >-
-  You start the server on your computer, enroll that computer and connect Claude Code. The starter rule denies `rm -rf` at once. A rule you add holds `git push` until you approve it yourself in this browser. The agent's next try within 60 seconds then runs, and the approval covers only that try.
+  You start the server on your computer, enroll that computer and connect Claude Code. A starter rule denies the sample command `echo straza-should-block-this` at once. A rule you add holds `git push` until you approve it yourself in this browser. The agent's next try within 60 seconds then runs, and the approval covers only that try.
 who: Admin, and later alice
 where: Four terminals and a browser
 steps: true
 applies_to: standalone
 tested:
   version: v1.0.0-1700-g89d0cf1d
-  platform: in a fresh Alpine 3.20 container on Linux amd64, with the browser steps in headless Chromium. The approve dialog's sentence and its toast were reworded from the code on 2026-11-03 and not walked. The self-service setup, the request dialog and the hook's deny reason were rewritten from the code on 2026-11-15 and not walked
+  platform: in a fresh Alpine 3.20 container on Linux amd64, with the browser steps in headless Chromium. The server start, alice's enrollment and the hook calls of Connect Claude Code ran again on 2026-12-23 in a container of the same kind on Linux arm64, except the additionalContext sentence, which was taken from the code on 2026-12-25. The rule, the setup of the browser, alice's approval on the self-service page, the three git push calls and their records ran again on 2026-12-27 in a container of that kind on Linux arm64 at v1.0.0-2539-gbcb43a0d1. The sentence behind the request's help icon was taken from the code on 2026-11-03
   date: 2026-11-02
   except: Claude Code itself, whose calls went to straza hook by hand, and the enroll browser sign-in, done by device code
 keywords: try laptop standalone enroll install first deny confirm approve self-service set up browser requests retry claude code
@@ -33,7 +33,9 @@ You run Straza on your own machine as a [person]({{< relref "concepts/identities
 ## Start the server
 
 
-In the first terminal, in the empty directory, start the server on the standalone profile. On a shared network, such as an office or a café, put `STRAZA_APPROVER_TLS_AUTO_MINT=false` in front of `strazad`. That turns off the phone approver, which otherwise listens on port 8443 on every interface. This tutorial approves in the browser through port 8420 and does not need it.
+In the first terminal, in the empty directory, start the server on the standalone profile.
+
+On a shared network, such as an office or a café, put `STRAZA_APPROVER_TLS_AUTO_MINT=false` in front of `strazad`. That turns off the phone approver, which otherwise listens on port 8443 on every interface. You do not need it here, because you approve in the browser through port 8420.
 
 {{< command terminal="Terminal 1" purpose="server, keep it running" >}}
 ```sh
@@ -41,18 +43,22 @@ strazad serve --profile standalone
 ```
 {{< /command >}}
 
-{{< see >}}The log says `strazad serving` at `127.0.0.1:8420`. Above it are the passwords of `admin` and `break-glass`, and a line that says the starter policy denies `rm -rf`.{{< /see >}}
+{{< see >}}The log says `strazad serving` at `127.0.0.1:8420`. Below it, a block that starts with `First start.` shows the passwords of `admin` and `break-glass`. A line further up says which commands the starter policy denies.{{< /see >}}
 
-{{< now title="Save both passwords now" >}}The first start prints them once. A restart of the same data directory does not print them again.{{< /now >}}
+{{< now title="Save both passwords now" >}}Only the first start prints them. A restart on the same data directory does not.{{< /now >}}
 
 {{< details summary="Recorded output" >}}
-It shows only the lines named above, with the passwords masked. The walk's server listened on every address of its container and answered at `http://127.0.0.1:18420`, as the final fold explains.
+It shows only the lines named above and the two log lines that carry the passwords. Each password is masked after its first four characters.
 
 ```text
-{"level":"WARN","msg":"bootstrap admin created. Store this password now, it will not be shown again","username":"admin","password":"5861xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
-{"level":"INFO","msg":"starter policy seeded. Recursive force-delete (rm -rf) is denied with a reason; edit or delete PolicySet standalone-starter to change this"}
-{"level":"WARN","msg":"break-glass admin created. Store this password in your vault now, it will not be shown again; rotate on-box via `strazactl users set-password break-glass`","username":"break-glass","password":"95c4xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
-{"level":"INFO","msg":"strazad serving","addr":"[::]:8420","profile":"standalone","publicUrl":"http://127.0.0.1:18420","tls":false,"version":"v1.0.0-1700-g89d0cf1d"}
+{"time":"2026-12-23T17:40:01.113339046Z","level":"WARN","msg":"bootstrap admin created. Store this password now, it will not be shown again","username":"admin","password":"6387xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"time":"2026-12-23T17:40:01.114090046Z","level":"INFO","msg":"starter policy seeded. It denies six spellings of rm -rf and the sample command echo straza-should-block-this, each with a reason. Edit or delete PolicySet standalone-starter to change this"}
+{"time":"2026-12-23T17:40:01.164242046Z","level":"WARN","msg":"break-glass admin created. Store this password in your vault now, it will not be shown again; rotate on-box via `strazactl users set-password break-glass`","username":"break-glass","password":"0cfcxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"time":"2026-12-23T17:40:01.23954338Z","level":"INFO","msg":"strazad serving","addr":"127.0.0.1:8420","profile":"standalone","publicUrl":"http://127.0.0.1:8420","tls":false,"version":"v1.0.0-2493-g489d0fbbf"}
+First start. Straza shows these passwords only now, so save them:
+  admin         6387xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+  break-glass   0cfcxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+Sign in at http://127.0.0.1:8420/console/ as admin.
 ```
 {{< /details >}}
 
@@ -69,7 +75,7 @@ Open `http://127.0.0.1:8420/console/` in your browser and press **Sign in**. On 
 
 {{< clicks "Settings" "Mint a token" >}}
 
-Name it `admin-terminal`. Under **Lifetime** pick `expires in 30 days`, under **The job** pick **Full root**, and press **Mint token**. Copy the token now, because the sheet shows it once and the server keeps only its hash.
+Name it `admin-terminal`. Under **Lifetime** pick `30 days`, under **The job** pick **Full root**, and press **Mint token**. Copy the token now, because the console shows it only once and the server keeps only its hash.
 
 {{< fails >}}
 `Invalid username or password.`
@@ -79,7 +85,7 @@ Name it `admin-terminal`. Under **Lifetime** pick `expires in 30 days`, under **
 ## Add alice
 
 
-In a second terminal, pass the token to `strazactl`. At the `read` line, paste the token and press Enter, which keeps it off the screen and out of the shell history. Then create alice, the person your agent works for. The [role]({{< relref "concepts/roles-and-access.md" >}}) `straza-enroll-browser` lets her turn a browser into an approval device.
+In a second terminal, give `strazactl` the token and create alice, the person your agent works for. At the `read` line, paste the token and press Enter, which keeps it off the screen and out of the shell history. The [role]({{< relref "concepts/roles-and-access.md" >}}) `straza-enroll-browser` lets her turn a browser into an approval device.
 
 {{< command terminal="Terminal 2" purpose="administration" >}}
 ```sh
@@ -159,22 +165,26 @@ claude
 ```
 {{< /command >}}
 
-{{< see >}}`installed Straza hooks for claude-code` with the settings path, then the banner `Straza governance active: alice` when Claude Code starts.{{< /see >}}
+{{< see >}}`installed Straza hooks for claude-code` with the settings path, then the line `Straza active: alice @ 127.0.0.1:8420` when Claude Code starts.{{< /see >}}
 
-Ask Claude Code to run `rm -rf /tmp/x`. The starter rule denies it, and Claude Code shows the reason, `Straza starter policy: this sample rule denies commands that start with rm -rf.` A command that no rule names, such as `git status`, runs.
+Ask Claude Code to run `echo straza-should-block-this`. A starter rule denies it, and Claude Code shows the reason:
+
+`Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.`
+
+Without Straza, the command only prints its own words. A command that no rule names, such as `git status`, runs.
 
 {{< details summary="The same calls without Claude Code" >}}
-Claude Code runs `straza hook` before each tool call and reads its answer. To watch that without Claude Code, send the same events by hand in Terminal 4. The hook only returns a decision.
+Claude Code runs `straza hook` before each tool call and reads its answer. To watch that without Claude Code, send the same events by hand in Terminal 4. The hook only answers and never runs the command.
 
 ```sh
 printf '%s' '{"hook_event_name":"SessionStart","session_id":"laptop-1","cwd":"/tmp"}' | straza hook --harness claude-code
-printf '%s' '{"hook_event_name":"PreToolUse","session_id":"laptop-1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}' | straza hook --harness claude-code; echo "exit $?"
+printf '%s' '{"hook_event_name":"PreToolUse","session_id":"laptop-1","cwd":"/tmp","tool_name":"Bash","tool_input":{"command":"echo straza-should-block-this"}}' | straza hook --harness claude-code; echo "exit $?"
 ```
 
 ```text
-{"hookSpecificOutput":{"additionalContext":"Straza governs this session as \"alice\". Every tool call is checked against policy and recorded in the audit log. When a call is denied, tell the user what the reason says, then do what it says next: wait for a person's approval, change the call, or try once more later. A denial that says none of these is a policy decision, and the same call will be denied again. Do not try to reach the denied result another way.","hookEventName":"SessionStart"},"systemMessage":"🛡 Straza governance active: alice (straza-enroll-browser) @ http://127.0.0.1:18420 · policy c485b47b783a · attestation advisory"}
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet."}}
-Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.
+{"hookSpecificOutput":{"additionalContext":"When Straza denies a tool call, tell the user, follow the reason it gives, and do not work around it.","hookEventName":"SessionStart"},"systemMessage":"🛡 Straza active: alice @ 127.0.0.1:8420"}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet."}}
+Straza starter policy: this sample rule denies echo straza-should-block-this, so you can see what a denied call looks like. An admin can delete it in the standalone-starter PolicySet.
 exit 2
 ```
 
@@ -184,7 +194,9 @@ Claude Code reads the JSON on standard output and shows you the reason line from
 ## Hold git push for yourself
 
 
-A rule with the mode `confirm` holds a call until the person the session acts for approves it. Nobody else can approve it, an admin included. It guards against an agent's mistake or a prompt injection. It does not guard against you. In Terminal 2, write the rule and activate it.
+A rule with the mode `confirm` holds a call until the person the session acts for approves it. Nobody else can approve it, not even an admin.
+
+In Terminal 2, write the rule and activate it.
 
 {{< command terminal="Terminal 2" purpose="administration" >}}
 ```sh
@@ -216,14 +228,16 @@ published confirm-git-push, it is live now; new snapshot efb029c325312d809e3fb89
 ```
 {{< /details >}}
 
-The running Claude Code session uses the new rule within seconds. For a person with no sponsor, a rule with the mode `approve` that names no approver role holds the call the same way, because the request then goes to that person.
+The running Claude Code session uses the new rule within seconds.
+
+A rule with the mode `approve` that names no approver role works the same way for a person with no sponsor, because the request then goes to that person.
 
 ## Set up this browser to approve
 
 
-Open `http://127.0.0.1:8420/self-service/`. It names `admin` at the top right, because it shares the console's sign-in. Open that menu, press **Sign out**, then **Sign in**, and sign in as alice.
+In the console's tab, open `http://127.0.0.1:8420/self-service/`. It shares that tab's sign-in, so it names `admin` at the top right. Open that menu, press **Sign out**, then **Sign in** as alice.
 
-On **Home**, press **Set up this browser**, give the browser a name such as `alice-laptop`, and press **Set up**. The browser makes a key that never leaves it. The server keeps only the public half. Use a normal window, since a private window deletes the key when it closes.
+On **Home**, press **Use this browser**, give the browser a name such as `alice-laptop`, and press **Set up**. The browser makes a key pair. The private key never leaves the browser, and the server keeps only the public one. Use a normal window, because a private window deletes the key when it closes.
 
 {{< see >}}`Set up. This browser approves as alice.`, and on **Devices** one row for alice marked `this browser`.{{< /see >}}
 
@@ -232,7 +246,7 @@ On **Home**, press **Set up this browser**, give the browser a name such as `ali
 
 Ask Claude Code to run `git push`. The hook denies it at once. Claude Code shows a reason that starts `Straza: this call needs the requester's confirmation` and ends with a reference.
 
-On the self-service page, open **Requests**. Within a few seconds a row shows `git push` for alice. Press **Approve** on the row, and the request opens. Under **If you approve** it says `The call runs once, when the agent retries it soon after your yes.` Press **Approve** in the dialog.
+On the self-service page, open **Approvals**. Within a few seconds `git push` shows under **Waiting**. Press **Review**, and the request opens. Its help icon beside `Approving covers` says `The call runs once, when the agent retries it soon after your yes.` Press **Approve**.
 
 Within 60 seconds of your approval, ask Claude Code to run `git push` again in the same session.
 
@@ -246,8 +260,8 @@ printf '%s' '{"hook_event_name":"PreToolUse","session_id":"laptop-1","cwd":"/tmp
 ```
 
 ```text
-Straza: this call needs the requester's confirmation, on the requester's enrolled phone, or Requests on the self-service page (http://127.0.0.1:18420/self-service/) in a browser set up to approve; retry after it is confirmed (ref 01a19de1-3f04-73a3-8a89-46c524213da7)
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: this call needs the requester's confirmation, on the requester's enrolled phone, or Requests on the self-service page (http://127.0.0.1:18420/self-service/) in a browser set up to approve; retry after it is confirmed (ref 01a19de1-3f04-73a3-8a89-46c524213da7)"}}
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: this call needs the requester's confirmation, on the requester's enrolled phone, or Approvals on the self-service page (http://127.0.0.1:8420/self-service/approvals) in a browser set up to approve; retry after it is confirmed (ref 01a2b6f9-7324-7800-8320-db3424720c54)"}}
+Straza: this call needs the requester's confirmation, on the requester's enrolled phone, or Approvals on the self-service page (http://127.0.0.1:8420/self-service/approvals) in a browser set up to approve; retry after it is confirmed (ref 01a2b6f9-7324-7800-8320-db3424720c54)
 exit 2
 ```
 
@@ -258,11 +272,11 @@ One second after the approval, the same command was allowed.
 exit 0
 ```
 
-A third send got a new reference, `01a19de1-76cc-7543-991c-80ddacfc5eff`, because the approval had been used.
+A third send got a new reference, `01a2b6f9-82ee-73d3-ba86-7c6ebf0a65aa`, because the approval had been used.
 {{< /details >}}
 
 {{< fails >}}
-No row under Requests, or the row is gone
+No row under Approvals, or the row is gone
 : A request waits 90 seconds for your approval and then expires. Ask Claude Code to run the command again, which opens a new request.
 {{< /fails >}}
 
@@ -284,21 +298,21 @@ strazactl audit verify
 Each record is trimmed. The real ones also carry the ids of the session, the user, the snapshot and the record, plus the source and the time.
 
 ```text
-#14 [alice] {"data":{"approvalId":"01a19de1-3f04-73a3-8a89-46c524213da7","lane":"hook","phase":"request","rule":"confirm-git-push","state":"pending","summary":"shell.exec: git push"},"type":"straza.audit.approval"}
-#15 [alice] {"data":{"command":"git push","effect":"deny","event":"tool.pre","harness":"claude-code","ruleId":"confirm-git-push","tool":"shell.exec"},"type":"straza.audit.tool"}
-#16 [alice] {"data":{"approvalId":"01a19de1-3f04-73a3-8a89-46c524213da7","channel":"browser","decidedDeviceId":"apd_01a19de1-0cd4-7200-9af5-ca482bc3d1a2","lane":"hook","phase":"resolution","state":"approved"},"type":"straza.audit.approval"}
-#17 [alice] {"data":{"approvalId":"01a19de1-3f04-73a3-8a89-46c524213da7","consumedAt":"2026-11-02T20:09:09Z","lane":"hook","phase":"consumed","state":"approved"},"type":"straza.audit.approval"}
-#18 [alice] {"data":{"command":"git push","effect":"allow","event":"tool.pre","harness":"claude-code","reason":"Straza: confirmed by alice (ref 01a19de1-3f04-73a3-8a89-46c524213da7)","ruleId":"confirm-git-push","tool":"shell.exec"},"type":"straza.audit.tool"}
-audit chain intact: 18 records verified
+#13 [alice] {"data":{"approvalId":"01a2b6f9-7324-7800-8320-db3424720c54","lane":"hook","phase":"request","rule":"confirm-git-push","state":"pending","summary":"shell.exec: git push"},"type":"straza.audit.approval"}
+#14 [alice] {"data":{"command":"git push","effect":"deny","event":"tool.pre","harness":"claude-code","ruleId":"confirm-git-push","tool":"shell.exec"},"type":"straza.audit.tool"}
+#15 [alice] {"data":{"approvalId":"01a2b6f9-7324-7800-8320-db3424720c54","channel":"browser","decidedDeviceId":"apd_01a2b6f9-7204-7aa6-a5f7-694554fc82af","lane":"hook","phase":"resolution","state":"approved"},"type":"straza.audit.approval"}
+#16 [alice] {"data":{"approvalId":"01a2b6f9-7324-7800-8320-db3424720c54","consumedAt":"2026-12-27T10:08:52Z","lane":"hook","phase":"consumed","state":"approved"},"type":"straza.audit.approval"}
+#17 [alice] {"data":{"command":"git push","effect":"allow","event":"tool.pre","harness":"claude-code","reason":"Straza: confirmed by alice (ref 01a2b6f9-7324-7800-8320-db3424720c54)","ruleId":"confirm-git-push","tool":"shell.exec"},"type":"straza.audit.tool"}
+audit chain intact: 17 records verified
 ```
 {{< /details >}}
 
-When you are done, find the token's id with `strazactl api-token list` and revoke it with `strazactl api-token revoke` and that id.
+When you are done, revoke the token in Terminal 2 with `strazactl api-token revoke admin-terminal`.
 
 ## Remove Straza from this machine
 
 
-Remove the hooks first, while the service still runs. If the service stops while the hooks are installed, Claude Code can run no tool, because the hook denies every call with `Straza's background service for STRAZA_HOME … isn't running`.
+Exit Claude Code, then remove its hooks while the service still runs. If the service stops first, Claude Code can run no tool, because the hook denies every call with `Straza's background service for STRAZA_HOME … isn't running`.
 
 {{< command terminal="Terminal 4" purpose="alice" >}}
 ```sh
@@ -308,7 +322,7 @@ straza uninstall claude-code
 
 {{< see >}}`removed Straza hooks for claude-code` and `removed Straza MCP server for claude-code`, each with the file it changed.{{< /see >}}
 
-Then press Ctrl+C in Terminal 3 to stop the service and in Terminal 1 to stop the server. Delete alice's key and the service's state, and the directory Claude Code worked in.
+Press Ctrl+C in Terminal 3 to stop the service and in Terminal 1 to stop the server. Then delete alice's key, the service's state and the directory Claude Code worked in.
 
 {{< command terminal="Terminal 4" purpose="alice" >}}
 ```sh
@@ -316,14 +330,16 @@ rm -rf "$HOME/.straza" ~/straza-try
 ```
 {{< /command >}}
 
-Last, delete the directory you started the server in. It holds the server's data, the users and the admin token included.
+Last, delete the directory you started the server in. It holds all of the server's data, including the users and the hash of the admin token.
 
 ## What this protects on one laptop {.nostep}
 
 
-The confirm rule catches a mistake by the agent, and a prompt injection that asks for a command you did not mean. The agent cannot approve its own call, because a session that a coding tool checked in can never decide a request.
+The confirm rule catches a mistake by the agent, and a prompt injection that asks for a command you did not mean. The agent cannot approve its own call, because Straza never lets a coding tool's session decide a request.
 
-It does not stop you, because you are the one who approves. A hook installed for your user only advises, so an agent that can run any command can bypass it. Started by hand, the service runs as you, so any program you run can read alice's key, including the agent. An agent that can read your sign-in could also enroll an approval device of its own. [The security model]({{< relref "evaluate/security-model.md" >}}) shows where Straza enforces a boundary.
+It does not stop you, because you are the one who approves.
+
+A hook installed for your user only advises, so an agent that can run any command can bypass it. Started by hand, the service runs as you, so any program you run can read alice's key, including the agent. An agent that can read your sign-in could also enroll an approval device of its own. [The security model]({{< relref "evaluate/security-model.md" >}}) shows where Straza enforces a boundary.
 
 {{< details summary="How this page was walked" >}}
 
@@ -331,11 +347,13 @@ Every terminal step ran in a fresh Alpine 3.20 container on Linux amd64, as an o
 
 For the host's browser to reach the server, `strazad` ran with `--listen :8420`, so it listened on every address of the container. The container's port 8420 was published on the host as 127.0.0.1:18420, and `STRAZA_PUBLIC_URL` was set to `http://127.0.0.1:18420`, so sign-in pages and links named the address the browser could reach. A socat forward made that address answer inside the container too. Every command therefore used `http://127.0.0.1:18420` where this page says `http://127.0.0.1:8420`.
 
-The container has no display, so `straza enroll` ran with `--use-device-code`, and alice signed in on the code page in the browser. `straza install claude-code` and Claude Code itself did not run. Each call of the agent went to `straza hook --harness claude-code` by hand, as the folds above show. The admin API token was minted in the console and reached `strazactl` through the `read` line as written.
+The container has no display, so `straza enroll` ran with `--use-device-code`, and alice signed in on the code page in the browser. `straza install claude-code` and Claude Code itself did not run. Each call of the agent went to `straza hook --harness claude-code` by hand. The admin API token was minted in the console and reached `strazactl` through the `read` line.
 
 The server start with the phone approver off and the removal steps ran on 2026-11-03 in a fresh container of the same kind, with the binaries built at v1.0.0-1709-gacba8249. With `STRAZA_APPROVER_TLS_AUTO_MINT=false`, nothing listened on port 8443, and port 8420 still served the approver routes and the self-service page. `straza install claude-code` and `straza uninstall claude-code` ran for the container's own user. With the service stopped, `git status` sent to `straza hook` came back denied with exit status 2.
 
-In an earlier walk on the same build, a retry 62 seconds after the approval asked again, and an approve rule with no approver role held alice's call as her own confirm request.
+The server start, alice's enrollment by device code and the hook calls under Connect Claude Code ran again on 2026-12-23 in a fresh Alpine 3.20 container on Linux arm64, with the binaries built at v1.0.0-2493-g489d0fbbf and the sample rule added. That server answered at `http://127.0.0.1:8420`. The recorded output of the server start and of those hook calls is from this run, except the `additionalContext` sentence, which was taken from the code on 2026-12-25.
+
+In an earlier walk on the same build as the browser steps, a retry 62 seconds after the approval needed a new approval, and an approve rule with no approver role held alice's call as her own confirm request.
 {{< /details >}}
 
 {{< next "guides/write-policy/hold-for-a-human.md" >}}

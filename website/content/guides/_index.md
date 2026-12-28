@@ -7,7 +7,7 @@ draft: false
 keywords: guides how-to tasks
 ---
 
-[Set up Straza for a team]({{< relref "guides/set-up-straza-for-a-team.md" >}}) lists the guides below in the order an enterprise setup needs them.
+[Set up Straza for a team]({{< relref "guides/set-up-straza-for-a-team.md" >}}) links the guides an enterprise setup needs, in order.
 
 - [Run Straza]({{< relref "guides/operate/_index.md" >}}) deploys, exposes, backs up, upgrades and debugs strazad, and stops an identity or every agent when you must.
 - [Connect identity]({{< relref "guides/connect-identity/_index.md" >}}) brings people, AI agents and their role membership in from your IGA.

@@ -310,27 +310,33 @@ func draftCost(textBytes int64) int64 { return max(textBytes*200, requestFloor) 
 // The factors of answerCost. An answer's bytes cost answerReadTimes over
 // answerReadPer while it is read, and the length JSON prints for its text
 // costs answerPrintedScan when the credential echo scan runs over it and
-// answerPrintedNoScan when it does not.
+// answerPrintedNoScan when it does not. Beside its decoded values an answer
+// holds answerHeldScan or answerHeldNoScan times that length.
 const (
 	answerReadTimes     = 12
 	answerReadPer       = 5
 	answerPrintedScan   = 18
 	answerPrintedNoScan = 9
+	answerHeldScan      = 8
+	answerHeldNoScan    = 5
 )
 
 // answerCost is what a server's answer to a gateway call holds while it is
 // read, scanned and written to the agent, from answerBytes, its bytes so
 // far, and printedBytes, the length JSON prints for its text, which a read
-// still running gives as its bytes, the length of plain text. scan says
-// that the echo scan runs. The factors cover the
-// measured peak of every REST answer of 1 MiB and more in a strazad that
-// had just started, of plain and of escaped text alike.
-func answerCost(answerBytes, printedBytes int64, scan bool) int64 {
-	printed := int64(answerPrintedNoScan)
+// still running gives as its bytes, the length of plain text, and
+// valueBytes, what its decoded values hold beside their text. scan says
+// that the echo scan runs. It is the larger of two prices. That of its text
+// covers the measured peak of every REST answer of 1 MiB and more in a
+// strazad that had just started, of plain and of escaped text alike. That of
+// its values covers the measured live peak of a remote server's answer of
+// many small values, which hold many times their text.
+func answerCost(answerBytes, printedBytes, valueBytes int64, scan bool) int64 {
+	printed, held := int64(answerPrintedNoScan), int64(answerHeldNoScan)
 	if scan {
-		printed = answerPrintedScan
+		printed, held = answerPrintedScan, answerHeldScan
 	}
-	return answerBytes*answerReadTimes/answerReadPer + printedBytes*printed
+	return max(answerBytes*answerReadTimes/answerReadPer+printedBytes*printed, printedBytes*held+valueBytes)
 }
 
 // heldChargeKey is the context key of a gateway request's heldCharge.

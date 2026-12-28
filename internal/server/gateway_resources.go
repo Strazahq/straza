@@ -116,7 +116,9 @@ func (a *App) serveResourceRead(w http.ResponseWriter, r *http.Request, req rpcR
 			a.rpcFail(w, r, req.ID, -32603, auditQueueFullMsg, err, slog.LevelError)
 			return
 		}
-		writeRPCResult(w, req.ID, &mcp.ReadResourceResult{Contents: []*mcp.ResourceContents{{
+		// The SDK's own result type prints ttlMs and cacheScope, which a
+		// later MCP revision knows and the ones this gateway speaks do not.
+		writeRPCResult(w, req.ID, map[string]any{"contents": []*mcp.ResourceContents{{
 			URI: v.URI, MIMEType: v.MIMEType, Text: v.Text, Meta: v.Meta,
 		}}})
 		return

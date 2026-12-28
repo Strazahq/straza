@@ -11,8 +11,8 @@ weight: 30
 draft: false
 tested:
   version: v1.1.0-117-g106081a8
-  platform: A throwaway standalone server in a Linux container, with the admin steps on an admin API token, the hook events fed to straza hook by hand on a machine enrolled as dana, and lena deciding with strazactl from her own login. strazactl no longer signs in or decides, so lena now decides in the console, on the self-service page or on her phone. The console form was not walked in a browser, and its words were read at source
-  except: lena's decisions in the console, which replaced the strazactl ones of the walk, and the console form, read at source
+  platform: A throwaway standalone server in a Linux container, with the admin steps on an admin API token, the hook events fed to straza hook by hand on a machine enrolled as dana, and lena deciding with strazactl from her own login. strazactl no longer signs in or decides, so lena now decides in the console, on the self-service page or on her phone. The two tickets, lena's decisions in the console as an administrator and the audit records ran again on 2026-12-27 in a container of the same kind at v1.0.0-2539-gbcb43a0d1
+  except: the console form of the rule and of the audit log, read at source
   date: 2026-10-06
 applies_to: both
 keywords: ticket grant consume window
@@ -31,7 +31,7 @@ A ticket is an approval that outlives the moment it was asked for. The agent's c
 
 - The approver role `release-approvers` from [Hold a call for a person]({{< relref "guides/write-policy/hold-for-a-human.md" >}}), held by lena.
 - The `local-tools` allow rule from [Your first deny]({{< relref "guides/write-policy/first-deny.md" >}}), live for your role, and a machine enrolled as dana.
-- A place where lena decides: the console under **Approvals** when she holds an admin role that covers it, otherwise the Requests tab of the self-service page or her phone.
+- A place where lena decides: the console under **Approvals** when she holds an admin role that covers it, otherwise **Approvals** on the self-service page in [a browser set up to approve]({{< relref "guides/approve/browser.md" >}}), or her enrolled phone.
 
 ## Write the rule
 
@@ -91,9 +91,11 @@ published deploy-ticket, it is live now; new snapshot 79e36f8967f7a06b60cf226f46
 
 `class: ticket` replaces the blocking wait with two clocks. `ticketTTLSeconds` is the decision window, 24 hours by default and at most 30 days. `grantTTLSeconds` is how long an approved grant stays consumable after the decision, one hour by default and at most 24 hours. [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) lists both beside the other approval windows. The hold knobs `timeoutSeconds` and `retryTTLSeconds` are rejected under this class, because a ticket never blocks.
 
-The grant binds the exact call and the id of the rule that asked for it. If an argument changes after approval, even a nonce or a timestamp, the call makes a new request. A file, web fetch or subagent call must keep the same tool, the same path or address and the same content or prompt. A ticket for a write of `x.txt` does not run a write of `y.txt`. For a Python kit call, or a call whose harness sent no input, only the tool and the path count.
+The grant binds the exact call and the rule that asked for it, in its policy set. If an argument changes after approval, even a nonce or a timestamp, the call makes a new request, unless the rule sets `binding: tool` for an MCP tool. A file, web fetch or subagent call must keep the same tool, the same path or address and the same content or prompt. A ticket for a write of `x.txt` does not run a write of `y.txt`. For a Python kit call, or a call whose harness sent no input, only the tool and the path count.
 
-The rule's id counts too. If a rule with another id gates the identical call, that rule opens its own ticket. A rule with the same id in another policy set shares the ticket.
+The rule's id counts too. If a rule with another id gates the identical call, that rule opens its own ticket. A rule with the same id in another policy set opens its own ticket too.
+
+A grant counts only while the rule still accepts who gave it. If you change who the rule asks and it would not accept that person any more, the grant stays unused and the call opens a new ticket. [What one approval covers]({{< relref "concepts/approvals-model.md#what-one-approval-covers" >}}) says which edits keep a grant.
 
 ## Raise the ticket
 
@@ -110,8 +112,8 @@ printf %s '{"hook_event_name":"PreToolUse","session_id":"d4a2c9e1-3b7f-4e58-a6c0
 {{< /command >}}
 
 ```text
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: approval ticket 01a1130c-7854-7176-a31c-5b737b0361fa is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/), the console, or an enrolled phone. Retry this exact call after approval; it fails if denied or expired."}}
-Straza: approval ticket 01a1130c-7854-7176-a31c-5b737b0361fa is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/), the console, or an enrolled phone. Retry this exact call after approval; it fails if denied or expired.
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: approval ticket 01a2b6fa-175f-7de1-b406-1af63163c1a3 is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/approvals), the console, or an enrolled phone. Retry this exact call after approval; it fails if denied or expired."}}
+Straza: approval ticket 01a2b6fa-175f-7de1-b406-1af63163c1a3 is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/approvals), the console, or an enrolled phone. Retry this exact call after approval; it fails if denied or expired.
 exit 2
 ```
 
@@ -125,7 +127,7 @@ A ticket is a pending approval like any other, with no tab of its own.
 
 {{< shot name="approvals-ticket" caption="dana's `terraform apply` waiting as a ticket, with `runs later, after a yes` under the chip." >}}
 
-The ticket is one row of the queue. Its State cell follows the ticket: while it waits, the chip reads `ticket` where a hold's reads `hold`, then `approved` while the grant window is open, `used` once a call has cashed it, `denied` when the approver said no, and `expired` when nobody decided in the window or the grant closed unused.
+Approvals opens on the Waiting filter, where the ticket's State chip reads `Agent carries on` and a hold's reads `Agent blocked`. Once the ticket is decided or expires, its row is under Decided, where the chip reads `approved` while the grant window is open, `used` once a call has cashed it, `denied` when the approver said no, and `expired` when nobody decided in the window or the grant closed unused.
 {{< /console >}}
 
 {{< cli >}}
@@ -136,13 +138,13 @@ strazactl approvals list
 {{< /command >}}
 
 ```table
-ID                                    STATE    REQUESTER  SUMMARY                                    ROLES              EXPIRES       DECIDED BY
-01a1130c-7854-7176-a31c-5b737b0361fa  pending  dana       shell.exec: terraform apply -auto-approve  release-approvers  in 23h59m59s
+ID                                    STATE    REQUESTER  SUMMARY                                    ROLES              EXPIRES     DECIDED BY
+01a2b6fa-175f-7de1-b406-1af63163c1a3  pending  dana       shell.exec: terraform apply -auto-approve  release-approvers  in 24h0m0s
 ```
 {{< /cli >}}
 
 
-When the approver has a phone enrolled, Straza sends the request to the phone when the ticket is raised and once more two hours before it lapses undecided (`approval.push.ticketReminderBefore`). The reminder replaces the first notification on the phone instead of adding one, and one server sends it even when several replicas run.
+When [push is set up]({{< relref "guides/approve/push-and-connectivity.md#choose-how-push-reaches-the-phone" >}}) for the approver's phone, Straza notifies the phone when the ticket is raised and once more two hours before it lapses undecided (`approval.push.ticketReminderBefore`). A window that short gets no reminder. The reminder replaces the first notification, and one replica sends it.
 
 ## Approve it
 
@@ -152,11 +154,11 @@ This step is lena's. The reason is optional, at most 500 bytes of plain text, an
 {{< console >}}
 {{< clicks "Approvals" "Requests" "terraform apply -auto-approve" "Approve" >}}
 
-The row opens the request. Type the reason under `Reason, optional`, then press **Approve** in it.
+The row opens the request. Type the reason in `Reason, optional`, then press **Approve** in it.
 {{< /console >}}
 
 {{< cli >}}
-strazactl does not decide, because a decision must name the person who made it and a token is not one. lena approves in the console under **Approvals**, on the Requests tab of the self-service page, or on her phone, as the console form of this step shows, and types the reason there.
+strazactl does not decide, because a decision must name the person who made it and a token is not one. lena approves in the console under **Approvals**, under **Approvals** on the self-service page, or on her phone, as the console form of this step shows, and types the reason there.
 {{< /cli >}}
 
 ## Consume the grant
@@ -164,7 +166,7 @@ strazactl does not decide, because a decision must name the person who made it a
 
 {{< only form="cli" >}}The call comes from dana's enrolled machine.{{< /only >}}
 
-The grant follows the person, the exact call and the rule's id, so a fresh session can cash it. An approved grant must be consumed inside its grant window. Start a new session and run the same command. It is allowed, and the audit record says which ticket was consumed.
+The grant follows the person, the exact call and the rule in its policy set, so a fresh session can cash it. Start a new session and run the same command. It is allowed, and the audit record says which ticket was consumed.
 
 {{< command terminal="dana's machine" purpose="client" >}}
 ```sh
@@ -179,16 +181,16 @@ exit 0
 ```
 
 
-Run it a second time and a new ticket opens, because the grant was single-use. One approval buys one run. The hook's reason, trimmed to its line:
+Run it a second time and a new ticket opens, because the grant was single-use. The hook's reason, trimmed to its line:
 
 ```text
-Straza: approval ticket 01a1130c-95b0-7716-8150-a521bffdfa95 is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/), the console, or an enrolled phone. Retry this exact call after approval; it fails if denied or expired.
+Straza: approval ticket 01a2b6fa-1fac-73ea-b668-95dae21cedf3 is pending. A person decides within 24 hours, on the self-service page (http://127.0.0.1:8420/self-service/approvals), the console, or an enrolled phone. Retry this exact call after approval; it fails if denied or expired.
 ```
 
 ## Deny the second ticket
 
 
-Next, the approver denies the second ticket. The next identical call is denied with a reason that names the decider and how long the call stays denied, and no new ticket opens until that window closes.
+Once the approver denies the second ticket, the next identical call is denied with a sentence that names the decider and how long the call stays denied, and that ends with the approver's reason, if any. No new ticket opens until that window closes.
 
 {{< console >}}
 {{< clicks "Approvals" "Requests" "terraform apply -auto-approve" "Deny" >}}
@@ -198,10 +200,10 @@ Next, the approver denies the second ticket. The next identical call is denied w
 lena denies it where she approved the first, in the console, on the self-service page or on her phone, as the console form of this step shows.
 {{< /cli >}}
 
-After the denial, the hook answers the same `terraform apply -auto-approve` call with:
+After the denial, the hook answers the same call with this sentence:
 
 ```text
-Straza: ticket 01a1130c-95b0-7716-8150-a521bffdfa95 was denied by lena; this call stays denied until 2026-10-07T21:09:14Z
+Straza: ticket 01a2b6fa-1fac-73ea-b668-95dae21cedf3 was denied by lena; this call stays denied until 2026-12-28T10:09:35Z. Their reason: No second apply in this window.
 ```
 
 ## Read the audit log
@@ -221,9 +223,9 @@ strazactl audit tail --limit 40
 {{< /command >}}
 
 ```text
-#24 [dana] {"data":{"approvalId":"01a1130c-7854-7176-a31c-5b737b0361fa","channel":"console","decidedReason":"Change window CR-2041 is open until 18:00","lane":"hook","phase":"resolution","rule":"ticket-terraform-apply","set":"deploy-ticket","state":"approved"},"type":"straza.audit.approval"}
-#25 [dana] {"data":{"approvalId":"01a1130c-7854-7176-a31c-5b737b0361fa","consumedAt":"2026-10-06T21:09:14Z","consumedBy":"01a1130c-9566-7901-a0de-cdc54e2aa5a7","phase":"consumed","rule":"ticket-terraform-apply","set":"deploy-ticket","state":"approved"},"type":"straza.audit.approval"}
-#29 [dana] {"data":{"approvalId":"01a1130c-95b0-7716-8150-a521bffdfa95","channel":"console","decidedReason":"No second apply in this window","phase":"resolution","rule":"ticket-terraform-apply","set":"deploy-ticket","state":"denied"},"type":"straza.audit.approval"}
+#25 [dana] {"data":{"approvalId":"01a2b6fa-175f-7de1-b406-1af63163c1a3","channel":"console","decidedReason":"Change window CR-2041 is open until 18:00","lane":"hook","phase":"resolution","rule":"ticket-terraform-apply","set":"deploy-ticket","state":"approved"},"type":"straza.audit.approval"}
+#26 [dana] {"data":{"approvalId":"01a2b6fa-175f-7de1-b406-1af63163c1a3","consumedAt":"2026-12-27T10:09:35Z","consumedBy":"01a2b6fa-1ef6-7f08-8ada-cef2c9c58ef0","phase":"consumed","rule":"ticket-terraform-apply","set":"deploy-ticket","state":"approved"},"type":"straza.audit.approval"}
+#30 [dana] {"data":{"approvalId":"01a2b6fa-1fac-73ea-b668-95dae21cedf3","channel":"console","decidedReason":"No second apply in this window","phase":"resolution","rule":"ticket-terraform-apply","set":"deploy-ticket","state":"denied"},"type":"straza.audit.approval"}
 ```
 
 The listing is trimmed to these three records and to the fields that matter here.

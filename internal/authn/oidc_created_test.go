@@ -59,7 +59,7 @@ func TestSignInCreatedHook(t *testing.T) {
 			if tc.failWrite {
 				repo = failCreateUsers{users}
 			}
-			v, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", repo, tc.jit)
+			v, err := newDiscovered(ctx, idp.srv.URL, "", "straza", repo, tc.jit)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -115,8 +115,8 @@ type contextUsers struct {
 	ended    error         // what ended a blocked insert
 }
 
-func (u *contextUsers) GetByUsername(ctx context.Context, username string) (store.User, error) {
-	got, err := u.UserRepo.GetByUsername(ctx, username)
+func (u *contextUsers) GetByUsernameAnyCase(ctx context.Context, username string) (store.User, error) {
+	got, err := u.UserRepo.GetByUsernameAnyCase(ctx, username)
 	if u.endRequest != nil {
 		u.endRequest()
 	}
@@ -169,7 +169,7 @@ func TestSignInInsertOutlivesTheRequest(t *testing.T) {
 			idp := newIDPFixture(t)
 			users := platformUsers(t)
 			double := &contextUsers{UserRepo: users, block: tc.block}
-			v, err := NewExternalVerifier(ctx, idp.srv.URL, "", "straza", double, true)
+			v, err := newDiscovered(ctx, idp.srv.URL, "", "straza", double, true)
 			if err != nil {
 				t.Fatal(err)
 			}

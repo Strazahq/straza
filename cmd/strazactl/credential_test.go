@@ -248,7 +248,7 @@ func TestConnectNamesAUser(t *testing.T) {
 			_, _, err := runCLI(t, onToken(t, srv.URL), tc.args...)
 			if tc.wantErr {
 				want := "strazactl changes other users' connections, on an admin API token, so name the user with --user. " +
-					"Connect your own account with straza connect or on the Credentials tab of the self-service page: " + srv.URL + "/self-service/credentials"
+					"Connect your own account with straza connect or under MCP servers on the self-service page: " + srv.URL + "/self-service/servers"
 				if err == nil || err.Error() != want {
 					t.Fatalf("err\n got %v\nwant %s", err, want)
 				}

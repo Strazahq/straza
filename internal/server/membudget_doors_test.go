@@ -411,6 +411,9 @@ spec:
 			}
 			catRecompile(t, app)
 			body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"echoapp__echo","arguments":{"text":"` + strings.Repeat("held ", 2000) + `"}}}`
+			sub := policy.Subject{User: "kim", Roles: []string{"dev"}}
+			// A held call reads the session's subject again after its approval.
+			app.subjects.put("sess-1", sub, time.Time{})
 			ctx, hangUp := context.WithCancel(context.Background())
 			defer hangUp()
 			w := httptest.NewRecorder()
@@ -418,7 +421,7 @@ spec:
 			go func() {
 				defer close(done)
 				r := httptest.NewRequest(http.MethodPost, "/mcp", bytes.NewReader([]byte(body))).WithContext(ctx)
-				app.handleMCPPost(w, r, authn.Claims{Session: "sess-1", Subject: kim.ID}, policy.Subject{User: "kim", Roles: []string{"dev"}})
+				app.handleMCPPost(w, r, authn.Claims{Session: "sess-1", Subject: kim.ID, Expiry: time.Now().Add(time.Hour)}, sub)
 			}()
 			held := heldCost(int64(len(body)))
 			deadline := time.Now().Add(10 * time.Second)

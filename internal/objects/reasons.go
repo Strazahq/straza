@@ -42,6 +42,10 @@ func reasonRefused(app, tool, plural string, status int, withCredential bool) st
 	return fmt.Sprintf("%[1]s answered the call to %[2]s with %[3]s, so Straza could not list its %[4]s. Check %[1]s's logs on its Activity tab, then refresh.", app, tool, code, plural)
 }
 
+func reasonAskedInput(app, tool, plural string) string {
+	return fmt.Sprintf("%s asked for more input instead of listing %s's %s, and Straza does not pass such a request on. The server's author must make it answer the list without asking.", tool, app, plural)
+}
+
 func reasonNoTool(app, tool, plural string) string {
 	return fmt.Sprintf("%[1]s has no tool named %[2]s, so Straza cannot list its %[3]s. Name the listing tool %[1]s has in straza.objects.list.tool, or ask the server's author to add %[2]s.", app, tool, plural)
 }

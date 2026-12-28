@@ -1,11 +1,12 @@
 import * as React from "react";
-import { CopyIcon, Loader2Icon } from "lucide-react";
+import { CopyIcon, HourglassIcon, Loader2Icon } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { FetchError, RefusedError } from "@/components/error-state";
-import { Chip } from "@/components/chip";
+import { type Paired, PairedSection, readDevices, usePaired } from "@/components/approver-paired";
+import { Chip, Pill } from "@/components/chip";
 import { Section } from "@/components/sheet-parts";
-import { type ApiError, type EnrollTokenAnswer, readSelf, selfEnrollToken } from "@/lib/api";
+import { type ApiError, type EnrollTokenAnswer, type SelfDevice, readSelf, selfEnrollToken } from "@/lib/api";
 import {
   ADD_PHONE,
   ADD_PHONE_SUB,
@@ -31,18 +32,21 @@ import {
   SUBJECT_SELF,
   TRUST_TITLE,
   codeLeft,
+  deviceName,
+  freeAgain,
+  placeHeld,
   selfPhoneLine,
   trustPosture,
 } from "@/lib/approval-words";
 import { copyText } from "@/lib/clipboard";
-import { type QrDrawing, qrDrawing } from "@/lib/qr";
+import { type QrDrawing, loadQr, qrDrawing } from "@/lib/qr";
 import { readFailed, refused } from "@/lib/say";
 
 // EnrollSheet is Add a phone: mint a one-time code for the signed-in
 // person's own phone, and show the QR the Straza approver app scans beside
-// the code itself, the servers the phone will try and how it will trust
-// them. The code lives in this component's state alone and goes when the
-// sheet closes; nothing writes it anywhere.
+// the code itself, the servers the phone will try, how it will trust them
+// and what paired since. The code lives in this component's state alone and
+// goes when the sheet closes; nothing writes it anywhere.
 
 const HINT = "text-caption leading-snug text-muted-foreground";
 const LINE = "text-caption leading-snug text-text-2";
@@ -74,6 +78,26 @@ type Props = {
 // QR code can carry is said in words and handed over as text instead.
 type Draw = { kind: "drawing" } | { kind: "ready"; qr: QrDrawing } | { kind: "toobig"; text: string };
 
+// Held is the person's one waiting place while a new device keeps it: until
+// when, and the name of the device while it still waits.
+type Held = { until: string; name: string };
+
+// heldBy reads the refusal of a mint whose waiting place is taken, and null
+// for any other refusal, or when the devices cannot be read and Straza's own
+// sentence has to do.
+async function heldBy(err: ApiError): Promise<Held | null> {
+  const until = (err.body as { wait_until?: string } | undefined)?.wait_until;
+  const all = until ? await readDevices() : null;
+  if (!until || !all) return null;
+  const waits = all.filter((d) => d.state === "pending");
+  const holder = waits.find((d) => d.pending_until === until) || waits[0];
+  return { until, name: holder ? deviceName(holder) : "" };
+}
+
+// saysItself tells a refusal whose sentence stands alone, because Straza
+// wrote it for the person.
+const saysItself = (err: ApiError) => (err.body as { code?: string } | undefined)?.code === "device_waiting";
+
 // Who is the console's read of GET /v1/self: the signed-in name, and
 // whether the account may enroll a phone, from the same server code that
 // gates the mint.
@@ -97,20 +121,28 @@ export function EnrollSheet({ open, onOpenChange, onMinted, self, phonePaste }: 
   const [who, setWho] = React.useState<Who>({ kind: "reading" });
   const [minted, setMinted] = React.useState<EnrollTokenAnswer | null>(null);
   const [refusal, setRefusal] = React.useState<string | null>(null);
+  const [held, setHeld] = React.useState<Held | null>(null);
+  // before is the read of the person's devices that started before the mint.
+  const [before, setBefore] = React.useState<Promise<SelfDevice[] | null> | null>(null);
   const [busy, setBusy] = React.useState(false);
   const [draw, setDraw] = React.useState<Draw>({ kind: "drawing" });
   const [left, setLeft] = React.useState(0);
   const onPhone = useOnPhone();
+  const paired = usePaired(minted && before, minted ? minted.expires_in : 0);
 
   const start = React.useCallback(() => {
     setMinted(null);
     setRefusal(null);
+    setHeld(null);
     setDraw({ kind: "drawing" });
   }, []);
 
   // Closing drops the code from state, so a sheet opened again never shows
   // the last code.
-  React.useEffect(() => { start(); }, [open, start]);
+  React.useEffect(() => {
+    start();
+    if (open) loadQr().catch(() => undefined);
+  }, [open, start]);
 
   // The console reads who is signed in on every open, so a role the
   // identity manager granted since the last open counts.
@@ -169,14 +201,18 @@ export function EnrollSheet({ open, onOpenChange, onMinted, self, phonePaste }: 
     setBusy(true);
     setRefusal(null);
     try {
+      const had = readDevices();
       const answer = await lane.mint();
+      setBefore(had);
       setMinted(answer);
       if (onMinted) onMinted();
     } catch (e) {
       const err = e as ApiError;
       // A refused mint never leaves a code from an earlier one on screen.
       setMinted(null);
-      if (err.status !== 401) setRefusal(refused(err));
+      const holds = saysItself(err) ? await heldBy(err) : null;
+      if (holds) setHeld(holds);
+      else if (err.status !== 401) setRefusal(saysItself(err) ? err.message : refused(err));
     } finally {
       setBusy(false);
     }
@@ -190,7 +226,7 @@ export function EnrollSheet({ open, onOpenChange, onMinted, self, phonePaste }: 
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full gap-0 p-0 sm:max-w-[560px]" data-enroll-sheet={minted ? "code" : "person"}>
+      <SheetContent className="w-full gap-0 p-0 sm:max-w-[560px]" data-enroll-sheet={minted ? "code" : held ? "held" : "person"}>
         <SheetHeader className="border-b border-border pr-12">
           <SheetTitle className="text-section leading-snug">{ADD_PHONE}</SheetTitle>
           <SheetDescription>{ADD_PHONE_SUB}</SheetDescription>
@@ -198,7 +234,15 @@ export function EnrollSheet({ open, onOpenChange, onMinted, self, phonePaste }: 
 
         <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto px-4 py-4">
           {minted ? (
-            <Code minted={minted} draw={draw} left={left} onCopy={copy} paste={phonePaste && onPhone ? phonePaste : ""} operator={!self} />
+            <Code minted={minted} draw={draw} left={left} onCopy={copy} paste={phonePaste && onPhone ? phonePaste : ""} operator={!self} paired={paired} username={minted.user.username || (lane ? lane.username : "")} />
+          ) : held ? (
+            <div className="flex items-start gap-3 rounded-md border border-warn bg-card p-4" role="status" data-place-held>
+              <span className="grid size-10 shrink-0 place-items-center rounded-md bg-warn-bg text-warn"><HourglassIcon className="size-[22px]" aria-hidden="true" /></span>
+              <div className="flex min-w-0 flex-col items-start gap-2">
+                <p className="m-0 text-dense leading-relaxed text-foreground">{placeHeld(held.name)}</p>
+                <Pill>{freeAgain(held.until)}</Pill>
+              </div>
+            </div>
           ) : (
             <>
               <div className="flex flex-col gap-1" data-self-phone={lane ? lane.username : undefined}>
@@ -226,6 +270,8 @@ export function EnrollSheet({ open, onOpenChange, onMinted, self, phonePaste }: 
                 <Button variant="outline" onClick={start}>{CREATE_ANOTHER}</Button>
                 <Button onClick={() => onOpenChange(false)}>{CLOSE}</Button>
               </>
+            ) : held ? (
+              <Button onClick={() => onOpenChange(false)}>{CLOSE}</Button>
             ) : (
               <>
                 <Button variant="outline" disabled={busy} onClick={() => onOpenChange(false)}>{CANCEL}</Button>
@@ -242,11 +288,12 @@ export function EnrollSheet({ open, onOpenChange, onMinted, self, phonePaste }: 
 }
 
 // Code is the sheet after the mint: the QR, the code beside it with its
-// countdown, the servers the phone tries and the transport it will get. With
+// countdown, what paired since, once the person's devices were read, the
+// servers the phone tries and the transport it will get. With
 // paste, on a phone, the page's sentence and the text the QR would carry
 // stand in for the QR and the code. The servers and the transport are the
 // operator's to fix, so only the console's sheet, operator, shows them.
-function Code({ minted, draw, left, onCopy, paste, operator }: { minted: EnrollTokenAnswer; draw: Draw; left: number; onCopy: (text: string) => void; paste: string; operator: boolean }) {
+function Code({ minted, draw, left, onCopy, paste, operator, paired, username }: { minted: EnrollTokenAnswer; draw: Draw; left: number; onCopy: (text: string) => void; paste: string; operator: boolean; paired: Paired | null; username: string }) {
   const servers = (minted.servers || []).filter((s) => (s || "").trim() !== "");
   const trust = trustPosture(minted.servers || [], minted.tls_spki_pin);
   const text = minted.qr_payload || JSON.stringify({ v: 1, servers: minted.servers, token: minted.enroll_token });
@@ -303,6 +350,8 @@ function Code({ minted, draw, left, onCopy, paste, operator }: { minted: EnrollT
           <CopyBox text={draw.text} attr="data-enroll-text" onCopy={() => onCopy(draw.text)} />
         </Section>
       )}
+
+      {paired && <PairedSection paired={paired} username={username} />}
 
       {operator && <Section title={SERVERS_TITLE}>
         {servers.length === 0 ? (

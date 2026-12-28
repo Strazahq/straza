@@ -20,8 +20,8 @@ is refused until they connect again. strazactl connect --user lists the connecti
 
 strazactl runs on an admin API token, which is no user, so --user names the user
 whose connection goes, and the command refuses to run without it. The token needs
-apps:write. A person removes their own connection with straza disconnect, or on
-the Credentials tab of the self-service page at /self-service/credentials.
+apps:write. A person removes their own connection with straza disconnect, or
+under MCP servers on the self-service page at /self-service/servers.
 
 ```
 strazactl disconnect <server> --user <name> [flags]

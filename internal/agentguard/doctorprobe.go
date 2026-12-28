@@ -249,7 +249,6 @@ func killswitchCheck(sessions []localapi.SessionStatus, now time.Time, serverRea
 	if len(live) == 0 {
 		return nil
 	}
-	const bounded = "revocation then waits for the session's next renewal, at most its token lifetime"
 	var waiting []string
 	for _, s := range live {
 		if s.Push != localapi.PushConnected {
@@ -264,8 +263,8 @@ func killswitchCheck(sessions []localapi.SessionStatus, now time.Time, serverRea
 		len(live)-len(waiting), len(live), strings.Join(waiting, ", "))
 	if !serverReachable {
 		return &Check{"killswitch", checkWarn, detail,
-			"fix the server check first: with strazad unreachable there is no push stream to hold, and " + bounded}
+			"fix the server check first: with strazad unreachable there is no push stream to hold, and no revocation reaches this machine until strazad can be reached again"}
 	}
 	return &Check{"killswitch", checkWarn, detail,
-		"the service reconnects on its own. If a stream stays down, something between this machine and strazad refuses or drops it (a proxy that buffers or times out SSE is the usual cause), and " + bounded}
+		"the service reconnects on its own. If a stream stays down, something between this machine and strazad refuses or drops it (a proxy that buffers or times out SSE is the usual cause). Until it is back, a lock of the user or the device reaches this machine with the next audit upload, and a revoke of one session at that session's next renewal"}
 }

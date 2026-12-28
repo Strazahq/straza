@@ -211,11 +211,14 @@ type IDClaims struct {
 
 // LoginFacts is what an ID token says about the sign-in behind it: the
 // nonce the client sent, when the person authenticated (zero without
-// auth_time), and the thumbprint of the agent key it was issued for.
+// auth_time), the thumbprint of the agent key it was issued for, and from an
+// external identity provider the sign-in name as it spells it, which no
+// built-in token takes from here.
 type LoginFacts struct {
 	Nonce         string
 	AuthTime      time.Time
 	KeyThumbprint string
+	Username      string
 }
 
 // MintIDToken issues an OIDC ID token for the built-in issuer, signed

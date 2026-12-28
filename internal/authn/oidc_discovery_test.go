@@ -3,6 +3,7 @@ package authn
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -83,7 +84,7 @@ func newSplitIDP(t *testing.T, docIssuer string, status int) *splitIDP {
 
 // TestExternalVerifierDiscoveryURL pins oidc.discoveryUrl: strazad fetches
 // the document at the dial address, the document must name oidc.issuer byte
-// for byte, and a boot that cannot confirm that fails.
+// for byte, and a Discover that cannot confirm that fails.
 func TestExternalVerifierDiscoveryURL(t *testing.T) {
 	ctx := context.Background()
 	cases := []struct {
@@ -110,15 +111,15 @@ func TestExternalVerifierDiscoveryURL(t *testing.T) {
 			if tc.unreached {
 				idp.srv.Close()
 			}
-			_, err := NewExternalVerifier(ctx, splitCanonical, at, "straza", platformUsers(t), true)
+			_, err := newDiscovered(ctx, splitCanonical, at, "straza", platformUsers(t), true)
 			if len(tc.wantErr) == 0 {
 				if err != nil {
-					t.Fatalf("NewExternalVerifier: %v", err)
+					t.Fatalf("Discover: %v", err)
 				}
 				return
 			}
 			if err == nil {
-				t.Fatal("NewExternalVerifier succeeded, want a refused boot")
+				t.Fatal("Discover succeeded, want a refusal")
 			}
 			for _, want := range append(tc.wantErr, at) {
 				if !strings.Contains(err.Error(), want) {
@@ -135,7 +136,7 @@ func TestExternalVerifierDiscoveryURL(t *testing.T) {
 func TestExternalVerifierDiscoveryURLKeepsIssStrict(t *testing.T) {
 	ctx := context.Background()
 	idp := newSplitIDP(t, splitCanonical, http.StatusOK)
-	v, err := NewExternalVerifier(ctx, splitCanonical, idp.discoveryURL(), "straza", platformUsers(t), true)
+	v, err := newDiscovered(ctx, splitCanonical, idp.discoveryURL(), "straza", platformUsers(t), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,5 +167,33 @@ func TestExternalVerifierDiscoveryURLKeepsIssStrict(t *testing.T) {
 				t.Fatalf("VerifyLogin accepted the token as %q, want a refusal", u.Username)
 			}
 		})
+	}
+}
+
+// TestDiscoveryAdviceFitsTheStatus pins the whole error for a document that
+// answers another status than 200. The advice to point oidc.discoveryUrl
+// elsewhere stands where the address may be wrong. From 500 on the address
+// is right and the provider is ill, so the advice would mislead.
+func TestDiscoveryAdviceFitsTheStatus(t *testing.T) {
+	const advice = ". Point oidc.discoveryUrl at your identity provider's /.well-known/openid-configuration address"
+	for status, want := range map[int]string{
+		204: advice, 400: advice, 401: advice, 403: advice, 404: advice, 429: advice, 499: advice,
+		500: "", 501: "", 502: "", 503: "", 504: "", 599: "",
+	} {
+		for _, setting := range []string{"oidc.issuer", "oidc.discoveryUrl"} {
+			t.Run(fmt.Sprintf("HTTP %d by %s", status, setting), func(t *testing.T) {
+				p := newStageIDP(t)
+				p.answerDoc(answers(status, ""))
+				at, discoveryURL := p.srv.URL+stageDocPath, ""
+				if setting == "oidc.discoveryUrl" {
+					discoveryURL = at
+				}
+				err := NewExternalVerifier(p.issuer(), discoveryURL, "straza", platformUsers(t), true).Discover(context.Background())
+				full := fmt.Sprintf("authn: the discovery document at %s, set by %s, answered HTTP %d%s", at, setting, status, want)
+				if kindOf(err) != kindUnavailable || err.Error() != full {
+					t.Errorf("Discover = %v, want %q and not there yet", err, full)
+				}
+			})
+		}
 	}
 }

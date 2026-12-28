@@ -2,19 +2,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { ApiError, type SelfAnswer, type SelfDevice, selfDevices, selfRequests } from "@/lib/api";
-import { CLOSE } from "@/lib/approval-words";
-import { ApproverError, boundDevice, history, pending } from "./approver-api";
+import { ApiError, type SelfAnswer, type SelfDevice, selfRequests } from "@/lib/api";
+import { CLOSE, USE_BROWSER } from "@/lib/approval-words";
+import { ApproverError, history, pending } from "./approver-api";
 import { SelfContext, type SelfState } from "./context";
 import { RequestsTab } from "./requests-tab";
 import type { ApproverRow } from "./rows";
-import type { Devices } from "./self-devices";
 import type { Enrollment } from "./store";
 import * as W from "./words";
 
-// What the Requests tab says before this browser is set up, by what the
-// person's device list says, and what it says when a read of the requests
-// fails. The lanes are mocked at the same seams as the tab's main suite.
+// What the window of a request says before this browser is set up, by what
+// the person's device list says and what the account may set up, and what the
+// page says when a read of the requests fails. The lanes are mocked at the
+// same seams as the page's main suite.
 vi.mock("./approver-api", async (orig) => ({
   ...(await orig<typeof import("./approver-api")>()),
   pending: vi.fn(),
@@ -25,7 +25,6 @@ vi.mock("./approver-api", async (orig) => ({
 vi.mock("@/lib/api", async (orig) => ({
   ...(await orig<typeof import("@/lib/api")>()),
   selfRequests: vi.fn(),
-  selfDevices: vi.fn(),
 }));
 vi.mock("@/lib/session", async (orig) => ({
   ...(await orig<typeof import("@/lib/session")>()),
@@ -46,9 +45,8 @@ const sum: ApproverRow = {
   summary: { tool: "mcp.call", app: "demo-tools", tool_name: "get-sum" },
   justification: "", approver_users: ["alice"], args_preview: '{"a":2,"b":40}',
 };
-const SUM_ROW = "get-sum for joe-java-developer-agent";
 
-const iphone: SelfDevice = { id: "apd_iphone", name: "iPhone", platform: "ios", key_security_level: "hardware", created_at: at(-864000), notifies: true };
+const iphone: SelfDevice = { id: "apd_iphone", name: "iPhone", platform: "ios", key_security_level: "hardware", created_at: at(-864000), notifies: true, can_confirm: true };
 
 const enrollment = {
   deviceId: "apd_browser", deviceToken: "dt-live", tokenExpiresAt: Date.now() + 86400000,
@@ -61,118 +59,107 @@ const PHONE_ONLY: SelfAnswer = { ...BROWSER, enroll_channels: ["mobile"] };
 const SERVER_SENTENCE = "Straza could not read the waiting requests, so it cannot list them. Try again, and tell your administrator if it keeps failing.";
 
 const setWaiting = vi.fn();
+const devices = (list: SelfDevice[] | null, failed = false): SelfState["devices"] => ({ list, failed, reread: () => undefined });
 
 function shared(over: Partial<SelfState> = {}): SelfState {
   return {
-    session: { kind: "signed-in", user: "alice", grants: "", servers: 0 },
+    session: { user: "alice", grants: "", servers: 0 },
     self: BROWSER,
     refreshSelf: async () => undefined,
     enrollment: null,
+    pendingHere: null,
+    othersHere: null,
+    takeStored: async () => false,
     setEnrollment: vi.fn(),
     storage: { usable: true, outlook: "durable" },
-    openSignIn: () => undefined,
     signedIn: vi.fn(),
     notice: null,
     setNotice: () => undefined,
     sheets: { enable: false, phone: false },
     setSheet: vi.fn(),
-    setCount: vi.fn(),
     waiting: null,
     setWaiting,
     servers: null,
     readServers: () => undefined,
+    setServers: () => undefined,
+    devices: devices([iphone]),
     ...over,
   };
 }
 
-const mount = (over: Partial<SelfState> = {}, home = false, devices?: Devices) => render(
+const mount = (over: Partial<SelfState> = {}, home = false) => render(
   <TooltipProvider>
-    <SelfContext.Provider value={shared(over)}><RequestsTab home={home} devices={devices} /></SelfContext.Provider>
+    <SelfContext.Provider value={shared(over)}><RequestsTab home={home} /></SelfContext.Provider>
   </TooltipProvider>,
 );
 
 const signIn = (decidable: ApproverRow[], mine: ApproverRow[]) =>
   vi.mocked(selfRequests).mockImplementation(((scope: string) => Promise.resolve({ requests: scope === "mine" ? mine : decidable })) as typeof selfRequests);
-const listed = (devices: SelfDevice[]) => vi.mocked(selfDevices).mockResolvedValue({ devices });
-const rowEnd = async () => {
-  const row = await screen.findByRole("button", { name: "Open " + SUM_ROW });
-  return () => (row.querySelector("[data-setup-to-answer]") as HTMLElement).textContent;
+const row = () => waitFor(() => {
+  const el = document.querySelector('[data-request="apr_sum"]') as HTMLElement | null;
+  if (!el) throw new Error("the request is not drawn yet");
+  return el;
+});
+// windowOf opens the request and reads the line and the buttons in the place
+// of the answer.
+const windowOf = async () => {
+  await userEvent.click(within(await row()).getByRole("button", { name: /^Review / }));
+  const dialog = await screen.findByRole("dialog");
+  const foot = dialog.querySelector("[data-slot=dialog-footer]") as HTMLElement;
+  return [(dialog.querySelector("[data-needs-device]") as HTMLElement).textContent, ...within(foot).getAllByRole("button").map((b) => b.textContent).filter(Boolean)];
 };
 
 beforeEach(() => {
   vi.clearAllMocks();
   signIn([sum], []);
-  listed([iphone]);
   vi.mocked(history).mockResolvedValue({ items: [], next_cursor: "" } as never);
 });
 
-describe("a person who approves from another device, before this browser is set up", () => {
-  it("ends a row the person may decide in the words to answer on a device, and its dialog keeps the setup", async () => {
-    mount();
-    const end = await rowEnd();
-    await waitFor(() => expect(end()).toBe(W.ANSWER_ON_DEVICE));
-    await userEvent.click(screen.getByRole("button", { name: "Open " + SUM_ROW }));
-    const dialog = await screen.findByRole("dialog");
-    expect((dialog.querySelector("[data-needs-device]") as HTMLElement).textContent).toBe(W.ANSWER_ON_DEVICE_LINE);
-    const foot = dialog.querySelector("[data-slot=dialog-footer]") as HTMLElement;
-    expect(within(foot).getAllByRole("button").map((b) => b.textContent)).toEqual([CLOSE, W.SETUP_BROWSER]);
+describe("the window of a request before this browser is set up", () => {
+  const BOTH: SelfAnswer = { ...BROWSER, enroll_channels: ["browser", "mobile"] };
+  const NO_ROLE: SelfAnswer = { ...BROWSER, enroll_channels: [] };
+  const laptop: SelfDevice = { ...iphone, id: "apd_laptop", name: "Chrome on macOS", platform: "browser", can_confirm: false };
+  const waits = { state: "pending", pending_until: at(600) } as const;
+  const other: Partial<SelfState> = { othersHere: enrollment };
+  const noKey: Partial<SelfState> = { storage: { usable: false, outlook: "unknown" } };
+
+  it.each<[string, SelfDevice[], Partial<SelfState>, string, string]>([
+    ["a phone and a browser: the phone", [laptop, iphone], {}, "Answer on iPhone", USE_BROWSER],
+    ["another browser", [laptop], {}, "Answer on Chrome on macOS", USE_BROWSER],
+    ["a phone, for an account that may set up no browser", [iphone], { self: PHONE_ONLY }, "Answer on iPhone", CLOSE],
+    ["a phone, in a browser of another person", [iphone], other, "Answer on iPhone", CLOSE],
+    ["a phone, in a browser that keeps no key", [iphone], noKey, "Answer on iPhone", CLOSE],
+  ])("names the device that can answer: %s", async (_what, list, over, line, button) => {
+    mount({ devices: devices(list), ...over });
+    expect(await windowOf()).toEqual([line, button]);
   });
 
-  it("ends a card in the same words below the sm breakpoint", async () => {
-    const narrow = vi.spyOn(window, "matchMedia").mockImplementation((query: string) => ({
-      matches: query === "(max-width: 39.98rem)", media: query, onchange: null,
-      addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
-    }) as MediaQueryList);
-    mount();
-    const end = await rowEnd();
-    expect(screen.getByRole("button", { name: "Open " + SUM_ROW }).getAttribute("data-card")).not.toBe(null);
-    await waitFor(() => expect(end()).toBe(W.ANSWER_ON_DEVICE));
-    narrow.mockRestore();
+  it.each<[string, SelfState["devices"], Partial<SelfState>, string, string]>([
+    ["whose account may set up a browser", devices([]), {}, W.ANSWER_NEEDS_BROWSER, USE_BROWSER],
+    ["whose account may set up either", devices([]), { self: BOTH }, W.ANSWER_NEEDS_DEVICE, USE_BROWSER],
+    ["whose account is not read yet", devices([]), { self: null }, W.ANSWER_NEEDS_DEVICE, USE_BROWSER],
+    ["whose account may set up a phone only", devices([]), { self: PHONE_ONLY }, W.ANSWER_NEEDS_PHONE, CLOSE],
+    ["whose account may set up nothing", devices([]), { self: NO_ROLE }, W.NO_ROLE_HELP, CLOSE],
+    ["at a browser of another person", devices([]), other, W.SET_UP_FOR_OTHER, CLOSE],
+    ["at a browser that keeps no key", devices([]), noKey, W.NO_STORAGE, CLOSE],
+    ["whose only phone waits to be allowed", devices([{ ...iphone, ...waits }]), {}, W.ANSWER_NEEDS_BROWSER, USE_BROWSER],
+    ["whose devices are not read yet", devices(null), {}, W.ANSWER_NEEDS_BROWSER, USE_BROWSER],
+    ["whose devices could not be read", devices(null, true), {}, W.ANSWER_NEEDS_BROWSER, USE_BROWSER],
+  ])("says what to set up to a person with no such device, %s", async (_what, list, over, line, button) => {
+    mount({ devices: list, ...over });
+    expect(await windowOf()).toEqual([line, button]);
   });
 
-  it("says a request is answered on a device when nothing waits", async () => {
-    signIn([], []);
-    mount();
-    expect(await screen.findByText(W.WAITS_SHOW_HERE_DEVICE)).toBeTruthy();
-    expect(screen.getByText(W.NOTHING_WAITS_CARD)).toBeTruthy();
+  it("says the same on Home", async () => {
+    mount({}, true);
+    expect(await windowOf()).toEqual(["Answer on iPhone", USE_BROWSER]);
   });
 
-  it("keeps the phone's sentence for an account that approves from a phone only", async () => {
-    signIn([], []);
-    mount({ self: PHONE_ONLY });
-    await waitFor(() => expect(vi.mocked(selfDevices)).toHaveBeenCalledTimes(1));
-    expect(await screen.findByText(W.WAITS_SHOW_HERE_PHONE)).toBeTruthy();
-    expect(screen.queryByText(W.WAITS_SHOW_HERE_DEVICE)).toBe(null);
-  });
-
-  it.each([
-    ["while the devices are read", () => vi.mocked(selfDevices).mockReturnValue(new Promise(() => undefined))],
-    ["when their read failed", () => vi.mocked(selfDevices).mockRejectedValue(new ApiError("unreachable", 0, true))],
-    ["when the list is empty", () => listed([])],
-  ])("keeps the words to set up a device %s", async (_what, arrange) => {
-    arrange();
-    mount();
-    const end = await rowEnd();
-    await waitFor(() => expect(vi.mocked(selfDevices)).toHaveBeenCalledTimes(1));
-    await new Promise((r) => setTimeout(r, 20));
-    expect(end()).toBe(W.SETUP_TO_ANSWER);
-    await userEvent.click(screen.getByRole("button", { name: "Open " + SUM_ROW }));
-    expect(((await screen.findByRole("dialog")).querySelector("[data-needs-device]") as HTMLElement).textContent).toBe(W.ANSWER_NEEDS_BROWSER);
-  });
-
-  it("takes Home's read of the devices in the home view and reads none of its own", async () => {
-    mount({}, true, { list: [iphone], failed: false, reread: () => undefined });
-    const end = await rowEnd();
-    expect(end()).toBe(W.ANSWER_ON_DEVICE);
-    expect(vi.mocked(selfDevices)).not.toHaveBeenCalled();
-  });
-
-  it("reads no devices once this browser is set up", async () => {
-    vi.mocked(boundDevice).mockReturnValue(null);
-    vi.mocked(pending).mockResolvedValue([] as never);
-    mount({ enrollment });
-    await waitFor(() => expect(vi.mocked(pending)).toHaveBeenCalled());
-    expect(vi.mocked(selfDevices)).not.toHaveBeenCalled();
+  it("reads with the sign-in session while this browser waits to be allowed", async () => {
+    mount({ pendingHere: { ...enrollment, pendingUntil: at(12 * 60) } as Enrollment });
+    await row();
+    // The device lane refuses a browser that waits, so it is not asked.
+    expect(vi.mocked(pending)).not.toHaveBeenCalled();
   });
 });
 
@@ -190,7 +177,7 @@ describe("a failed read of the requests", () => {
     expect((await screen.findByRole("alert")).textContent).toBe(sentence);
   });
 
-  it("tells the shell the read failed, so Home's first card says so", async () => {
+  it("tells the shell the read failed, so no count is shown", async () => {
     vi.mocked(selfRequests).mockRejectedValue(new ApiError("unreachable", 0, true));
     mount();
     await screen.findByRole("alert");
@@ -206,29 +193,5 @@ describe("a failed read of the requests", () => {
     await waitFor(() => expect(setWaiting).toHaveBeenCalled());
     expect(setWaiting).toHaveBeenLastCalledWith(null);
     expect(screen.queryByRole("alert")).toBe(null);
-  });
-});
-
-describe("a person whose role lets them approve from a phone only, before any browser is set up", () => {
-  const open = async () => {
-    await userEvent.click(await screen.findByRole("button", { name: "Open " + SUM_ROW }));
-    const dialog = await screen.findByRole("dialog");
-    const foot = dialog.querySelector("[data-slot=dialog-footer]") as HTMLElement;
-    return { line: (dialog.querySelector("[data-needs-device]") as HTMLElement).textContent, buttons: within(foot).getAllByRole("button").map((b) => b.textContent) };
-  };
-
-  it("with a phone: the row and the dialog say to answer on the phone, and no setup of a browser is offered", async () => {
-    mount({ self: PHONE_ONLY });
-    const end = await rowEnd();
-    await waitFor(() => expect(end()).toBe(W.ANSWER_ON_PHONE));
-    expect(await open()).toEqual({ line: W.ANSWER_ON_PHONE_LINE, buttons: [CLOSE] });
-  });
-
-  it("with no phone yet: the row and the dialog say to add a phone, and no setup of a browser is offered", async () => {
-    listed([]);
-    mount({ self: PHONE_ONLY });
-    const end = await rowEnd();
-    await waitFor(() => expect(end()).toBe(W.ADD_PHONE_TO_ANSWER));
-    expect(await open()).toEqual({ line: W.ANSWER_NEEDS_PHONE, buttons: [CLOSE] });
   });
 });

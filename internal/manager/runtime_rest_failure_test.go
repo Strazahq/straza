@@ -33,12 +33,7 @@ func TestRestRuntimeFailureTextIsBounded(t *testing.T) {
 		}
 		return b
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := "http://" + ln.Addr().String()
-	_ = ln.Close() // nothing listens there now
+	closed := "http://" + refusingAddr(t)
 	silent := newRestAPI(t, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	gone := newRestAPI(t, hangUp)
 	rows := []struct {
@@ -97,7 +92,7 @@ func TestRestRuntimeFailureTextIsBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = rt.send(context.Background(), st, st.plans.byName["files_get"], req)
+	_, err = rt.send(context.Background(), rt.toAPI(st.keep, ""), st.plans.byName["files_get"], req)
 	if !errors.Is(err, ErrDialRefused) || refusalOf(err) == nil || strings.Contains(err.Error(), marker) || len(err.Error()) >= 1<<10 {
 		t.Errorf("a refusal of the dial hook = %.200v, want the refusal's own sentence", err)
 	}

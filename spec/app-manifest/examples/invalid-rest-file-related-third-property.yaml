@@ -1,0 +1,34 @@
+# INVALID: the encoding related sends one object and one file, and this body
+# has a property more (revision 16). The API and its texts are made up for
+# this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: file_add
+          access: write
+          description: Adds a file to a ticket.
+          request: {method: POST, path: /v1/files, encoding: related}
+          body:
+            type: object
+            properties:
+              metadata: {type: object}
+              media:
+                type: string
+                x-straza-file: {types: [image/png], maxBytes: 1048576}
+              note: {type: string}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

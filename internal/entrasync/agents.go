@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/entragraph"
@@ -235,13 +236,16 @@ func (s *Syncer) agent(ctx context.Context, id string, au *agentUser, create boo
 // its display name in Entra, or, when another Straza user has that name,
 // the display name with the start of the agent identity's id. Entra allows
 // many agent identities with one display name, so the second one still
-// gets an agent, and it takes the plain name once that is free. self is
-// the agent's own user id, or empty before it exists.
+// gets an agent, and it takes the plain name once that is free. Several users
+// who have it in different case hold it too. self is the agent's own user id,
+// or empty before it exists.
 func (s *Syncer) agentName(ctx context.Context, a entragraph.Agent, self string) (string, error) {
-	holder, err := s.d.Users.GetByUsername(ctx, a.DisplayName)
+	holder, err := s.d.Users.GetByUsernameAnyCase(ctx, a.DisplayName)
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		return a.DisplayName, nil
+	case errors.Is(err, store.ErrConflict):
+		return clashName(a), nil
 	case err != nil:
 		return "", err
 	case holder.ID == self:
@@ -304,9 +308,11 @@ func (s *Syncer) createAgent(ctx context.Context, a entragraph.Agent, au *agentU
 
 // mirrorAgent writes the agent identity's name and sponsor onto its agent
 // u and the sponsor's state into row. The sign-in name is the one
-// agentName answers, so a name another Straza user has is never taken.
+// agentName answers, so a name another Straza user has is never taken. A name
+// that differs in nothing but the case renames nobody, because a policy names
+// a user as stored.
 func (s *Syncer) mirrorAgent(ctx context.Context, u store.User, a entragraph.Agent, row *store.EntraAgent) (store.User, error) {
-	if a.DisplayName != "" {
+	if a.DisplayName != "" && !strings.EqualFold(u.Username, a.DisplayName) {
 		name, err := s.agentName(ctx, a, u.ID)
 		if err != nil {
 			return store.User{}, err
@@ -383,12 +389,12 @@ func (s *Syncer) keep(ctx context.Context, u store.User, old, row store.EntraAge
 // identity causes.
 func (s *Syncer) settle(ctx context.Context, u store.User, row store.EntraAgent, why string) (store.User, error) {
 	switch {
-	case !row.Active() && u.Status == store.UserActive:
+	case !row.Active():
 		if row.Identity != store.EntraObjectDisabled {
 			why = reasonAgentUserOff
 		}
-		return s.d.People.Disable(ctx, u.ID, why)
-	case row.Active() && u.Status != store.UserActive:
+		return s.disable(ctx, u, why)
+	case u.Status != store.UserActive:
 		return s.d.People.Enable(ctx, u.ID)
 	}
 	return u, nil

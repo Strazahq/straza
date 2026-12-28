@@ -15,6 +15,7 @@ import (
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/secrets"
+	"github.com/strazahq/straza/internal/server"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -44,7 +45,8 @@ func migrateCmd() *cobra.Command {
 		Long: `Move the database schema up or down to one migration version with the
 migrations this strazad carries, then exit without serving. A move down goes
 one migration per run, because each down step can drop tables and the rows
-they hold.
+they hold. Each step down also stores a record of what it deleted, which
+reaches the audit log when a strazad next starts on the database.
 
 A rollback to an older strazad release runs this command with the newer
 binary first, since only the newer binary has the steps that undo its own
@@ -95,6 +97,7 @@ that strazad serve runs with, so that it finds the same database.`,
 			// log to standard error as serve logs them. Standard output
 			// keeps the command's own sentences.
 			store.SetLogger(st, logging.New(cfg.Log, cmd.ErrOrStderr()))
+			store.SetStepDownRecord(st, server.DatabaseStepDownEvent)
 			mover, ok := st.(schemaMover)
 			if !ok {
 				return fmt.Errorf("this strazad build cannot move the schema of its %s store, so nothing changed. "+

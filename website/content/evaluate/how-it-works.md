@@ -20,12 +20,12 @@ keywords: how it works tool call decided hook gateway straza exec policy rule au
 ## How a tool call is decided
 
 
-sam, the AI agent from [What Straza is]({{< relref "evaluate/what-straza-is.md" >}}), ran `rm -rf build/` on the demo stack, and Straza refused it. These steps led to that answer.
+sam, the AI agent from [What Straza is]({{< relref "evaluate/what-straza-is.md" >}}), ran `rm -rf build/` on the demo stack, and Straza refused it. Here is how.
 
 1. midPoint, the IGA of the demo stack, assigned sam the [role]({{< relref "concepts/roles-and-access.md" >}}) `operator` and sent that to Straza over SCIM. Entra ID or an admin can assign a role as well.
-2. sam's session started. The Straza service on sam's machine checked in with strazad. strazad saw that sam is active, looked up sam's roles and signed a token for the session. The token lives 300 seconds, and the service renews it.
+2. sam's session started. The Straza service on sam's machine checked in with strazad, the Straza server. strazad saw that sam is active, looked up sam's roles and signed a token for the session. The token lives 300 seconds, and the service renews it.
 3. The service fetched the [policy]({{< relref "concepts/policy-model.md" >}}) as a snapshot that strazad signed, and it checked the signature.
-4. The policy set `agent-guardrails` applies to sam's session, because its `match.roles` lists an application role that `operator` includes. A policy set names application roles, and a business role such as `operator` is a bundle of them.
+4. A policy set names application roles, and a business role such as `operator` is a bundle of them. The policy set `agent-guardrails` applies to sam's session, because its `match.roles` lists a role in that bundle.
 5. sam handed the command to `straza exec`, which asked the service. A coding tool such as Claude Code asks through the Straza hook before each tool runs.
 6. The service decided on the machine, from its snapshot, with no call to strazad. The rule below matched, so the command did not run and sam read the rule's reason.
 7. The service sent the decision to strazad as an [audit record]({{< relref "concepts/evidence.md" >}}), and strazad added it to the hash chain.
@@ -84,34 +84,42 @@ A deny beats every allow. When no rule matches a local tool, the enterprise prof
 ## A call to an MCP server
 
 
-A tool of an [MCP server]({{< relref "concepts/mcp-apps-and-the-gateway.md" >}}) behind Straza is decided at the gateway in strazad. The session, the roles and the policy engine are the same.
+When an agent calls an [MCP server]({{< relref "concepts/mcp-apps-and-the-gateway.md" >}}) behind Straza, the gateway in strazad decides. The session, the roles and the policy engine are the same.
 
 1. The agent's MCP client connects to Straza's gateway instead of the server.
 2. strazad lists only the tools that the session's roles grant. A call to any other tool gets the answer `unknown tool`.
-3. On a server that declares [objects]({{< relref "concepts/objects.md" >}}), strazad checks the object the call names, such as one repository, against the role.
+3. On a server with pinned [objects]({{< relref "concepts/objects.md" >}}), strazad checks the object the call names, such as one repository, against the role.
 4. The policy allows the call, denies it or holds it for a person.
-5. After an allow, strazad adds the server's [credential]({{< relref "concepts/credentials.md" >}}) and passes the call on, so the agent never holds it.
+5. After an allow, strazad adds the server's [credential]({{< relref "concepts/credentials.md" >}}), which the agent never holds, and passes the call on.
 
 ## When a rule asks a person
 
 
-A rule with the mode `approve` holds a call until a person decides. The rule names who that is: the holders of an approver role, the [sponsor]({{< relref "concepts/identities.md" >}}) of whoever asked, or both. When the rule names nobody, the request goes to the sponsor. A person who has no sponsor decides their own request, on a phone or browser they enrolled. The approver answers in the console, on the self-service page or on a phone, and in Slack where you turn that on.
+A rule with the mode `approve` holds a call until a person decides. The rule names who that is: the holders of an approver role, the [sponsor]({{< relref "concepts/identities.md" >}}) of whoever asked, or both. When the rule names nobody, the request goes to the sponsor. A person who has no sponsor decides their own request, on a phone or browser they enrolled.
 
-At the gateway the call stays open while the person decides. It waits 90 seconds unless the rule sets another time, and never longer than a cap of 120 seconds that an operator can change. On the agent's machine the call ends at once with a reference to the request, and the agent repeats the call after the yes. A rule can ask for a ticket instead. Then a person has 24 hours by default, and the approved call runs once. A request that nobody answers in time ends in a deny. [Approvals]({{< relref "concepts/approvals-model.md" >}}) covers who decides, and [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) lists every wait.
+The approver answers in the console, on the self-service page or on a phone, and in Slack where you turn that on.
+
+At the gateway the call stays open while the person decides. It waits 90 seconds unless the rule sets another time, and never longer than a cap of 120 seconds that you can change. On the agent's machine the call ends at once with a reference to the request, and the agent repeats the call after the yes.
+
+For a decision that takes longer, a rule can ask for a ticket. A person then has 24 hours by default, and the approved call runs once.
+
+A request that nobody answers in time ends in a deny. [Approvals]({{< relref "concepts/approvals-model.md" >}}) covers who decides, and [Lifetimes and timeouts]({{< relref "reference/lifetimes-and-timeouts.md#approvals" >}}) lists every wait.
 
 ## When Straza cannot decide
 
 
-Straza denies. A call is denied when the service on the machine does not answer, and when a rule needs strazad and strazad cannot be reached. The deny names the cause and the next step.
+Straza denies the call. That happens when the service on the machine does not answer, and when a rule needs strazad and strazad cannot be reached. The deny names the cause and the next step.
 
 While strazad is down, a session keeps deciding from its verified snapshot until its token runs out, which takes at most 300 seconds. Standalone then adds 15 minutes of grace, and enterprise adds none. With these defaults an outage of strazad stops every enterprise agent within five minutes.
 
-The coding tool starts the hook, so a hook process that fails to start is the coding tool's to handle. Claude Code 2.1.295 and later blocks the call. Codex CLI and Gemini CLI run it, as [Known limits]({{< relref "security/known-limits.md" >}}) says.
+The coding tool starts the hook, so the coding tool decides what happens when the start fails. Claude Code 2.1.295 and later blocks the call. Codex CLI and Gemini CLI run it, as [Known limits]({{< relref "security/known-limits.md" >}}) says.
 
 ## When access is taken away
 
 
-Disabling a user in your IGA, in Entra ID or in Straza revokes every session of that user and refuses new ones. The gateway refuses a revoked session on its next call. The service on the agent's machine learns of it at once over the session's push stream, or at the next renewal of the token while that stream is down. Taking a role away reaches running sessions the same way.
+Disabling a user in your IGA or in Straza revokes all their sessions and refuses new ones. Disabling an account in Entra ID does the same only when `identity.entra.read` lists that kind of account.
+
+The gateway refuses a revoked session on its next call. The service on the agent's machine learns of the revocation at once over the session's push stream, or at its next audit upload while that stream is down. A removed role arrives over the same stream, or at the token's next renewal.
 
 {{< details summary="Every outcome a rule can pick" >}}
 
@@ -133,21 +141,23 @@ The rule that wins decides the call. A winning allow can carry a mode, which add
 
 A person publishes a change to a policy set. strazad compiles every live set into one snapshot and signs it with Ed25519. The snapshot's id is the SHA-256 of the signed bytes, and the `snapshot` field of the record above is that id, so a record names the exact policy that decided.
 
-The service on each machine checks the signature against the keys it pinned when the machine enrolled, or against the keys in the managed configuration on a managed install. It also checks the id against the bytes. It uses a snapshot only when both checks pass. Otherwise it keeps deciding with the last one that passed until the session's time runs out, and then it denies.
+The service on each machine checks the signature against the keys it pinned when the machine enrolled, or against the keys in the managed configuration on a managed install. It also checks the id against the bytes. It uses a snapshot only when both checks pass. Otherwise it keeps deciding with the last one that passed until the session time it held and the offline grace run out, and then it denies.
 
 The service looks for a new snapshot when a session starts, when its token renews, when a policy event arrives on the session's push stream, and after a decision once its last look is 30 seconds old.
 {{< /details >}}
 
 {{< details summary="Enrollment, check-in and the session token" >}}
 
-A person enrolls a machine with `straza enroll`. The service makes an Ed25519 key that never leaves it and opens the browser at your identity provider, or at strazad's own sign-in on standalone. strazad registers the machine only when the sign-in names that key and is at most 10 minutes old. By default the enrollment lasts 7 days from the sign-in. A machine with no display can sign in with a code instead, which the enterprise profile refuses by default. An agent with its own identity signs in with its own key and needs no enrolled device.
+A person enrolls a machine with `straza enroll`. The service makes an Ed25519 key that never leaves it and opens the browser at your identity provider, or at strazad's own sign-in on standalone. strazad registers the machine only when the sign-in names that key and is at most 10 minutes old. By default the enrollment lasts 7 days from the sign-in.
+
+A machine with no display can sign in with a code instead, which the enterprise profile refuses by default. An agent with its own identity signs in with its own key and needs no enrolled device.
 
 At each session start the service checks in with a proof from the machine's key and the hashes it measured of its own install. strazad compares them with the hashes it registered and sets the attestation level.
 
 | Level | The install |
 |---|---|
-| `managed` | Root-owned, and its hashes match the registered ones. |
-| `advisory` | In the user's own files, or managed for a coding tool that strazad holds no hashes for. |
+| `managed` | Root-owned, and no file differs from the registered hashes. |
+| `advisory` | In the user's own files, or managed for a coding tool whose hook wiring strazad holds no hash for. |
 | `none` | The client sent no hashes, or a managed file does not match. |
 
 By default the enterprise profile signs no token below `managed`. The console and the self-service page are the exception, and they cannot call MCP tools.
@@ -161,7 +171,7 @@ A coding agent calls tools in loops that run thousands of times an hour. A round
 
 The budget for the decision on the machine is under 100 microseconds at the 99th percentile on a snapshot of 10,000 rules. For the whole hook, process start included, it is under 25 milliseconds at the 95th percentile. The load rig under `test/load` reproduces both numbers on your own hardware. Rules with the mode classify or approve are outside the budget, because they are meant for a few chosen calls.
 
-On the server, an allow or a deny at the gateway reads no database. Only an approval and the drafting tools do. Any strazad instance can serve any session once the client has checked in there, and the client checks in on its own.
+At the gateway, a strazad replica that already holds a session allows or denies its calls without reading the database. Any other replica reads the session from the database once, so any replica can serve any session. An approval and the drafting tools read the database too.
 
 Audit records are written after the decision, so a record can appear a moment after its call. [Evidence and audit]({{< relref "concepts/evidence.md" >}}) explains the delivery path, and [The security model in depth]({{< relref "security/security-model.md#audit-records-can-be-lost" >}}) lists when a record can be lost.
 {{< /details >}}

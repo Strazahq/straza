@@ -43,6 +43,9 @@ func policyCmd(client func() *ctl.Client) *cobra.Command {
 				if _, err := policyengine.NewEngine(docs, policyengine.EffectAllow); err != nil {
 					return fmt.Errorf("%s: %w", f, err)
 				}
+				if viol := drafts.KeyViolations(string(raw)); len(viol) > 0 {
+					return fmt.Errorf("%s: %s", f, strings.Join(viol, " "))
+				}
 				for _, d := range docs {
 					if viol := strazaRoleViolations(d); len(viol) > 0 {
 						return fmt.Errorf("%s: PolicySet %q: %s", f, d.Metadata.Name, strings.Join(viol, "; "))

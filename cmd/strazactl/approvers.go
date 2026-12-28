@@ -33,7 +33,7 @@ func approversCmd(client func() *ctl.Client) *cobra.Command {
 				return err
 			}
 			tw := tabwriter.NewWriter(cmd.OutOrStdout(), 2, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "ID\tUSER\tNAME\tPLATFORM\tAPP\tKEY\tATTESTATION\tPUSH\tENROLLED\tLAST SEEN")
+			fmt.Fprintln(tw, "ID\tUSER\tNAME\tPLATFORM\tSTATE\tAPP\tKEY\tATTESTATION\tPUSH\tENROLLED\tLAST SEEN")
 			for _, d := range devs {
 				user := d.Username
 				if user == "" {
@@ -52,8 +52,14 @@ func approversCmd(client func() *ctl.Client) *cobra.Command {
 				if d.AppVersion != "" && d.AppBuild > 0 {
 					app = fmt.Sprintf("%s (%d)", d.AppVersion, d.AppBuild)
 				}
-				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-					d.ID, user, d.Name, d.Platform, app, d.KeySecurityLevel, d.Attestation,
+				// An older strazad sends no state, and every device it lists
+				// may approve.
+				state := d.State
+				if state == "" {
+					state = "allowed"
+				}
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+					d.ID, user, d.Name, d.Platform, state, app, d.KeySecurityLevel, d.Attestation,
 					push, approverTime(d.EnrolledAt), approverTime(d.LastSeen))
 			}
 			return tw.Flush()

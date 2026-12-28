@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen } from "@testing-library/react";
 import { ApiError, get } from "./api";
-import { NO_ANSWER, NO_STORAGE, PLAIN_HTTP, SIGNIN_PATH, adminAreas, adminServers, beginSignIn, checkin, finishSignIn, logout, onAuthLost, resume, stashProblem, takeResume, takeSignInProblem, token } from "./session";
+import { NO_ANSWER, NO_STORAGE, PLAIN_HTTP, SIGNIN_PATH, adminAreas, adminServers, beginSignIn, checkin, finishSignIn, logout, mayChange, mayWrite, onAuthLost, refresh, resume, snapshot, stashProblem, takeSignInProblem, token } from "./session";
 import { useSession } from "./use-session";
 
-type Call = { method: string; path: string; headers: Record<string, string>; body?: string };
+type Call = { method: string; path: string; headers: Record<string, string>; body?: string; keepalive?: boolean };
 type Answer = { status: number; body: unknown } | "down";
 
 const ok = (body: unknown): Answer => ({ status: 200, body });
@@ -17,7 +17,7 @@ const refuse = (status: number, error: string): Answer => ({ status, body: { err
 function stubFetch(routes: Record<string, (call: Call) => Answer>): Call[] {
   const calls: Call[] = [];
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    const call: Call = { method: init?.method || "GET", path: String(input), headers: (init?.headers as Record<string, string>) || {}, body: init?.body as string | undefined };
+    const call: Call = { method: init?.method || "GET", path: String(input), headers: (init?.headers as Record<string, string>) || {}, body: init?.body as string | undefined, keepalive: init?.keepalive };
     calls.push(call);
     const route = routes[call.method + " " + call.path];
     const answer: Answer = route ? route(call) : refuse(404, "no route " + call.path);
@@ -27,8 +27,25 @@ function stubFetch(routes: Record<string, (call: Call) => Answer>): Call[] {
   return calls;
 }
 
+// hold keeps the answers of path back until the returned call lets one of
+// them through, the oldest first.
+function hold(path: string): () => Promise<void> {
+  const real = globalThis.fetch;
+  const held: (() => void)[] = [];
+  vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const answer = await real(input, init);
+    if (String(input) === path) await new Promise<void>((go) => held.push(go));
+    return answer;
+  });
+  return () => act(async () => { held.shift()!(); await vi.advanceTimersByTimeAsync(0); });
+}
+
 const KEY = "straza.session";
 const storedRaw = () => sessionStorage.getItem(KEY);
+// mirrored is the record that a check-in of this moment leaves, in the field
+// order both pages write.
+const mirrored = (user = "alice", admin_grants = "full", admin_servers?: number, session_id = "s1") =>
+  JSON.stringify({ token: "tok-1", user, admin_grants, admin_servers, expires_at: Date.now() + 300000, session_id });
 const store = (tok = "tok-0") => sessionStorage.setItem(KEY, JSON.stringify({ token: tok, user: "alice", admin_grants: "full" }));
 const good = { session_token: "tok-1", user: "alice", roles: ["straza-admin"], admin_grants: "full", expires_in: 300, session_id: "s1" };
 const checkins = (calls: Call[]) => calls.filter((c) => c.path === "/v1/checkin").length;
@@ -68,7 +85,7 @@ describe("request", () => {
     });
     await checkin("id-token");
     expect(token()).toBe("tok-1");
-    expect(storedRaw()).toBe('{"token":"tok-1","user":"alice","admin_grants":"full"}');
+    expect(storedRaw()).toBe(mirrored());
     const lost: { reason: string; token: string | null; stored: string | null }[] = [];
     const off = onAuthLost((reason) => lost.push({ reason, token: token(), stored: storedRaw() }));
     let caught: unknown = null;
@@ -88,6 +105,21 @@ describe("request", () => {
     expect(lost).toEqual([{ reason: "session is no longer active", token: null, stored: null }]);
   });
 
+  it("keeps the session the tab stores when a call without a token is refused", async () => {
+    store("tok-next");
+    const calls = stubFetch({ "GET /v1/admin/apps": () => refuse(401, "missing bearer token") });
+    await expect(get("/v1/admin/apps")).rejects.toMatchObject({ status: 401 });
+    expect(calls[0].headers.Authorization).toBeUndefined();
+    expect(JSON.parse(storedRaw()!).token).toBe("tok-next");
+  });
+
+  it("keeps the session the tab stores when a renewal without a token is refused", async () => {
+    store("tok-next");
+    stubFetch({ "POST /v1/checkin": () => refuse(401, "session token rejected") });
+    await expect(refresh()).rejects.toMatchObject({ status: 401 });
+    expect(JSON.parse(storedRaw()!).token).toBe("tok-next");
+  });
+
   it("does not fire onAuthLost for a 401 when the tab had no session", async () => {
     stubFetch({ "GET /v1/admin/apps": () => refuse(401, "missing bearer") });
     const lost: string[] = [];
@@ -98,9 +130,47 @@ describe("request", () => {
   });
 });
 
+describe("what a session may write", () => {
+  it.each<[string, string | undefined, string[]]>([
+    ["full", "full", ["apps", "policy", "identity"]],
+    ["a read of one area", "apps:read", []],
+    ["a read and a write of it", "apps:read,apps:write", ["apps"]],
+    ["a write alone", "apps:write", ["apps"]],
+    ["reads of several areas and a write of another", "apps:read,audit:read,policy:read,policy:write", ["policy"]],
+    ["an area whose name another starts with", "apps-other:write", []],
+    ["no grant, as a server's own admin holds", undefined, []],
+  ])("reads %s", async (_name, admin_grants, want) => {
+    stubFetch({ "POST /v1/checkin": () => ok({ ...good, admin_grants, admin_servers: 1 }) });
+    await checkin("id-token");
+    expect(["apps", "policy", "identity"].filter(mayWrite)).toEqual(want);
+  });
+
+  it.each<[string, string | undefined, { may_change?: boolean } | undefined, boolean]>([
+    ["a grant that writes servers, whatever the row says", "apps:write", { may_change: false }, true],
+    ["a server's own admin, by the row", undefined, { may_change: true }, true],
+    ["a reader of servers", "apps:read", { may_change: false }, false],
+    ["a reader who is the server's own admin", "apps:read", { may_change: true }, true],
+    ["a writer of another area", "identity:write,policy:write", { may_change: false }, false],
+    ["a row of an older strazad", "apps:read", {}, false],
+    ["no row, with the grant", "full", undefined, true],
+    ["no row, without it", "apps:read", undefined, false],
+  ])("changes a server: %s", async (_name, admin_grants, row, want) => {
+    stubFetch({ "POST /v1/checkin": () => ok({ ...good, admin_grants, admin_servers: 1 }) });
+    await checkin("id-token");
+    expect(mayChange(row)).toBe(want);
+  });
+
+  it("writes nothing once signed out", async () => {
+    stubFetch({ "POST /v1/checkin": () => ok(good) });
+    await checkin("id-token");
+    logout();
+    expect(mayWrite("apps")).toBe(false);
+  });
+});
+
 describe("resume", () => {
-  const cases: { name: string; answer: Answer; resolves: string | null | "rejects"; stored: string | null }[] = [
-    { name: "a good token stores the pinned shape in field order", answer: ok(good), resolves: "tok-1", stored: '{"token":"tok-1","user":"alice","admin_grants":"full"}' },
+  const cases: { name: string; answer: Answer; resolves: string | null | "rejects"; stored: string | null | (() => string) }[] = [
+    { name: "a good token stores the pinned shape in field order", answer: ok(good), resolves: "tok-1", stored: mirrored },
     { name: "a refusal clears storage and resolves null", answer: refuse(401, "session token rejected"), resolves: null, stored: null },
     { name: "an unreachable server keeps the stored token and rejects", answer: "down", resolves: "rejects", stored: '{"token":"tok-0","user":"alice","admin_grants":"full"}' },
   ];
@@ -115,7 +185,7 @@ describe("resume", () => {
     }
     expect(calls[0].headers.Authorization).toBeUndefined();
     expect(JSON.parse(calls[0].body as string)).toEqual({ session_token: "tok-0", harness: { name: "console", version: "1" }, attestation: { managed: false, hashes: {} } });
-    expect(storedRaw()).toBe(c.stored);
+    expect(storedRaw()).toBe(typeof c.stored === "function" ? c.stored() : c.stored);
   });
 
   it("resolves null without a request when nothing is stored", async () => {
@@ -135,7 +205,7 @@ describe("a session that administers MCP servers", () => {
     await checkin("id-token");
     expect(adminServers()).toBe(1);
     expect(adminAreas()).toEqual({});
-    expect(storedRaw()).toBe('{"token":"tok-1","user":"erin","admin_grants":"","admin_servers":1}');
+    expect(storedRaw()).toBe(mirrored("erin", "", 1, "s2"));
     logout();
     expect(adminServers()).toBe(0);
   });
@@ -144,7 +214,7 @@ describe("a session that administers MCP servers", () => {
     stubFetch({ "POST /v1/checkin": () => ok(good) });
     await checkin("id-token");
     expect(adminServers()).toBe(0);
-    expect(storedRaw()).toBe('{"token":"tok-1","user":"alice","admin_grants":"full"}');
+    expect(storedRaw()).toBe(mirrored());
   });
 
   it("stays in the console on resume instead of hopping to the self-service page", async () => {
@@ -168,14 +238,14 @@ function signInLocation(pathname = "/console/policies", search = "") {
 }
 
 const PENDING = "straza.signin";
-const pendingOf = () => JSON.parse(sessionStorage.getItem(PENDING) || "null") as { state: string; verifier: string; nonce: string; back: string; started: number; sheet?: string } | null;
+const pendingOf = () => JSON.parse(sessionStorage.getItem(PENDING) || "null") as { state: string; verifier: string; nonce: string; back: string; started: number } | null;
 const b64 = (o: unknown) => btoa(JSON.stringify(o)).replace(/=+$/, "");
 const idTokenWith = (nonce: string) => "h." + b64({ nonce, sub: "alice" }) + ".sig";
 
 // leaveAndAnswer starts a sign-in, then stands the tab at the answer the
 // identity provider would send back, with params over the pending state.
-async function leaveAndAnswer(params: Record<string, string> = {}, opts: { sheet?: string; back?: string } = {}) {
-  await beginSignIn({ back: opts.back || "/console/policies", sheet: opts.sheet });
+async function leaveAndAnswer(params: Record<string, string> = {}, opts: { back?: string } = {}) {
+  await beginSignIn({ back: opts.back || "/console/policies" });
   const p = pendingOf()!;
   const q = new URLSearchParams({ code: "c-1", state: p.state, ...params });
   signInLocation(SIGNIN_PATH, "?" + q.toString());
@@ -313,26 +383,28 @@ describe("the browser sign-in", () => {
     expect("problem" in done && done.problem).toBe("Your identity provider at sso.example.com did not let this page finish the sign-in. Straza's registration there must allow sign-ins from https://straza.example.com: a single-page application address on Entra, a web origin on Keycloak, a trusted origin on Okta. Ask your administrator, then press Sign in.");
   });
 
-  it.each([
-    { status: 403, error: "user is disabled. Contact your administrator", want: "You signed in at your identity provider, but Straza refused the session: user is disabled. Contact your administrator." },
-    { status: 503, error: "store unavailable", want: "Straza is not available right now. Your sign-in worked. Press Sign in again in a moment." },
-  ])("words a check-in answered $status", async ({ status, error, want }) => {
-    let p = { nonce: "" };
-    stubFetch({ "POST /oidc/token": () => ok({ id_token: idTokenWith(p.nonce) }), "POST /v1/checkin": () => refuse(status, error) });
-    signInLocation();
-    p = await leaveAndAnswer();
-    const done = await finishSignIn(window.location.search);
-    expect("problem" in done && done.problem).toBe(want);
-  });
-
-  it("keeps a Set up this browser name for the page to resume, once", async () => {
-    let p = { nonce: "" };
-    stubFetch({ "POST /oidc/token": () => ok({ id_token: idTokenWith(p.nonce) }), "POST /v1/checkin": () => ok(good) });
-    signInLocation("/self-service/browser");
-    p = await leaveAndAnswer({}, { back: "/self-service/browser", sheet: "Firefox on Linux" });
-    expect(await finishSignIn(window.location.search)).toEqual({ resp: good, back: "/self-service/browser" });
-    expect(takeResume()).toBe("Firefox on Linux");
-    expect(takeResume()).toBeNull();
+  const awayAtCheckin = "Straza cannot check this sign-in right now, because its connection to the identity provider https://sso.example.com is not working. Try again in a minute. If it keeps failing, ask your Straza administrator. The strazad log names the address and the cause.";
+  const outage = "Straza is not available right now. Your sign-in worked. Press Sign in again in a moment.";
+  const words: { name: string; answer: Answer; want: string }[] = [
+    { name: "a 403", answer: refuse(403, "user is disabled. Contact your administrator"), want: "You signed in at your identity provider, but Straza refused the session: user is disabled. Contact your administrator." },
+    { name: "a 503 about the identity provider", answer: { status: 503, body: { error: awayAtCheckin, correlation_id: "c-9" } }, want: awayAtCheckin },
+    { name: "a 503 whose sentence has no full stop", answer: refuse(503, "Straza is temporarily unavailable. Try again in a moment"), want: "Straza is temporarily unavailable. Try again in a moment." },
+    { name: "a 503 without a JSON body", answer: { status: 503, body: null }, want: outage },
+    { name: "a 503 whose body has no error", answer: { status: 503, body: { status: "unavailable" } }, want: outage },
+    { name: "a 503 whose error is empty", answer: refuse(503, " "), want: outage },
+    { name: "a 503 whose error is no text", answer: { status: 503, body: { error: { code: 14 } } }, want: outage },
+    { name: "a 500 with an error", answer: refuse(500, "session create failed"), want: outage },
+    { name: "a 502 of a proxy", answer: { status: 502, body: null }, want: outage },
+    { name: "no answer at all", answer: "down", want: outage },
+  ];
+  it.each(words)("words a check-in that got $name, for both pages", async ({ answer, want }) => {
+    for (const back of ["/console/policies", "/self-service/"]) {
+      let p = { nonce: "" };
+      stubFetch({ "POST /oidc/token": () => ok({ id_token: idTokenWith(p.nonce) }), "POST /v1/checkin": () => answer });
+      signInLocation();
+      p = await leaveAndAnswer({}, { back });
+      expect(await finishSignIn(window.location.search)).toEqual({ problem: want, back });
+    }
   });
 
   it("returns only to this server's two pages, whatever the stored address says", async () => {
@@ -354,8 +426,8 @@ describe("the browser sign-in", () => {
 });
 
 describe("useSession", () => {
-  const boots: { name: string; store: boolean; answer: Answer; state: object; stored: string | null }[] = [
-    { name: "a stored token with admin grants signs in", store: true, answer: ok(good), state: { kind: "signed-in", user: "alice", grants: "full" }, stored: '{"token":"tok-1","user":"alice","admin_grants":"full"}' },
+  const boots: { name: string; store: boolean; answer: Answer; state: object; stored: string | null | (() => string) }[] = [
+    { name: "a stored token with admin grants signs in", store: true, answer: ok(good), state: { kind: "signed-in", user: "alice", grants: "full" }, stored: mirrored },
     { name: "an empty tab gives a fresh sign-in", store: false, answer: ok(good), state: { kind: "signed-out", reason: { kind: "none", detail: "" } }, stored: null },
     { name: "a refusal gives a fresh sign-in", store: true, answer: refuse(401, "session token rejected"), state: { kind: "signed-out", reason: { kind: "none", detail: "" } }, stored: null },
     { name: "an unreachable server says so and keeps the stored token", store: true, answer: "down", state: { kind: "signed-out", reason: { kind: "unreachable", detail: "" } }, stored: '{"token":"tok-0","user":"alice","admin_grants":"full"}' },
@@ -367,7 +439,7 @@ describe("useSession", () => {
     expect(result.current.state).toEqual({ kind: "booting" });
     await settle();
     expect(result.current.state).toMatchObject(c.state);
-    expect(storedRaw()).toBe(c.stored);
+    expect(storedRaw()).toBe(typeof c.stored === "function" ? c.stored() : c.stored);
   });
 
   it("routes a session without admin grants to the self-service page and stays booting", async () => {
@@ -378,7 +450,7 @@ describe("useSession", () => {
     await settle();
     expect(replace).toHaveBeenCalledWith("/self-service/");
     expect(result.current.state).toEqual({ kind: "booting" });
-    expect(storedRaw()).toBe('{"token":"tok-1","user":"alice","admin_grants":""}');
+    expect(storedRaw()).toBe(mirrored("alice", ""));
   });
 
   it("turns a lost session into signed-out with the server's sentence", async () => {
@@ -456,11 +528,297 @@ describe("useSession", () => {
     expect(storedRaw()).toBeNull();
   });
 
+  it("signs out before the revoke is answered, sends it with the token the tab held, and words the answer after", async () => {
+    store();
+    const calls = stubFetch({ "POST /v1/checkin": () => ok(good), "POST /v1/session/revoke": () => refuse(500, "no") });
+    const answerRevoke = hold("/v1/session/revoke");
+    const { result } = renderHook(() => useSession());
+    await settle();
+    act(() => { void result.current.signOut(); });
+    expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "none", detail: "" } });
+    expect([token(), storedRaw()]).toEqual([null, null]);
+    await settle(1000);
+    const revoke = calls.find((c) => c.path === "/v1/session/revoke")!;
+    expect([revoke.headers.Authorization, revoke.keepalive]).toEqual(["Bearer tok-1", true]);
+    expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "none", detail: "" } });
+    await answerRevoke();
+    expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "unconfirmed", detail: "" } });
+  });
+
+  // A check-in on its way while the session ends brings nothing back.
+  it.each<[string, Answer]>([["an answer", ok({ ...good, session_token: "tok-2" })], ["a refusal", refuse(401, "session is no longer active")]])(
+    "%s of a refresh that arrives after Sign out changes nothing", async (_name, late) => {
+      store();
+      let checked = 0;
+      stubFetch({ "POST /v1/checkin": () => (checked++ === 0 ? ok({ ...good, expires_in: 30 }) : late), "POST /v1/session/revoke": () => ok({ session_id: "s1" }) });
+      const { result } = renderHook(() => useSession());
+      await settle();
+      const answerCheckin = hold("/v1/checkin");
+      await settle(5000);
+      expect(checked).toBe(2);
+      await act(async () => { await result.current.signOut(); });
+      await answerCheckin();
+      expect([token(), storedRaw()]).toEqual([null, null]);
+      expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "signed-out", detail: "" } });
+    });
+
   it("signedIn takes the card's checkin response", async () => {
     stubFetch({});
     const { result } = renderHook(() => useSession());
     await settle();
     act(() => result.current.signedIn({ ...good, expires_in: 120 }));
     expect(result.current.state).toMatchObject({ kind: "signed-in", user: "alice", grants: "full", expiresAt: Date.now() + 120000 });
+  });
+});
+
+// The back-forward cache keeps a page as it was, its memory included, while
+// the tab goes on to another page. The tab's storage is what tells the
+// restored page that its session is not the tab's session any more.
+describe("a page restored from the back-forward cache", () => {
+  const restore = (persisted = true) => act(async () => {
+    const e = new Event("pageshow") as Event & { persisted: boolean };
+    Object.defineProperty(e, "persisted", { value: persisted });
+    window.dispatchEvent(e);
+  });
+  const bob = JSON.stringify({ token: "tok-bob", user: "bob", admin_grants: "full" });
+  const bobs = { ...good, session_token: "tok-bob-1", user: "bob", session_id: "s-bob" };
+  // strazad knows each stored token's person.
+  const known = (c: Call) => {
+    const sent = JSON.parse(c.body as string).session_token as string;
+    return sent.startsWith("tok-bob") ? ok(bobs) : ok(good);
+  };
+  const signedInPage = async (adminOnly = true) => {
+    store();
+    const calls = stubFetch({ "POST /v1/checkin": known });
+    const { result } = renderHook(() => useSession({ adminOnly }));
+    await settle();
+    expect(result.current.state).toMatchObject({ kind: "signed-in", user: "alice" });
+    return { result, calls };
+  };
+
+  it.each([true, false])("signs out at once when the tab's session is gone, with the console's gate %s", async (adminOnly) => {
+    const { result, calls } = await signedInPage(adminOnly);
+    sessionStorage.removeItem(KEY);
+    await restore();
+    expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "none", detail: "" } });
+    expect(token()).toBeNull();
+    expect(checkins(calls)).toBe(1);
+  });
+
+  it("drops its own session for another one the tab stored, leaves that one stored, and resumes it", async () => {
+    const { result } = await signedInPage();
+    sessionStorage.setItem(KEY, bob);
+    const answerCheckin = hold("/v1/checkin");
+    await restore();
+    expect(result.current.state).toEqual({ kind: "booting" });
+    expect([token(), storedRaw()]).toEqual([null, bob]);
+    await answerCheckin();
+    expect(result.current.state).toMatchObject({ kind: "signed-in", user: "bob" });
+    expect(token()).toBe("tok-bob-1");
+  });
+
+  // Every check-in mints a new token, so the tab's other page always leaves
+  // another one behind, also for the same person.
+  const alices = (over: object = {}) => sessionStorage.setItem(KEY, JSON.stringify({ token: "tok-next", user: "alice", admin_grants: "full", expires_at: Date.now() + 200000, session_id: "s1", ...over }));
+
+  it.each([true, false])("keeps the page and what was typed for the same person's newer token, with the console's gate %s", async (adminOnly) => {
+    store();
+    const calls = stubFetch({ "POST /v1/checkin": () => ok(good) });
+    function Page() {
+      const { state } = useSession({ adminOnly });
+      return state.kind === "signed-in" ? <input aria-label="reason" /> : <p>card</p>;
+    }
+    render(<Page />);
+    await settle();
+    const field = screen.getByLabelText("reason") as HTMLInputElement;
+    field.value = "release 4";
+    alices();
+    const left = storedRaw();
+    await restore();
+    expect(screen.getByLabelText("reason")).toBe(field);
+    expect(field.value).toBe("release 4");
+    expect([token(), storedRaw(), checkins(calls)]).toEqual(["tok-next", left, 1]);
+  });
+
+  it("goes on with what the newer check-in said: its life, its grants and its session", async () => {
+    const { result, calls } = await signedInPage();
+    alices({ admin_grants: "apps:read", admin_servers: 2, session_id: "s-later" });
+    await restore();
+    expect(result.current.state).toEqual({ kind: "signed-in", user: "alice", grants: "apps:read", servers: 2, expiresAt: Date.now() + 200000 });
+    expect([mayWrite("policy"), adminServers(), snapshot()?.sessionID]).toEqual([false, 2, "s-later"]);
+    await settle(135000);
+    expect(checkins(calls)).toBe(1);
+    await settle(5000);
+    expect(checkins(calls)).toBe(2);
+    expect(JSON.parse(calls.filter((c) => c.path === "/v1/checkin")[1].body!).session_token).toBe("tok-next");
+    expect(token()).toBe("tok-1");
+  });
+
+  it.each<[string, unknown, number]>([["has expired", 1, 1], ["names no expiry", undefined, 0], ["names an expiry that is no time", "soon", 0]])(
+    "renews the same person's stored session at the next tick when it %s", async (_name, expires_at, expiresAt) => {
+      const { result, calls } = await signedInPage();
+      alices({ expires_at });
+      await restore();
+      expect(result.current.state).toMatchObject({ kind: "signed-in", user: "alice", expiresAt });
+      expect(checkins(calls)).toBe(1);
+      stubFetch({ "POST /v1/checkin": () => refuse(401, "session token rejected") });
+      await settle(5000);
+      expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "lost", detail: "session token rejected" } });
+      expect([token(), storedRaw()]).toEqual([null, null]);
+    });
+
+  it("keeps the page when the same person signed out and in again in between", async () => {
+    const { result } = await signedInPage();
+    sessionStorage.removeItem(KEY);
+    alices({ token: "tok-signed-in-again", session_id: "s-2" });
+    await restore();
+    expect(result.current.state).toMatchObject({ kind: "signed-in", user: "alice" });
+    expect([token(), snapshot()?.sessionID]).toEqual(["tok-signed-in-again", "s-2"]);
+  });
+
+  it.each<[string, string]>([["names nobody", JSON.stringify({ token: "tok-next" })], ["holds no token", JSON.stringify({ user: "alice" })], ["is no record", "{"], ["is empty", "null"]])(
+    "signs out when the stored session %s", async (_name, raw) => {
+      const { result } = await signedInPage();
+      sessionStorage.setItem(KEY, raw);
+      const answerCheckin = hold("/v1/checkin");
+      await restore();
+      expect(result.current.state.kind).not.toBe("signed-in");
+      expect(token()).toBeNull();
+      if (raw.includes("tok-next")) await answerCheckin();
+    });
+
+  it("does not lose the newer token to a 401 of the one before", async () => {
+    const { result } = await signedInPage();
+    stubFetch({ "GET /v1/admin/apps": () => refuse(401, "session is no longer active") });
+    const answerOld = hold("/v1/admin/apps");
+    const old = get("/v1/admin/apps").catch(() => undefined);
+    await settle();
+    alices();
+    await restore();
+    await answerOld();
+    await old;
+    expect(token()).toBe("tok-next");
+    expect(result.current.state).toMatchObject({ kind: "signed-in", user: "alice" });
+  });
+
+  it("keeps the other session stored while Straza does not answer", async () => {
+    const { result } = await signedInPage();
+    sessionStorage.setItem(KEY, bob);
+    stubFetch({ "POST /v1/checkin": () => "down" });
+    await restore();
+    await settle();
+    expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "unreachable", detail: "" } });
+    expect([token(), storedRaw()]).toEqual([null, bob]);
+  });
+
+  it("signs out when the tab's storage cannot be read", async () => {
+    const { result } = await signedInPage();
+    vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => { throw new Error("blocked"); });
+    await restore();
+    expect(result.current.state).toEqual({ kind: "signed-out", reason: { kind: "none", detail: "" } });
+    expect(token()).toBeNull();
+  });
+
+  it.each([["the same token is stored", true, false], ["the page was loaded and not restored", false, true]])("goes on when %s", async (_name, persisted, gone) => {
+    const { result, calls } = await signedInPage();
+    if (gone) sessionStorage.removeItem(KEY);
+    await restore(persisted);
+    expect(result.current.state).toMatchObject({ kind: "signed-in", user: "alice" });
+    expect(token()).toBe("tok-1");
+    expect(checkins(calls)).toBe(1);
+  });
+
+  // What the page asked for with the session it lost says nothing about the
+  // one it holds now.
+  it.each<[string, string, () => Promise<unknown>, Record<string, (c: Call) => Answer>]>([
+    ["a 401 of a read", "/v1/admin/apps", () => get("/v1/admin/apps"), { "GET /v1/admin/apps": () => refuse(401, "session is no longer active") }],
+    ["a refused refresh", "/v1/checkin", () => refresh(), { "POST /v1/checkin": () => refuse(401, "session is no longer active") }],
+    ["the answer of a refresh", "/v1/checkin", () => refresh(), { "POST /v1/checkin": () => ok({ ...good, session_token: "tok-2" }) }],
+  ])("does not lose the other session to %s sent before", async (_name, path, call, routes) => {
+    const { result } = await signedInPage();
+    stubFetch(routes);
+    const answerOld = hold(path);
+    const old = call().catch(() => undefined);
+    await settle();
+    sessionStorage.setItem(KEY, bob);
+    stubFetch({ "POST /v1/checkin": known });
+    await restore();
+    await settle();
+    expect(token()).toBe("tok-bob-1");
+    await answerOld();
+    await old;
+    expect(token()).toBe("tok-bob-1");
+    expect(JSON.parse(storedRaw()!)).toMatchObject({ token: "tok-bob-1", user: "bob" });
+    expect(result.current.state).toMatchObject({ kind: "signed-in", user: "bob" });
+  });
+
+  it("goes on renewing the session it resumed, after a refresh of the old one was still out", async () => {
+    store();
+    const short = (body: typeof good) => ok({ ...body, expires_in: 30 });
+    const asked: string[] = [];
+    stubFetch({ "POST /v1/checkin": (c) => {
+      const sent = JSON.parse(c.body as string).session_token as string;
+      asked.push(sent);
+      return short(sent.startsWith("tok-bob") ? bobs : good);
+    } });
+    const { result } = renderHook(() => useSession());
+    await settle();
+    const answerCheckin = hold("/v1/checkin");
+    await settle(5000);
+    expect(asked).toEqual(["tok-0", "tok-1"]);
+    sessionStorage.setItem(KEY, bob);
+    await restore();
+    await answerCheckin(); // the old session's refresh
+    await answerCheckin(); // the resume of the stored one
+    expect(result.current.state).toMatchObject({ kind: "signed-in", user: "bob" });
+    await settle(5000);
+    expect(asked).toEqual(["tok-0", "tok-1", "tok-bob", "tok-bob-1"]);
+  });
+});
+
+describe("resumes that run together", () => {
+  it.each<[string, Answer]>([["an answer", ok(good)], ["a refusal", refuse(401, "session token rejected")], ["no answer", "down"]])("share one check-in and its outcome, with %s", async (_name, answer) => {
+    store();
+    const calls = stubFetch({ "POST /v1/checkin": () => answer });
+    const [first, second] = await Promise.allSettled([resume(), resume()]);
+    expect(second).toEqual(first);
+    expect(checkins(calls)).toBe(1);
+    expect(token()).toBe(answer === "down" || answer.status !== 200 ? null : "tok-1");
+  });
+
+  it("ask again once the first has ended, as a page that found Straza away does", async () => {
+    store();
+    stubFetch({ "POST /v1/checkin": () => "down" });
+    await expect(resume()).rejects.toMatchObject({ unreachable: true });
+    const calls = stubFetch({ "POST /v1/checkin": () => ok(good) });
+    expect((await resume())?.session_token).toBe("tok-1");
+    expect(checkins(calls)).toBe(1);
+  });
+
+  it("do not share one between two stored sessions", async () => {
+    store();
+    const calls = stubFetch({ "POST /v1/checkin": (c) => ok({ ...good, session_token: JSON.parse(c.body!).session_token + "-next" }) });
+    const old = resume();
+    store("tok-newer");
+    const next = resume();
+    expect(await old).toBeNull();
+    expect((await next)?.session_token).toBe("tok-newer-next");
+    expect(checkins(calls)).toBe(2);
+    expect(JSON.parse(storedRaw()!).token).toBe("tok-newer-next");
+  });
+});
+
+describe("a resume whose stored session was replaced meanwhile", () => {
+  it.each<[string, Answer]>([["an answer", ok(good)], ["a refusal", refuse(401, "session token rejected")]])("%s leaves the newer one stored", async (_name, answer) => {
+    store();
+    stubFetch({ "POST /v1/checkin": () => answer });
+    const answerCheckin = hold("/v1/checkin");
+    const resumed = resume();
+    await settle();
+    store("tok-newer");
+    await answerCheckin();
+    expect(await resumed).toBeNull();
+    expect(token()).toBeNull();
+    expect(JSON.parse(storedRaw()!).token).toBe("tok-newer");
   });
 });

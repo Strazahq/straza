@@ -186,14 +186,19 @@ straza:
 			catWaitRunning(t, app, "readapp")
 		}, "Straza: the MCP server readapp did not answer within 1s. The tool peek only reads, so you can call it once more."},
 		{"a remote server's tool marked read only", func(t *testing.T, app *App) {
+			ended := make(chan struct{})
 			srv := mcp.NewServer(&mcp.Implementation{Name: "slow-read", Version: "1.0.0"}, nil)
 			mcp.AddTool(srv, &mcp.Tool{Name: "peek", Description: "read until cancelled", Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}},
 				func(ctx context.Context, _ *mcp.CallToolRequest, _ struct{}) (*mcp.CallToolResult, any, error) {
-					<-ctx.Done()
+					select {
+					case <-ctx.Done():
+					case <-ended: // the cancel notice is sent once and can be lost
+					}
 					return nil, nil, ctx.Err()
 				})
 			up := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, nil))
 			t.Cleanup(up.Close)
+			t.Cleanup(func() { close(ended) })
 			deploySlowApp(t, app, "readapp", up.URL, 1)
 		}, "Straza: the MCP server readapp did not answer the call within 1s, so the call may have taken effect, and Straza does not send it again. " +
 			"Check whether it took effect before you try it once more."},

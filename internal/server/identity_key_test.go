@@ -450,8 +450,8 @@ func TestKeyReenrollReplacesKey(t *testing.T) {
 	if code, out := second.checkin(); code != http.StatusOK {
 		t.Errorf("new key at counter 1 = %d %v", code, out)
 	}
-	if code, out := first.checkin(); code != http.StatusForbidden || out["error"] != keyNotEnrolledMsg {
-		t.Errorf("old key = %d %v, want 403 %q", code, out, keyNotEnrolledMsg)
+	if code, out := first.checkin(); code != http.StatusForbidden || out["error"] != unknownKeyText(app) {
+		t.Errorf("old key = %d %v, want 403 %q", code, out, unknownKeyText(app))
 	}
 }
 

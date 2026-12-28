@@ -22,13 +22,13 @@ keywords: enterprise replicas postgres nats kek stateless
 ---
 
 
-You run strazad as several identical replicas behind one load balancer, as the operator who has outgrown one host. You write one shared config for every replica and check the boot with kubectl or docker. At the end every replica boots against the same database, event bus and key, answers ready through the load balancer, and gives the agents of your developers their local tools.
+You run strazad as several identical replicas behind one load balancer, as the operator who has outgrown one host. You write one shared config for every replica and check the boot with kubectl or docker. At the end every replica answers ready through the load balancer, and the agents of your developers have their local tools.
 
 
-In the enterprise profile a strazad process keeps no state of its own that a request depends on. Users, roles, policy, sessions, the signing keys and the audit chain live in one Postgres database. Every revocation, policy change and audit event travels over one NATS server with JetStream, the event bus, so any replica can serve any session and a replica that dies loses nothing. The exception is the rate limits of an MCP server, which each replica counts in its own memory, so with several replicas a session or a user can get a server's rate once for each replica. The one file every replica must hold is the key that seals stored credentials, and the cost of the shape is three moving parts to run and back up instead of one directory.
+In the enterprise profile a strazad process keeps no state of its own that a request depends on. Users, roles, policy, sessions, the signing keys and the audit chain live in one Postgres database. Every revocation, policy change and audit event travels over one NATS server with JetStream, the event bus, so any replica can serve any session. A replica that is killed can lose the newest audit records, which wait in its memory until they are written. When NATS loses audit records that it had confirmed, one replica finds them in Postgres and sends them again. The rate limits of an MCP server are an exception too, because each replica counts them in its own memory, so a session or a user can get a server's rate once for each replica. The one file every replica must hold is the key that seals stored credentials, and the cost of the shape is three moving parts to run and back up instead of one directory.
 
 
-One thing a replica does keep is its own sessions with each remote MCP server, one for each Straza session. No caller reaches the state a server keeps for another caller on any replica. A server that keeps state for each session sees one Straza session as two when its calls land on two replicas, so the state of one is missing on the other. If you run such a server, set the load balancer to keep each client address on one replica. Straza's clients keep no cookies, so affinity by cookie does not hold them.
+One thing a replica does keep is its own sessions with each remote MCP server, one for each MCP connection of a Straza session. No caller reaches the state a server keeps for another caller on any replica. A server that keeps state for each session sees one connection as two when its calls land on two replicas, so the state of one is missing on the other. If you run such a server, set the load balancer to keep each client address on one replica. Straza's clients keep no cookies, so affinity by cookie does not hold them.
 
 ## Point every replica at the same three things
 
@@ -63,11 +63,12 @@ oidc:
 ```
 
 
-The same knobs have environment variables, which is how the compose file in the repository and the Helm chart set them. Three values in the example are yours to fill:
+The repository compose file and the Helm chart set the same knobs through environment variables. Replace every host and path in the example with your own. Four values need care:
 
+- `secrets.kekFile` names a file you make once, before the first boot, with `head -c 32 /dev/urandom > secret.key`. Mount it on every replica, and keep a copy apart from the database backups.
 - `server.publicUrl` must be set in this profile, because its default `http://127.0.0.1:8420` is wrong for every client that is not on the host. It is the issuer inside every session token and must be the URL clients dial, so a load balancer in front means the load balancer's name here.
 - Your own database password goes in the DSN.
-- `oidc.issuer` names your identity provider, which people sign in through. Straza runs discovery against it at boot. Without it, their sign-in fails with `no login issuer configured`, and only the emergency break-glass administrator signs in, on its own local path.
+- `oidc.issuer` names your identity provider, which people sign in through. strazad reads the provider's discovery document when it starts. When the provider is down, strazad starts anyway and asks again by itself, and nobody can sign in through the provider until it answers. Without `oidc.issuer`, their sign-in fails with `no login issuer configured`, and only the emergency break-glass administrator signs in, on its own local path.
 
 ## Watch one replica boot
 
@@ -76,7 +77,7 @@ Each replica's boot log names every shared part as it comes up. On the Helm char
 
 {{< command terminal="Terminal" purpose="kubectl against the cluster" >}}
 ```sh
-kubectl -n straza logs deployment/straza-straza | head -20
+kubectl -n straza logs deployment/straza-straza | grep -E 'store ready|external OIDC configured|event bus ready|strazad serving'
 ```
 {{< /command >}}
 
@@ -90,7 +91,7 @@ Migrations run on every boot before `store ready` is logged, from the migration 
 
 They also create one break-glass admin between them, with no password, so no password reaches a log. Until it has one, the emergency sign-in refuses it, and every replica logs the warning `BREAK-GLASS: the emergency sign-in is closed` at each boot. Set its password in one of two ways.
 
-The first admin, who signs in through your identity provider, sets it on an admin API token with the scope `identity:write`. `read -rs` reads the password without showing it and keeps it out of the shell history. It still shows in the process list while strazactl runs, because it travels as a flag.
+An admin who signs in through your identity provider sets it on an admin API token with the scopes `identity:read` and `identity:write`, because strazactl looks the account up first. A new server has no such admin until you set `oidc.bootstrapAdmin` to your own username, start strazad and sign in, as [The first admin on enterprise]({{< relref "evaluate/identity-and-your-iga.md#the-first-admin-on-enterprise" >}}) shows. `read -rs` reads the password without showing it and keeps it out of the shell history. It still shows in the process list while strazactl runs, because it travels as a flag.
 
 {{< command terminal="Terminal" purpose="administration" >}}
 ```sh
@@ -100,7 +101,7 @@ unset BREAK_GLASS_PASSWORD
 ```
 {{< /command >}}
 
-When no admin can sign in, for example because the identity provider signs nobody in, run `strazad break-glass set-password` in a strazad pod. It prints a new password once on your terminal and never into the pod's log. strazad stops at boot while it cannot reach the identity provider. Then no pod runs. Take `oidc.issuer` out of the release's values first, and the pods start with only the emergency sign-in.
+When no admin can sign in, for example because the identity provider signs nobody in, run `strazad break-glass set-password` in a strazad pod. It prints a new password once on your terminal and never into the pod's log. The pods start and run while the identity provider is down, so leave `oidc.issuer` in the release's values.
 
 {{< command terminal="Terminal" purpose="kubectl against the cluster" >}}
 ```sh
@@ -128,7 +129,7 @@ strazactl status
 
 When a replica's audit relay has failed for 30 seconds without getting an audit record through, its `/readyz` answers 503 with `relay` as `unavailable`, and a load balancer that checks `/readyz` sends it no calls until audit records flow again. `strazactl status` then ends with `strazactl: strazad is degraded, because its audit relay has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "relay: drain". Fix that and run strazactl status again`.
 
-The audit chain has the same check. When the worker that writes the chain has failed for 30 seconds without writing a record, the replica's `/readyz` answers 503 with `chain` as `unavailable`. When the chain is the only part that fails, `strazactl status` ends with `strazactl: strazad is degraded, because its audit consumer has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "audit: append batch" or "The audit consumer stopped". Fix that and run strazactl status again`.
+The audit chain has the same check. When the worker that writes the chain has failed for 30 seconds without writing a record, the replica's `/readyz` answers 503 with `chain` as `unavailable`. When the chain is the only part that fails, `strazactl status` ends with `strazactl: strazad is degraded, because its audit consumer has failed for 30 seconds, so no new audit record reaches the chain. strazad's log names the cause on the lines that start with "audit: append batch", "The audit consumer stopped" or "The audit consumer cannot start". Fix that and run strazactl status again`.
 
 
 In the console, **Settings**, then **Configuration**, shows **Store** as `postgres` and **Event broker** as `external` on a replica that joined the shared bus. That page reads the running configuration and never edits it.
@@ -229,7 +230,7 @@ Then alice starts a harness session on her enrolled machine, as [Claude Code]({{
 ## When the database is down {.nostep}
 
 
-Replicas keep deciding from memory while the database is down, and every server decision still leaves its audit record in an in-memory queue of 4,096 records. What happens next depends on `governance.auditBackpressure`.
+Replicas keep deciding from memory while the database is down, and every server decision still leaves its audit record in an in-memory queue of 4,096 records. `/readyz` answers 503 on every replica. A load balancer that checks it can take them all out at once, as the Helm chart's readiness probe does. For calls that still arrive, what happens next depends on `governance.auditBackpressure`.
 
 Under `block`, the enterprise default, no decision runs before its record is in the queue:
 
@@ -240,7 +241,7 @@ Under `block`, the enterprise default, no decision runs before its record is in 
 
 The queued records live in memory only, so a stop or a crash during the outage loses them.
 
-To keep agents working through an outage and lose the records instead, set `governance.auditBackpressure: drop-with-counter`, the standalone default, in the configuration file. strazad then tries each record four times over about 1.4 seconds, logs `audit record lost` with its type and id, and counts it in `straza_audit_lost_total`. Watch that counter and `straza_audit_dropped_total`, as [Metrics and alerts]({{< relref "guides/operate/metrics-and-alerts.md" >}}) shows. The setting has no environment variable, because it decides the enforcement posture.
+To let replicas keep deciding through an outage and lose the records instead, set `governance.auditBackpressure: drop-with-counter`, the standalone default, in the configuration file. Your load balancer must then check `/healthz` instead of `/readyz`, which the Helm chart does not offer. strazad then tries each record four times over about 1.4 seconds, logs `audit record lost` with its type and id, and counts it in `straza_audit_lost_total`. Watch that counter and `straza_audit_dropped_total`, as [Metrics and alerts]({{< relref "guides/operate/metrics-and-alerts.md" >}}) shows. The setting has no environment variable, because it decides the enforcement posture.
 
 ## What is shared and what is not {.nostep}
 
@@ -252,10 +253,10 @@ To keep agents working through an outage and lose the records instead, set `gove
 | A mounted file | The key-encryption key. |
 | Nothing, local to a replica | Anything auto-minted into the data directory, which is a problem when it is not deliberate. |
 
-The approver certificate and the WebPush key are the two local items that clients pin. In this shape you bring both as secrets, and the chart refuses to mint the approver pair for you. The push relay token is minted again at each start and needs no backup. For the TLS choices of each listener, read [TLS and exposure]({{< relref "guides/operate/tls-and-exposure.md" >}}).
+The approver certificate and the WebPush key are the two local items that clients pin. In this shape you bring both as secrets, and the chart refuses to mint the approver pair for you. strazad mints the push relay token when its file is missing, so that token needs no backup. For the TLS choices of each listener, read [TLS and exposure]({{< relref "guides/operate/tls-and-exposure.md" >}}).
 
 
-MCP servers are not part of a replica in this shape. The enterprise profile refuses the `command` runtime, because a child process of strazad could read the key-encryption key and reach the database. Run each server as its own service or pod and add it as a `remote` server, the way the chart runs its demo server as a separate pod. [Deployment best practices]({{< relref "guides/operate/best-practices.md" >}}) has the network policy that lets only strazad reach such a pod.
+MCP servers are not part of a replica in this shape, except a REST API server, whose requests strazad makes itself. The enterprise profile refuses the `command` runtime, because a child process of strazad could read the key-encryption key and reach the database. Run each server as its own service or pod and add it as a `remote` server, the way the chart runs its demo server as a separate pod. [Deployment best practices]({{< relref "guides/operate/best-practices.md" >}}) has the network policy that lets only strazad reach such a pod.
 
 ## Undo {.nostep}
 

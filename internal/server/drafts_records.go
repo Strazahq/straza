@@ -128,9 +128,14 @@ func (a *App) cloudEvent(ctx context.Context, subject string, data map[string]an
 // and writes nothing. App.cloudEvent and the host's break-glass command
 // both build their events with it.
 func newCloudEvent(source, subject string, data map[string]any) (store.OutboxEvent, error) {
+	return cloudEventWithID(uuid.NewString(), source, subject, data)
+}
+
+// cloudEventWithID is newCloudEvent for an event whose id the caller chose.
+func cloudEventWithID(id, source, subject string, data map[string]any) (store.OutboxEvent, error) {
 	payload, err := json.Marshal(map[string]any{
 		"specversion": "1.0",
-		"id":          uuid.NewString(),
+		"id":          id,
 		"type":        subject,
 		"source":      source,
 		"time":        time.Now().UTC().Format(time.RFC3339Nano),
@@ -201,6 +206,7 @@ func publishRecords(rc recordContext, out store.PublishOutcome) []record {
 		case kind == drafts.KindRole && remove:
 			// An implied removal is a role its removed server owned, and
 			// removeServer records it with that server.
+			b.secrets(o.Secrets, whyRoleDeleted)
 			b.endRole(removedRole(o), o.Ended, b.rc.w.Roles[o.Ref.Name].Owner, "")
 			b.identity(o.ID)
 			if row, ok := b.rc.w.Access[o.Ref.Name]; ok {
@@ -268,13 +274,34 @@ func (b *recordBuilder) roleID(name string) string {
 	return b.rc.w.Roles[name].ID
 }
 
+// The reasons of the records that a role's or a server's removal causes.
+const (
+	whyRoleDeleted   = "role deleted"
+	whyServerRemoved = "server removed"
+)
+
+// secrets records each stored secret that went with a role or a server in
+// one apps.secret.remove, with why it went. A caller records them before
+// the role or the server they went with.
+func (b *recordBuilder) secrets(gone []store.RemovedSecret, why string) {
+	for _, s := range gone {
+		data := map[string]any{"app": s.App, "role": s.Role, "reason": why}
+		if s.Scope == store.CredScopeListing {
+			data["scope"] = s.Scope
+		}
+		b.audit("apps.secret.remove", data)
+	}
+}
+
 // install records a server put as today's install route does: apps.install
 // with whether it updated a live server, the manifest paths it changed
 // when they could be compared, and its admin role, minted with a new
 // server. A put that changed the pinned type names the roles it repinned
-// in identity events.
+// in identity events. Before a server that takes the name of a removed one
+// stand the secrets stored on that one after its removal.
 func (b *recordBuilder) install(o store.ItemOutcome, it store.PlanItem) {
 	name := o.Ref.Name
+	b.secrets(o.Secrets, whyServerRemoved)
 	data := map[string]any{"app": name, "update": !o.Created}
 	if it.App != nil {
 		data["runtime"] = it.App.RuntimeKind
@@ -324,12 +351,15 @@ func (b *recordBuilder) repinned(ids []string) {
 }
 
 // removeServer records a server removal as today's removal does, as one
-// group: its admin role, then each role it owned that the plan removes
-// with it, each with its ended memberships, its edges and its deletion,
-// then apps.remove with the roles that lost their access row, then
-// straza.apps.removed, which the change feed reads as the server's delete.
+// group: the secrets stored for it and for its admin role, that role, then
+// each role it owned that the plan removes with it, each with its secrets,
+// its ended memberships, its edges and its deletion, then apps.remove with
+// the roles that lost their access row and the number of people's own
+// connections that went, then straza.apps.removed, which the change feed
+// reads as the server's delete.
 func (b *recordBuilder) removeServer(o store.ItemOutcome, all []store.ItemOutcome, grouped map[store.ObjectRef]bool) {
 	name := o.Ref.Name
+	b.secrets(o.Secrets, whyServerRemoved)
 	if o.AdminRole.ID != "" {
 		b.endRole(o.AdminRole, o.Ended, "", name)
 		b.identity(o.AdminRole.ID)
@@ -339,12 +369,16 @@ func (b *recordBuilder) removeServer(o store.ItemOutcome, all []store.ItemOutcom
 			continue
 		}
 		grouped[r.Ref] = true
+		b.secrets(r.Secrets, whyServerRemoved)
 		b.endRole(removedRole(r), r.Ended, name, name)
 		b.identity(r.ID)
 	}
 	data := map[string]any{"app": name, "roles": nonNilStrings(o.LostAccess)}
 	if o.AdminRole.Name != "" {
 		data["adminRole"] = o.AdminRole.Name
+	}
+	if o.Connections > 0 {
+		data["connectionsRemoved"] = o.Connections
 	}
 	b.audit("apps.remove", data)
 	b.add(subjectAppsRemoved, map[string]any{"app": o.ID, "name": name})
@@ -365,9 +399,9 @@ func removedRole(o store.ItemOutcome) store.Role {
 // server that owned it. withServer names the removed server the role goes
 // with, empty for a role removed on its own, and words the reasons.
 func (b *recordBuilder) endRole(role store.Role, ended []store.RoleAssignment, owner, withServer string) {
-	why := "role deleted"
+	why := whyRoleDeleted
 	if withServer != "" {
-		why = "server removed"
+		why = whyServerRemoved
 	}
 	for _, as := range ended {
 		b.audit("roles.unassign", map[string]any{"target": as.ID, "user": as.SubjectID, "role": role.Name, "roleId": as.RoleID,

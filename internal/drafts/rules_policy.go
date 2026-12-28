@@ -3,9 +3,12 @@ package drafts
 import (
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/strazahq/straza/internal/policy"
 )
@@ -123,6 +126,128 @@ func ObligationViolations(doc policy.Document) []string {
 	return out
 }
 
+// setKeys is what KeyViolations reads of a PolicySet: the node of each key
+// it judges, zero for a key the text leaves out, with the names beside them.
+type setKeys struct {
+	Metadata struct {
+		Name string
+	}
+	Spec struct {
+		Priority yaml.Node
+		Match    struct {
+			Roles    yaml.Node
+			Users    yaml.Node
+			Identity yaml.Node
+		}
+		Rules []struct {
+			ID      string
+			Tools   yaml.Node
+			Apps    yaml.Node
+			Approve struct {
+				TimeoutSeconds   yaml.Node `yaml:"timeoutSeconds"`
+				RetryTTLSeconds  yaml.Node `yaml:"retryTTLSeconds"`
+				TicketTTLSeconds yaml.Node `yaml:"ticketTTLSeconds"`
+				GrantTTLSeconds  yaml.Node `yaml:"grantTTLSeconds"`
+			}
+		}
+	}
+}
+
+// KeyViolations lists every key of the PolicySets in text that the policy
+// parser reads as something else than the text says, one line per key, each
+// naming the set, the rule and the fix. A tools or apps key that is there
+// and names nothing, as [], as null or with every entry commented out, reads
+// as no key at all, so the rule reaches every tool or every server. A
+// match.roles or match.users key that names nobody does too, so a set whose
+// match has no other limit applies to everyone. A spec.priority and a number
+// of seconds under approve lose a fraction. It reads the YAML, because the
+// parsed Document no longer shows either. It is a gate of new text and not
+// of policy.Parse, because a live set that holds such a key must keep
+// parsing, or every publish would fail. A text that does not parse is
+// answered with what it does show.
+func KeyViolations(text string) []string {
+	return keyViolations(nil, text)
+}
+
+// keyViolations is KeyViolations over the tree r holds of text.
+func keyViolations(r *Read, text string) []string {
+	docs, _ := r.documents(text)
+	var out []string
+	for _, doc := range docs {
+		var set setKeys
+		// The parser has judged the text, so an error here is its own.
+		_ = doc.Decode(&set)
+		if got, cut, lost := fractionOf(&set.Spec.Priority); lost {
+			out = append(out, fmt.Sprintf(
+				"PolicySet %q: spec.priority is %s, and a priority is a whole number, so Straza would cut it to %d. Write a whole number from 0 to 1000000, for example priority: %d.",
+				set.Metadata.Name, got, cut, cut))
+		}
+		// A match that another list still limits passes, because it does not
+		// apply to everyone.
+		if m := &set.Spec.Match; !names(&m.Roles) && !names(&m.Users) && !names(&m.Identity) {
+			if namesNothing(&m.Roles) {
+				out = append(out, fmt.Sprintf(
+					"PolicySet %q: match.roles is empty, so this policy would apply to everyone. If you want that, remove match.roles. If not, name the roles, for example roles: [dev].",
+					set.Metadata.Name))
+			}
+			if namesNothing(&m.Users) {
+				out = append(out, fmt.Sprintf(
+					"PolicySet %q: match.users is empty, so this policy would apply to everyone. If you want that, remove match.users. If not, name the users, for example users: [alice].",
+					set.Metadata.Name))
+			}
+		}
+		for _, r := range set.Spec.Rules {
+			if namesNothing(&r.Tools) {
+				out = append(out, fmt.Sprintf(
+					"rule %q of PolicySet %q: the tools key names no tool, and such a rule is read as one without a tools key, which covers every tool. Name the tools in it, for example tools: [shell.exec], or remove the key if the rule is meant for every tool.",
+					r.ID, set.Metadata.Name))
+			}
+			if namesNothing(&r.Apps) {
+				out = append(out, fmt.Sprintf(
+					"rule %q of PolicySet %q: the apps key names no MCP server, and such a rule is read as one without an apps key, which is not limited to any server. Name the servers in it, for example apps: [github], or remove the key if the rule is meant for every server and for local tools.",
+					r.ID, set.Metadata.Name))
+			}
+			for _, k := range []struct {
+				name string
+				node *yaml.Node
+			}{
+				{"timeoutSeconds", &r.Approve.TimeoutSeconds}, {"retryTTLSeconds", &r.Approve.RetryTTLSeconds},
+				{"ticketTTLSeconds", &r.Approve.TicketTTLSeconds}, {"grantTTLSeconds", &r.Approve.GrantTTLSeconds},
+			} {
+				if got, cut, lost := fractionOf(k.node); lost {
+					// A window of 0 reads as the default, so it is no example.
+					out = append(out, fmt.Sprintf(
+						"rule %q of PolicySet %q: approve.%s is %s, and it is a whole number of seconds, so Straza would cut it to %d. Write a whole number, for example %s: %d.",
+						r.ID, set.Metadata.Name, k.name, got, cut, k.name, max(cut, 1)))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// names reports whether n is a key that is there and names something.
+func names(n *yaml.Node) bool { return !n.IsZero() && !namesNothing(n) }
+
+// namesNothing reports whether n is a list key that is there and holds no
+// entry: an empty list or a null. The zero node is a key left out.
+func namesNothing(n *yaml.Node) bool {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	return n.Kind == yaml.SequenceNode && len(n.Content) == 0 || n.Kind == yaml.ScalarNode && n.ShortTag() == "!!null"
+}
+
+// fractionOf answers the number n holds and the whole number yaml.v3 cuts
+// it to, and whether that cut loses a fraction.
+func fractionOf(n *yaml.Node) (got string, cut int64, lost bool) {
+	var f float64
+	if n.IsZero() || n.Decode(&f) != nil || f == math.Trunc(f) || math.IsNaN(f) {
+		return "", 0, false
+	}
+	return strconv.FormatFloat(f, 'g', -1, 64), int64(f), true
+}
+
 // ByNameViolations lists every rule of doc that names harness tools in a
 // way spec/policyset revision 26 refuses, one line per finding, each naming
 // the fix. Such a rule lists other in tools and sets toolNames, and it
@@ -186,7 +311,7 @@ func ByNameViolations(doc policy.Document, live policy.Document, tools func() (m
 		for _, n := range r.ToolNames.Allow {
 			if kind, ok := classified[n]; ok && !kept[n] {
 				out = append(out, fmt.Sprintf(
-					"rule %q: toolNames.allow names %s, which Straza already classifies as %s. Allow it with a %s rule, so the rules for that kind keep governing it.",
+					"rule %q: toolNames.allow names %s, which Straza already classifies as %s. Allow it with a %s rule, so the rules for that kind keep governing it. A straza client that still reports the tool as unclassified is too old to know it, so upgrade that client.",
 					r.ID, n, kind, kind))
 			}
 		}

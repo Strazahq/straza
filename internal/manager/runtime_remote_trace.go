@@ -8,13 +8,15 @@ import (
 	"net/http/httptrace"
 	"strings"
 	"sync/atomic"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// traceKey is the context key under which a tool call carries the
+// traceKey is the context key under which a tool call and a ping carry the
 // callTrace that markTrace writes.
 type traceKey struct{}
 
-// callTrace records what became of the POST that carries one tool call:
+// callTrace records what became of the POST that carries one request:
 // sent once net/http wrote it whole, and status, the HTTP status of the
 // answer, 0 while none came. tooLarge is set once an answer under the
 // trace passed maxAnswerBytes, noMemory once the call's charge refused an
@@ -55,6 +57,22 @@ func (t *callTrace) refusedWith() int {
 		return s
 	}
 	return 0
+}
+
+// gone reports whether err, the end of the traced request, says that the
+// upstream no longer has the session: the POST was answered with 404, or the
+// SDK says that the server lost the session, or that the connection was
+// closed before the POST was answered. The SDK also gives the last error to a
+// request that was answered and whose answer ended the connection, such as a
+// 401 or an answer that broke off, and that one is not gone.
+func (t *callTrace) gone(err error) bool {
+	switch t.status.Load() {
+	case http.StatusNotFound:
+		return true
+	case 0:
+		return errors.Is(err, mcp.ErrSessionMissing) || errors.Is(err, mcp.ErrConnectionClosed)
+	}
+	return errors.Is(err, mcp.ErrSessionMissing)
 }
 
 // ran reports whether the upstream may have run the call: its POST was

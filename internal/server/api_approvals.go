@@ -12,6 +12,7 @@ import (
 
 	"github.com/strazahq/straza/internal/approval"
 	"github.com/strazahq/straza/internal/policy"
+	"github.com/strazahq/straza/internal/redact"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -212,7 +213,7 @@ func toApprovalPayload(r approval.Record) approvalPayload {
 		GrantExpiresAt: formatTimePtr(r.GrantExpiresAt),
 		ConsumedAt:     formatTimePtr(r.ConsumedAt),
 		ConsumedBy:     r.ConsumedBy,
-		ArgsPreview:    r.ArgsPreview,
+		ArgsPreview:    redact.Indented(r.ArgsPreview),
 		ArgsTruncated:  r.ArgsTruncated,
 		ArgsBytes:      r.ArgsBytes,
 	}
@@ -334,12 +335,18 @@ func (a *App) decideApproval(w http.ResponseWriter, r *http.Request, userID, ver
 	if r.Body != nil {
 		// A bad body is a client bug worth naming, not something to swallow
 		// into a reason-less decide.
-		err := decodeAdmin(io.LimitReader(r.Body, 4096), &body)
+		limited := &io.LimitedReader{R: r.Body, N: 4096}
+		err := decodeAdmin(limited, &body)
 		if refusedUnknownField(w, err) {
 			return
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			apiError(w, http.StatusBadRequest, "body must be JSON: {\"reason\": \"...\"}")
+			says := "body must be JSON: {\"reason\": \"...\"}"
+			if limited.N == 0 {
+				// The body was cut, so its reason is far over the limit.
+				says = approval.ErrBadReason.Error()
+			}
+			apiError(w, http.StatusBadRequest, says)
 			return
 		}
 	}
@@ -387,7 +394,7 @@ func approvalErrorStatus(err error) int {
 // and the config key an operator sets to accept the risk.
 func (a *App) unsignedOwnDecisionMessage() string {
 	return "this is your own request, and the console cannot decide it, because an agent on your machine could do the same. " +
-		"Confirm it on your enrolled phone, or under Requests on the self-service page (" + a.selfServicePage() + ") in a browser you have set up to approve. " +
+		"Confirm it on your enrolled phone, or under Approvals on the self-service page (" + a.approvalsPage() + ") in a browser you have set up to approve. " +
 		"An operator who accepts that risk sets approval.unsignedOwnDecisions to true in the server config"
 }
 

@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,16 @@ const argumentsMismatchMsg = mismatchHead + "%s" + mismatchTail + "%s. Fix the a
 // tool and leaves the detail out. A draft's documents would otherwise reach
 // the chain, which records only their digest.
 const argumentsMismatchRecord = "Straza checked the arguments against %s's input schema before asking for approval, and they do not match. Fix the arguments and call the tool again."
+
+// nullIsNone answers the arguments args of a call, and an empty object for
+// null, as the key of an approval reads it (approval.CanonicalArgs). The
+// checks and the server then see a call without arguments.
+func nullIsNone(args json.RawMessage) json.RawMessage {
+	if string(args) == "null" {
+		return json.RawMessage("{}")
+	}
+	return args
+}
 
 // mismatchRecord answers the reason the record of approval_request keeps for
 // its refusal msg: argumentsMismatchRecord when msg is the schema check's
@@ -121,12 +132,51 @@ func (w *plainSchema) enter(depth int) bool {
 	return w.nodes <= outputSchemaMaxNodes && depth <= outputSchemaMaxDepth
 }
 
+// keywordFits reports whether v is of the kind the keyword k takes, and true
+// for a keyword it does not know. A client's validator may refuse the schema
+// over any other kind, as it refuses the keyword id of draft-04, whatever its
+// value, and with the schema the whole tools/list. A list under items is of
+// the drafts before 2020-12, the draft MCP reads a schema by.
+func keywordFits(k string, v any) bool {
+	isSchema := func(v any) bool {
+		switch v.(type) {
+		case map[string]any, bool:
+			return true
+		}
+		return false
+	}
+	switch k {
+	case "id":
+		return false
+	case "additionalProperties", "unevaluatedProperties", "propertyNames", "items", "additionalItems", "unevaluatedItems", "contains", "contentSchema", "not", "if", "then", "else":
+		return isSchema(v)
+	case "allOf", "anyOf", "oneOf", "prefixItems":
+		list, ok := v.([]any)
+		return ok && !slices.ContainsFunc(list, func(e any) bool { return !isSchema(e) })
+	case "minLength", "maxLength", "minItems", "maxItems", "minContains", "maxContains", "minProperties", "maxProperties":
+		n, ok := v.(float64)
+		return ok && n >= 0 && n == math.Trunc(n)
+	case "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf":
+		_, ok := v.(float64)
+		return ok
+	case "uniqueItems":
+		_, ok := v.(bool)
+		return ok
+	case "format":
+		_, ok := v.(string)
+		return ok
+	}
+	return true
+}
+
 // schema reports whether the schema map m at depth is plain: no refused
-// keyword, type names of JSON Schema, a non-empty enum, a required list of
-// strings, and every subschema plain. The values of enum, const, default
-// and examples are data and are not walked. The keys under properties,
-// $defs, definitions and dependentSchemas are names, and each value there
-// is a plain schema or a boolean.
+// keyword, a value of its kind under every keyword keywordFits knows, type
+// names of JSON Schema, a non-empty enum, a required list of strings, and
+// every subschema plain. The values of enum, const, default and examples are
+// data and are not walked. The keys under properties, $defs, definitions,
+// dependentSchemas, dependencies and dependentRequired are names, and each
+// value there is a plain schema or a boolean, or under the last two a list
+// of names.
 func (w *plainSchema) schema(m map[string]any, depth int) bool {
 	if !w.enter(depth) {
 		return false
@@ -167,9 +217,12 @@ func (w *plainSchema) schema(m map[string]any, depth int) bool {
 		}
 	}
 	for k, v := range m {
+		if !keywordFits(k, v) {
+			return false
+		}
 		switch k {
 		case "enum", "const", "default", "examples":
-		case "properties", "$defs", "definitions", "dependentSchemas":
+		case "properties", "$defs", "definitions", "dependentSchemas", "dependencies", "dependentRequired":
 			named, ok := v.(map[string]any)
 			if !ok || !w.enter(depth+1) {
 				return false
@@ -179,6 +232,11 @@ func (w *plainSchema) schema(m map[string]any, depth int) bool {
 				case bool:
 				case map[string]any:
 					if !w.schema(s, depth+2) {
+						return false
+					}
+				case []any:
+					noName := func(e any) bool { _, ok := e.(string); return !ok }
+					if k != "dependencies" && k != "dependentRequired" || !w.enter(depth+2) || slices.ContainsFunc(s, noName) {
 						return false
 					}
 				default:

@@ -24,7 +24,8 @@ import (
 // user's assignments, so a time-limited assignment starts and ends on time
 // with no write, and one session token lifetime after it was resolved, so a
 // replica that missed the identity event of another replica's write reads
-// it at the next refresh after that lifetime.
+// it after that lifetime at the latest. ResolveRolesFresh, which check-in
+// mints from, reads the store every time.
 type Resolver struct {
 	store store.Store
 
@@ -85,7 +86,21 @@ func (r *Resolver) ResolveRolesUntil(ctx context.Context, userID string, t time.
 		return c.roles, c.until, nil
 	}
 	r.mu.Unlock()
+	return r.resolveAndCache(ctx, userID, t, epoch)
+}
 
+// ResolveRolesFresh is ResolveRolesUntil that reads the store whatever the
+// cache holds, for a caller that mints the answer: a replica that has not
+// heard the identity event of another replica's write still answers that
+// write. The answer replaces the cached one as ResolveRolesUntil caches.
+func (r *Resolver) ResolveRolesFresh(ctx context.Context, userID string, t time.Time) ([]store.Role, time.Time, error) {
+	return r.resolveAndCache(ctx, userID, t, r.Epoch())
+}
+
+// resolveAndCache resolves the roles at t from the store and caches the
+// answer only while the epoch is still epoch, the one the caller read
+// before the store.
+func (r *Resolver) resolveAndCache(ctx context.Context, userID string, t time.Time, epoch uint64) ([]store.Role, time.Time, error) {
 	roles, until, err := r.resolve(ctx, userID, t)
 	if err != nil {
 		return nil, time.Time{}, err

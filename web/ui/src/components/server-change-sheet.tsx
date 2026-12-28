@@ -1,7 +1,9 @@
 import * as React from "react";
 import { Loader2Icon } from "lucide-react";
 import { Chip, type Tone } from "@/components/chip";
+import { CloseAsk } from "@/components/close-ask";
 import { HelpTip } from "@/components/help-tip";
+import { PATH_WRAP, PathText } from "@/components/path-text";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { CAPS, ERROR, HINT } from "@/components/wizard/parts";
@@ -40,6 +42,8 @@ export type ChangeSheetProps = {
   tools: string[];
   upstreamTimeout: number | null;
   remoteRps: number | null;
+  // fill is typed into the Credential card's fields as the sheet opens.
+  fill?: Partial<CredentialEdit>;
   onClose: () => void;
   onSaved: () => void;
 };
@@ -50,27 +54,39 @@ export type ChangeSheetProps = {
 // the app.yaml it sends. Save draft adds the edited manifest to the
 // person's working draft, and Save and publish publishes it under the same
 // name. A publish that lands calls onSaved, then
-// onClose. The sheet does not close while a save is in flight.
+// onClose. The sheet does not close while a save is in flight, and Escape,
+// a click beside it, its close button and Cancel ask before they drop a
+// change that no draft holds.
 export function ChangeSheet(props: ChangeSheetProps) {
   const { which, onClose } = props;
   const [busy, setBusy] = React.useState(false);
+  const [unsaved, setUnsaved] = React.useState(false);
+  const [asking, setAsking] = React.useState(false);
+  const leave = () => { if (busy) return; if (unsaved) setAsking(true); else onClose(); };
   return (
-    <Sheet open={!!which} onOpenChange={(open) => { if (!open && !busy) onClose(); }}>
+    <Sheet open={!!which} onOpenChange={(open) => { if (!open) leave(); }}>
       <SheetContent className={cn("w-full gap-0 p-0", which === "tools" ? "sm:max-w-[920px]" : "sm:max-w-[560px]")} data-change-sheet={which || undefined}>
-        {which && <ChangeBody key={which} {...props} which={which} busy={busy} setBusy={setBusy} />}
+        {which && <ChangeBody key={which} {...props} which={which} busy={busy} setBusy={setBusy} setUnsaved={setUnsaved} onLeave={leave} />}
+        <CloseAsk open={asking} onOpenChange={setAsking} onDrop={onClose} />
       </SheetContent>
     </Sheet>
   );
 }
 
-type BodyProps = ChangeSheetProps & { which: ChangeWhich; busy: boolean; setBusy: (busy: boolean) => void };
+type BodyProps = ChangeSheetProps & Foot & { which: ChangeWhich };
+
+// Foot is what the sheet and its form share: whether a save is in flight,
+// whether the form holds a change that no draft holds, and onLeave, which
+// asks before it drops one.
+type Foot = { busy: boolean; setBusy: (busy: boolean) => void; setUnsaved: (unsaved: boolean) => void; onLeave: () => void };
 
 // Read is the installed manifest as this sheet got it from the server:
-// still being read, read with the tool list to pick from, read but the row
-// carries no manifest, the row gone, or not read at all.
+// still being read, read with the tool list to pick from and the
+// fingerprint of what was read, read but the row carries no manifest, the
+// row gone, or not read at all.
 type Read =
   | { state: "loading" }
-  | { state: "ready"; base: ManifestDoc; tools: string[]; short: boolean }
+  | { state: "ready"; base: ManifestDoc; fingerprint: string; tools: string[]; short: boolean }
   | { state: "bare" }
   | { state: "gone" }
   | { state: "failed"; text: string };
@@ -79,7 +95,7 @@ type Read =
 // manifest, never the copy the page holds: a page whose reload after an
 // earlier save is still in flight or failed would otherwise hand this
 // sheet a stale manifest, and saving it would undo that save.
-function ChangeBody({ app, which, tools, upstreamTimeout, remoteRps, onClose, onSaved, busy, setBusy }: BodyProps) {
+function ChangeBody({ app, which, tools, upstreamTimeout, remoteRps, fill, onClose, onSaved, onLeave, ...foot }: BodyProps) {
   const [toolsAt] = React.useState(tools);
   const [read, setRead] = React.useState<Read>({ state: "loading" });
 
@@ -95,7 +111,7 @@ function ChangeBody({ app, which, tools, upstreamTimeout, remoteRps, onClose, on
         // without that list the picker falls back to the names the page
         // knows and says why it may be short.
         const offered = Array.isArray(fresh.offered) ? fresh.offered : null;
-        setRead({ state: "ready", base: fresh.manifest, tools: offered || (toolsAt.length ? toolsAt : fresh.tools || []), short: !offered });
+        setRead({ state: "ready", base: fresh.manifest, fingerprint: fresh.fingerprint || "", tools: offered || (toolsAt.length ? toolsAt : fresh.tools || []), short: !offered });
       },
       (e) => {
         const err = e as ApiError;
@@ -116,8 +132,8 @@ function ChangeBody({ app, which, tools, upstreamTimeout, remoteRps, onClose, on
     return (
       <>
         {head}
-        <ChangeForm app={app} which={which} base={read.base} tools={read.tools} short={read.short}
-          upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} onClose={onClose} onSaved={onSaved} busy={busy} setBusy={setBusy} />
+        <ChangeForm app={app} which={which} base={read.base} fingerprint={read.fingerprint} tools={read.tools} short={read.short}
+          upstreamTimeout={upstreamTimeout} remoteRps={remoteRps} fill={fill} onClose={onClose} onSaved={onSaved} onLeave={onLeave} {...foot} />
       </>
     );
   }
@@ -142,24 +158,25 @@ function ChangeBody({ app, which, tools, upstreamTimeout, remoteRps, onClose, on
   );
 }
 
-type FormProps = {
+type FormProps = Foot & {
   app: AppRow;
   which: ChangeWhich;
   base: ManifestDoc;
+  // fingerprint names the manifest base was read from, "" when unknown.
+  fingerprint: string;
   tools: string[];
   short: boolean;
   upstreamTimeout: number | null;
   remoteRps: number | null;
+  fill?: Partial<CredentialEdit>;
   onClose: () => void;
   onSaved: () => void;
-  busy: boolean;
-  setBusy: (busy: boolean) => void;
 };
 
-function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps, onClose, onSaved, busy, setBusy }: FormProps) {
+function ChangeForm({ app, which, base, fingerprint, tools, short, upstreamTimeout, remoteRps, fill, onClose, onSaved, busy, setBusy, setUnsaved, onLeave }: FormProps) {
   const [doc] = React.useState<ManifestDoc>(() => JSON.parse(JSON.stringify(base)) as ManifestDoc);
   const [conn, setConn] = React.useState(() => readConnection(doc));
-  const [cred, setCred] = React.useState(() => readCredential(doc));
+  const [cred, setCred] = React.useState(() => ({ ...readCredential(doc), ...fill }));
   const [sets, setSets] = React.useState(() => readSettings(doc, tools));
   // A REST API server's Connection sheet changes only its base address and
   // its fixed headers, and its tools sheet the tools of its rest block.
@@ -213,6 +230,15 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
   const held = useWorkingDraft("App/" + app.name);
   const save = useDraftSave({ name: app.name, toast: paused ? pausedWords(app.name, after.straza?.runtime?.kind || "remote") : undefined, onPublished: () => { onSaved(); onClose(); } });
   React.useEffect(() => { setBusy(save.busy !== null); }, [save.busy, setBusy]);
+  // A field that no save takes as it is written counts as a change too,
+  // because closing would lose its text.
+  const [unmet] = React.useState(misses.length);
+  const changed = rows.length > 0 || misses.length > unmet;
+  // An edit after a save that left the change in a draft drops the note
+  // that names the draft, so closing asks again.
+  React.useEffect(() => { save.edited(); }, [yaml, misses.length]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unsaved = changed && !save.note?.draft;
+  React.useEffect(() => { setUnsaved(unsaved); return () => setUnsaved(false); }, [unsaved, setUnsaved]);
 
   const patchConn = (p: Partial<Connection>) => { setAsked(false); setConn((c) => ({ ...c, ...p })); };
   const patchCred = (p: Partial<CredentialEdit>) => { setAsked(false); setCred((c) => ({ ...c, ...p })); };
@@ -223,18 +249,20 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
 
   // send keeps both buttons clickable, and a click
   // that cannot save says why at the spot that needs the fix. Both send the
-  // one App put, built from the manifest the sheet read live.
+  // one App put, built from the manifest the sheet read live, with that
+  // manifest's fingerprint, so strazad refuses a save that would undo what
+  // someone else published while the sheet was open.
   const send = (publish: boolean) => {
     if (busy) return;
     if (misses.length) { setTries((n) => n + 1); document.getElementById(misses[0].id)?.focus(); return; }
     if (rows.length === 0) { setAsked(true); return; }
     if (dry.state === "refused") { refusal.current?.scrollIntoView({ block: "center" }); return; }
-    const items = [{ kind: "App" as const, name: app.name, op: "put" as const, doc: yaml }];
+    const items = [{ kind: "App" as const, name: app.name, op: "put" as const, doc: yaml, expected_base: fingerprint }];
     void (publish ? save.saveAndPublish(items) : save.saveDraft(items));
   };
 
   let fields: React.ReactNode = null;
-  if (which === "tools") fields = <RestToolsFields name={app.name} stored={storedTools} rows={restRows} setRows={patchRest} misses={misses} tries={tries} />;
+  if (which === "tools") fields = <RestToolsFields name={app.name} stored={storedTools} headers={doc.straza?.runtime?.rest?.headers} rows={restRows} setRows={patchRest} misses={misses} tries={tries} />;
   else if (restAddress) fields = <RestAddressFields url={baseUrl} set={patchBase} headers={headers} setHeaders={patchHeaders} credential={credentialHeader(doc)} misses={misses} tries={tries} />;
   else if (which === "connection") fields = <ConnectionFields name={app.name} base={doc} c={conn} set={patchConn} misses={misses} runtimes={runtimes} />;
   else if (which === "credential") fields = <CredentialFields base={doc} c={cred} set={patchCred} misses={misses} providers={providers} />;
@@ -247,7 +275,7 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
         <section className="flex flex-col gap-1.5">
           <div className="flex items-center gap-2">
             <span className={CAPS}>What changes</span>
-            <DryChip dry={dry} />
+            {!(dry.state === "ok" && save.note?.tone === "refused") && <DryChip dry={dry} />}
           </div>
           <Changes rows={rows} />
           <DryLine dry={dry} refusal={refusal} boxed={restAddress} />
@@ -267,7 +295,7 @@ function ChangeForm({ app, which, base, tools, short, upstreamTimeout, remoteRps
         {held && <p className={cn(HINT, "m-0 max-w-[75ch]")} data-working-holds>{workingHolds(held, app.name)}</p>}
         {asked && rows.length === 0 && <p role="status" className={cn(ERROR, "m-0 text-right")} data-nothing-to-save>{NOTHING_TO_SAVE}</p>}
         <div className="flex items-center justify-end gap-2">
-          <Button variant="outline" onClick={onClose} disabled={busy}>Cancel</Button>
+          <Button variant="outline" onClick={onLeave} disabled={busy}>Cancel</Button>
           <Button variant="outline" onClick={() => send(false)} disabled={busy} data-change-draft>
             {save.busy === "draft" && <Loader2Icon className="animate-spin" />}
             {SAVE_DRAFT}
@@ -304,7 +332,7 @@ function Changes({ rows }: { rows: ChangeRow[] }) {
           {rows.map((r, i) => (
             // Two tools of a REST API server can share a request, so a row is keyed by its place.
             <tr key={i} className="border-b border-border last:border-0">
-              <td className={cn(cell, "text-foreground")}>{r[0]}</td>
+              <td className={cn(cell, "text-foreground", PATH_WRAP)}><PathText>{r[0]}</PathText></td>
               <td className={cn(cell, "text-muted-foreground")}>{r[1]}</td>
               <td className={cn(cell, "text-foreground")}>
                 {r[3] ? <span className="flex flex-wrap items-center gap-1.5">{r[2]}{" "}<Chip tone="accent">{TOOL_CHANGED}</Chip></span> : r[2]}
@@ -322,7 +350,9 @@ const DRY_TONE: Record<keyof typeof DRY_CHIP, Tone> = { pending: "plain", ok: "o
 
 // DryChip is the state of the server's own check of the edited manifest,
 // as you type, beside "What changes": checking, accepted, refused, or not
-// checked with why behind its help. It is nothing before the check runs.
+// checked with why behind its help. It is nothing before the check runs,
+// and the form shows no accepted beside the note of a save that strazad
+// refused.
 function DryChip({ dry }: { dry: Dry }) {
   if (dry.state === "idle") return null;
   return (

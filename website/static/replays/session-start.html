@@ -198,7 +198,7 @@ button.ctl.primary:hover{background:var(--accent-hover);border-color:var(--accen
     </div>
     <div class="pane-body" data-body="ctx"></div>
     <div class="pane-foot">
-      <span id="ctxrule" data-deco data-poster hidden style="font-size:11.5px;color:var(--text);opacity:.9;line-height:1.5">▸ the standing rule the agent must obey: tell the user why a call was denied, and retry only a call a person approved</span>
+      <span id="ctxrule" data-deco data-poster hidden style="font-size:11.5px;color:var(--text);opacity:.9;line-height:1.5">▸ the one rule the agent reads at the start: tell the user about a denial, follow its reason, and do not work around it</span>
     </div>
   </div>
 </div>
@@ -219,7 +219,7 @@ var SCENE = {
   "title": "session start",
   "loop": false,
   "autoplay": false,
-  "idleHint": "Press Play to start a governed session: device enrollment, then the 🛡 Straza governance-active banner and what the agent is told.",
+  "idleHint": "Press Play to start a governed session: device enrollment, then the 🛡 Straza active line and what the agent is told.",
   "timing": {
     "pause": 750,
     "hold": 2000,
@@ -295,12 +295,9 @@ var SCENE = {
     {
       "pane": "main",
       "speaker": "STRAZA",
-      "text": "🛡 Straza governance active: bob (dev) @ http://localhost:8420 · policy 3f9c1a2b7de4 · attestation advisory · conversations recorded word for word",
+      "text": "🛡 Straza active: bob @ localhost:8420 · conversations recorded word for word",
       "charMs": 0,
       "ms": 220,
-      "runtime": [
-        "3f9c1a2b7de4"
-      ],
       "poster": true,
       "prov": "V(2)"
     },
@@ -316,7 +313,7 @@ var SCENE = {
     {
       "pane": "ctx",
       "speaker": "STRAZA",
-      "text": "Straza governs this session as \"bob\". Every tool call is checked against policy and recorded in the audit log. When a call is denied, tell the user what the reason says, then do what it says next: wait for a person's approval, change the call, or try once more later. A denial that says none of these is a policy decision, and the same call will be denied again. Do not try to reach the denied result another way. By policy, the prompts and responses of this session are recorded word for word in the audit log.",
+      "text": "When Straza denies a tool call, tell the user, follow the reason it gives, and do not work around it.",
       "charMs": 0,
       "ms": 500,
       "dim": true,

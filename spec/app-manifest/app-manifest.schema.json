@@ -1033,7 +1033,8 @@
             "type": {
               "enum": [
                 "object",
-                "array"
+                "array",
+                "string"
               ]
             },
             "properties": {
@@ -1201,17 +1202,411 @@
               }
             }
           }
+        },
+        {
+          "$comment": "Revision 16. A tool that marks a file writes, sends it with a method that carries one, and uses an encoding that can.",
+          "if": {
+            "properties": {
+              "body": {
+                "not": {
+                  "$ref": "#/$defs/restNoFile"
+                }
+              }
+            },
+            "required": [
+              "body"
+            ]
+          },
+          "then": {
+            "properties": {
+              "access": {
+                "not": {
+                  "const": "read"
+                }
+              },
+              "request": {
+                "properties": {
+                  "method": {
+                    "enum": [
+                      "POST",
+                      "PUT",
+                      "PATCH"
+                    ]
+                  },
+                  "encoding": {
+                    "enum": [
+                      "json",
+                      "multipart",
+                      "raw",
+                      "related"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "Revision 16. raw sends one marked string as the whole body, and no other encoding takes a body that is a string.",
+          "if": {
+            "properties": {
+              "request": {
+                "properties": {
+                  "encoding": {
+                    "const": "raw"
+                  }
+                },
+                "required": [
+                  "encoding"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "allOf": [
+                  {
+                    "properties": {
+                      "x-straza-file": {
+                        "not": {
+                          "required": [
+                            "as"
+                          ]
+                        }
+                      }
+                    }
+                  }
+                ],
+                "required": [
+                  "x-straza-file"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "string"
+                  }
+                }
+              }
+            }
+          },
+          "else": {
+            "properties": {
+              "body": {
+                "properties": {
+                  "type": {
+                    "enum": [
+                      "object",
+                      "array"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "Revision 16. multipart sends each property as one form field: a scalar, or a marked string, which is the file.",
+          "if": {
+            "properties": {
+              "request": {
+                "properties": {
+                  "encoding": {
+                    "const": "multipart"
+                  }
+                },
+                "required": [
+                  "encoding"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "properties": {
+                  "type": {
+                    "const": "object"
+                  },
+                  "properties": {
+                    "additionalProperties": {
+                      "allOf": [
+                        {
+                          "$ref": "#/$defs/restFormScalar"
+                        },
+                        {
+                          "properties": {
+                            "x-straza-file": {
+                              "not": {
+                                "required": [
+                                  "as"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  },
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "boolean"
+                      },
+                      {
+                        "$ref": "#/$defs/restFormScalar"
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "Revision 16. related sends exactly one object without a file in it and one marked string.",
+          "if": {
+            "properties": {
+              "request": {
+                "properties": {
+                  "encoding": {
+                    "const": "related"
+                  }
+                },
+                "required": [
+                  "encoding"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "body": {
+                "required": [
+                  "properties"
+                ],
+                "properties": {
+                  "type": {
+                    "const": "object"
+                  },
+                  "properties": {
+                    "minProperties": 2,
+                    "maxProperties": 2,
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "allOf": [
+                            {
+                              "properties": {
+                                "type": {
+                                  "const": "object"
+                                }
+                              },
+                              "required": [
+                                "type"
+                              ]
+                            },
+                            {
+                              "$ref": "#/$defs/restNoFile"
+                            }
+                          ]
+                        },
+                        {
+                          "allOf": [
+                            {
+                              "required": [
+                                "x-straza-file"
+                              ]
+                            },
+                            {
+                              "properties": {
+                                "x-straza-file": {
+                                  "not": {
+                                    "required": [
+                                      "as"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "allOf": [
+                      {
+                        "not": {
+                          "additionalProperties": {
+                            "required": [
+                              "x-straza-file"
+                            ]
+                          }
+                        }
+                      },
+                      {
+                        "not": {
+                          "additionalProperties": {
+                            "properties": {
+                              "type": {
+                                "const": "object"
+                              }
+                            },
+                            "required": [
+                              "type"
+                            ]
+                          }
+                        }
+                      }
+                    ]
+                  },
+                  "additionalProperties": {
+                    "const": false
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "$comment": "Revision 18. A tool that sends to an address the API handed out sends a marked file, and it takes the address as an argument of that name. The encoding raw asks for its mark above.",
+          "if": {
+            "properties": {
+              "request": {
+                "required": [
+                  "address"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "body"
+            ],
+            "properties": {
+              "request": {
+                "required": [
+                  "encoding"
+                ],
+                "properties": {
+                  "method": {
+                    "enum": [
+                      "PUT",
+                      "POST"
+                    ]
+                  },
+                  "encoding": {
+                    "enum": [
+                      "raw",
+                      "multipart"
+                    ]
+                  }
+                }
+              },
+              "params": {
+                "propertyNames": {
+                  "not": {
+                    "const": "address"
+                  }
+                },
+                "additionalProperties": {
+                  "properties": {
+                    "in": {
+                      "const": "header"
+                    }
+                  }
+                }
+              },
+              "body": {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "object"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "properties"
+                  ],
+                  "properties": {
+                    "properties": {
+                      "not": {
+                        "additionalProperties": {
+                          "not": {
+                            "required": [
+                              "x-straza-file"
+                            ]
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       ]
+    },
+    "restAddress": {
+      "$comment": "Revision 18. The parser alone refuses a host that covers the host of baseUrl, and a tool of from that the document does not hold, that has an address itself or that answers more than 1048576 bytes.",
+      "type": "object",
+      "required": [
+        "hosts",
+        "from"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "maxLength": 253,
+            "pattern": "^(?:\\*\\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$",
+            "not": {
+              "pattern": "\\.[0-9-]+$"
+            }
+          }
+        },
+        "from": {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 16,
+          "propertyNames": {
+            "pattern": "^[A-Za-z0-9_.-]{1,61}$"
+          },
+          "additionalProperties": {
+            "type": "string",
+            "maxLength": 256,
+            "pattern": "^(?:\\[\\]|[^.\\[\\]\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]+(?:\\[\\])*)(?:\\.[^.\\[\\]\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]+(?:\\[\\])*){0,9}$"
+          }
+        }
+      }
     },
     "restRequest": {
       "type": "object",
       "required": [
-        "method",
-        "path"
+        "method"
+      ],
+      "oneOf": [
+        {
+          "required": [
+            "path"
+          ]
+        },
+        {
+          "required": [
+            "address"
+          ]
+        }
       ],
       "additionalProperties": false,
       "properties": {
+        "address": {
+          "$ref": "#/$defs/restAddress"
+        },
         "method": {
           "enum": [
             "GET",
@@ -1231,7 +1626,10 @@
           "enum": [
             "json",
             "form",
-            "form_brackets"
+            "form_brackets",
+            "multipart",
+            "raw",
+            "related"
           ]
         }
       }
@@ -1829,10 +2227,12 @@
           }
         },
         "additionalProperties": {
+          "$comment": "A file mark below additionalProperties would not name the argument that takes the file.",
           "type": [
             "boolean",
             "object"
-          ]
+          ],
+          "$ref": "#/$defs/restNoFile"
         },
         "items": {
           "type": "object"
@@ -1908,6 +2308,103 @@
         },
         "uniqueItems": {
           "type": "boolean"
+        },
+        "x-straza-file": {
+          "$ref": "#/$defs/restFile"
+        }
+      },
+      "if": {
+        "required": [
+          "x-straza-file"
+        ]
+      },
+      "then": {
+        "$comment": "Revision 16. The agent gives a path in place of a marked string, so no other rule on the text may stand beside the mark.",
+        "required": [
+          "type"
+        ],
+        "properties": {
+          "type": {
+            "const": "string"
+          }
+        },
+        "propertyNames": {
+          "enum": [
+            "type",
+            "title",
+            "description",
+            "x-straza-file"
+          ]
+        }
+      }
+    },
+    "restFile": {
+      "type": "object",
+      "description": "Revision 16. Marks a string of a body as a file: the agent gives a path, and the file's bytes take the place of the string. SPEC.md section 9.7.",
+      "required": [
+        "types",
+        "maxBytes"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "types": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "string",
+            "pattern": "^(\\*/\\*|[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/(\\*|[a-z0-9][a-z0-9!#$&^_.+-]{0,126}))$",
+            "not": {
+              "const": "application/octet-stream"
+            }
+          },
+          "description": "The types a file may have: a type, a wildcard such as image/*, or */* for every type."
+        },
+        "maxBytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5368709120,
+          "description": "The largest file in bytes."
+        },
+        "as": {
+          "enum": [
+            "base64",
+            "base64url",
+            "dataUrl"
+          ],
+          "default": "base64",
+          "description": "The spelling of the file as text. With the encoding json only."
+        },
+        "sendAs": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$",
+          "description": "The type the API is told in place of the file's own."
+        }
+      }
+    },
+    "restNoFile": {
+      "description": "A body schema that marks no file, at any depth.",
+      "if": {
+        "type": "object"
+      },
+      "then": {
+        "not": {
+          "required": [
+            "x-straza-file"
+          ]
+        },
+        "properties": {
+          "properties": {
+            "additionalProperties": {
+              "$ref": "#/$defs/restNoFile"
+            }
+          },
+          "items": {
+            "$ref": "#/$defs/restNoFile"
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/restNoFile"
+          }
         }
       }
     },
@@ -1939,18 +2436,81 @@
     },
     "serviceToken": {
       "type": "object",
-      "description": "Revision 12. The grant with which Straza gets the server's own token at tokenUrl. The token travels as Authorization: Bearer.",
+      "description": "Revision 12. The grant with which Straza gets the server's own token at tokenUrl, or signs it itself (revision 17). The token travels as Authorization: Bearer.",
       "required": [
-        "grant",
-        "tokenUrl",
-        "clientId"
+        "grant"
       ],
       "additionalProperties": false,
+      "allOf": [
+        {
+          "$comment": "Revision 17. A token that Straza signs itself has no token address and names whose it is; the other grants ask one, and take none of the members of a signed token alone.",
+          "if": {
+            "properties": {
+              "grant": {
+                "const": "self_signed"
+              }
+            },
+            "required": [
+              "grant"
+            ]
+          },
+          "then": {
+            "properties": {
+              "tokenUrl": false,
+              "clientId": false,
+              "scopes": false
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "issuer"
+                ]
+              },
+              {
+                "required": [
+                  "subject"
+                ]
+              }
+            ]
+          },
+          "else": {
+            "required": [
+              "tokenUrl",
+              "clientId"
+            ],
+            "properties": {
+              "keyId": false,
+              "issuer": false,
+              "claims": false
+            }
+          }
+        },
+        {
+          "$comment": "Revision 17. A client secret is sent as it is, so nothing is signed that could name a subject or an audience.",
+          "if": {
+            "properties": {
+              "grant": {
+                "const": "secret"
+              }
+            },
+            "required": [
+              "grant"
+            ]
+          },
+          "then": {
+            "properties": {
+              "subject": false,
+              "audience": false
+            }
+          }
+        }
+      ],
       "properties": {
         "grant": {
           "enum": [
             "secret",
-            "assertion"
+            "assertion",
+            "self_signed"
           ]
         },
         "tokenUrl": {
@@ -1972,8 +2532,53 @@
             "type": "string",
             "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,256}$"
           }
+        },
+        "keyId": {
+          "$ref": "#/$defs/serviceTokenText",
+          "description": "Revision 17. The key's id, which the header of a token that Straza signs carries as kid."
+        },
+        "issuer": {
+          "$ref": "#/$defs/serviceTokenText",
+          "description": "Revision 17. Who signs, the claim iss of a token that Straza signs."
+        },
+        "subject": {
+          "$ref": "#/$defs/serviceTokenText",
+          "description": "Revision 17. Whom the token acts for, the claim sub of a token that Straza signs or of the request it signs for one."
+        },
+        "audience": {
+          "$ref": "#/$defs/serviceTokenText",
+          "description": "Revision 17. Whom the token or the signed request is for, its claim aud, which is tokenUrl for a request that names none."
+        },
+        "claims": {
+          "type": "object",
+          "description": "Revision 17. More claims of a token that Straza signs, each a fixed text.",
+          "maxProperties": 8,
+          "propertyNames": {
+            "pattern": "^[\\x21\\x23-\\x5B\\x5D-\\x7E]{1,128}$",
+            "not": {
+              "enum": [
+                "iss",
+                "sub",
+                "aud",
+                "iat",
+                "exp",
+                "nbf",
+                "jti"
+              ]
+            }
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/serviceTokenText"
+          }
         }
       }
+    },
+    "serviceTokenText": {
+      "type": "string",
+      "description": "Revision 17. A text on one line under the text rule of SPEC.md section 9.5.",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\\p{Co}\u034F\u115F-\u1160\u17B4-\u17B5\u180B-\u180F\u2065\u3164\uFE00-\uFE0F\uFFA0\uFFF0-\uFFF8\uDB40\uDC00-\uDB43\uDFFF]*$"
     },
     "restBody1": {
       "allOf": [

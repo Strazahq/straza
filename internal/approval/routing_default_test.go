@@ -63,11 +63,11 @@ func (f *sponsorFaultStore) Users() store.UserRepo { return sponsorFaultUsers{f.
 
 // TestBareApproveUnroutableDenies pins that Routable answers what Request
 // answers for the same call and writes nothing: the same cause for each
-// sponsor that cannot decide and for a requester or sponsor that is not in
-// the store, nil when a pending ticket already covers the call, and the same
-// error when the ticket lookup or the read of the requester or the sponsor
-// meets a store fault. A fault on those reads is ErrDeciderUnreadable and
-// never an *UnroutableError, because who decides is unknown.
+// sponsor that cannot decide, also when a ticket that asks that sponsor is
+// pending, and for a requester or sponsor that is not in the store, and the
+// same error when the ticket lookup or the read of the requester or the
+// sponsor meets a store fault. A fault on those reads is ErrDeciderUnreadable
+// and never an *UnroutableError, because who decides is unknown.
 func TestBareApproveUnroutableDenies(t *testing.T) {
 	ctx := context.Background()
 	// agentOf creates the agent nova sponsored by sponsor.
@@ -155,9 +155,9 @@ func TestBareApproveUnroutableDenies(t *testing.T) {
 			wantCause: []string{`sponsor "carol" is the requester`},
 		},
 		{
-			// The lookup runs first, as in Request, so the ticket that
-			// covers the call still answers after its sponsor is disabled.
-			name: "a pending ticket for the same call routes after its sponsor is disabled",
+			// Nobody can decide the ticket that covers the call, so the call
+			// does not wait on it.
+			name: "a pending ticket for the same call whose sponsor is disabled since",
 			requester: func(t *testing.T, h *harness) store.User {
 				grace := h.seedUser(t, "grace")
 				nova := agentOf(t, h, "grace")
@@ -172,7 +172,25 @@ func TestBareApproveUnroutableDenies(t *testing.T) {
 				}
 				return nova
 			},
-			ticket: true,
+			ticket:    true,
+			wantCause: []string{`sponsor "grace" is not an active user`, "Fix:"},
+		},
+		{
+			name: "a store fault reading the sponsor of a pending ticket",
+			requester: func(t *testing.T, h *harness) store.User {
+				h.seedUser(t, "grace")
+				nova := agentOf(t, h, "grace")
+				spec := bareSpec()
+				spec.Class = policy.ClassTicket
+				if _, err := h.svc.Request(ctx, req("s-0", nova.ID, "nova", spec)); err != nil {
+					t.Fatalf("open the ticket: %v", err)
+				}
+				h.svc.st = &sponsorFaultStore{Store: h.st, err: pgDown}
+				return nova
+			},
+			ticket:     true,
+			wantFault:  pgDown,
+			wantUnread: true,
 		},
 		{
 			name: "a store fault on the ticket lookup",

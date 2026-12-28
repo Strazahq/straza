@@ -1,12 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApproverError, bindDevice, decide, pending, selfUnenroll } from "./approver-api";
+import { ApiError } from "@/lib/api";
+import * as session from "@/lib/session";
+import { ApproverError, bindDevice, decide, dropDevice, history, pending, pushRegister, pushRemove, selfUnenroll } from "./approver-api";
 import { type Enrollment, storedToken } from "./store";
+
+// The person's session token in this tab, and what the lane does to it.
+const signedIn = vi.hoisted(() => ({ token: "ses_1" as string | null }));
+vi.mock("@/lib/session", () => ({ token: () => signedIn.token, lose: vi.fn(() => { signedIn.token = null; }), refresh: vi.fn() }));
 
 // The stored record storedToken reads, set per case.
 const idb = vi.hoisted(() => ({ record: undefined as Partial<Enrollment> | undefined }));
 vi.mock("./idb", async (orig) => ({ ...(await orig<typeof import("./idb")>()), readRecord: async () => idb.record }));
 
-type Call = { method: string; path: string; bearer: string; body: unknown };
+type Call = { method: string; path: string; bearer: string; session?: string; body: unknown };
 
 // A strazad stub that answers by path and records every call with its
 // bearer, so the suite pins which token each call carried.
@@ -14,7 +20,7 @@ function server(answers: Record<string, (c: Call) => { status: number; body?: un
   const calls: Call[] = [];
   const fetchMock = vi.fn(async (path: string, init: RequestInit) => {
     const headers = (init.headers || {}) as Record<string, string>;
-    const c: Call = { method: init.method || "GET", path, bearer: (headers.Authorization || "").replace("Bearer ", ""), body: init.body ? JSON.parse(String(init.body)) : undefined };
+    const c: Call = { method: init.method || "GET", path, bearer: (headers.Authorization || "").replace("Bearer ", ""), session: headers["Straza-Session"], body: init.body ? JSON.parse(String(init.body)) : undefined };
     calls.push(c);
     const a = answers[c.method + " " + path.split("?")[0]];
     if (!a) return new Response(JSON.stringify({ error: "no route " + c.method + " " + path }), { status: 404 });
@@ -33,6 +39,7 @@ function device(overrides: Partial<{ stored: () => Promise<string>; onToken: (t:
     stored: vi.fn(async (): Promise<string> => d.token),
     onToken: vi.fn(async () => undefined),
     onRevoked: vi.fn(async () => undefined),
+    onOtherUser: vi.fn(),
     ...overrides,
   };
   bindDevice(d);
@@ -42,6 +49,9 @@ function device(overrides: Partial<{ stored: () => Promise<string>; onToken: (t:
 beforeEach(() => {
   bindDevice(null);
   idb.record = undefined;
+  signedIn.token = "ses_1";
+  vi.mocked(session.lose).mockClear();
+  vi.mocked(session.refresh).mockReset().mockResolvedValue({ session_token: "ses_2", user: "max" });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -137,6 +147,175 @@ describe("the device-token lane", () => {
     expect(await selfUnenroll()).toBe(false);
     bindDevice(null);
     expect(await selfUnenroll()).toBe(false);
+  });
+});
+
+// The routes that show or answer a request need the person's session beside
+// the device token. The device alone reaches the push routes, the removal of
+// itself and the refresh.
+describe("the person's session on the device lane", () => {
+  const SAYS = "Sign in to Straza in this browser to see and answer approvals.";
+  const OTHER = "This browser is set up for another user. Remove it under Devices, then set it up again.";
+  const decision = { request_id: "apr_1", verdict: "approve" as const, challenge: "c", signature: "s", ts: 1 };
+  const shown: [string, string, () => Promise<unknown>][] = [
+    ["pending", "GET /v1/approver/pending", () => pending("decidable")],
+    ["history", "GET /v1/approver/history", () => history("")],
+    ["decide", "POST /v1/approver/decide", () => decide(decision)],
+  ];
+  const alone: [string, string, () => Promise<unknown>][] = [
+    ["the push registration", "PUT /v1/approver/push", () => pushRegister({})],
+    ["the push removal", "DELETE /v1/approver/push", () => pushRemove({})],
+    ["the removal of this browser", "DELETE /v1/approver/enrollment", () => selfUnenroll()],
+  ];
+
+  it.each(shown)("%s carries the session beside the device token", async (_name, route, call) => {
+    const calls = server({ [route]: () => ({ status: 200, body: {} }) });
+    device();
+    await call();
+    expect(calls.map((c) => [c.bearer, c.session])).toEqual([["tok_old", "ses_1"]]);
+  });
+
+  it.each(shown)("%s makes no call without a session", async (_name, route, call) => {
+    const calls = server({ [route]: () => ({ status: 200, body: {} }) });
+    const d = device();
+    signedIn.token = null;
+    await expect(call()).rejects.toMatchObject({ status: 401, code: "session_required", message: SAYS });
+    expect(calls).toHaveLength(0);
+    expect(d.stored).not.toHaveBeenCalled();
+  });
+
+  it.each(alone)("%s goes out without the session, signed in or not", async (_name, route, call) => {
+    const calls = server({ [route]: () => ({ status: 204 }) });
+    device();
+    await call();
+    signedIn.token = null;
+    await call();
+    expect(calls.map((c) => [c.bearer, c.session])).toEqual([["tok_old", undefined], ["tok_old", undefined]]);
+  });
+
+  it.each(shown)("%s ends the session in this tab on session_required and keeps the key", async (_name, route, call) => {
+    const calls = server({ [route]: () => ({ status: 401, body: { code: "session_required", error: SAYS } }) });
+    const d = device();
+    await expect(call()).rejects.toMatchObject({ status: 401, code: "session_required", revoked: false });
+    expect(vi.mocked(session.lose).mock.calls).toEqual([[SAYS, "ses_1"]]);
+    expect(d.onRevoked).not.toHaveBeenCalled();
+    expect(d.onOtherUser).not.toHaveBeenCalled();
+    expect(d.sign).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each(shown)("%s tells the shell of another person's browser on session_other_user, and keeps the session and the key", async (_name, route, call) => {
+    const calls = server({ [route]: () => ({ status: 403, body: { code: "session_other_user", error: OTHER } }) });
+    const d = device();
+    await expect(call()).rejects.toMatchObject({ status: 403, code: "session_other_user", message: OTHER });
+    expect(d.onOtherUser).toHaveBeenCalledTimes(1);
+    expect(session.lose).not.toHaveBeenCalled();
+    expect(d.onRevoked).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  // The person who set the browser up is disabled or locked. Straza judges
+  // the device first and never says whose session it is, so the renewal of
+  // the session tells: it succeeds for somebody else, and for that person
+  // it ends the session.
+  it.each(shown)("%s takes user_inactive for another person's browser once the session renewed", async (_name, route, call) => {
+    const calls = server({ [route]: () => ({ status: 401, body: { code: "user_inactive", error: "user is not active" } }) });
+    const d = device();
+    await expect(call()).rejects.toMatchObject({ status: 403, code: "session_other_user", message: OTHER });
+    expect(d.onOtherUser).toHaveBeenCalledTimes(1);
+    expect(session.refresh).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(session.refresh).mock.invocationCallOrder[0]).toBeLessThan(d.onOtherUser.mock.invocationCallOrder[0]);
+    expect(session.lose).not.toHaveBeenCalled();
+    expect(d.onRevoked).not.toHaveBeenCalled();
+    expect(calls).toHaveLength(1);
+  });
+
+  it.each(shown)("%s ends as signed out when the renewal ends the session, and is nobody else's browser", async (_name, route, call) => {
+    server({ [route]: () => ({ status: 401, body: { code: "user_inactive", error: "user is not active" } }) });
+    vi.mocked(session.refresh).mockImplementation(async () => { signedIn.token = null; throw new ApiError("this device or user has been revoked", 403); });
+    const d = device();
+    await expect(call()).rejects.toMatchObject({ status: 401, code: "session_required" });
+    expect(d.onOtherUser).not.toHaveBeenCalled();
+    expect(d.onRevoked).not.toHaveBeenCalled();
+  });
+
+  it.each<[string, ApiError]>([["does not reach Straza", new ApiError("unreachable", 0, true)], ["meets an outage", new ApiError("Straza is temporarily unavailable", 503)]])(
+    "changes nothing when the renewal %s, and asks again at the next call", async (_name, why) => {
+      server({ "GET /v1/approver/pending": () => ({ status: 401, body: { code: "user_inactive", error: "user is not active" } }) });
+      vi.mocked(session.refresh).mockRejectedValue(why);
+      const d = device();
+      for (let i = 1; i <= 2; i++) {
+        await expect(pending("mine")).rejects.toMatchObject({ status: 503, code: "service_unavailable" });
+        expect(session.refresh).toHaveBeenCalledTimes(i);
+      }
+      expect(d.onOtherUser).not.toHaveBeenCalled();
+      expect(session.lose).not.toHaveBeenCalled();
+      expect(signedIn.token).toBe("ses_1");
+    });
+
+  it("renews no session for user_inactive once the person signed out", async () => {
+    server({ "GET /v1/approver/pending": () => { signedIn.token = null; return { status: 401, body: { code: "user_inactive", error: "user is not active" } }; } });
+    const d = device();
+    await expect(pending("mine")).rejects.toMatchObject({ status: 401, code: "session_required" });
+    expect(session.refresh).not.toHaveBeenCalled();
+    expect(d.onOtherUser).not.toHaveBeenCalled();
+  });
+
+  it.each(["/v1/approver/refresh/challenge", "/v1/approver/refresh"])("takes user_inactive at %s for another person's browser too", async (refused) => {
+    server({
+      "GET /v1/approver/pending": () => ({ status: 401, body: { code: "token_expired", error: "expired" } }),
+      "POST /v1/approver/refresh/challenge": () => ({ status: 200, body: { challenge: "chal_r" } }),
+      ["POST " + refused]: () => ({ status: 401, body: { code: "user_inactive", error: "user is not active" } }),
+    });
+    const d = device();
+    await expect(pending("mine")).rejects.toMatchObject({ status: 403, code: "session_other_user", message: OTHER });
+    expect(d.onOtherUser).toHaveBeenCalledTimes(1);
+    expect(d.onRevoked).not.toHaveBeenCalled();
+    expect(session.lose).not.toHaveBeenCalled();
+  });
+
+  it("leaves user_inactive of a call without the session as it is", async () => {
+    server({ "PUT /v1/approver/push": () => ({ status: 401, body: { code: "user_inactive", error: "user is not active" } }) });
+    const d = device();
+    await expect(pushRegister({})).rejects.toMatchObject({ status: 401, code: "user_inactive" });
+    expect(session.refresh).not.toHaveBeenCalled();
+    expect(d.onOtherUser).not.toHaveBeenCalled();
+  });
+
+  it("drops a device it does not keep with that device's own token, and lets a failure be", async () => {
+    const calls = server({ "DELETE /v1/approver/enrollment": () => ({ status: 204 }) });
+    device();
+    await dropDevice("tok_new_device");
+    expect(calls.map((c) => [c.method, c.path, c.bearer, c.session])).toEqual([["DELETE", "/v1/approver/enrollment", "tok_new_device", undefined]]);
+    vi.stubGlobal("fetch", vi.fn(async () => { throw new TypeError("network"); }));
+    await expect(dropDevice("tok_new_device")).resolves.toBeUndefined();
+  });
+
+  it.each(shown)("%s is not sent again when the person signs out while the device token is renewed", async (_name, route, call) => {
+    const calls = server({
+      [route]: () => ({ status: 401, body: { code: "token_expired", error: "expired" } }),
+      "POST /v1/approver/refresh/challenge": () => ({ status: 200, body: { challenge: "chal_r" } }),
+      "POST /v1/approver/refresh": () => { signedIn.token = null; return { status: 200, body: { device_token: "tok_new", expires_in: 60 } }; },
+    });
+    device();
+    await expect(call()).rejects.toMatchObject({ status: 401, code: "session_required" });
+    expect(calls.map((c) => c.path.split("?")[0])).toEqual([route.split(" ")[1], "/v1/approver/refresh/challenge", "/v1/approver/refresh"]);
+  });
+
+  it("sends the session again after the device token was renewed", async () => {
+    const calls = server({
+      "GET /v1/approver/pending": (c) => (c.bearer === "tok_old" ? { status: 401, body: { code: "token_expired", error: "expired" } } : { status: 200, body: [] }),
+      "POST /v1/approver/refresh/challenge": () => ({ status: 200, body: { challenge: "chal_r" } }),
+      "POST /v1/approver/refresh": () => ({ status: 200, body: { device_token: "tok_new", expires_in: 60 } }),
+    });
+    device();
+    await pending("mine");
+    expect(calls.map((c) => [c.path.split("?")[0], c.session])).toEqual([
+      ["/v1/approver/pending", "ses_1"],
+      ["/v1/approver/refresh/challenge", undefined],
+      ["/v1/approver/refresh", undefined],
+      ["/v1/approver/pending", "ses_1"],
+    ]);
   });
 });
 

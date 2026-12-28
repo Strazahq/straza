@@ -1,0 +1,39 @@
+# INVALID: picture_send names no tool whose answer holds the address, so the
+# platform could not tell an address the API handed out from one that a
+# stranger made at the same storage host (revision 18). The API and its texts
+# are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: gallery
+server:
+  name: example/gallery
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://api.gallery.example
+      tools:
+        - name: picture_reserve
+          access: write
+          description: Reserves the upload of a picture and answers the address that takes it.
+          request: {method: POST, path: /v1/pictures}
+        - name: picture_send
+          access: write
+          description: Sends the picture to the address that picture_reserve answered.
+          request:
+            method: PUT
+            encoding: raw
+            address:
+              hosts: ['*.uploads.example.net']
+          body:
+            type: string
+            description: The picture.
+            x-straza-file: {types: [image/png, image/jpeg], maxBytes: 20000000}
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

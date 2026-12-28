@@ -17,6 +17,7 @@ import (
 	"github.com/strazahq/straza/internal/audit"
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/ctl"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/store"
 	"github.com/strazahq/straza/internal/store/storetest"
@@ -386,7 +387,7 @@ func TestAuditListRetypedRecord(t *testing.T) {
 // sentence that says what to do.
 func TestFileAuditTypesAtStart(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,
@@ -544,7 +545,7 @@ func TestAuditListSaysWhenAPageWasCut(t *testing.T) {
 func TestFileAuditTypesSaysWhatItWaitsFor(t *testing.T) {
 	t.Parallel()
 	var cfg config.Config
-	const notice = "Filing the existing audit records under their type. This runs once after an upgrade, and strazad listens when it is done."
+	const notice = "Filing the existing audit records under their type, or waiting for another strazad process that is writing the audit trail. strazad listens when this is done."
 	t.Run("a long filing", func(t *testing.T) {
 		buf := &syncBuffer{}
 		release := make(chan struct{})

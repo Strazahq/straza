@@ -61,11 +61,13 @@ func printRisks(w io.Writer, risks []ctl.DraftFinding) {
 
 // printFindings prints one verdict line per finding: two spaces, the class
 // word, the object when the line has one, and the sentence with its fix.
+// Under a line that folds the rules of a set, it names those rules, indented.
 // Under a line whose document number places maps, it says where the
 // document or text the line refuses sits, such as the second document of
 // github.yaml, a Role named deploy. Under a risk or a warning whose before
-// and after words differ, it prints each side the finding has, indented.
-// The server never puts a value in those words.
+// and after words differ, it prints each side the finding has, indented,
+// and one line for each tool under a risk of tools that send files, with its
+// note. The server never puts a value in those words.
 func printFindings(w io.Writer, word string, findings []ctl.DraftFinding, places map[int]string) {
 	for _, f := range findings {
 		line := fmt.Sprintf("  %-9s ", word)
@@ -76,8 +78,20 @@ func printFindings(w io.Writer, word string, findings []ctl.DraftFinding, places
 		}
 		line += lineText(f)
 		fmt.Fprintln(w, line)
+		if len(f.Rules) > 0 {
+			fmt.Fprintf(w, "            Rules: %s\n", strings.Join(f.Rules, ", "))
+		}
 		if where := places[f.Document]; where != "" {
 			fmt.Fprintf(w, "  in %s\n", where)
+		}
+		if len(f.Files) > 0 {
+			for _, tool := range strings.Split(f.After, "; ") {
+				fmt.Fprintf(w, "            %s\n", tool)
+			}
+			if f.Note != "" {
+				fmt.Fprintf(w, "            %s\n", f.Note)
+			}
+			continue
 		}
 		if (f.Class == "risk" || f.Class == "warning") && f.Before != f.After {
 			if f.Before != "" {

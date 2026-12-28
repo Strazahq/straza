@@ -33,6 +33,26 @@ func TestVerdictLineShowsBeforeAndAfter(t *testing.T) {
 		{"a refusal never shows them", "refused",
 			ctl.DraftFinding{Class: "refused", Object: "App/wiki", Sentence: "App/wiki changed after this draft was checked.", Before: "a", After: "b"},
 			"  refused   App/wiki changed after this draft was checked.\n"},
+		{"a folded line names its rules under its sentence", "widens",
+			ctl.DraftFinding{Class: "risk", Object: "PolicySet/codex", Sentence: "These rules of codex allow calls on managed machines that this deployment denies by default.",
+				Rules: []string{"codex-agent-discovery", "codex-agent-control", "codex-time"}, After: "codex-agent-control: shell.exec; codex-agent-discovery: shell.exec; codex-time: shell.exec"},
+			"  widens    PolicySet/codex These rules of codex allow calls on managed machines that this deployment denies by default.\n" +
+				"            Rules: codex-agent-discovery, codex-agent-control, codex-time\n" +
+				"            after:  codex-agent-control: shell.exec; codex-agent-discovery: shell.exec; codex-time: shell.exec\n"},
+		{"one rule prints no rules line", "widens",
+			ctl.DraftFinding{Class: "risk", Object: "PolicySet/codex", Sentence: "Rule codex-time of codex allows shell commands on managed machines. This deployment denies those calls by default.",
+				Rules: []string{}, After: "codex-time: shell.exec"},
+			"  widens    PolicySet/codex Rule codex-time of codex allows shell commands on managed machines. This deployment denies those calls by default.\n" +
+				"            after:  codex-time: shell.exec\n"},
+		{"tools that send files print one line each and the note", "widens",
+			ctl.DraftFinding{Class: "risk", Object: "App/pics", Sentence: "2 tools send files from the agent's machine to api.example.com.", After: "a image/png up to 5 MB; b */* up to 5 MB",
+				Files: []ctl.DraftFile{{Tool: "a", Types: []string{"image/png"}, MaxBytes: 5_000_000}, {Tool: "b", Types: []string{"*/*"}, MaxBytes: 5_000_000}},
+				Note:  "Straza does not check what a file is where a tool takes every type."},
+			"  widens    App/pics 2 tools send files from the agent's machine to api.example.com.\n" +
+				"            a image/png up to 5 MB\n            b */* up to 5 MB\n            Straza does not check what a file is where a tool takes every type.\n"},
+		{"tools that send files of an older server print the after words", "widens",
+			ctl.DraftFinding{Class: "risk", Object: "App/pics", Sentence: "The tool a sends files from the agent's machine to api.example.com.", After: "a image/png up to 5 MB"},
+			"  widens    App/pics The tool a sends files from the agent's machine to api.example.com.\n            after:  a image/png up to 5 MB\n"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

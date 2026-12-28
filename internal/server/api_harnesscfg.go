@@ -22,8 +22,9 @@ import (
 // (spec/harness-config). At boot the server renders, signs, and
 // self-verifies the artifact matrix once, registers the hooks.* hashes into
 // the attestation expected-hash registry (additively: old rows stay allowed
-// until an operator retires them, which IS the stale-version policy), and
-// serves the documents from memory: no DB reads on this path.
+// until an operator retires them, which IS the stale-version policy, and a
+// hash retired while it was current stays retired, attestation_retired.go),
+// and serves the documents from memory: no DB reads on this path.
 // Unauthenticated in both profiles. The documents are rendered from the
 // build alone and carry no policy and no secret (hook commands, pins, the
 // credential-free proxy entry), every managed box writes them
@@ -62,6 +63,10 @@ func (a *App) buildHarnessConfigs(ctx context.Context) error {
 		return a.snapKeys.Public(ctx, k)
 	})
 
+	reg, err := a.readHashRegistry(ctx)
+	if err != nil {
+		return fmt.Errorf("read the hash registry: %w", err)
+	}
 	docs := make(map[string]harnessCfgDoc, len(harnessCfgHarnesses)*len(agentguard.SupportedGOOS))
 	hooksIdx := make(map[string]map[string]bool, len(harnessCfgHarnesses))
 	registered := 0
@@ -105,7 +110,7 @@ func (a *App) buildHarnessConfigs(ctx context.Context) error {
 				}
 			}
 
-			n, err := a.registerHarnessCfgHashes(ctx, doc)
+			n, err := a.registerHarnessCfgHashes(ctx, doc, reg)
 			if err != nil {
 				return fmt.Errorf("register %s/%s: %w", harness, goos, err)
 			}
@@ -117,17 +122,21 @@ func (a *App) buildHarnessConfigs(ctx context.Context) error {
 	if registered > 0 {
 		a.log.Info("harness-config hashes registered", "rows", registered, "renderedBy", version.Version)
 	}
+	if err := a.enforceRetirements(ctx, reg); err != nil {
+		return fmt.Errorf("remove a retired hash: %w", err)
+	}
 	return nil
 }
 
 // registerHarnessCfgHashes writes one document's hooks.* hashes into the
-// expected-hash registry, per exact GOOS/GOARCH. Conflicts are the steady
-// state (every boot re-registers idempotently, multi-pod included). The mcp
+// expected-hash registry, per exact GOOS/GOARCH. A hash that reg holds or
+// that is retired is left alone, which is the steady state, and a conflict
+// means that another pod registered it at the same moment. The mcp
 // artifact is served but deliberately NOT registered: it is not a measured
 // attestation artifact (verifyAttestation in attestation.go fails
 // closed on any registered-but-unreported artifact, so registering it would
 // drop every deployed managed fleet to att=none until clients measure it).
-func (a *App) registerHarnessCfgHashes(ctx context.Context, doc harnesscfg.Document) (int, error) {
+func (a *App) registerHarnessCfgHashes(ctx context.Context, doc harnesscfg.Document, reg hashRegistry) (int, error) {
 	created := 0
 	for _, art := range doc.Artifacts {
 		if !strings.HasPrefix(art.Name, "hooks.") {
@@ -135,10 +144,15 @@ func (a *App) registerHarnessCfgHashes(ctx context.Context, doc harnesscfg.Docum
 		}
 		for _, arch := range harnessCfgArches {
 			platform := doc.Platform + "/" + arch
-			_, err := a.store.AttestationHashes().Create(ctx, store.AttestationHash{
-				Artifact: art.Name, Harness: doc.Harness, Platform: platform,
-				Hash: art.ContentHash, Note: "harness-config render (strazad " + version.Version + ")",
-			})
+			row := store.AttestationHash{Artifact: art.Name, Harness: doc.Harness, Platform: platform,
+				Hash: art.ContentHash, Note: "harness-config render (strazad " + version.Version + ")"}
+			key := retiredHashKey(row)
+			_, held := reg.rows[key]
+			_, retired := reg.retired[key]
+			if held || retired {
+				continue
+			}
+			_, err := a.store.AttestationHashes().Create(ctx, row)
 			if errors.Is(err, store.ErrConflict) {
 				continue
 			}

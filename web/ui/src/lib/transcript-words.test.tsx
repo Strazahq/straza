@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Transcript } from "./api";
-import { captureLine, clockTime, conversationJSONL, conversationText, turnsLine } from "./transcript-words";
+import { captureLine, clockTime, conversationJSONL, conversationText, speaker } from "./transcript-words";
 import { dayOf } from "./words";
 
 const SESSION = "0199cf12-4b1e-7a3d-9f21-8c0b1e2d3a44";
@@ -20,7 +20,7 @@ describe("recording configuration", () => {
   it("explains that mixed recording modes depend on the policy", () => {
     const line = captureLine({ policy_sets: 2, mode: "mixed", retention_hours: 720, body_store: "s3" }, false);
     expect(line.text).toContain("word for word or with secrets masked, depending on the policy");
-    expect(line.text).toBe("2 live policies record sessions, word for word or with secrets masked, depending on the policy. Recorded messages are deleted after 30 d. Message bodies are stored in S3.");
+    expect(line.text).toBe("2 live policies record sessions, word for word or with secrets masked, depending on the policy. Recorded messages are deleted after 30 d. The text is stored in S3.");
   });
 });
 
@@ -50,14 +50,22 @@ describe("the day of a stamp", () => {
   });
 });
 
-describe("the span sentence of a conversation", () => {
+describe("who a turn names", () => {
   it.each([
-    ["one day names the day once", JOE, 6, "2026-09-12T10:20:04Z", "2026-09-12T10:45:00Z", JOE + ". 6 turns on 2026-09-12 from 10:20:04 to 10:45:00."],
-    ["one turn is singular", JOE, 1, "2026-09-12T10:20:04Z", "2026-09-12T10:20:04Z", JOE + ". 1 turn on 2026-09-12 from 10:20:04 to 10:20:04."],
-    ["across midnight names both stamps", JOE, 3, "2026-09-11T23:50:01Z", "2026-09-12T00:03:00Z", JOE + ". 3 turns from 2026-09-11 23:50:01 to 2026-09-12 00:03:00."],
-    ["an unnamed user says so", undefined, 2, "2026-09-12T10:20:04Z", "2026-09-12T10:45:00Z", "The user is not named. 2 turns on 2026-09-12 from 10:20:04 to 10:45:00."],
-  ])("%s", (_name, username, n, from, to, want) => {
-    expect(turnsLine(username, n, from, to)).toBe(want);
+    ["the person's prompt", { kind: "prompt" }, JOE],
+    ["a prompt with an empty type", { kind: "prompt", agent_type: "" }, JOE],
+    ["a subagent's task", { kind: "prompt", agent_type: "researcher" }, "Task for researcher"],
+    ["the main agent's reply", { kind: "reply" }, "assistant"],
+    ["a subagent's reply", { kind: "reply", agent_type: "researcher" }, "assistant · researcher"],
+  ])("%s", (_name, turn, who) => {
+    expect(speaker(turn, JOE)).toBe(who);
+  });
+
+  it("names a subagent's task in the plain text export and never the person", () => {
+    const text = conversationText({ session_id: SESSION, username: JOE, turns: [
+      { at: "2026-09-12T10:20:04Z", kind: "prompt", mode: "redact", content: "Read file a.", content_hash: "sha256:aa04", agent_type: "researcher" },
+    ] });
+    expect(text.split("\n").slice(4, 6)).toEqual(["[2026-09-12 10:20:04 UTC] Task for researcher:", "Read file a."]);
   });
 });
 
@@ -81,7 +89,7 @@ describe("the plain text export", () => {
     const verbatim = { ...across, turns: across.turns.map((t) => ({ ...t, mode: "verbatim" })) };
     expect(conversationText(verbatim).split("\n")[2]).toBe("Word for word. 3 turns from 2026-09-11 23:50:01 UTC to 2026-09-12 00:03:00 UTC.");
     const empty = conversationText({ session_id: SESSION, turns: [] }).split("\n");
-    expect(empty.slice(0, 3)).toEqual(["Session " + SESSION, "User: not named", "No recorded turns: recording is off for this session's policy, or nothing was said."]);
+    expect(empty.slice(0, 3)).toEqual(["Session " + SESSION, "User: not named", "Nothing is recorded. No policy records this session, or nothing was said."]);
   });
 });
 

@@ -2,6 +2,7 @@ package events
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -76,13 +77,20 @@ func (b *Bus) DeadLetterConsumer(ctx context.Context, key string) (jetstream.Con
 }
 
 // DeleteDeadLetter removes one parked record by its stream sequence: the
-// durable "replayed, done" mark.
+// durable "replayed, done" mark. One that is gone already, because the
+// retention or another replay deleted it, is no error.
 func (b *Bus) DeleteDeadLetter(ctx context.Context, seq uint64) error {
 	s, err := b.js.Stream(ctx, deadLetterStream)
 	if err != nil {
 		return fmt.Errorf("events: dead-letter stream: %w", err)
 	}
-	if err := s.DeleteMsg(ctx, seq); err != nil {
+	err = s.DeleteMsg(ctx, seq)
+	if errors.Is(err, jetstream.ErrMsgDeleteUnsuccessful) {
+		if _, gone := s.GetMsg(ctx, seq); errors.Is(gone, jetstream.ErrMsgNotFound) {
+			return nil
+		}
+	}
+	if err != nil {
 		return fmt.Errorf("events: delete dead-letter %d: %w", seq, err)
 	}
 	return nil

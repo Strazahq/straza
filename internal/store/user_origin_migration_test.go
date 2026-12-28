@@ -56,9 +56,12 @@ func TestUserOriginMigration(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Devices.Create: %v", err)
 		}
-		session, err := s.Sessions().Create(ctx, Session{UserID: person.ID, HarnessName: "claude-code"})
-		if err != nil {
-			t.Fatalf("Sessions.Create: %v", err)
+		// The session store reads and writes columns of later migrations, so
+		// below 45 the row is written and read in SQL.
+		const session = "ses-origin"
+		if _, err := sq.exec(ctx, `INSERT INTO sessions (id, user_id, harness_name, status, started_at, last_seen)
+			VALUES ($1, $2, 'claude-code', 'active', $3, $4)`, session, person.ID, sq.tArg(now()), sq.tArg(now())); err != nil {
+			t.Fatalf("insert a session below 45: %v", err)
 		}
 		gone, err := s.Users().Create(ctx, User{Username: "gone", ExternalID: "ext-gone"})
 		if err != nil {
@@ -83,7 +86,7 @@ func TestUserOriginMigration(t *testing.T) {
 		if got, err := s.Devices().GetByID(ctx, device.ID); err != nil || got.UserID != person.ID {
 			t.Errorf("the device after the move up = %+v, %v; want it kept", got, err)
 		}
-		if got, err := s.Sessions().GetByID(ctx, session.ID); err != nil || got.UserID != person.ID {
+		if got, err := s.Sessions().GetByID(ctx, session); err != nil || got.UserID != person.ID {
 			t.Errorf("the session after the move up = %+v, %v; want it kept", got, err)
 		}
 		if _, err := s.Users().GetByID(ctx, gone.ID); !errors.Is(err, ErrNotFound) {
@@ -124,8 +127,9 @@ func TestUserOriginMigration(t *testing.T) {
 		if got, err := s.Users().GetByID(ctx, person.ID); err != nil || got.Origin != OriginSCIM {
 			t.Errorf("ada after the move down = %+v, %v; want origin scim", got, err)
 		}
-		if got, err := s.Sessions().GetByID(ctx, session.ID); err != nil || got.UserID != person.ID {
-			t.Errorf("the session after the move down = %+v, %v; want it kept", got, err)
+		var owner string
+		if err := sq.queryRow(ctx, `SELECT user_id FROM sessions WHERE id = $1`, session).Scan(&owner); err != nil || owner != person.ID {
+			t.Errorf("the session after the move down belongs to %q, %v; want it kept", owner, err)
 		}
 		if got, err := s.Devices().GetByID(ctx, device.ID); err != nil || got.UserID != person.ID {
 			t.Errorf("the device after the move down = %+v, %v; want it kept", got, err)

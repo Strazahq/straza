@@ -171,8 +171,16 @@ func TestWholeRequestID(t *testing.T) {
 func TestWholeRequestIDAllocatesNothing(t *testing.T) {
 	body := []byte(`{"jsonrpc":"2.0","method":"ping","params":{"pad":` + emptyListsNested(62, 1<<20) + `},"` + "\\" + `u0069d":"call-9"}`)
 	var got []byte
-	if n := testing.AllocsPerRun(10, func() { got = wholeRequestID(body) }); n != 0 {
-		t.Errorf("wholeRequestID allocated %v times, want 0", n)
+	// AllocsPerRun counts every allocation of the process, and goroutines of
+	// other tests in this binary allocate too. An allocation of
+	// wholeRequestID itself shows in every round, so one clean round proves
+	// there is none.
+	n := 1.0
+	for round := 0; round < 5 && n != 0; round++ {
+		n = testing.AllocsPerRun(10, func() { got = wholeRequestID(body) })
+	}
+	if n != 0 {
+		t.Errorf("wholeRequestID allocated %v times in each of 5 rounds, want 0", n)
 	}
 	if string(got) != `"call-9"` {
 		t.Errorf("id = %q, want \"call-9\"", got)

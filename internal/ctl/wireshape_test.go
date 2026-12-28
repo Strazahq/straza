@@ -363,10 +363,11 @@ func TestAdminWrapperWireShapes(t *testing.T) {
 		{
 			// Path-escaping pin: a raw id must not smuggle path segments.
 			name:    "SessionTranscript",
-			respond: `{"session_id":"ses one","username":"bob","turns":[{"kind":"prompt","content":"hi"}]}`,
+			respond: `{"session_id":"ses one","username":"bob","turns":[{"kind":"reply","content":"Hm. Hi","agent_type":"researcher","agent_id":"agent-a","answer_at":4}]}`,
 			call: func() (bool, error) {
 				tr, err := c.SessionTranscript(ctx, "ses one")
-				return tr.Username == "bob" && len(tr.Turns) == 1, err
+				return tr.Username == "bob" && len(tr.Turns) == 1 && tr.Turns[0].AgentType == "researcher" &&
+					tr.Turns[0].AgentID == "agent-a" && tr.Turns[0].AnswerAt == 4, err
 			},
 			method: http.MethodGet, uri: "/v1/admin/sessions/ses%20one/transcript",
 		},
@@ -514,13 +515,15 @@ func TestAdminWrapperWireShapes(t *testing.T) {
 		},
 		{
 			name: "ApproverDevices",
-			respond: `[{"id":"apd_1","user_id":"u1","username":"kim","name":"kim-pixel","platform":"android","push_routes":1,"app_version":"0.1.27","app_build":29},` +
+			respond: `[{"id":"apd_1","user_id":"u1","username":"kim","name":"kim-pixel","platform":"android","push_routes":1,"app_version":"0.1.31","app_build":39,"state":"allowed","can_confirm":true},` +
+				`{"id":"apd_3","user_id":"u1","username":"kim","name":"kim-iphone","platform":"ios","push_routes":0,"app_version":"0.1.30","app_build":38,"state":"allowed","can_confirm":false},` +
 				`{"id":"apd_2","user_id":"u2","username":"lee","name":"lee-phone","platform":"android","push_routes":0}]`,
 			call: func() (bool, error) {
 				devs, err := c.ApproverDevices(ctx, "")
-				return len(devs) == 2 && devs[0].ID == "apd_1" && devs[0].PushRoutes == 1 &&
-					devs[0].AppVersion == "0.1.27" && devs[0].AppBuild == 29 &&
-					devs[1].AppVersion == "" && devs[1].AppBuild == 0, err
+				return len(devs) == 3 && devs[0].ID == "apd_1" && devs[0].PushRoutes == 1 &&
+					devs[0].AppVersion == "0.1.31" && devs[0].AppBuild == 39 && devs[0].CanConfirm &&
+					devs[1].AppBuild == 38 && !devs[1].CanConfirm &&
+					devs[2].AppVersion == "" && devs[2].AppBuild == 0 && !devs[2].CanConfirm, err
 			},
 			method: http.MethodGet, uri: "/v1/admin/approvers",
 		},

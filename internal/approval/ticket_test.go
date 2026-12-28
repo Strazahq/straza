@@ -31,7 +31,7 @@ func (h *harness) seedGrant(t *testing.T, userID, argvHash string, grantExp time
 		SessionID: "planning-sess", UserID: userID, Username: "nova", RuleID: "r-1",
 		SetName: "guardrails", ArgvHash: argvHash, Lane: "hook",
 		Summary: "mcp.call midpoint:disable_user", Class: "ticket", State: "approved",
-		DecidedBy: "u-appr", DecidedByName: "Ada Approver",
+		ApproverRoles: ticketSpec().Roles, DecidedBy: h.seedUser(t, "ada").ID, DecidedByName: "Ada Approver",
 		CreatedAt: now.Add(-time.Minute), ExpiresAt: now.Add(24 * time.Hour),
 		GrantExpiresAt: &grantExp,
 	})
@@ -84,7 +84,7 @@ func TestRequestCreatesTicket(t *testing.T) {
 // TestTicketRequestApproveConsumeEndToEnd is the real-flow proof:
 // Request(ticket) → Decide(approved) → ConsumeGrant, with NO seeded grant
 // rows. Unless Decide materializes approvals.grant_expires_at at decision
-// time, FindConsumableGrant never matches (grant_expires_at NULL, and
+// time, FindConsumableGrants never matches (grant_expires_at NULL, and
 // NULL > now is false) and the approved ticket is permanently un-consumable.
 func TestTicketRequestApproveConsumeEndToEnd(t *testing.T) {
 	h := newHarness(t)
@@ -99,7 +99,7 @@ func TestTicketRequestApproveConsumeEndToEnd(t *testing.T) {
 	}
 	// A pending ticket is never consumable: the grant only materializes on
 	// approval (the "no grant yet" invariant).
-	if _, ok, err := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "s-1"); ok || err != nil {
+	if _, ok, err := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "s-1", ticketSpec(), false); ok || err != nil {
 		t.Fatalf("pending ticket consume = ok:%v err:%v, want (false,nil)", ok, err)
 	}
 
@@ -123,7 +123,7 @@ func TestTicketRequestApproveConsumeEndToEnd(t *testing.T) {
 	}
 
 	// With no seeded rows, the just-approved ticket is consumable.
-	got, ok, err := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "exec-sess")
+	got, ok, err := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "exec-sess", ticketSpec(), false)
 	if err != nil || !ok {
 		t.Fatalf("approved-ticket consume = ok:%v err:%v, want ok (Phase 2b fix)", ok, err)
 	}
@@ -131,7 +131,7 @@ func TestTicketRequestApproveConsumeEndToEnd(t *testing.T) {
 		t.Errorf("consumed %s, want the approved ticket %s", got.ID, rec.ID)
 	}
 	// Single-use: the second retry finds nothing.
-	if _, ok, _ := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "exec-sess-2"); ok {
+	if _, ok, _ := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "exec-sess-2", ticketSpec(), false); ok {
 		t.Error("grant must be single-use")
 	}
 }
@@ -145,14 +145,14 @@ func TestConsumeGrantSingleUse(t *testing.T) {
 	grantExp := time.Now().UTC().Add(time.Hour)
 	g := h.seedGrant(t, "u-req", "sha256:deploy", grantExp)
 
-	rec, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-A")
+	rec, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-A", ticketSpec(), false)
 	if err != nil || !ok {
 		t.Fatalf("first consume = ok:%v err:%v (want ok)", ok, err)
 	}
 	if rec.ID != g.ID {
 		t.Errorf("consumed %s, want %s", rec.ID, g.ID)
 	}
-	if _, ok, _ := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-B"); ok {
+	if _, ok, _ := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-B", ticketSpec(), false); ok {
 		t.Error("grant must be single-use")
 	}
 	assertAudit(t, h.st, "consumed", "approved")
@@ -168,7 +168,7 @@ func TestConsumeGrantCrossSession(t *testing.T) {
 	grantExp := time.Now().UTC().Add(time.Hour)
 	h.seedGrant(t, "u-req", "sha256:deploy", grantExp) // seeded under "planning-sess"
 
-	_, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "fresh-execution-session")
+	_, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "fresh-execution-session", ticketSpec(), false)
 	if err != nil || !ok {
 		t.Fatalf("cross-session consume = ok:%v err:%v (want ok)", ok, err)
 	}
@@ -198,11 +198,11 @@ func TestConsumeGrantBindsRule(t *testing.T) {
 			h := newHarness(t)
 			g := h.seedGrant(t, "u-req", "sha256:deploy", time.Now().UTC().Add(row.window))
 			if row.used {
-				if _, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-0"); !ok || err != nil {
+				if _, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-0", ticketSpec(), false); !ok || err != nil {
 					t.Fatalf("first use = %v, %v", ok, err)
 				}
 			}
-			rec, ok, err := h.svc.ConsumeGrant(ctx, row.user, "guardrails", row.rule, "sha256:deploy", "sess-1")
+			rec, ok, err := h.svc.ConsumeGrant(ctx, row.user, "guardrails", row.rule, "sha256:deploy", "sess-1", ticketSpec(), false)
 			if err != nil || ok != row.want || (ok && rec.ID != g.ID) {
 				t.Fatalf("ConsumeGrant = %s, %v, %v, want the grant %s used=%v", rec.ID, ok, err, g.ID, row.want)
 			}
@@ -211,13 +211,13 @@ func TestConsumeGrantBindsRule(t *testing.T) {
 
 	h := newHarness(t)
 	g := h.seedGrant(t, "u-req", "sha256:deploy", time.Now().UTC().Add(time.Hour))
-	if _, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-2", "sha256:deploy", "sess-1"); ok || err != nil {
+	if _, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-2", "sha256:deploy", "sess-1", ticketSpec(), false); ok || err != nil {
 		t.Fatalf("use under another rule = %v, %v, want nothing", ok, err)
 	}
 	if n := countAuditPhase(t, h.st, "consumed"); n != 0 {
 		t.Fatalf("consumed records after a miss = %d, want 0", n)
 	}
-	rec, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-2")
+	rec, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess-2", ticketSpec(), false)
 	if err != nil || !ok || rec.ID != g.ID {
 		t.Fatalf("use under its own rule = %s, %v, %v, want the grant %s", rec.ID, ok, err, g.ID)
 	}
@@ -401,7 +401,7 @@ func TestConsumeGrantExpiredDeniesFinal(t *testing.T) {
 	past := time.Now().UTC().Add(-time.Minute)
 	h.seedGrant(t, "u-req", "sha256:deploy", past)
 
-	if _, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess"); ok || err != nil {
+	if _, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess", ticketSpec(), false); ok || err != nil {
 		t.Errorf("expired grant consume = ok:%v err:%v, want (false,nil)", ok, err)
 	}
 }
@@ -423,7 +423,7 @@ func TestConsumeGrantRace(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess")
+			_, ok, err := h.svc.ConsumeGrant(ctx, "u-req", "guardrails", "r-1", "sha256:deploy", "sess", ticketSpec(), false)
 			if err != nil {
 				t.Errorf("ConsumeGrant err: %v", err)
 			}
@@ -520,7 +520,7 @@ func TestTicketAuditSequence(t *testing.T) {
 	// A live grant for the same user+fingerprint is cashed on a later retry.
 	grantExp := time.Now().UTC().Add(time.Hour)
 	h.seedGrant(t, requester.ID, "sha256:k1", grantExp)
-	if _, ok, err := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "s-1"); err != nil || !ok {
+	if _, ok, err := h.svc.ConsumeGrant(ctx, requester.ID, "guardrails", "r-1", "sha256:k1", "s-1", ticketSpec(), false); err != nil || !ok {
 		t.Fatalf("consume = ok:%v err:%v", ok, err)
 	}
 	assertAudit(t, h.st, "consumed", "approved")

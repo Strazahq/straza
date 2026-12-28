@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { KindChip, RoleTag, SponsorName, StateChips, Waiting } from "./user-parts";
-import type { LockRow } from "@/lib/api";
+import type { LockRow, UserRow } from "@/lib/api";
 import { navigate } from "@/lib/router";
+import { NOT_GOVERNED, NOT_GOVERNED_WHY } from "@/lib/user-words";
 
 vi.mock("@/lib/router", async (orig) => ({ ...(await orig<typeof import("@/lib/router")>()), navigate: vi.fn() }));
 
@@ -21,8 +22,27 @@ describe("the parts of a user's page", () => {
     ["a user both disabled and locked", { status: "disabled", locks: [lock("scim", "deactivated via SCIM"), lock("admin", "incident")] }, ["disabled", "locked"]],
     ["a status Straza does not know", { status: "pending", locks: [] }, ["pending"]],
   ])("reads the state of %s", (_name, user, want) => {
-    render(<StateChips user={user} />);
+    render(<StateChips user={{ kind: "human", ...user }} />);
     expect(states()).toEqual(want);
+  });
+
+  it.each<[string, Partial<UserRow>, string[], boolean]>([
+    ["an agent that cannot start a session", { can_start_session: false }, ["active"], true],
+    ["an agent with no type that cannot start a session", { user_type: undefined, can_start_session: false }, ["active"], true],
+    ["an agent that can start a session", { can_start_session: true }, ["active"], false],
+    ["an agent of a server that does not send the field", {}, ["active"], false],
+    ["a locked agent that cannot start a session", { can_start_session: false, locks: [lock("admin", "incident")] }, ["locked"], true],
+    ["a disabled agent, which shows its state alone", { can_start_session: false, status: "disabled" }, ["disabled"], false],
+    ["an agent a disable in Straza still holds", { can_start_session: false, locks: [lock("admin-disable", "user disabled by admin")] }, ["disabled"], false],
+    ["an agent with a status Straza does not know", { can_start_session: false, status: "pending" }, ["pending"], false],
+    ["a service that cannot start a session", { user_type: "service", can_start_session: false }, ["active"], false],
+    ["a person", { kind: "human", user_type: undefined }, ["active"], false],
+  ])("marks %s with not governed beside its state, or leaves it out", (_name, extra, want, marked) => {
+    render(<StateChips user={{ kind: "nhi", user_type: "agent", status: "active", locks: [], ...extra }} />);
+    expect(states()).toEqual(want);
+    const chip = document.querySelector("[data-not-governed]");
+    expect(chip !== null).toBe(marked);
+    if (chip) expect([chip.textContent, chip.getAttribute("data-tone"), chip.getAttribute("title")]).toEqual([NOT_GOVERNED, "warn", NOT_GOVERNED_WHY]);
   });
 
   it.each<[string, { kind: string; user_type?: string }, string, string]>([

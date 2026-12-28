@@ -14,7 +14,7 @@ import { type Built, RoleSaves, liveExport } from "@/components/role-saves";
 import { coversKey, coversOf, listed, partial, pinnedOf, uncovered } from "@/lib/access-covers";
 import { COVERS_HEAD, coversCell, missingCovers, onWhich, todayCount } from "@/lib/access-object-words";
 import { type Plan, emptyPlan, grantMatchers, sameRules } from "@/lib/access-plan";
-import { type AccessRead, accessRead, mayWritePolicy, retires } from "@/lib/access-read";
+import { type AccessRead, accessRead, mayEditAccess, retires } from "@/lib/access-read";
 import { type ApiError, type AppRow, type BindingRow, type ObjectsBlock, type PreviewEntry, type RoleRow, type ToolRow, appObjects, catalogPreview, getPolicy, listRoles, query, removeBinding } from "@/lib/api";
 import { type GrantInput, storedRules } from "@/lib/grant-commit";
 import { put } from "@/lib/handoff";
@@ -62,6 +62,7 @@ import {
   toolsWords,
 } from "@/lib/role-words";
 import { refused } from "@/lib/say";
+import { mayChange, mayWrite } from "@/lib/session";
 import { cn } from "@/lib/utils";
 import { relTimeText } from "@/lib/words";
 
@@ -184,7 +185,7 @@ export function RoleAccess({ role, bindings, apps, tools, sheetOpen, onSheetOpen
   // A session that may not publish policy changes the tools and reads the
   // Policy column. Only a global admin gives a role its server owns the
   // glob, since the server refuses it from anyone else.
-  const readOnly = open && !mayWritePolicy();
+  const readOnly = open && !mayWrite("policy");
   const namesOnly = !!role.server && !globalAdmin;
 
   // The previews are one read per server: what a session holding the role
@@ -281,7 +282,7 @@ export function RoleAccess({ role, bindings, apps, tools, sheetOpen, onSheetOpen
   // tools question, so a row naming every tool opens as ticks it can change.
   const seed = (r: AccessRead) => {
     setRead(r);
-    setPlan(!mayWritePolicy() && r.initial.reach === "today" ? { ...r.initial, reach: "tick" } : r.initial);
+    setPlan(!mayWrite("policy") && r.initial.reach === "today" ? { ...r.initial, reach: "tick" } : r.initial);
   };
 
   const close = () => {
@@ -445,18 +446,22 @@ export function RoleAccess({ role, bindings, apps, tools, sheetOpen, onSheetOpen
                     )}
                     <TableCell className="whitespace-normal"><PolicyCell summary={summary} kinds={kinds} /></TableCell>
                     <TableCell className="text-right whitespace-nowrap">
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button variant="ghost" size="icon-xs" aria-label={EDIT_ACCESS} onClick={() => void openEdit(b.app, b)}><PencilIcon /></Button>
-                        </TooltipTrigger>
-                        <TooltipContent>{EDIT_ACCESS}</TooltipContent>
-                      </Tooltip>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button variant="ghost" size="icon-xs" className="text-danger hover:bg-danger-bg" aria-label={REMOVE_ACCESS} onClick={() => { setAskProblem(null); setAsk(b); }}><Trash2Icon /></Button>
-                        </TooltipTrigger>
-                        <TooltipContent>{REMOVE_ACCESS}</TooltipContent>
-                      </Tooltip>
+                      {mayEditAccess(app, true) && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button variant="ghost" size="icon-xs" aria-label={EDIT_ACCESS} onClick={() => void openEdit(b.app, b)}><PencilIcon /></Button>
+                          </TooltipTrigger>
+                          <TooltipContent>{EDIT_ACCESS}</TooltipContent>
+                        </Tooltip>
+                      )}
+                      {mayChange(app) && (
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button variant="ghost" size="icon-xs" className="text-danger hover:bg-danger-bg" aria-label={REMOVE_ACCESS} onClick={() => { setAskProblem(null); setAsk(b); }}><Trash2Icon /></Button>
+                          </TooltipTrigger>
+                          <TooltipContent>{REMOVE_ACCESS}</TooltipContent>
+                        </Tooltip>
+                      )}
                     </TableCell>
                   </TableRow>
                   {landed && landed.app === b.app && <FirstCallRow app={b.app} since={landed.since} cols={cols} />}

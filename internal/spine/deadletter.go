@@ -3,6 +3,7 @@ package spine
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
@@ -79,27 +80,53 @@ type ReplayResult struct {
 // it stays short; operators loop (the response says what remains).
 const replayMaxPerCall = 1000
 
+// ReplayBusWait is the longest a replay waits for one answer of the event
+// bus. The NATS client keeps a request while its server is away, so without
+// a bound the replay would hang and go on once the server is back.
+const ReplayBusWait = 10 * time.Second
+
+// ErrReplayBusSilent ends a replay whose event bus gave no answer for
+// ReplayBusWait.
+var ErrReplayBusSilent = fmt.Errorf("the event bus did not answer for %s", ReplayBusWait)
+
+// askBus runs ask, one question to the event bus, for at most ReplayBusWait.
+// Its error wraps ErrReplayBusSilent when that time ran out, and not when the
+// time of ctx ended first.
+func askBus(ctx context.Context, ask func(context.Context) error) error {
+	asked, cancel := context.WithTimeoutCause(ctx, ReplayBusWait, ErrReplayBusSilent)
+	defer cancel()
+	err := ask(asked)
+	if err != nil && errors.Is(context.Cause(asked), ErrReplayBusSilent) {
+		return fmt.Errorf("%w: %w", ErrReplayBusSilent, err)
+	}
+	return err
+}
+
 // ReplaySink re-delivers sink's parked events oldest first, deleting each
 // from the lane as the receiver accepts it (a 409 counts: the receiver has
 // it), and stops at the first failure, leaving that record and everything
-// behind it parked. Nothing is re-parked and nothing is dropped.
+// behind it parked. Nothing is re-parked and nothing is dropped. A bus that
+// stops answering ends it with ErrReplayBusSilent.
 func ReplaySink(ctx context.Context, bus *events.Bus, sink Sink, limit int, obs SinkMetrics) (ReplayResult, error) {
 	var res ReplayResult
 	if limit <= 0 || limit > replayMaxPerCall {
 		limit = replayMaxPerCall
 	}
 	key := DeadLetterKey(sink.Name())
-	cons, err := bus.DeadLetterConsumer(ctx, key)
-	if err != nil {
+	var cons jetstream.Consumer
+	if err := askBus(ctx, func(ctx context.Context) (err error) {
+		cons, err = bus.DeadLetterConsumer(ctx, key)
+		return err
+	}); err != nil {
 		return res, fmt.Errorf("replay %s: %w", sink.Name(), err)
 	}
 	finish := func() (ReplayResult, error) {
-		n, err := bus.DeadLetterCount(ctx, key)
-		if err != nil {
-			return res, err
-		}
-		res.Remaining = int(n) // #nosec G115 -- a lane count, never near overflow
-		return res, nil
+		err := askBus(ctx, func(ctx context.Context) error {
+			n, err := bus.DeadLetterCount(ctx, key)
+			res.Remaining = int(n) // #nosec G115 -- a lane count, never near overflow
+			return err
+		})
+		return res, err
 	}
 	for res.Replayed < limit {
 		want := limit - res.Replayed
@@ -125,7 +152,9 @@ func ReplaySink(ctx context.Context, bus *events.Bus, sink Sink, limit int, obs 
 			derr := sink.Deliver(ctx, rec.Subject, rec.Payload())
 			switch classify(derr) {
 			case classDelivered, classDuplicate:
-				if err := bus.DeleteDeadLetter(ctx, md.Sequence.Stream); err != nil {
+				if err := askBus(ctx, func(ctx context.Context) error {
+					return bus.DeleteDeadLetter(ctx, md.Sequence.Stream)
+				}); err != nil {
 					return res, err
 				}
 				_ = m.Ack()
@@ -146,4 +175,25 @@ func ReplaySink(ctx context.Context, bus *events.Bus, sink Sink, limit int, obs 
 		}
 	}
 	return finish()
+}
+
+// saidAt answers when the recorded text of a parked event was said, by the
+// rule of the turns, so a parked copy ends with its turn. A time that cannot
+// be right gives way to the time of the parking.
+func (r DeadLetterRecord) saidAt() time.Time {
+	var ce struct {
+		Time time.Time `json:"time"`
+	}
+	_ = json.Unmarshal(r.CE, &ce) // no time leaves the zero time, which ClientTime replaces
+	return events.ClientTime(ce.Time, r.ParkedAt)
+}
+
+// PurgeCapturedDeadLetters deletes the parked prompts and replies that were
+// said before cutoff, whatever sink refused them, and answers how many.
+// Every other parked event waits for its replay.
+func PurgeCapturedDeadLetters(ctx context.Context, bus *events.Bus, cutoff time.Time) (int, error) {
+	return bus.PurgeDeadLetters(ctx, func(data []byte) bool {
+		var rec DeadLetterRecord
+		return json.Unmarshal(data, &rec) == nil && events.Captured(rec.Subject) && rec.saidAt().Before(cutoff)
+	})
 }

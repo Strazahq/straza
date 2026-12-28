@@ -40,6 +40,15 @@ const Approvals = React.lazy(() => import("@/screens/approvals").then((m) => ({ 
 const Drafts = React.lazy(() => import("@/screens/drafts").then((m) => ({ default: m.Drafts })));
 const DraftPage = React.lazy(() => import("@/screens/draft-page").then((m) => ({ default: m.DraftPage })));
 
+// loadDrafts loads the calls behind the count beside Drafts and behind the
+// header's link to the person's working draft, which stay out of the entry
+// page. The shell asks for them when it first draws and never again, not
+// even after a failure: strazad answers a page of an older version with a
+// module that reloads it, and a reload without a click would take what
+// somebody types.
+let draftsLoad: Promise<[typeof import("@/lib/drafts-api"), typeof import("@/lib/draft-save")]> | null = null;
+const loadDrafts = () => (draftsLoad ??= Promise.all([import("@/lib/drafts-api"), import("@/lib/draft-save")]));
+
 // DRAFTS_EVERY_MS is how often the sidebar reads the drafts that wait while
 // the tab is shown; a route change reads it too.
 const DRAFTS_EVERY_MS = 60000;
@@ -76,13 +85,16 @@ function Shell({ user, location, onSignOut }: ShellProps) {
   const rest = location.kind === "route" ? location.rest : [];
   // A screen whose first segment is a tab stays mounted across its tabs, so
   // a tab change neither reads the screen again nor takes focus off the tab.
+  // Transcripts stays mounted across all of its addresses and keeps its lists
+  // while the reader is open.
   // Any other first segment names another object, which is another screen.
-  const tabbed = !!route && (route.key === "settings" || route.key === "approvals" || (route.key === "drafts" && !/^\d+$/.test(rest[0] || "")));
+  const tabbed = !!route && (route.key === "settings" || route.key === "approvals" || route.key === "transcripts" || (route.key === "drafts" && !/^\d+$/.test(rest[0] || "")));
   const key: string = (route ? route.key : "not-found") + "/" + (tabbed ? "" : rest[0] || "");
 
-  // The count beside Drafts and the header's link to the person's working
-  // draft load their wrappers on first use, so the drafts calls stay out of
-  // the entry page. A failed read leaves the last answer.
+  // A session whose standing grows while the page is open reads the drafts
+  // later, so the calls load without a look at the standing. A failed read
+  // leaves the last answer.
+  React.useEffect(() => { loadDrafts().catch(() => undefined); }, []);
   const [waiting, setWaiting] = React.useState("");
   const [yours, setYours] = React.useState<YourDraft | null>(null);
   const draftsShown = visible.some((r) => r.key === "drafts");
@@ -90,8 +102,8 @@ function Shell({ user, location, onSignOut }: ShellProps) {
     if (!draftsShown) return;
     let alive = true;
     const read = () => {
-      void import("@/lib/drafts-api").then((m) => m.waitingLabel()).then((n) => { if (alive) setWaiting(n); }, () => undefined);
-      void import("@/lib/draft-save").then((m) => m.yourDraft()).then((y) => { if (alive) setYours(y); }, () => undefined);
+      void loadDrafts().then(([api]) => api.waitingLabel()).then((n) => { if (alive) setWaiting(n); }, () => undefined);
+      void loadDrafts().then(([, save]) => save.yourDraft()).then((y) => { if (alive) setYours(y); }, () => undefined);
     };
     read();
     const t = setInterval(() => { if (document.visibilityState !== "hidden") read(); }, DRAFTS_EVERY_MS);
@@ -118,7 +130,9 @@ function Shell({ user, location, onSignOut }: ShellProps) {
   // sidebar item each: the list, the wizard at <area>/new, and an object's
   // page at <area>/<id>/<tab>. Policies adds a second view of its list at
   // policies/by-role. Users has the list and a user's page at
-  // users/<id>/<tab>.
+  // users/<id>/<tab>. Transcripts takes its segments whole: the lists, one
+  // user's conversations at transcripts/user/<id>, or one conversation at
+  // transcripts/<id>.
   // Approvals and Settings carry their tab in the address, and a request
   // opens from approvals/requests/<id>, a configuration row from
   // settings/configuration/<row>. Drafts carries its tab the same way,
@@ -133,7 +147,7 @@ function Shell({ user, location, onSignOut }: ShellProps) {
   else if (route.key === "sessions") screen = <Sessions />;
   else if (route.key === "users" && rest[0]) screen = <UserPage id={rest[0]} tab={rest[1]} />;
   else if (route.key === "users") screen = <Users />;
-  else if (route.key === "transcripts") screen = <Transcripts session={rest[0]} />;
+  else if (route.key === "transcripts") screen = <Transcripts rest={rest} />;
   else if (route.key === "audit") screen = <Audit preset={rest[0] ? { session: rest[0] } : undefined} />;
   else if (route.key === "roles" && rest[0] === "new") screen = <NewRole />;
   else if (route.key === "roles" && rest[0]) screen = <RolePage id={rest[0]} tab={rest[1]} />;
@@ -181,9 +195,6 @@ export default function App() {
   const { location } = useRouter();
 
   if (state.kind === "booting") return <p className="p-6 text-dense text-muted-foreground">Resuming session</p>;
-  if (state.kind === "signed-out") {
-    const route = routeOf(location);
-    return <SignIn reason={state.reason} returnTo={route ? route.label : landing.label} onAuthed={signedIn} />;
-  }
+  if (state.kind === "signed-out") return <SignIn reason={state.reason} onAuthed={signedIn} />;
   return <Shell user={state.user} location={location} onSignOut={signOut} />;
 }

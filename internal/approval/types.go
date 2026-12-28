@@ -38,18 +38,25 @@ const (
 // page every admin at fleet scale.
 const AdminFallbackRole = "straza-admin"
 
+// refusal is an error in whole sentences, which the console, the Straza app
+// and Slack show as they are to the person who may not decide a request. It
+// stays under the 300 characters a phone shows.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
 // Errors surfaced by Decide, mapped to HTTP status by the API layer.
 var (
 	// ErrNotFound is returned for an unknown approval id (→404).
 	ErrNotFound = store.ErrNotFound
 	// ErrSelfApproval: the decider is the requester and selfApproval is off (→403).
-	ErrSelfApproval = errors.New("approval: requester may not approve their own request")
+	ErrSelfApproval error = refusal("You made this request, so you cannot approve it yourself. Another approver has to decide it.")
 	// ErrNotRequester: a mode confirm record decided by anyone but its
 	// requester (→403). Confirmation proves the requester's presence and
 	// intent; no other identity, root included, can supply that.
-	ErrNotRequester = errors.New("approval: only the requester may confirm this request")
+	ErrNotRequester error = refusal("Only the person who made this request can confirm it, on their enrolled phone or browser.")
 	// ErrNotApprover: the decider holds none of the required approver roles (→403).
-	ErrNotApprover = errors.New("approval: decider is not an authorized approver")
+	ErrNotApprover error = refusal("You are not one of the people who may decide this request. An administrator can see in the console who can.")
 	// ErrNHIDecider: a non-human identity (kind=nhi) may never decide an
 	// approval, even if a role was misassigned (→403). Enforced in Decide so
 	// every lane (console, Slack, API/mobile) inherits it.
@@ -129,9 +136,11 @@ type Record struct {
 	GrantTTLSeconds int // configured post-approval consume window (seconds); 0 for a hold
 	// Args preview. A redaction-first, display-safe, 2 KiB-capped glance of
 	// the concrete call arguments the fingerprint binds, computed at request
-	// time. A JSON object over the cap is cut inside its long text values
-	// and stays valid JSON when it fits that way. Otherwise, and for other
-	// text, the preview is cut in the middle.
+	// time. A JSON object over the cap has no indent, which redact.Indented
+	// puts back for a reader. It is cut inside its long text values and
+	// stays valid JSON when it fits that way. Otherwise, and for other
+	// text, the preview is cut in the middle. A call that sends files has a
+	// cap of 4 KiB, and its preview is always JSON that shows each file.
 	// ArgsBytes is the redacted+neutralized length BEFORE truncation.
 	// All zero when the approval.preview knob is off or no concrete args
 	// exist.
@@ -144,6 +153,14 @@ type Record struct {
 	// announcement lanes (terminal status, ticket reminder) honor exactly
 	// what the rule said when the approval was raised.
 	Notify []string
+}
+
+// ClosedEarly reports whether the request ended with no decision before its
+// own time ran out: a later call found that the rule, or whom it asks, had
+// changed, and closed it. The row says so itself, so every replica reads the
+// same.
+func (r Record) ClosedEarly() bool {
+	return r.State == StateExpired && r.DecidedAt != nil && r.DecidedAt.Before(r.ExpiresAt)
 }
 
 // RequestInput is the pending-record request (from the PEP escalation lane).

@@ -66,7 +66,7 @@ type gitBody struct {
 func (s *credStore) GitResolve(ctx context.Context, ses Session, upstream string) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, requestTimeout)
 	defer cancel()
-	ans, err := postJSON(ctx, s.strazadClient(ses), "/v1/grants/resolve", gitBody{Upstream: upstream})
+	ans, err := postJSON(ctx, s.strazadClient(ses.ServerURL, s.Transport(ses)), "/v1/grants/resolve", gitBody{Upstream: upstream})
 	switch {
 	case err != nil:
 		return false, gitUnreached(ses.ServerURL, err)
@@ -84,12 +84,13 @@ func (s *credStore) GitResolve(ctx context.Context, ses Session, upstream string
 // while a request is in flight, and asks again with waitSeconds 5 and the
 // rest of the body unchanged, no sooner than one wait period after a
 // repeated ask, until strazad answers otherwise or the approval's
-// expiresAt passes.
+// expiresAt passes. While the approval is open, the requests stay on the
+// session it was asked on, as grantTransport says.
 func (s *credStore) GitGrant(ctx context.Context, ses Session, opID, upstream string, req localapi.GitGrantRequest, wait func(string)) error {
 	g := s.gitState()
 	waitSeconds := 0
 	body := gitBody{Upstream: upstream, Op: req.Op, Refs: req.Refs, WaitSeconds: &waitSeconds}
-	client := s.strazadClient(ses)
+	client := s.strazadClient(ses.ServerURL, &grantTransport{sessionTransport: sessionTransport{s: s, ses: ses}})
 	every := g.waitEvery
 	ticker := time.NewTicker(every)
 	defer ticker.Stop()
@@ -215,13 +216,90 @@ func (s *credStore) holdGrant(ses Session, opID string, req localapi.GitGrantReq
 	return nil
 }
 
-// strazadClient is a client for ses's strazad through the session
-// transport, with no overall timeout, because a grant request may hold for
+// strazadClient is a client for the strazad at server through transport, a
+// session's, with no overall timeout, because a grant request may hold for
 // an approval. The caller bounds each request with its context.
-func (s *credStore) strazadClient(ses Session) *agentguard.Client {
-	return &agentguard.Client{Base: strings.TrimRight(ses.ServerURL, "/"), HTTP: &http.Client{
-		Transport: s.Transport(ses), CheckRedirect: sameorigin.CheckCredentialed,
+func (s *credStore) strazadClient(server string, transport http.RoundTripper) *agentguard.Client {
+	return &agentguard.Client{Base: strings.TrimRight(server, "/"), HTTP: &http.Client{
+		Transport: transport, CheckRedirect: sameorigin.CheckCredentialed,
 	}}
+}
+
+// grantTransport is the RoundTripper of one git grant's requests, which go one
+// after the other. strazad keys an approval by the session that asked for it, so
+// a request that moved to another session would ask the approver again. While an
+// approval is open on a window its caller did not name, the grant therefore
+// keeps the token it asked with and refreshes that token itself. The window
+// never gets it, so for everyone else the window lapses as it would without
+// the grant. When strazad refuses the token, the grant goes on as any caller
+// that names no window does.
+type grantTransport struct {
+	sessionTransport
+	kept sentToken // no token while none is kept
+}
+
+// RoundTrip sends req as the grant's next request.
+func (g *grantTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if g.kept.token != "" {
+		if resp, err := g.sendKept(req); resp != nil || err != nil {
+			return resp, err
+		}
+		g.kept = sentToken{}
+	}
+	resp, sent, err := g.trip(req)
+	if err == nil && resp.StatusCode == http.StatusAccepted {
+		a := g.s.account(g.ses.UID)
+		g.ses.Harness = a.copyOf(sent.hs).Harness
+		if !a.renews(g.ses, sent.hs) {
+			g.kept = sent
+		}
+	}
+	return resp, err
+}
+
+// sendKept sends req under the kept token. It returns neither a response nor
+// an error when the grant has to go on without that token: the window was
+// revoked, also when it has started again since, or strazad does not know the
+// session any more. A 401 alone does not say that, because a token from before a
+// role change gets one too, so the token is refreshed once and req is sent
+// again.
+func (g *grantTransport) sendKept(req *http.Request) (*http.Response, error) {
+	a, hs, err := g.s.held(g.ses)
+	if err != nil || hs != g.kept.hs {
+		return nil, nil
+	}
+	_, api, err := a.ready()
+	if err != nil {
+		return nil, nil
+	}
+	for _, refused := range []bool{false, true} {
+		if !g.refreshKept(req.Context(), api, refused) {
+			break
+		}
+		resp, err := a.sendUnder(req, g.kept.token, req.GetBody, nil)
+		if err != nil || !tokenRefused(resp) {
+			return resp, err
+		}
+		discard(resp)
+	}
+	return nil, nil
+}
+
+// refreshKept refreshes the kept token when strazad refused it or 120 seconds
+// or less remain, and reports whether the grant can send it. After a refresh
+// that failed, a token strazad did not refuse is sent as long as it lives, so
+// strazad's answer to the request itself decides.
+func (g *grantTransport) refreshKept(ctx context.Context, api *agentguard.Client, refused bool) bool {
+	left := g.kept.until.Sub(g.s.now())
+	if refused || left <= renewBefore && -left <= refreshRefusedAfter {
+		h := g.ses.Harness
+		resp, err := api.Refresh(withBodyToken(ctx, g.kept.token), g.kept.token, h.Name, h.Version, measureAttestation(h.Name))
+		if err == nil {
+			g.kept.token, g.kept.until = resp.SessionToken, g.s.now().Add(time.Duration(resp.ExpiresIn)*time.Second)
+			return true
+		}
+	}
+	return !refused && g.s.now().Before(g.kept.until)
 }
 
 // codeOf returns the code of a strazad refusal, "" when it has none.

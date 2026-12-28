@@ -78,7 +78,8 @@ func TestHostName(t *testing.T) {
 // the service's host name and the start's folder on a person's key lane,
 // on an agent's lane and on the agent's retry after strazad refused its
 // cached ID token, and leaves each out when it is empty, so a start without
-// a folder sends the check-in body with the host and no folder key.
+// a folder sends the check-in body with the host and no folder key. Every
+// lane carries the window's own session id as the conversation.
 func TestCredCheckinWhere(t *testing.T) {
 	sam := Caller{UID: testUID(65532)}
 	enrollSam := func(t *testing.T, r *credRig) {
@@ -129,7 +130,7 @@ func TestCredCheckinWhere(t *testing.T) {
 					t.Fatalf("%d check-ins started the session, want at least %d", len(starts), lane.starts)
 				}
 				for _, body := range starts {
-					for key, want := range map[string]string{"host": v.host, "folder": v.folder} {
+					for key, want := range map[string]string{"host": v.host, "folder": v.folder, "conversation": h.Session} {
 						got, sent := body[key]
 						if sent != (want != "") || (sent && got != want) {
 							t.Errorf("%s = %v (sent %v), want %q and left out when empty: %v", key, got, sent, want, body)

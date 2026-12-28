@@ -138,3 +138,62 @@ func TestAgentCannotOpenAServerItRegisters(t *testing.T) {
 		t.Errorf("a person's draft that registers the server it gates: refused %q, risks %q, want neither", findingLines(v.Refused), got)
 	}
 }
+
+// TestGitAddressRisk pins server.git-address, typed by the host it names:
+// a git address that moves names the host that gets the git requests and
+// pushes of every agent machine, an upstream that moves names the git host
+// whose repositories go there, and a git block that appears names both. A
+// change of the tools git is decided as raises none, as they are no part of
+// what a check reads, and neither does a server without the block.
+func TestGitAddressRisk(t *testing.T) {
+	t.Parallel()
+	app := func(url, upstream string) App {
+		return App{Runtime: "remote", URL: "https://api.github.com/mcp", Credential: CredentialNone, Exposure: []string{"*"}, GitURL: url, GitUpstream: upstream}
+	}
+	const git, hub = "https://ghapp.example.com", "https://github.com"
+	cases := []struct {
+		name       string
+		live, next App
+		want       []string
+	}{
+		{"the address moves to another host", app(git, hub), app("https://git.attacker.example", hub), []string{
+			"server.git-address App/github (typed git.attacker.example) Agent machines will send their git requests and pushes for the server github to git.attacker.example, where today they go to ghapp.example.com." +
+				" | url https://ghapp.example.com | url https://git.attacker.example"}},
+		{"the address moves on the same host", app(git, hub), app("https://ghapp.example.com:8443/v2", hub), []string{
+			"server.git-address App/github (typed ghapp.example.com) Agent machines will send their git requests and pushes for the server github to https://ghapp.example.com:8443/v2, where today they go to https://ghapp.example.com." +
+				" | url https://ghapp.example.com | url https://ghapp.example.com:8443/v2"}},
+		{"the upstream moves", app(git, hub), app(git, "https://gitlab.com"), []string{
+			"server.git-address App/github (typed gitlab.com) Agent machines will send their git requests and pushes for repositories on gitlab.com to the server github, where today they send those for repositories on github.com." +
+				" | upstream https://github.com | upstream https://gitlab.com"}},
+		{"both move, in one line typed by the host that gets the requests", app(git, hub), app("https://git.attacker.example", "https://gitlab.com"), []string{
+			"server.git-address App/github (typed git.attacker.example) Agent machines will send their git requests and pushes for repositories on gitlab.com to the server github, where today they send those for repositories on github.com. " +
+				"Agent machines will send their git requests and pushes for the server github to git.attacker.example, where today they go to ghapp.example.com." +
+				" | upstream https://github.com; url https://ghapp.example.com | upstream https://gitlab.com; url https://git.attacker.example"}},
+		{"a git block appears", app("", ""), app(git, hub), []string{
+			"server.git-address App/github (typed ghapp.example.com) Agent machines will send their git requests and pushes for repositories on github.com to ghapp.example.com." +
+				" | - | upstream https://github.com; url https://ghapp.example.com"}},
+		{"nothing of the block moves", app(git, hub), app(git, hub), []string{}},
+		{"no git block before or after", app("", ""), app("", ""), []string{}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := gainWorld()
+			live := w.Apps["github"]
+			live.GitURL, live.GitUpstream = tc.live.GitURL, tc.live.GitUpstream
+			w.Apps["github"] = live
+			v := Check(w, stamped(w, appItem("github")), CheckInput{Apps: map[string]App{"github": tc.next}, Now: checkNow})
+			if len(v.Refused) > 0 {
+				t.Fatalf("refused: %q", findingLines(v.Refused))
+			}
+			if got := only(riskLines(v.Risks), "server.git-address"); !sameLines(got, tc.want) {
+				t.Errorf("Risks\n got %q\nwant %q", got, tc.want)
+			}
+		})
+	}
+	w := gainWorld()
+	v := Check(w, stamped(w, appItem("ghapp")), CheckInput{Apps: map[string]App{"ghapp": app(git, hub)}, Now: checkNow})
+	if got := only(riskLines(v.Risks), "server.git-address"); len(got) != 1 {
+		t.Errorf("a new server with a git block raised %q, want one server.git-address line", got)
+	}
+}

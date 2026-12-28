@@ -6,15 +6,11 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiError, type AppRow, type Draft, type DraftFinding, type DraftPublished, type SecretRow, listApps, recheckApp, setListingCredential, setSecret } from "@/lib/api";
 import { publishDraft } from "@/lib/drafts-api";
 import {
-  ACK_MISSING,
   NOT_PUBLISHED,
   notSent,
   againHint,
-  enterListingOr,
-  enterOr,
   laterLine,
   laterListing,
-  leadBoth,
   listingHint,
   listingNotStored,
   listingNotStoredText,
@@ -28,14 +24,16 @@ import {
   storedNotPassed,
 } from "@/lib/drafts-words";
 import { notify } from "@/lib/notify";
+import { GRANTS } from "@/lib/rest-wizard-words";
 import { navigate } from "@/lib/router";
 import { snapshot } from "@/lib/session";
+import { OUTAGE_SAID, STORED_SAID, outageError, storedError } from "@/test/stored-fixture";
 import { ALICE, DETAIL, GITHUB_APP, HOST_RISK, REACH_RISK, VERDICT } from "@/test/drafts-fixture";
 
-// The Secrets section of the review page's publish dialog: one field for
-// each value the verdict warns a server lacks, a button that counts them,
-// and the run after the publish that stores each value once and checks the
-// server with the wizard's sequence, with no second publish on a retry.
+// The secrets of the review page's publish dialog: one field for each value
+// the verdict warns a server lacks, and the run after the publish that
+// stores each value once and checks the server with the wizard's sequence,
+// with no second publish on a retry and no check under a refused secret.
 
 vi.mock("@/lib/drafts-api", async (orig) => ({ ...(await orig<typeof import("@/lib/drafts-api")>()), publishDraft: vi.fn() }));
 vi.mock("@/lib/api", async (orig) => ({
@@ -107,11 +105,15 @@ function mount(warnings: DraftFinding[], opts: { risks?: DraftFinding[]; draft?:
 const dialog = () => screen.getByRole("dialog");
 const go = () => within(dialog()).getByRole("button", { name: /^Publish/ }) as HTMLButtonElement;
 const field = (label: string) => within(dialog()).getByLabelText(label) as HTMLInputElement;
-const laterOf = (key: string) => within(document.querySelector('[data-secret="' + key + '"]') as HTMLElement).getByRole("checkbox", { name: "Add it later" });
+const laterOf = (key: string) => within(document.querySelector('[data-secret="' + key + '"]') as HTMLElement).getByRole("button", { name: "Add it later" });
 const rows = (scope: ParentNode = document) => [...(scope.querySelector("[data-landed]") as HTMLElement).querySelectorAll("li")].map((li) => li.textContent);
 const foot = () => [...(document.querySelector('[data-slot="dialog-footer"]') as HTMLElement).querySelectorAll("button")].map((b) => b.textContent);
 const title = () => within(dialog()).getByRole("heading").textContent;
-const missingLines = () => [...(document.querySelector("[data-ack-missing]")?.querySelectorAll("span") || [])].map((s) => s.textContent);
+const left = () => document.querySelector("[data-open]")?.textContent;
+const help = async (name: string) => {
+  await userEvent.click(within(dialog()).getByRole("button", { name: "Help: " + name }));
+  return (await screen.findByRole("tooltip")).textContent;
+};
 
 // deferred is a promise the test settles by hand, to read the rows between
 // two calls.
@@ -122,7 +124,7 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
-describe("the Secrets section of the publish dialog", () => {
+describe("the secrets of the publish dialog", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(snapshot).mockReturnValue({ user: "alice", roles: [], grants: "full", expiresIn: 300, sessionID: null });
@@ -133,58 +135,81 @@ describe("the Secrets section of the publish dialog", () => {
     vi.mocked(recheckApp).mockImplementation(async (id) => app(id.replace("app-", ""), { url: id === "app-github" ? URL_ : undefined }));
   });
 
-  it("asks for the secret of a server the verdict warns has none, only from the review page", () => {
+  it("asks for the secret of a server the verdict warns has none, only from the review page", async () => {
     const view = mount([secretWarn("github")]);
-    const section = document.querySelector("[data-secrets]") as HTMLElement;
-    expect(within(section).getByText("Secret")).toBeTruthy();
+    const part = document.querySelector("[data-server-part=github]") as HTMLElement;
+    expect(within(part).getByRole("heading").textContent).toBe("Sign-in");
     // The heading reads like the dialog's other section labels, never in caps.
-    expect(within(section).getByText("Secret").className).not.toContain("uppercase");
-    expect(section.textContent).toContain("github has no secret yet. Every call to it fails until one is stored.");
+    expect(within(part).getByRole("heading").className).not.toContain("uppercase");
     expect(field("Secret of github").type).toBe("password");
-    const hint = document.getElementById(field("Secret of github").getAttribute("aria-describedby") || "");
-    expect(hint?.textContent).toBe(secretHint("joe-java-developer-agent"));
+    expect(await help("Secret of github")).toBe(secretHint("joe-java-developer-agent"));
     expect(view.onChecked).not.toHaveBeenCalled();
   });
 
   it.each([
     ["the wizard's and the editors' dialog", [secretWarn("github")], false],
     ["a verdict with no secret warning", [VERDICT.warnings[0]], true],
-  ])("draws no Secrets section for %s", (_name, warnings, checks) => {
+  ])("asks for no secret in %s", (_name, warnings, checks) => {
     mount(warnings, { checks });
-    expect(document.querySelector("[data-secrets]")).toBeNull();
-    expect(go().textContent).toBe("Publish");
+    expect(document.querySelector("[data-sign-in]")).toBeNull();
+    expect([go().disabled, left()]).toEqual([false, ""]);
   });
 
-  it("leaves the agent out of the hint of a draft only people wrote", () => {
+  // Each case is the credential of a new server, the label of its field,
+  // and what its help says first of which value fits, "" where any fits.
+  const TOKEN_AT = { tokenUrl: "https://login.example.com/token", clientId: "asc" };
+  const ASKED: [string, object, string, string][] = [
+    ["one shared secret", { kind: "static" }, "Secret", ""],
+    ["a client secret", { kind: "service_token", serviceToken: { grant: "secret", ...TOKEN_AT } }, "Client secret", ""],
+    ["a private key", { kind: "service_token", serviceToken: { grant: "assertion", ...TOKEN_AT } }, "Private key", GRANTS.assertion.takes.hint],
+    ["a token Straza signs", { kind: "service_token", serviceToken: { grant: "self_signed", subject: "user" } }, "Private key", GRANTS.self_signed.takes.hint],
+    ["a grant the console does not know", { kind: "service_token", serviceToken: { grant: "mtls_bound" } }, "Secret", ""],
+  ];
+  const ascDraft = (credential: object): Draft => ({ ...DRAFT, items: [{ ...DRAFT.items[0], name: "asc", doc: JSON.stringify({ kind: "App", metadata: { name: "asc" }, straza: { runtime: { kind: "rest" }, credential } }) }] });
+  it.each(ASKED)("labels the field of a new server with %s by what it takes, with which value fits behind the help", async (_case, credential, label, hint) => {
+    mount([secretWarn("asc")], { draft: ascDraft(credential) });
+    expect(field(label).type).toBe("password");
+    expect(await help(label)).toBe((hint ? hint + " " : "") + secretHint("joe-java-developer-agent"));
+  });
+
+  it("asks for the private key again under its label when it was not stored", async () => {
+    vi.mocked(publishDraft).mockResolvedValue({ ...PUBLISHED, servers: [{ name: "asc", change: "created", status: "pending" }] });
+    vi.mocked(listApps).mockResolvedValue([app("asc", { runtime: "rest" })]);
+    vi.mocked(setSecret).mockRejectedValue(new ApiError("asc signs its own token with a private key, and the value is not one Straza can sign with.", 400));
+    mount([secretWarn("asc")], { draft: ascDraft(ASKED[3][1]) });
+    await userEvent.type(field("Private key"), "not-a-real-secret");
+    await userEvent.click(go());
+    await waitFor(() => expect(document.querySelector("[data-retry]")).not.toBeNull());
+    expect(field("Private key of asc").value).toBe("");
+    expect(within(dialog()).getByRole("button", { name: "Help: Private key of asc" })).toBeTruthy();
+  });
+
+  it("leaves the agent out of the hint of a draft only people wrote", async () => {
     mount([secretWarn("github")], { draft: { ...DRAFT, authors: [ALICE] } });
     expect(secretHint(null)).toBe("Stored encrypted and never shown again.");
-    expect(document.getElementById(field("Secret of github").getAttribute("aria-describedby") || "")?.textContent).toBe(secretHint(null));
+    expect(await help("Secret of github")).toBe(secretHint(null));
   });
 
-  it("keeps the button Publish for several secrets and for a field that waits for later", async () => {
+  it("turns Add it later on and off, says what it means, and drops a typed value", async () => {
     mount([secretWarn("github"), secretWarn("linear")]);
-    expect(go().textContent).toBe("Publish");
-    expect(within(document.querySelector("[data-secrets]") as HTMLElement).getByText("Secrets")).toBeTruthy();
+    expect(left()).toBe("Secret of github and Secret of linear are open");
     await userEvent.click(laterOf("linear"));
-    expect(go().textContent).toBe("Publish");
-    expect(field("Secret of linear").disabled).toBe(true);
+    expect([field("Secret of linear").disabled, laterOf("linear").getAttribute("aria-pressed"), left()]).toEqual([true, "true", "Secret of github is open"]);
     expect(document.querySelector('[data-secret="linear"] [data-later]')?.textContent).toBe(laterLine("linear"));
-    await userEvent.click(laterOf("github"));
-    expect(go().textContent).toBe("Publish");
+    await userEvent.click(laterOf("linear"));
+    expect([field("Secret of linear").disabled, laterOf("linear").getAttribute("aria-pressed"), left()]).toEqual([false, "false", "Secret of github and Secret of linear are open"]);
+    expect(document.querySelector("[data-later]")).toBeNull();
   });
 
-  it("keeps the button off until every block is confirmed and every field answered, and says what is missing", async () => {
+  it("keeps the button off until every line is confirmed and every field answered, and says what is open", async () => {
     mount([secretWarn("github")], { risks: [HOST_RISK, REACH_RISK] });
-    expect(go().disabled).toBe(true);
-    expect(missingLines()).toEqual([ACK_MISSING, enterOr("github")]);
-    expect(go().getAttribute("aria-describedby")).toBe((document.querySelector("[data-ack-missing]") as HTMLElement).id);
-    await userEvent.type(within(dialog()).getByRole("textbox", { name: "Type api.githubcopilot.com to confirm" }), "api.githubcopilot.com");
+    expect([go().disabled, left()]).toEqual([true, "1 address, 1 role and Secret of github are open"]);
+    expect(go().getAttribute("aria-describedby")).toBe((document.querySelector("[data-open]") as HTMLElement).id);
+    await userEvent.type(within(dialog()).getByRole("textbox", { name: "Type the address api.githubcopilot.com" }), "api.githubcopilot.com");
     await userEvent.click(within(dialog()).getByRole("checkbox", { name: (n) => n.includes(REACH_RISK.sentence) }));
-    expect(go().disabled).toBe(true);
-    expect(missingLines()).toEqual([enterOr("github")]);
+    expect([go().disabled, left()]).toEqual([true, "Secret of github is open"]);
     await userEvent.type(field("Secret of github"), "s3cret");
-    expect(go().disabled).toBe(false);
-    expect(document.querySelector("[data-ack-missing]")).toBeNull();
+    expect([go().disabled, left(), go().getAttribute("aria-describedby")]).toEqual([false, "", null]);
   });
 
   it("publishes as today with Add it later, and stores nothing", async () => {
@@ -228,20 +253,26 @@ describe("the Secrets section of the publish dialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  // A check under a secret Straza refused would say nothing about it, so it
+  // does not run and its row says so. An answer that never came may have
+  // stored the secret, so that check runs.
   it.each([
-    ["Straza refused it", new ApiError("store secret failed", 500), "alert", notStored("github") + " " + notStoredText("41", "github", "store secret failed")],
-    ["no answer came back", new ApiError("unreachable", 0, true), "status", maybeStored("github") + " " + maybeText("41", "github")],
-  ])("says the publish stays done when %s, and stores and checks again with no second publish", async (_name, failure, role, said) => {
+    ["Straza refused it", new ApiError("store secret failed", 500), "alert", notStored("github") + " " + notStoredText("41", "github", "store secret failed"), "Not checked"],
+    ["another 503 came back", outageError(), "alert", notStored("github") + " " + notStoredText("41", "github", OUTAGE_SAID), "Not checked"],
+    ["no answer came back", new ApiError("unreachable", 0, true), "status", maybeStored("github") + " " + maybeText("41", "github"), "failedCheck github"],
+  ])("says the publish stays done when %s, and stores and checks again with no second publish", async (_name, failure, role, said, check) => {
     vi.mocked(setSecret).mockRejectedValueOnce(failure);
-    vi.mocked(recheckApp).mockResolvedValueOnce(app("github", { status: "degraded", detail: "requires a credential and none is stored", tools: [] }));
+    const ran = check !== "Not checked";
+    if (ran) vi.mocked(recheckApp).mockResolvedValueOnce(app("github", { status: "degraded", detail: "requires a credential and none is stored", tools: [] }));
     const { onChecked } = mount([secretWarn("github")]);
     await userEvent.type(field("Secret of github"), "s3cret");
     await userEvent.click(go());
     await waitFor(() => expect(title()).toBe("Draft 41 is live."));
-    expect(rows()).toEqual(["donePublish draft 41", "failedStore the secret of github", "failedCheck github"]);
+    expect(rows()).toEqual(["donePublish draft 41", "failedStore the secret of github", check]);
+    expect(recheckApp).toHaveBeenCalledTimes(ran ? 1 : 0);
     expect(within(dialog()).getByRole(role).textContent).toBe(said);
     expect(document.querySelector("[data-health]")).toBeNull();
-    expect(onChecked).toHaveBeenCalledWith("github", expect.objectContaining({ status: "degraded" }), null);
+    expect(onChecked).toHaveBeenCalledWith("github", expect.objectContaining({ status: ran ? "degraded" : "running" }), null);
     expect(foot()).toEqual(["Close"]);
     expect(field("Secret of github").value).toBe("");
     expect(document.getElementById(field("Secret of github").getAttribute("aria-describedby") || "")?.textContent).toBe(retryHint("github"));
@@ -254,6 +285,46 @@ describe("the Secrets section of the publish dialog", () => {
     expect(publishDraft).toHaveBeenCalledTimes(1);
     expect(listApps).toHaveBeenCalledTimes(1);
     expect(onChecked).toHaveBeenLastCalledWith("github", expect.objectContaining({ status: "running" }), secretWarn("github").fix);
+  });
+
+  // A secret that landed and that Straza could not load yet: only Straza's
+  // sentence stands under the rows, and no door asks for the secret again.
+  // The check ran without that secret, so its words stay away until Recheck.
+  it.each([
+    ["the server has no credential yet", "requires a credential and none is stored", "Degraded. The server requires a credential and none is stored. Recheck."],
+    ["the check ran on another secret", "ping: upstream answered 401 Unauthorized", "Refused. " + URL_ + " answered 401 to the secret you stored. Check the value with whoever issued it, set it again, then Recheck."],
+  ])("shows Straza's sentence and no field when the secret is stored but not loaded, and %s", async (_name, detail, read) => {
+    vi.mocked(setSecret).mockRejectedValueOnce(storedError());
+    vi.mocked(recheckApp).mockResolvedValue(app("github", { url: URL_, status: "degraded", detail, tools: [] }));
+    const { onChecked } = mount([secretWarn("github")]);
+    await userEvent.type(field("Secret of github"), "s3cret");
+    await userEvent.click(go());
+    await waitFor(() => expect(title()).toBe("Draft 41 is live."));
+    expect(rows().slice(0, 2)).toEqual(["donePublish draft 41", "doneStore the secret of github"]);
+    expect(within(dialog()).getByRole("status").textContent).toBe(STORED_SAID);
+    expect(within(dialog()).queryByRole("alert")).toBeNull();
+    expect(within(dialog()).queryByLabelText("Secret of github")).toBeNull();
+    for (const s of ["[data-health]", "[data-stored-not-passed]", "[data-retry]"]) expect(document.querySelector(s)).toBeNull();
+    expect(foot()).toEqual(["Recheck", "Open github"]);
+    expect(onChecked).toHaveBeenLastCalledWith("github", expect.objectContaining({ status: "degraded" }), secretWarn("github").fix);
+    await userEvent.click(within(dialog()).getByRole("button", { name: "Recheck" }));
+    await waitFor(() => expect(document.querySelector("[data-health]")).not.toBeNull());
+    expect(document.querySelector("[data-health]")?.textContent).toBe(read);
+    expect(within(dialog()).queryByText(STORED_SAID)).toBeNull();
+    expect(setSecret).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps Straza's sentence beside a check that passed, because a REST API server runs before its secret is loaded", async () => {
+    vi.mocked(setSecret).mockRejectedValueOnce(storedError());
+    mount([secretWarn("github")]);
+    await userEvent.type(field("Secret of github"), "s3cret");
+    await userEvent.click(go());
+    await waitFor(() => expect(title()).toBe("Draft 41 is live."));
+    expect(rows()).toEqual(["donePublish draft 41", "doneStore the secret of github", "doneCheck github"]);
+    expect(document.querySelector("[data-stored-note]")?.textContent).toBe(STORED_SAID);
+    expect(document.querySelector("[data-health]")?.getAttribute("data-health")).toBe("running");
+    expect(document.querySelector("[data-retry]")).toBeNull();
+    expect(foot()).toEqual(["Close", "Open github"]);
   });
 
   it("says the secret is stored when the check fails, with the wizard's sentence and three doors", async () => {
@@ -294,7 +365,7 @@ describe("the Secrets section of the publish dialog", () => {
     expect(rows(github)).toEqual(["doneStore the secret of github", "doneCheck github"]);
     expect(github.querySelector("[data-health]")?.getAttribute("data-health")).toBe("running");
     expect(within(github).getByRole("button", { name: "Open github" })).toBeTruthy();
-    expect(rows(linear)).toEqual(["failedStore the secret of linear", "failedCheck linear"]);
+    expect(rows(linear)).toEqual(["failedStore the secret of linear", "Not checked"]);
     expect(within(linear).getByRole("alert").textContent).toBe(notStored("linear") + " " + notStoredText("41", "linear", "store secret failed"));
     expect(within(dialog()).getAllByRole("button", { name: "Store and check" }).length).toBe(1);
     expect(within(linear).getByLabelText("Secret of linear")).toBeTruthy();
@@ -334,23 +405,19 @@ describe("the Secrets section of the publish dialog", () => {
   });
 
   describe("the listing credential of a server that pins objects", () => {
-    it("asks for both values of a server with both warnings, and counts them as two secrets", () => {
+    it("asks for both values of a server with both warnings", async () => {
       mount([secretWarn("postgres"), LISTING_WARN]);
-      const section = document.querySelector("[data-secrets]") as HTMLElement;
-      expect(within(section).getByText("Secrets")).toBeTruthy();
-      expect(section.textContent).toContain(leadBoth("postgres", PIN));
       expect(field("Secret of postgres").type).toBe("password");
       expect(field("Listing credential of postgres").type).toBe("password");
-      expect(document.getElementById(field("Listing credential of postgres").getAttribute("aria-describedby") || "")?.textContent).toBe(listingHint(PIN, "joe-java-developer-agent"));
       expect(listingHint(PIN, null)).toBe("Straza uses it only to list databases. Stored encrypted and never shown again.");
-      expect(go().textContent).toBe("Publish");
+      expect(await help("Listing credential of postgres")).toBe(listingHint(PIN, "joe-java-developer-agent"));
+      expect(left()).toBe("Secret of postgres and Listing credential of postgres are open");
     });
 
     it("asks for the listing credential alone when it is the only value missing", async () => {
       mount([LISTING_WARN]);
-      expect([...document.querySelectorAll("[data-secrets] input[type=password]")].map((i) => i.id && document.querySelector('label[for="' + i.id + '"]')?.textContent)).toEqual(["Listing credential of postgres"]);
-      expect(go().textContent).toBe("Publish");
-      expect(missingLines()).toEqual([enterListingOr("postgres")]);
+      expect([...document.querySelectorAll("input[type=password]")].map((i) => i.getAttribute("aria-label"))).toEqual(["Listing credential of postgres"]);
+      expect(left()).toBe("Listing credential of postgres is open");
       await userEvent.type(field("Listing credential of postgres"), "list-token");
       expect(go().disabled).toBe(false);
     });
@@ -391,6 +458,48 @@ describe("the Secrets section of the publish dialog", () => {
       expect(setSecret).toHaveBeenCalledTimes(1);
       expect(recheckApp).toHaveBeenCalledTimes(1);
       expect(within(dialog()).queryByLabelText("Listing credential of postgres")).toBeNull();
+    });
+
+    // Each case is what the two stores answer, the fields that come back,
+    // and the refusal beside Straza's sentence.
+    it.each<[string, ApiError | null, ApiError | null, string[], string]>([
+      ["only the listing credential is not loaded", null, storedError(), [], ""],
+      ["neither value is loaded", storedError(), storedError(), [], ""],
+      ["the secret is not loaded and the listing credential was refused", storedError(), new ApiError("store the listing credential failed", 500), ["listing"],
+        listingNotStored("postgres") + " " + listingNotStoredText("41", "postgres", PIN, false, "store the listing credential failed")],
+      ["the secret was refused and the listing credential is not loaded", new ApiError("store secret failed", 500), storedError(), ["secret"],
+        notStored("postgres") + " " + notStoredText("41", "postgres", "store secret failed")],
+    ])("shows Straza's sentence once when %s", async (_name, secret, listing, fields, alert) => {
+      if (secret) vi.mocked(setSecret).mockRejectedValueOnce(secret);
+      if (listing) vi.mocked(setListingCredential).mockRejectedValueOnce(listing);
+      mount([secretWarn("postgres"), LISTING_WARN]);
+      await userEvent.type(field("Secret of postgres"), "s3cret");
+      await userEvent.type(field("Listing credential of postgres"), "list-token");
+      await userEvent.click(go());
+      await waitFor(() => expect(title()).toBe("Draft 41 is live."));
+      expect([...document.querySelectorAll("[data-stored-note]")].map((n) => n.textContent)).toEqual([STORED_SAID]);
+      expect([...document.querySelectorAll("[data-retry]")].map((n) => n.getAttribute("data-retry"))).toEqual(fields);
+      expect(within(dialog()).queryByRole("alert")?.textContent || "").toBe(alert);
+      expect(document.querySelector("[data-lists-soon]")).toBeNull();
+      expect(rows().slice(1, 3)).toEqual([
+        (fields.includes("secret") ? "failed" : "done") + "Store the secret of postgres",
+        (fields.includes("listing") ? "failed" : "done") + "Store the listing credential of postgres",
+      ]);
+    });
+
+    it("closes the listing field again when its second store is not loaded", async () => {
+      vi.mocked(setListingCredential).mockRejectedValueOnce(new ApiError("store the listing credential failed", 500)).mockRejectedValueOnce(storedError());
+      mount([secretWarn("postgres"), LISTING_WARN]);
+      await userEvent.type(field("Secret of postgres"), "s3cret");
+      await userEvent.type(field("Listing credential of postgres"), "list-token");
+      await userEvent.click(go());
+      await waitFor(() => expect(title()).toBe("Draft 41 is live."));
+      await userEvent.type(field("Listing credential of postgres"), "list-token-2");
+      await userEvent.click(within(dialog()).getByRole("button", { name: "Store the listing credential" }));
+      await waitFor(() => expect(document.querySelector("[data-stored-note]")?.textContent).toBe(STORED_SAID));
+      expect(document.querySelector("[data-retry]")).toBeNull();
+      expect(document.querySelector("[data-lists-soon]")).toBeNull();
+      expect(rows()[2]).toBe("doneStore the listing credential of postgres");
     });
 
     it("stores the secret alone when the listing credential waits for later", async () => {

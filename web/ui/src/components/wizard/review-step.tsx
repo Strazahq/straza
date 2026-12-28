@@ -7,13 +7,13 @@ import { type ManifestDoc, getConfig } from "@/lib/api";
 import { type Form, buildManifest, injectFor } from "@/lib/manifest";
 import type { RestRuntime } from "@/lib/rest-model";
 import { HEADERS_LABEL } from "@/lib/rest-words";
-import { CLIENT_ID, GRANTS, GRANT_LABEL, RUNS_REST, SERVICE_TOKEN, TOKEN_SCOPES, TOKEN_URL, accessCount, toolCount } from "@/lib/rest-wizard-words";
+import { RUNS_REST, SERVICE_TOKEN, accessCount, tokenFacts, toolCount } from "@/lib/rest-wizard-words";
 import {
   ACCEPTED, CREDENTIAL_FACT, MANIFEST_PENDING, MANIFEST_UNREACHABLE, NOBODY_UNTIL_ROLE, REFUSED, RUNS, SERVER_CARD, SERVER_FACT,
   TOOLS_ALL, WHAT_WILL_HAPPEN, limitsDefault,
 } from "@/lib/save-words";
 import { exposeWords, rpsWords, timeoutWords } from "@/lib/server-words";
-import { AGENT_ROWS, NONE } from "@/lib/words";
+import { AGENT_ROWS } from "@/lib/words";
 import { cn } from "@/lib/utils";
 import { CAPS, HINT, Landed, type Problem, ProblemBlock, ReviewFacts, type Row } from "./parts";
 import type { Dry } from "./use-dry-run";
@@ -32,10 +32,10 @@ function secretFate(f: Form): string {
   if (f.cred === "static" || f.cred === "service_token") return "Stored encrypted after publishing. Never shown again.";
   if (f.cred === "token") {
     return f.agents === "shared"
-      ? "The shared secret for agents is stored encrypted after publishing. Each person pastes their own token on the Credentials tab of their self-service page."
-      : "Nothing is stored now. Each person pastes their own token on the Credentials tab of their self-service page after publishing.";
+      ? "The shared secret for agents is stored encrypted after publishing. Each person pastes their own token under MCP servers on their self-service page."
+      : "Nothing is stored now. Each person pastes their own token under MCP servers on their self-service page after publishing.";
   }
-  if (f.cred === "oauth") return "Nothing is stored now. Each person signs in through " + (f.provider || "the provider") + " on the Credentials tab of their self-service page.";
+  if (f.cred === "oauth") return "Nothing is stored now. Each person signs in through " + (f.provider || "the provider") + " under MCP servers on their self-service page.";
   return "No secret is stored; the server takes none.";
 }
 
@@ -101,19 +101,10 @@ function credentialFact(f: Form): React.ReactNode {
   );
 }
 
-// tokenFacts are the facts of a server's own token as the manifest writes
-// them: the token address, the proof as a pill, the client id, and the
-// scopes or the pill none.
-function tokenFacts(doc: ManifestDoc): [string, React.ReactNode][] {
-  const t = doc.straza?.credential?.serviceToken || {};
-  const scopes = (t.scopes || []).join(" ");
-  return [
-    [TOKEN_URL.label, <span key="url" className={MONO}>{t.tokenUrl || ""}</span>],
-    [GRANT_LABEL, <Pill key="grant">{GRANTS[t.grant || ""]?.pill || t.grant || ""}</Pill>],
-    [CLIENT_ID.label, <span key="client" className={MONO}>{t.clientId || ""}</span>],
-    [TOKEN_SCOPES.label, scopes ? <span key="scopes" className={MONO}>{scopes}</span> : <Pill key="scopes">{NONE}</Pill>],
-  ];
-}
+// tokenRows are the facts of a server's own token as the manifest writes
+// them, which are one value each in the wizard.
+const tokenRows = (doc: ManifestDoc): [string, React.ReactNode][] =>
+  tokenFacts(doc.straza?.credential?.serviceToken).map((t) => [t.label, t.pill ? <Pill key={t.label}>{t.values[0]}</Pill> : <span key={t.label} className={MONO}>{t.values[0]}</span>]);
 
 // ReviewStep shows what will be created and what will happen before the
 // one commit: the server's facts in words on the left, the server's verdict
@@ -147,7 +138,7 @@ export function ReviewStep({ f, yaml, dry, rows, ran, problem, rest }: Props) {
     [SERVER_FACT.runs, runsFact(f, doc)],
     ...(rest ? [[HEADERS_LABEL, <HeaderList key="headers" headers={rest.rest.headers} />] as [string, React.ReactNode]] : []),
     [SERVER_FACT.credential, credentialFact(f)],
-    ...(f.cred === "service_token" ? tokenFacts(doc) : []),
+    ...(f.cred === "service_token" ? tokenRows(doc) : []),
     ...(agents ? [[SERVER_FACT.agents, agents.name] as [string, React.ReactNode]] : []),
     [SERVER_FACT.tools, rest ? toolPills(rest) :exposed.some((t) => t !== "*") ? exposeWords(exposed) : TOOLS_ALL],
     [SERVER_FACT.limits, limits && (limits.rps || limits.timeoutSeconds) ? timeoutWords(limits.timeoutSeconds, seconds) + " " + rate : limitsDefault(seconds, rate)],

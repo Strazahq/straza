@@ -1,14 +1,14 @@
 // What a door reads before it opens the access editor on a role's access to
 // one server: the role's own set, the plan it seeds, the rules the editor
-// shows and leaves alone, and whether the viewer may change policy. The
+// shows and leaves alone, and whether the viewer may edit it. The
 // role page's sheet and the server page's Add role sheet read the same way,
 // so both open on the same plan.
 import { type FixedRule, type Plan, fixedFrom, ownRuleOf, planFor, readOwnRules, rulesFor } from "./access-plan";
-import { type ApiError, type BindingRow, type PreviewEntry, getPolicy } from "./api";
+import { type ApiError, type AppRow, type BindingRow, type PreviewEntry, getPolicy } from "./api";
 import { heldKinds } from "./held-kinds";
 import { openDoc, rulesOf } from "./policy-model";
 import { accessSetName, heldWord, shortShapeWords } from "./role-words";
-import { snapshot } from "./session";
+import { mayChange, mayWrite, snapshot } from "./session";
 
 // readSetText reads one set's stored text: null when there is none,
 // undefined when it could not be read.
@@ -69,14 +69,11 @@ export const retires = (read: AccessRead, plan: Plan, app: string, names: string
   !read.taken.length && rulesFor(read.initial, app, names, role).length > 0 && rulesFor(plan, app, names, role).length === 0 &&
   !(read.text && rulesOf(openDoc(read.text)).some((v) => (ownRuleOf(v.raw, app)?.tools || []).some((t) => !names.includes(t))));
 
-// mayWritePolicy says whether this session may publish policy: a full
-// grant or policy:write. A session without it changes which tools a role
-// reaches and reads what a call does. Display only: the server re-checks
-// every write.
-export function mayWritePolicy(): boolean {
-  const grants = snapshot()?.grants || "";
-  return grants === "full" || grants.split(",").includes("policy:write");
-}
+// mayEditAccess says whether Edit access of a role on the server app can
+// save anything for this session. A change of the access row is a change of
+// the server. A role that has a row also takes a change of what its calls
+// do, which is policy alone. Display only: the server re-checks every write.
+export const mayEditAccess = (app: AppRow | undefined, hasRow: boolean): boolean => mayChange(app) || (hasRow && mayWrite("policy"));
 
 // mayMakeRole says whether this session may make a role that belongs to no
 // server, which takes a full grant. Display only: the server re-checks.

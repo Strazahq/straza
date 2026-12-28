@@ -13,11 +13,12 @@ import (
 
 // approvalGate is the slice of the approval service the gateway PEP consumes.
 // *approval.Service satisfies it; a narrow interface keeps
-// resolveApprove testable without standing up the whole service.
+// gateApprove testable without standing up the whole service. lookGate is the
+// one that uses nothing.
 type approvalGate interface {
-	ConsumeHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (approval.Record, bool, error)
+	ConsumeHold(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string, spec policy.ApproveSpec, confirm bool) (approval.Record, bool, error)
 	ConsumeHeld(ctx context.Context, rec approval.Record) (bool, error)
-	ConsumeGrant(ctx context.Context, userID, setName, ruleID, argvHash, consumingSession string) (approval.Record, bool, error)
+	ConsumeGrant(ctx context.Context, userID, setName, ruleID, argvHash, consumingSession string, spec policy.ApproveSpec, confirm bool) (approval.Record, bool, error)
 	DeniedTicketWithinWindow(ctx context.Context, userID, setName, ruleID, argvHash string) (approval.Record, bool, error)
 	DeniedHoldWithinWindow(ctx context.Context, userID, sessionID, setName, ruleID, argvHash string) (approval.Record, bool, error)
 	Request(ctx context.Context, in approval.RequestInput) (approval.Record, error)
@@ -53,34 +54,26 @@ func (o approveOutcome) slot(audited bool) decisionSlot {
 	return deniedSlot(o.reason, audited, o.ref)
 }
 
-// resolveApprove is gateApprove on the combined endpoint, answered as
-// (reason, run).
-func (a *App) resolveApprove(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, justification string, callArgs json.RawMessage) (string, bool) {
-	o := a.gateApprove(ctx, gate, claims, sub, ev, d, justification, callArgs, approval.Object{}, true)
-	return o.reason, o.run
-}
-
 // gateApprove drives the mode:approve gate for a gateway tools/call. The
-// outcome runs the call when it may proceed to the
-// upstream: the held call used the approval it waited for, or a retry of the
-// same call used an approval inside its window, the client-retry-after-timeout
-// case. One approval runs one call, on any replica. Otherwise it carries the
-// refusal the model reads and the audit record keeps: the fail-closed service
-// error, the denied-by reason, a person's standing denial, the request rate,
-// the expired/timeout reason, the used-already reason, the pending reason, or
-// afterUse's reason for a client that left while the use was in flight. obj
-// is the object the call names, zero when none. awaitListed says the endpoint
-// lists the straza__approval_await tool, so a pending hold or ticket may name it. It blocks up to
+// outcome runs the call when it may proceed to the upstream: the held call
+// used the approval it waited for, or a retry of the same call used an
+// approval inside its window, the client-retry-after-timeout case. One
+// approval runs one call, on any replica. Otherwise it carries the refusal
+// the model reads and the audit record keeps. obj is the object the call
+// names, zero when none. awaitListed says the endpoint lists the
+// straza__approval_await tool, so a pending hold or ticket may name it.
+// recheck checks the access of a held call again once a person approved it,
+// and its refusal leaves the approval unused. It blocks up to
 // spec.TimeoutSeconds, bounded by gatewayHold and the request context (a
 // client disconnect collapses the wait to a timeout). Fail closed on every
 // uncertain state.
-func (a *App) gateApprove(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, justification string, callArgs json.RawMessage, obj approval.Object, awaitListed bool) approveOutcome {
+func (a *App) gateApprove(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, justification string, callArgs json.RawMessage, obj approval.Object, awaitListed bool, recheck accessCheck) approveOutcome {
 	hold := a.gatewayHold(time.Duration(d.Approve.TimeoutSeconds) * time.Second)
 	words := wordsCall
 	if awaitListed {
 		words = wordsAwait
 	}
-	return a.gateApproveWithin(ctx, gate, claims, sub, ev, d, justification, callArgs, obj, words, hold)
+	return a.gateApproveWithin(ctx, gate, claims, sub, ev, d, justification, callArgs, obj, words, hold, recheck)
 }
 
 // approveWords is the reader a pending or final approval sentence speaks
@@ -97,7 +90,7 @@ const (
 // gateApproveWithin is gateApprove with the in-request hold and the
 // sentences' reader given: the git grant route shortens the hold to the
 // request's waitSeconds and speaks of git commands.
-func (a *App) gateApproveWithin(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, justification string, callArgs json.RawMessage, obj approval.Object, words approveWords, hold time.Duration) approveOutcome {
+func (a *App) gateApproveWithin(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, justification string, callArgs json.RawMessage, obj approval.Object, words approveWords, hold time.Duration, recheck accessCheck) approveOutcome {
 	spec := d.Approve
 	// Fingerprint: the v2 key (per-rule binding; canonicalized args) with
 	// the object the call names, so an approval for one object never runs
@@ -122,11 +115,11 @@ func (a *App) gateApproveWithin(ctx context.Context, gate approvalGate, claims a
 	}
 	// A retry of a call that already answered pending uses its approval here.
 	// A lookup that the store cannot answer denies before any request opens.
-	if used, ok, err := gate.ConsumeHold(ctx, claims.Subject, claims.Session, d.SetName, d.RuleID, key); err != nil {
+	if used, ok, err := gate.ConsumeHold(ctx, claims.Subject, claims.Session, d.SetName, d.RuleID, key, *spec, d.Confirm); err != nil {
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: approvalStoreDownReason}
 	} else if ok {
-		reason, run := a.afterUse(ctx, "gateway", d.RuleID, used.ID)
+		reason, run := a.afterGate(ctx, gate, d.RuleID, used.ID)
 		return outcomeOf(reason, run, used.ID)
 	}
 	// A person denied this call after its hold answered pending, and the
@@ -188,22 +181,36 @@ func (a *App) gateApproveWithin(ctx context.Context, gate approvalGate, claims a
 	}
 	switch res.State {
 	case approval.StateApproved:
+		// The decision is as old as the wait, so access is checked again
+		// before the use, and a call it refuses leaves the approval unused.
+		if refusal := recheck(res); refusal != "" {
+			return outcomeOf(refusal, false, rec.ID)
+		}
 		reason, run := a.useHeldApproval(ctx, gate, d.RuleID, res)
 		return outcomeOf(reason, run, rec.ID)
 	case approval.StateDenied:
-		return outcomeOf(fmt.Sprintf("Straza: approval denied by %s (ref %s)", res.DecidedByName, rec.ID), false, rec.ID)
-	default: // StateExpired (or any non-approved terminal state) ⇒ timeout deny
+		return outcomeOf(deniedWith(fmt.Sprintf("Straza: approval denied by %s (ref %s)", res.DecidedByName, rec.ID), res), false, rec.ID)
+	default: // StateExpired (or any non-approved terminal state) ⇒ deny
+		if res.ClosedEarly() {
+			return outcomeOf(approvalClosedReason(rec.ID), false, rec.ID)
+		}
 		return outcomeOf(fmt.Sprintf("Straza: approval request expired after %ds with no decision (ref %s)", spec.TimeoutSeconds, rec.ID), false, rec.ID)
 	}
+}
+
+// approvalClosedReason is the deny when a later call closed the request that
+// a held call waited on, because the rule, or whom it asks, had changed.
+func approvalClosedReason(ref string) string {
+	return fmt.Sprintf("Straza: the rule for this approval or its deciders changed while the call waited, so request %s was closed. The call did not run. Send the call again to ask under the rule as it is now.", ref)
 }
 
 // useHeldApproval runs a held call on the approval it waited for. One
 // approval runs one call, so when a retry or another held call attached to
 // the same request used it first, this call is refused and asks again. So is
-// a call whose approval a held call cannot use: a ticket's, or one an older
-// build decided without a use window. A store error denies fail-closed with
-// a sentence that names the database, and because the approval is most
-// likely still unused it names the time a retry has left, if any.
+// a call whose approval an older build decided without a use window, which a
+// held call cannot use. A store error denies fail-closed with a sentence
+// that names the database, and because the approval is most likely still
+// unused it names the time a retry has left, if any.
 func (a *App) useHeldApproval(ctx context.Context, gate approvalGate, ruleID string, rec approval.Record) (string, bool) {
 	won, err := gate.ConsumeHeld(ctx, rec)
 	if err != nil {
@@ -211,9 +218,7 @@ func (a *App) useHeldApproval(ctx context.Context, gate approvalGate, ruleID str
 	}
 	switch {
 	case won && err == nil:
-		return a.afterUse(ctx, "gateway", ruleID, rec.ID)
-	case rec.Class == policy.ClassTicket:
-		return approvalTicketNotHeldReason(rec.ID), false
+		return a.afterGate(ctx, gate, ruleID, rec.ID)
 	case rec.GrantExpiresAt == nil:
 		return approvalNoUseWindowReason(rec.ID), false
 	case err != nil:
@@ -268,14 +273,6 @@ func approvalNoUseWindowReason(ref string) string {
 	return fmt.Sprintf("Straza: approval %s was granted on a Straza server that runs an older version, which does not record how long an approval may be used, so this server cannot use it and this call did not run. Send the call again to ask for a new approval. If this keeps happening, ask your Straza administrator to finish upgrading every Straza server to the same version.", ref)
 }
 
-// approvalTicketNotHeldReason is the deny when a held call attached to a
-// pending ticket of the same session and call, which happens when the rule
-// changed from a ticket to a hold while the ticket was open. The ticket's
-// grant stays for a later call under a ticket rule.
-func approvalTicketNotHeldReason(ref string) string {
-	return fmt.Sprintf("Straza: approval %s approved a ticket for this call, and a held call cannot use a ticket's approval, so this call did not run. This happens when the rule changed from a ticket to a hold while the ticket was open. Send the call again to ask for a new approval.", ref)
-}
-
 // cappedHoldPendingReason is the structured answer when the bounded in-request
 // hold ends while the decision window is still live: it names the
 // ref, the seconds left, where a human decides (surfacesHintFor), and the
@@ -307,11 +304,11 @@ func (a *App) cappedHoldPendingReason(rec approval.Record, secondsLeft int, name
 // one on retry.
 func (a *App) resolveTicketGateway(ctx context.Context, gate approvalGate, claims authn.Claims, sub policy.Subject, ev policy.Event, d policy.Decision, key string, justification string, prev argsPreview, words approveWords) approveOutcome {
 	// A service error on the lookup denies: uncertainty never opens a ticket.
-	if grant, ok, err := gate.ConsumeGrant(ctx, claims.Subject, d.SetName, d.RuleID, key, claims.Session); err != nil {
+	if grant, ok, err := gate.ConsumeGrant(ctx, claims.Subject, d.SetName, d.RuleID, key, claims.Session, *d.Approve, d.Confirm); err != nil {
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: approvalStoreDownReason}
 	} else if ok {
-		reason, run := a.afterUse(ctx, "gateway", d.RuleID, grant.ID)
+		reason, run := a.afterGate(ctx, gate, d.RuleID, grant.ID)
 		return outcomeOf(reason, run, grant.ID)
 	}
 	// Terminal deny-final: the latest ticket for this call was denied and its
@@ -320,10 +317,7 @@ func (a *App) resolveTicketGateway(ctx context.Context, gate approvalGate, claim
 		a.failClosed(ctx, "gateway", d.RuleID, err)
 		return approveOutcome{reason: "Straza: approval service error. Denied (fail-closed)"}
 	} else if ok {
-		if words == wordsGit {
-			return outcomeOf(gitTicketDeniedReason(rec), false, rec.ID)
-		}
-		return outcomeOf(ticketDeniedFinalReason(rec), false, rec.ID)
+		return ticketDeniedOutcome(rec, words)
 	}
 	rec, err := gate.Request(ctx, approval.RequestInput{
 		SessionID:     claims.Session,
@@ -344,11 +338,24 @@ func (a *App) resolveTicketGateway(ctx context.Context, gate approvalGate, claim
 	if err != nil {
 		return approveOutcome{reason: a.approveRequestRefused(ctx, "gateway", d.RuleID, err)}
 	}
+	if rec.State == approval.StateDenied {
+		// A person denied it while Request was closing it for a changed rule.
+		return ticketDeniedOutcome(rec, words)
+	}
 	reason := a.ticketPendingReason(rec, d.Approve.TicketTTLSeconds, words == wordsAwait && a.awaitToolVisible(sub))
 	if words == wordsGit {
 		reason = a.gitTicketPendingReason(rec, d.Approve.TicketTTLSeconds)
 	}
 	return approveOutcome{reason: reason, ref: rec.ID, pending: true, expiresAt: rec.ExpiresAt}
+}
+
+// ticketDeniedOutcome answers a call whose ticket rec a person denied, in
+// git's words for a git grant.
+func ticketDeniedOutcome(rec approval.Record, words approveWords) approveOutcome {
+	if words == wordsGit {
+		return outcomeOf(gitTicketDeniedReason(rec), false, rec.ID)
+	}
+	return outcomeOf(ticketDeniedFinalReason(rec), false, rec.ID)
 }
 
 // gitTicketPendingReason is ticketPendingReason for a person who ran git:
@@ -368,8 +375,8 @@ func gitTicketDeniedReason(rec approval.Record) string {
 	if who == "" {
 		who = "an approver"
 	}
-	return fmt.Sprintf("Straza: approval ticket %s was denied by %s, so git did not run, and the same git command stays refused until %s.",
-		rec.ID, who, rec.ExpiresAt.UTC().Format(time.RFC3339))
+	return deniedWith(fmt.Sprintf("Straza: approval ticket %s was denied by %s, so git did not run, and the same git command stays refused until %s.",
+		rec.ID, who, rec.ExpiresAt.UTC().Format(time.RFC3339)), rec)
 }
 
 // gitHoldDeniedReason is holdDeniedFinalReason for a person who ran git:
@@ -380,8 +387,8 @@ func gitHoldDeniedReason(rec approval.Record) string {
 	if who == "" {
 		who = "an approver"
 	}
-	return fmt.Sprintf("Straza: approval %s was denied by %s, so git did not run, and the same git command stays refused until %s.",
-		rec.ID, who, rec.ExpiresAt.UTC().Format(time.RFC3339))
+	return deniedWith(fmt.Sprintf("Straza: approval %s was denied by %s, so git did not run, and the same git command stays refused until %s.",
+		rec.ID, who, rec.ExpiresAt.UTC().Format(time.RFC3339)), rec)
 }
 
 // fingerprintUnavailableReason words the fail-closed deny for a call whose

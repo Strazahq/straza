@@ -189,7 +189,7 @@ func (m *Manager) Enable(ctx context.Context, name string) (AppView, error) {
 		return AppView{}, err
 	}
 	row.Status = StatusStarting
-	if err := m.startInstance(ctx, row, mf, false); err != nil {
+	if err := m.startInstance(ctx, row, mf, false, nil); err != nil {
 		return AppView{}, err
 	}
 	if v, ok := m.View(name); ok {

@@ -36,59 +36,47 @@ type approverEnrollRequest struct {
 
 // approverNULMsg is the refusal of an approver enrollment whose text holds a
 // NUL character, with the name of the field that holds it and the next
-// step, approverNULStepName or approverNULStepApp.
+// step, approverNULStepApp.
 const approverNULMsg = "The %s field of this approver enrollment holds a NUL character (a zero byte), and strazad does not accept one. " +
 	"The approver device row keeps the field exactly as it was sent, and a Postgres store cannot hold that character. " +
 	"Nothing was enrolled, and this request did not use the enroll code. %s"
 
-// The next steps of an approver NUL refusal. A person may type the device
-// name, and the Straza approver app or the self-service page sets the rest.
-const (
-	approverNULStepName = "Remove the character from the device name, and enroll again."
-	approverNULStepApp  = "The Straza approver app and the self-service page never put one there, so another program likely made this enrollment. " +
-		"Find out what made it, or enroll from the app or the self-service page."
-)
+// approverNULStepApp is the next step of an approver NUL refusal. The Straza
+// approver app or the self-service page sets each refused field.
+const approverNULStepApp = "The Straza approver app and the self-service page never put one there, so another program likely made this enrollment. " +
+	"Find out what made it, or enroll from the app or the self-service page."
 
 // approverEnrollTextRefusal answers the refusal of req when a text field the
 // approver device row keeps as sent holds a NUL character, and "" when none
 // does. It answers "" for a request without an enroll token, which keeps the
-// 401 that approval.Enroll answers. It leaves out the platform, because the
-// token's channel refuses any platform other than android, ios or browser,
-// and the public key, because a key with the character does not decode.
+// 401 that approval.Enroll answers. It leaves out the name, because strazad
+// keeps the name without the character, the platform, because the token's
+// channel refuses any platform other than android, ios or browser, and the
+// public key, because a key with the character does not decode.
 func approverEnrollTextRefusal(req approverEnrollRequest) string {
 	if req.EnrollToken == "" {
 		return ""
 	}
 	d := req.Device
-	for _, f := range []struct{ name, value, step string }{
-		{"device.name", d.Name, approverNULStepName},
-		{"device.key_alg", d.KeyAlg, approverNULStepApp},
-		{"device.key_security_level", d.KeySecurityLevel, approverNULStepApp},
-		{"device.attestation.kind", d.Attestation.Kind, approverNULStepApp},
-		{"device.attestation.blob", d.Attestation.Blob, approverNULStepApp},
+	for _, f := range []struct{ name, value string }{
+		{"device.key_alg", d.KeyAlg},
+		{"device.key_security_level", d.KeySecurityLevel},
+		{"device.attestation.kind", d.Attestation.Kind},
+		{"device.attestation.blob", d.Attestation.Blob},
 	} {
 		if strings.Contains(f.value, "\x00") {
-			return fmt.Sprintf(approverNULMsg, f.name, f.step)
+			return fmt.Sprintf(approverNULMsg, f.name, approverNULStepApp)
 		}
 	}
 	return ""
 }
 
-// codeEnrollTokenUsed is the 401 code of an enroll code that was used
-// already, and approverEnrollUsedMsg its sentence. The app deletes the key
-// it made for this enrollment and keeps the pairing it had.
-const (
-	codeEnrollTokenUsed   = "enroll_token_used"
-	approverEnrollUsedMsg = "This code was already used. If that was not you, remove any device you do not know on the self-service page and tell your admin. " +
-		"Make a new code to pair this device."
-)
-
 // handleApproverEnroll serves POST /v1/approver/enroll (no auth): it consumes
 // the one-time enroll token, registers the P-256 device with the app version
 // and build its headers report, and mints the 7-day use=approver device
 // token. The minimum app build does not apply here. A request with an
-// enroll token whose text field holds a NUL character is refused with 400
-// before the token is read, so the request does not spend it.
+// enroll token whose text field other than the name holds a NUL character is
+// refused with 400 before the token is read, so the request does not spend it.
 func (a *App) handleApproverEnroll(w http.ResponseWriter, r *http.Request) {
 	var req approverEnrollRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -106,9 +94,15 @@ func (a *App) handleApproverEnroll(w http.ResponseWriter, r *http.Request) {
 		KeySecurityLevel: req.Device.KeySecurityLevel,
 		AttestationKind:  req.Device.Attestation.Kind, AttestationBlob: req.Device.Attestation.Blob,
 		AppVersion: version, AppBuild: build,
+		Events: func(res approval.EnrollResult) ([]store.OutboxEvent, error) {
+			return a.enrollEvents(r.Context(), res, req.Device.Platform)
+		},
 	})
 	if err != nil {
+		var wait *approval.DeviceWaitingError
 		switch {
+		case errors.As(err, &wait):
+			a.refuseWaitingEnroll(w, r, wait, req.Device.Platform)
 		case errors.Is(err, approval.ErrBadKey):
 			apiError(w, http.StatusBadRequest, err.Error())
 		case errors.Is(err, approval.ErrEnrollTokenUsed):
@@ -116,15 +110,14 @@ func (a *App) handleApproverEnroll(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, approval.ErrEnrollTokenInvalid):
 			apiError(w, http.StatusUnauthorized, err.Error())
 		default:
-			// The device insert failed, after the code was spent.
+			// A read failed before the code was spent, or the insert after it.
 			a.answerApproverStoreFailure(w, r, "approver enroll", err)
 		}
 		return
 	}
-	// The device row exists from here, so its record is written before the
-	// credential mint that can still fail.
-	a.auditApproverEnroll(r.Context(), res, req.Device.Platform, req.Device.Name)
-	token, ttl, err := a.issueApproverToken(r.Context(), res.UserID, res.DeviceID, "")
+	tctx, cancel := afterCommit(r.Context())
+	defer cancel()
+	token, ttl, err := a.issueApproverToken(tctx, res.UserID, res.DeviceID, "")
 	if err != nil && token == "" {
 		a.fail(w, r, http.StatusInternalServerError, "could not mint approver credential", err)
 		return
@@ -137,13 +130,18 @@ func (a *App) handleApproverEnroll(w http.ResponseWriter, r *http.Request) {
 			"user", res.UserID, "device", res.DeviceID, "err", err)
 	}
 	a.emitEvent(r, "straza.identity.updated", map[string]any{
-		"action": "approver-enroll", "user": res.UserID, "device": res.DeviceID,
+		"action": "approver-enroll", "user": res.UserID, "device": res.DeviceID, "state": res.State,
 	})
 	resp := map[string]any{
 		"approver_device_id": res.DeviceID,
 		"device_token":       token,
 		"expires_in":         int(ttl.Seconds()),
 		"project":            a.projectRef(),
+		"state":              res.State,
+	}
+	if res.State == store.ApproverPending {
+		resp["pending_until"] = res.PendingUntil
+		a.approval.AnnounceDevice(res.DeviceID, res.UserID, res.PendingUntil)
 	}
 	// BYO-Firebase: the enroll response is the
 	// server→app copy of the deployment's public Firebase app config, the same
@@ -363,7 +361,7 @@ func isLoopbackHost(host string) bool {
 // route reads, formatted with the self-service page's address.
 const adminEnrollRefusal = "Straza enrolls an approver phone or browser only for the person who is signed in and mints the code, so this admin route creates no enroll code for anyone. " +
 	"The person signs in to the self-service page at %s and chooses Add a phone, which needs the role " + EnrollMobileRole +
-	", or Set up this browser, which needs the role " + EnrollBrowserRole + ". Assign those roles in your IGA tool, or under Roles in the console when no IGA tool feeds Straza."
+	", or Use this browser, which needs the role " + EnrollBrowserRole + ". Assign those roles in your IGA tool, or under Roles in the console when no IGA tool feeds Straza."
 
 // handleApproverEnrollToken serves POST /v1/admin/approvers/enroll-token
 // (requireAdmin) as a refusal. An enrolled approver device is how a person
@@ -585,6 +583,9 @@ func (a *App) handleSelfEnrollToken(w http.ResponseWriter, r *http.Request, user
 		return
 	}
 	a.selfEnrollRecord(userID)
+	if a.refuseWaitingMint(w, r, u) {
+		return
+	}
 	resp, err := a.enrollTokenEnvelope(r.Context(), u, req.Channel)
 	if err != nil {
 		a.fail(w, r, http.StatusInternalServerError, "could not mint enroll token", err)

@@ -18,6 +18,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/store"
 )
@@ -31,6 +32,9 @@ type faultStore struct {
 	mu      sync.Mutex
 	faults  map[string]error
 	pingErr error
+	// onSpend runs once an enroll code was spent, and onState before an
+	// approver device changes its state or is deleted.
+	onSpend, onState func()
 }
 
 func (f *faultStore) arm(repo string, err error) {
@@ -172,12 +176,17 @@ func (a faultApprovers) GetDevice(ctx context.Context, id string) (store.Approve
 }
 
 // InsertDevice fails while "approvers.insert" is armed, the device insert
-// of an enrollment that has spent its code.
-func (a faultApprovers) InsertDevice(ctx context.Context, d store.ApproverDevice) (store.ApproverDevice, error) {
+// of an enrollment that has spent its code. While "approvers.insert.lost"
+// is armed it commits and then answers the armed error.
+func (a faultApprovers) InsertDevice(ctx context.Context, d store.ApproverDevice, events ...store.OutboxEvent) (store.ApproverDevice, error) {
 	if err := a.f.fault("approvers.insert"); err != nil {
 		return store.ApproverDevice{}, err
 	}
-	return a.ApproverRepo.InsertDevice(ctx, d)
+	d, err := a.ApproverRepo.InsertDevice(ctx, d, events...)
+	if lost := a.f.fault("approvers.insert.lost"); err == nil && lost != nil {
+		return store.ApproverDevice{}, lost
+	}
+	return d, err
 }
 
 // SetDeviceTokenID fails while "approvers.settoken" is armed. The key apart
@@ -209,7 +218,7 @@ func testAppFault(t *testing.T) (*App, string, *faultStore) {
 // harness in logcapture_test.go reads the records back).
 func testAppFaultLog(t *testing.T, log *slog.Logger) (*App, string, *faultStore) {
 	t.Helper()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	cfg := config.Config{
 		Profile: config.ProfileStandalone,
 		DataDir: dir,
@@ -310,6 +319,9 @@ func requireOutage(t *testing.T, lane string, code int, hdr http.Header, out map
 	}
 	if hdr.Get("Retry-After") == "" {
 		t.Fatalf("%s: no Retry-After on a 503", lane)
+	}
+	if out["code"] == codeStoredNotLoaded {
+		t.Fatalf("%s: a 503 that stored nothing carries %s", lane, codeStoredNotLoaded)
 	}
 }
 

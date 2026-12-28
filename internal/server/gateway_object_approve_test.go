@@ -33,7 +33,7 @@ func TestGatewayApproveObjectKey(t *testing.T) {
 	mint := func(t *testing.T, binding string, obj approval.Object) string {
 		t.Helper()
 		g := &fakeApprovalGate{await: approval.Record{ID: "rec-1", State: approval.StateApproved}}
-		if o := app.gateApprove(context.Background(), g, claims, sub, ev, decision(binding), "", ev.Args, obj, true); !o.run {
+		if o := app.gateApprove(context.Background(), g, claims, sub, ev, decision(binding), "", ev.Args, obj, true, sameAccess); !o.run {
 			t.Fatalf("an approved hold did not run: %+v", o)
 		}
 		return g.lastInput.ArgvHash
@@ -52,7 +52,7 @@ func TestGatewayApproveObjectKey(t *testing.T) {
 		}
 		// A retry on the other repo finds no approval to use and asks again.
 		g := &fakeApprovalGate{holdHit: true, holdKey: a, await: approval.Record{ID: "rec-2", State: approval.StateDenied, DecidedByName: "ada"}}
-		if o := app.gateApprove(context.Background(), g, claims, sub, ev, decision(binding), "", ev.Args, site, true); o.run || g.reqs != 1 {
+		if o := app.gateApprove(context.Background(), g, claims, sub, ev, decision(binding), "", ev.Args, site, true, sameAccess); o.run || g.reqs != 1 {
 			t.Errorf("%s scope: the approval for Strazahq/pay-api ran a call on Strazahq/site: %+v, requests %d", binding, o, g.reqs)
 		}
 	}

@@ -330,6 +330,7 @@ func (p *publishRun) secondPerson(v drafts.Verdict) bool {
 		p.a.fail(p.w, p.r, http.StatusInternalServerError, ref.Sentence, errors.New("the revision list of the draft holds no revision"))
 		return false
 	}
+	refusalCode(p.r.Context(), codeSecondPerson)
 	apiErrorCode(p.w, http.StatusConflict, codeSecondPerson, ref.Sentence)
 	return false
 }

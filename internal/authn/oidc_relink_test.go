@@ -44,7 +44,7 @@ func TestRelinkLeavesWhatItMustNot(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			v, err := NewExternalVerifier(ctx, entraLabIssuer, idp.discoveryURL(), "straza", users, false)
+			v, err := newDiscovered(ctx, entraLabIssuer, idp.discoveryURL(), "straza", users, false)
 			if err != nil {
 				t.Fatal(err)
 			}

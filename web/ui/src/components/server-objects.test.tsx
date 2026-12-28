@@ -24,6 +24,7 @@ const PINNED: ObjectsBlock = {
   tools: { repo_read: { argument: "repo" }, search_code: "all", whoami: "none" },
 };
 const app = {
+  may_change: true,
   id: "app-13", name: "ghapp", runtime: "remote", status: "running", reached_by: [],
   manifest: { apiVersion: "straza.dev/v1beta1", kind: "App", metadata: { name: "ghapp" }, straza: { runtime: { kind: "remote" }, objects: PINNED } },
 };

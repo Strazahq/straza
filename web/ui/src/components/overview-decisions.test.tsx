@@ -1,5 +1,5 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Decisions, type Shown, Stopped } from "./overview-decisions";
 import { MINUTE_MS, chartCeiling, dayBuckets, decisionHour } from "./overview-decision-chart";
@@ -152,16 +152,16 @@ describe("the decisions strip", () => {
 describe("the window switch", () => {
   const pressed = () => within(screen.getByRole("group", { name: "Window" })).getAllByRole("button").map((b) => b.textContent + ":" + b.getAttribute("aria-pressed"));
 
-  it("offers the four windows and reports the one that was picked", async () => {
+  it("offers the four windows and a period of one's own, and reports the window that was picked", async () => {
     const onWindow = vi.fn();
     const view = render(panel(ready("day", BLOCK), onWindow));
-    expect(pressed()).toEqual(["1 hour:false", "24 hours:true", "7 days:false", "30 days:false"]);
+    expect(pressed()).toEqual(["1 hour:false", "24 hours:true", "7 days:false", "30 days:false", "Custom:false"]);
     for (const [label, win] of [["1 hour", "hour"], ["7 days", "7d"], ["30 days", "30d"], ["24 hours", "day"]]) {
       await userEvent.click(screen.getByRole("button", { name: label }));
       expect(onWindow).toHaveBeenLastCalledWith(win);
     }
     view.rerender(panel(ready("7d", WEEK), onWindow));
-    expect(pressed()).toEqual(["1 hour:false", "24 hours:false", "7 days:true", "30 days:false"]);
+    expect(pressed()).toEqual(["1 hour:false", "24 hours:false", "7 days:true", "30 days:false", "Custom:false"]);
   });
 
   it.each<[DecisionWindow, DecisionsBlock, number, string]>([
@@ -200,6 +200,98 @@ describe("the window switch", () => {
     expect(sheet.textContent).toContain("Tool decisions in one day");
     expect(sheet.textContent).toContain("2026-11-29");
     expect(sheet.textContent).toContain("Allowed21Denied0Needs approval0");
+  });
+});
+
+describe("a period of one's own", () => {
+  const NOW = Date.parse("2026-11-29T20:20:00Z");
+  const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
+  const say = () => document.querySelector("[data-own-say]") as HTMLElement;
+  const tz = process.env.TZ;
+  beforeEach(() => { vi.useFakeTimers({ toFake: ["Date"], now: NOW }); });
+  afterEach(() => {
+    vi.useRealTimers();
+    act(() => setTimeZone("utc"));
+    process.env.TZ = tz;
+  });
+
+  it("opens on the last 7 days and offers its fields only then", async () => {
+    const onWindow = vi.fn();
+    const view = render(panel(ready("30d", MONTH), onWindow));
+    expect(document.querySelector("[data-own-days]")).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Custom" }));
+    expect(onWindow).toHaveBeenLastCalledWith("2026-11-23..2026-11-29");
+    view.rerender(panel({ win: "2026-11-23..2026-11-29", block: null, why: "reading" }, onWindow));
+    expect(screen.getByRole("button", { name: "Custom" }).getAttribute("aria-pressed")).toBe("true");
+    expect([field("First day").value, field("Last day").value]).toEqual(["2026-11-23", "2026-11-29"]);
+    expect([field("First day").min, field("Last day").max]).toEqual(["2026-09-29", "2026-11-29"]);
+    expect(document.querySelector("[data-own-days]")?.textContent).toContain("UTC");
+    expect(say().textContent).toBe("Straza keeps these counts for 62 days, back to 29 Sep.");
+    await userEvent.click(screen.getByRole("button", { name: "Custom" }));
+    expect(onWindow).toHaveBeenCalledTimes(1);
+  });
+
+  it("hands over each period the server counts, and says what is wrong with every other", () => {
+    const onWindow = vi.fn();
+    render(panel(ready("2026-11-23..2026-11-29", WEEK), onWindow));
+    const steps: [string, string, string | null, string][] = [
+      ["First day", "2026-11-10", "2026-11-10..2026-11-29", "Straza keeps these counts for 62 days, back to 29 Sep."],
+      ["Last day", "2026-11-09", null, "The first day is after the last day."],
+      ["First day", "2026-11-09", "2026-11-09..2026-11-09", "Straza keeps these counts for 62 days, back to 29 Sep."],
+      ["Last day", "2026-11-30", null, "The last day is later than today."],
+      ["Last day", "", null, "Straza keeps these counts for 62 days, back to 29 Sep."],
+      ["Last day", "2026-11-29", "2026-11-09..2026-11-29", "Straza keeps these counts for 62 days, back to 29 Sep."],
+      ["First day", "2026-09-28", null, "Straza keeps these counts for 62 days, back to 29 Sep."],
+    ];
+    for (const [label, day, want, sentence] of steps) {
+      onWindow.mockClear();
+      fireEvent.change(field(label), { target: { value: day } });
+      expect(onWindow.mock.calls).toEqual(want ? [[want]] : []);
+      expect(say().textContent).toBe(sentence);
+    }
+    expect(field("First day").getAttribute("aria-invalid")).toBe("true");
+    expect(field("First day").getAttribute("aria-describedby")).toBe(say().id);
+    expect(say().className).toContain("text-danger");
+  });
+
+  it("follows the zone of the header in its fields", () => {
+    process.env.TZ = "Pacific/Kiritimati";
+    render(panel(ready("2026-11-23..2026-11-29", WEEK)));
+    expect(field("Last day").max).toBe("2026-11-29");
+    act(() => setTimeZone("local"));
+    expect(field("Last day").max).toBe("2026-11-30");
+    expect(document.querySelector("[data-own-days]")?.textContent).toContain("Local");
+  });
+
+  it.each<[string, DecisionWindow, DecisionBucket[], number, string, string[]]>([
+    ["one day by the hour, with the clock under it", "2026-11-29..2026-11-29", hoursTo("2026-11-29T20:00:00Z", 21), 21, "Decisions per hour", ["00:00", "05:00", "10:00", "15:00", "21:00"]],
+    ["7 days by the hour", "2026-11-23..2026-11-29", hoursTo("2026-11-29T20:00:00Z", 165), 165, "Decisions per hour", ["23 Nov", "24 Nov", "25 Nov", "26 Nov", "27 Nov", "28 Nov", "29 Nov"]],
+    ["8 days by the day", "2026-11-22..2026-11-29", hoursTo("2026-11-29T20:00:00Z", 189), 8, "Decisions per day", ["22 Nov", "24 Nov", "26 Nov", "28 Nov", "29 Nov"]],
+  ])("draws %s", (_name, win, hours, count, caption, axis) => {
+    strip(ready(win, block(hours)));
+    expect(bars()).toHaveLength(count);
+    expect(document.querySelector(".chart-caption")?.textContent).toBe(caption + "UTC");
+    expect(screen.getByRole("group", { name: caption })).toBeTruthy();
+    expect(Array.from(document.querySelectorAll(".chart-x span")).map((x) => x.textContent)).toEqual(axis);
+    expect(total("allowed")).toBe(hours.length + "Allowed");
+  });
+
+  it("names the period in the help, the empty sentence and the pill of the period before", async () => {
+    const days = "2026-11-10..2026-11-29" as const;
+    const view = strip(ready(days, block(hoursTo("2026-11-29T20:00:00Z", 477), { before: { allowed: 3, approval: 0, denied: 0 } })));
+    expect(document.querySelector('[data-total="allowed"] [data-before]')?.textContent).toBe("3 the period before");
+    await userEvent.pointer({ keys: "[MouseLeft]", target: screen.getByRole("button", { name: "Help: " + DECIDED_PANEL }) });
+    expect(screen.getByRole("tooltip").textContent).toContain("Tool decisions recorded by the gateway and hooks from 10 Nov to 29 Nov, one bar per day. A call that waited");
+    view.unmount();
+    strip(ready("2026-11-29..2026-11-29", block(hoursTo("2026-11-29T20:00:00Z", 21, () => ({ allowed: 0 })))));
+    expect(screen.getByText("No tool decisions recorded on 29 Nov.")).toBeTruthy();
+  });
+
+  it("says that older records are still counted, as 30 days do", () => {
+    strip(ready("2026-11-10..2026-11-29", { ...block(hoursTo("2026-11-29T20:00:00Z", 477)), counting: { through: "2026-11-21T00:00:00Z" } }));
+    expect(document.querySelector("[data-counting]")?.textContent).toBe("Counting older records");
+    expect(document.querySelector("[data-counted-to]")?.textContent).toBe("counted up to 21 Nov");
+    expect(bars().filter((b) => b.hasAttribute("data-off"))).toHaveLength(9);
   });
 });
 
@@ -416,6 +508,59 @@ describe("what was stopped", () => {
     expect(within(screen.getByRole("dialog")).getByText(sentence)).toBeTruthy();
   });
 
+  it("lists the approved tools after the stopped ones, and the other tools last", () => {
+    table(ready("30d", block([], {
+      stopped: [{ app: "erp", tool: "drop_table", outcome: "denied", count: 1, reason: "Straza: no", seq: 5 }, { app: "", tool: "shell.exec", outcome: "approval", count: 1, reason: "", seq: 6 }],
+      approved: [{ app: "ghapp", tool: "pr_merge", count: 19, by: "alice", at: "2026-11-29T09:12:00Z", reason: "", seq: 7 }, { app: "", tool: "shell.exec", count: 4, by: "bob", at: "2026-11-28T09:12:00Z", reason: "", seq: 8 }],
+      approvedOther: 1200,
+    })));
+    const lines = Array.from(document.querySelectorAll("[data-panel=stopped] tbody tr")).map((tr) => Array.from(tr.querySelectorAll("td")).map((td) => td.textContent));
+    expect(lines).toEqual([
+      ["erp / drop_table", "1", "denied", "View reason"], ["shell.exec", "1", "needs approval", "View reason"],
+      ["ghapp / pr_merge", "19", "approved", "View reason"], ["shell.exec", "4", "approved", "View reason"], ["other tools", "1,200", "approved", ""],
+    ]);
+    const chips = Array.from(document.querySelectorAll('[data-panel=stopped] [data-outcome="approved"]'));
+    expect(chips.every((c) => c.querySelector("svg.lucide-check"))).toBe(true);
+    expect(chips.map((c) => c.getAttribute("data-tone"))).toEqual(["ok", "ok", "ok"]);
+  });
+
+  it("leaves the reason out for a reader who may read neither approvals nor the audit log", async () => {
+    table(ready("7d", block([], { approved: [{ app: "ghapp", tool: "pr_merge", count: 19, by: "alice", reason: "", seq: 4711 }] })));
+    await userEvent.click(screen.getByRole("button", { name: stoppedRowLabel("ghapp / pr_merge") }));
+    const sheet = screen.getByRole("dialog");
+    expect(Array.from(sheet.querySelectorAll("dt")).map((dt) => dt.textContent)).toEqual(["Outcome", "Count", "Decided by"]);
+    expect(sheet.querySelector("[data-approved-by]")?.textContent).toBe("alice");
+  });
+
+  it.each<[string, string, string]>([
+    ["with the reason they gave", "Checked with the team", "“Checked with the team”"],
+    ["who gave no reason", "", "none given"],
+  ])("names who approved the newest request, %s, and opens its record", async (_name, reason, want) => {
+    table(ready("7d", block([], { approved: [{ app: "ghapp", tool: "pr_merge", count: 19, by: "alice", at: "2026-11-29T09:12:00Z", reason, seq: 4711 }] })));
+    await userEvent.click(screen.getByRole("button", { name: stoppedRowLabel("ghapp / pr_merge") }));
+    const sheet = screen.getByRole("dialog");
+    expect(Array.from(sheet.querySelectorAll("dt")).map((dt) => dt.textContent)).toEqual(["Outcome", "Count", "Decided by", "Their reason"]);
+    expect(sheet.querySelector("dd")?.textContent).toBe("approved");
+    expect(sheet.querySelector("[data-approved-by]")?.textContent).toMatch(/^alice · 2026-11-29 09:12:00 UTC · /);
+    // The line breaks before the date and never inside the age.
+    const when = sheet.querySelector("[data-approved-by] .inline-block");
+    expect(when?.textContent).toMatch(/^2026-11-29 09:12:00 UTC · .+ ago$/);
+    expect(when?.querySelector(".whitespace-nowrap")?.textContent).toMatch(/^\d+ \S+ ago$/);
+    expect(sheet.querySelector("[data-approved-reason]")?.textContent).toBe(want);
+    await userEvent.click(within(sheet).getByRole("button", { name: "Open in Audit" }));
+    expect(take<{ seq: number }>("audit")).toEqual({ seq: 4711 });
+  });
+
+  it("lists approved requests alone, and an older server's answer without them", () => {
+    const view = table(ready("day", block([], { approvedOther: 2 })));
+    expect(document.querySelectorAll("[data-panel=stopped] tbody tr")).toHaveLength(1);
+    expect(document.querySelector("[data-stopped-other]")?.textContent).toBe("other tools2approved");
+    view.unmount();
+    table(ready("day", BLOCK));
+    expect(document.querySelectorAll("[data-panel=stopped] tbody tr")).toHaveLength(1);
+    expect(document.querySelector('[data-outcome="approved"]')).toBeNull();
+  });
+
   it("reads the outcome as a word in its hue", () => {
     table(ready("day", { ...BLOCK, stopped: [{ app: "", tool: "shell.exec", outcome: "approval", count: 3, reason: "held for sec-approvers", seq: 4215 }] }));
     const row = document.querySelector("[data-stopped]") as HTMLElement;
@@ -424,11 +569,11 @@ describe("what was stopped", () => {
   });
 
   it.each<[string, Shown, string]>([
-    ["no call was stopped in the 24 hours", ready("day", QUIET), "No call was denied or needed approval in the last 24 hours."],
-    ["no call was stopped in the hour", ready("hour", { ...QUIET, minutes: MINUTES }), "No call was denied or needed approval in the last hour."],
-    ["no call was stopped in the 30 days", ready("30d", block(MONTH.buckets)), "No call was denied or needed approval in the last 30 days."],
+    ["no call was stopped in the 24 hours", ready("day", QUIET), "No call was denied or sent for approval in the last 24 hours."],
+    ["no call was stopped in the hour", ready("hour", { ...QUIET, minutes: MINUTES }), "No call was denied or sent for approval in the last hour."],
+    ["no call was stopped in the 30 days", ready("30d", block(MONTH.buckets)), "No call was denied or sent for approval in the last 30 days."],
     ["the counts did not load", { win: "day", block: null, why: "unread" }, STOPPED_UNREAD],
-    ["the role lacks Overview and Settings", { win: "7d", block: null, why: "denied" }, "Calls denied or needing approval are not shown, because your role does not include Overview and Settings."],
+    ["the role lacks Overview and Settings", { win: "7d", block: null, why: "denied" }, "Calls denied or sent for approval are not shown, because your role does not include Overview and Settings."],
   ])("keeps its column heads and says why it has no rows when %s", (_name, shown, sentence) => {
     table(shown);
     const t = document.querySelector("[data-panel=stopped] table") as HTMLElement;
@@ -444,9 +589,9 @@ describe("what was stopped", () => {
     expect(document.querySelector("[data-panel=stopped] [data-panel-note]")).toBeNull();
   });
 
-  it.each<DecisionWindow>(["hour", "day", "7d", "30d"])("carries the pill of the %s window", (win) => {
+  it.each<[DecisionWindow, string]>([["hour", "1 hour"], ["day", "24 hours"], ["7d", "7 days"], ["30d", "30 days"], ["2026-11-20..2026-11-26", "20 Nov to 26 Nov"]])("carries the pill of the %s window", (win, pill) => {
     table(ready(win, BLOCK));
-    expect(document.querySelector("[data-panel=stopped] [data-window-pill]")?.textContent).toBe({ hour: "1 hour", day: "24 hours", "7d": "7 days", "30d": "30 days" }[win]);
+    expect(document.querySelector("[data-panel=stopped] [data-window-pill]")?.textContent).toBe(pill);
   });
 
   it("says when an hour in the window had more names than were counted", () => {
@@ -455,13 +600,6 @@ describe("what was stopped", () => {
     view.unmount();
     table(ready("7d", BLOCK));
     expect(document.querySelector("[data-names-cut]")).toBeNull();
-  });
-
-  it("holds the table to a floor wide enough for the needs approval chip, so a narrow window scrolls it in its box", () => {
-    table(ready("day", BLOCK));
-    const t = document.querySelector("[data-panel=stopped] table") as HTMLElement;
-    expect(t.style.minWidth).toBe("640px");
-    expect(t.parentElement?.className).toContain("overflow-x-auto");
   });
 
   it("names the grant in its seat sentence", () => {

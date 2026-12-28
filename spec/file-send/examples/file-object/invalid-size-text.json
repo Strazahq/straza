@@ -1,0 +1,10 @@
+{
+  "id": "f1",
+  "name": "app.aab",
+  "mimeType": "application/zip",
+  "size": "26100000",
+  "digest": {
+    "algorithm": "sha-256",
+    "value": "OMV1R93Cn_41bv2dal55D0BBXQAmEhoz7TcnFHTnQz0"
+  }
+}

@@ -41,12 +41,13 @@ func TestConversationCaptureIngest(t *testing.T) {
 			"agentType": "researcher", "agentId": "a-1",
 		},
 	}
+	fullHash := "sha256:" + strings.Repeat("c", 64)
 	oversized := map[string]any{
 		"specversion": "1.0", "id": "cap-reply-2", "type": "straza.audit.reply",
 		"source": "straza", "time": time.Now().UTC().Format(time.RFC3339Nano),
 		"data": map[string]any{
 			"content": strings.Repeat("x", spine.ConversationMaxContent+100),
-			"mode":    "verbatim", "contentHash": "sha256:cccc",
+			"mode":    "verbatim", "contentHash": fullHash,
 		},
 	}
 	forged := map[string]any{
@@ -96,7 +97,7 @@ func TestConversationCaptureIngest(t *testing.T) {
 		t.Errorf("untagged turn grew a tag: %+v", p)
 	}
 	big := byCE["cap-reply-2"]
-	if !big.Truncated || len(big.Content) != spine.ConversationMaxContent || big.ContentHash != "sha256:cccc" {
+	if !big.Truncated || len(big.Content) != spine.ConversationMaxContent || big.ContentHash != fullHash {
 		t.Errorf("oversized turn: truncated=%v len=%d hash=%s", big.Truncated, len(big.Content), big.ContentHash)
 	}
 
@@ -157,7 +158,7 @@ func TestConversationCaptureIngest(t *testing.T) {
 	if len(hits) != 1 || hits[0].SessionID != sessionID || hits[0].Username != "kim" {
 		t.Fatalf("substring hunt = %+v", hits)
 	}
-	if code := adminReq(t, http.MethodGet, base+"/v1/admin/transcripts/search?hash=sha256:cccc", adminTok, nil, &hits); code != http.StatusOK || len(hits) != 1 {
+	if code := adminReq(t, http.MethodGet, base+"/v1/admin/transcripts/search?hash="+fullHash, adminTok, nil, &hits); code != http.StatusOK || len(hits) != 1 {
 		t.Fatalf("hash hunt = %d, %d hits", code, len(hits))
 	}
 	// Username narrowing resolves names to ids.

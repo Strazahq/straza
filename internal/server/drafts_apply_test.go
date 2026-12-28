@@ -21,6 +21,7 @@ import (
 
 	"github.com/strazahq/straza/internal/authn"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/identity"
 	"github.com/strazahq/straza/internal/logging"
 	"github.com/strazahq/straza/internal/manager"
@@ -343,7 +344,7 @@ func replicaPair(t *testing.T) (a, b *App, baseA, baseB string) {
 	t.Helper()
 	a, baseA = testApp(t, func(cfg *config.Config) { cfg.Apps.HealthInterval = time.Hour })
 	cfg := a.cfg
-	cfg.DataDir, cfg.Server.Listen = t.TempDir(), "127.0.0.1:0"
+	cfg.DataDir, cfg.Server.Listen = eventstest.Dir(t), "127.0.0.1:0"
 	cfg.Secrets.KEKFile = a.cfg.KEKFile()
 	ctx, cancel := context.WithCancel(context.Background())
 	b, err := build(ctx, cfg, logging.New(cfg.Log, io.Discard), keptStore{a.store})
@@ -441,8 +442,75 @@ func TestDropHoldingDropsEveryHolderOfTheRoles(t *testing.T) {
 				if _, ok := c.get(s); ok != slices.Contains(tc.left, s) {
 					t.Errorf("subject %s cached = %v, want %v", s, ok, !ok)
 				}
+				if prev, had := c.put(s, policy.Subject{User: s}, time.Time{}); !had || prev.User != s {
+					t.Errorf("the next subject of %s replaces %+v, %v, want the one it held", s, prev, had)
+				}
 			}
 		})
+	}
+}
+
+// TestExpiredSubjectServesNothing pins expire, what a change of a user's
+// roles does to a session's cached subject: no reader gets it any more,
+// whatever the server's clock says, the next rebuild runs, also for a token
+// that missed just before, and the subject that replaces it still learns
+// which one it replaced. A drop, as of a revoked session, forgets that one
+// too, and a session with no entry stays without one.
+func TestExpiredSubjectServesNothing(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	dev := cachedSubject{sub: policy.Subject{User: "kim", Roles: []string{"dev"}}, rolesHash: "h-dev"}
+	claims := authn.Claims{Session: "s", RolesHash: "h-dev"}
+	claims.JTI = "t1"
+	always := func() bool { return true }
+	for _, tc := range []struct {
+		name    string
+		end     func(*subjectCache)
+		hadPrev bool
+	}{
+		{"expire", func(c *subjectCache) { c.expire("s") }, true},
+		{"expire twice", func(c *subjectCache) { c.expire("s"); c.expire("s") }, true},
+		{"dropHolding", func(c *subjectCache) { c.dropHolding(map[string]bool{"dev": true}) }, true},
+		{"drop", func(c *subjectCache) { c.drop("s") }, false},
+		{"expire, then drop", func(c *subjectCache) { c.expire("s"); c.drop("s") }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, until := range []time.Time{{}, t0.Add(time.Hour)} {
+				clk := &edgeClock{t: t0}
+				c := newSubjectCache()
+				c.now = clk.now
+				c.rebuildOnce(context.Background(), claims, func() string { return "no row" })
+				e := dev
+				e.until = until
+				c.putIf("s", e, always)
+				if _, ok := c.forToken(claims); !ok {
+					t.Fatal("control: the entry does not serve before it ends")
+				}
+				tc.end(c)
+				for _, at := range []time.Time{t0.Add(-24 * time.Hour), t0, t0.Add(time.Hour)} {
+					clk.set(at)
+					_, got := c.get("s")
+					_, looked := c.lookup("s")
+					_, token := c.forToken(claims)
+					if got || looked || token {
+						t.Errorf("at %s the ended entry still serves: get %v, lookup %v, forToken %v", at, got, looked, token)
+					}
+				}
+				clk.set(t0)
+				ran := false
+				c.rebuildOnce(context.Background(), claims, func() string { ran = true; return "" })
+				if !ran {
+					t.Error("the next request ran no rebuild")
+				}
+				if prev, had, ok := c.putIf("s", cachedSubject{sub: policy.Subject{User: "kim"}}, always); !ok || had != tc.hadPrev || had && !slices.Equal(prev.Roles, []string{"dev"}) {
+					t.Errorf("the next subject replaces %+v, %v, want one with the role dev %v", prev, had, tc.hadPrev)
+				}
+			}
+		})
+	}
+	c := newSubjectCache()
+	c.expire("s")
+	if len(c.m) != 0 {
+		t.Errorf("expire of a session with no entry left %d entries", len(c.m))
 	}
 }
 
@@ -1871,7 +1939,7 @@ func TestBootStraddlingAPublishServesItConsistently(t *testing.T) {
 		activateSets(t, a, map[string]string{"gate": policyText("gate", 900, denyEnv)})
 	}
 	cfg := a.cfg
-	cfg.DataDir, cfg.Server.Listen = t.TempDir(), "127.0.0.1:0"
+	cfg.DataDir, cfg.Server.Listen = eventstest.Dir(t), "127.0.0.1:0"
 	cfg.Secrets.KEKFile = a.cfg.KEKFile()
 	bctx, cancel := context.WithCancel(context.Background())
 	b, err := build(bctx, cfg, logging.New(cfg.Log, io.Discard), hook)

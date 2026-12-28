@@ -339,14 +339,15 @@ var (
 )
 
 // body checks a tool's body: the methods that carry one, its top type
-// against the encoding, and every schema in it against the keywords of
-// SPEC.md section 9.4.
+// against the encoding, its files, and every schema in it against the
+// keywords of SPEC.md section 9.4.
 func (c *restCheck) body(t *RestTool, tool string) {
 	if m := t.Request.Method; m == "GET" {
 		c.fail("the tool %s has a body on %s, and only POST, PUT, PATCH and DELETE carry one. Remove the body, or move its fields to query parameters", tool, m)
 	}
 	top, _ := t.Body["type"].(string)
 	switch enc := t.Request.Encoding; {
+	case enc == "multipart" || enc == "raw" || enc == "related" || markedFile(t.Body): // files checks its shape
 	case top != "object" && top != "array":
 		c.fail("the tool %s has a body whose type is not object or array. Write type: object for named fields, or type: array for a list", tool)
 	case top == "array" && (enc == "form" || enc == "form_brackets"):
@@ -359,6 +360,7 @@ func (c *restCheck) body(t *RestTool, tool string) {
 			c.fail("the tool %s has the body field _method, which some web frameworks read as the request's real method, so the tool would run under another method than the one a person reviewed. Remove it", tool)
 		}
 	}
+	c.files(t, tool)
 	c.at = c.at[:0]
 	c.schema(tool, t.Body, 1)
 }
@@ -462,6 +464,9 @@ func (c *restCheck) schema(tool string, s map[string]any, depth int) {
 			switch v.(type) {
 			case bool:
 			case map[string]any:
+				if looseMark(v) {
+					c.fail(restKeywordFault, tool, quoteCut(restFileKey), bodyPlace{c}.String()+".additionalProperties")
+				}
 				c.sub(tool, v, depth, "additionalProperties")
 			default:
 				c.fail("the tool %s has additionalProperties at %s that is neither true, false nor a schema. Write one of these", tool, bodyPlace{c})
@@ -498,9 +503,10 @@ func (c *restCheck) schema(tool string, s map[string]any, depth int) {
 			} else {
 				c.bodyValue(tool, k, v)
 			}
+		case restFileKey: // files checks it
 		default:
 			if !restBodyKeywords[k] {
-				c.fail("the tool %s has the keyword %s in its body at %s, which Straza does not take. Remove it, and write allOf, anyOf, oneOf or a $ref out as one plain schema", tool, quoteCut(k), bodyPlace{c})
+				c.fail(restKeywordFault, tool, quoteCut(k), bodyPlace{c})
 			}
 		}
 	}
@@ -584,7 +590,7 @@ func plainShown(s string) string {
 	return s
 }
 
-func sortedKeys(m map[string]any) []string {
+func sortedKeys[V any](m map[string]V) []string {
 	keys := make([]string, 0, len(m))
 	for k := range m {
 		keys = append(keys, k)

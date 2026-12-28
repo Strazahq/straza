@@ -45,13 +45,13 @@ spec:
           # that limit.
           env:
             - name: GOMEMLIMIT
-              value: 200MiB
+              value: 400MiB
           volumeMounts:
             - name: data
               mountPath: /data
           resources:
             requests: { cpu: 50m, memory: 64Mi }
-            limits: { memory: 256Mi }
+            limits: { memory: 512Mi }
   volumeClaimTemplates:
     - metadata: { name: data }
       spec:

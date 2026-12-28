@@ -31,6 +31,7 @@ const (
 	codePolicyPool        = "policy.pool"
 	codePolicyMatch       = "policy.match"
 	codePolicyObligations = "policy.obligations"
+	codePolicyKeys        = "policy.keys"
 	codePolicyByName      = "policy.by-name"
 	codePolicyCompile     = "policy.compile"
 	codeAgentStrazaReach  = "agent.straza-reach"
@@ -344,7 +345,7 @@ func removedApps(w World, d Draft) map[string]bool {
 }
 
 // policyRefusals answers the refusals of a PolicySet put: a text that does
-// not parse, and the four gates an activate runs, over the roles the draft
+// not parse, and the five gates an activate runs, over the roles the draft
 // leaves. docsA holds the set as the check parsed it, and live as it is live.
 // A set docsA lacks is read from r.
 func policyRefusals(r *Read, after World, docsA map[string]policy.Document, live policy.Document, it Item, tools func() (map[string]string, error)) []Finding {
@@ -361,6 +362,7 @@ func policyRefusals(r *Read, after World, docsA map[string]policy.Document, live
 		{codePolicyPool, approvePoolViolations(after, doc, true)},
 		{codePolicyMatch, MatchRoleViolations(after, doc)},
 		{codePolicyObligations, ObligationViolations(doc)},
+		{codePolicyKeys, keyViolations(r, it.Doc)},
 		{codePolicyByName, ByNameViolations(doc, live, tools)},
 	} {
 		for _, line := range gate.lines {

@@ -15,20 +15,21 @@ import (
 // false. On true the caller mints from the returned row, whose device
 // binding, attestation level and harness name are authoritative, so no
 // refresh payload can change the minted claims. A key-bound token needs a
-// proof from its key, and its cnf comes back for the caller to mint with.
-func (a *App) refreshSession(w http.ResponseWriter, r *http.Request, req checkinRequest) (store.User, store.Session, string, bool) {
+// proof from its key. The claims come back for the caller, which mints with
+// their cnf and compares their roles hash with the roles it settles.
+func (a *App) refreshSession(w http.ResponseWriter, r *http.Request, req checkinRequest) (store.User, store.Session, authn.Claims, bool) {
 	claims, err := a.verifySessionToken(w, r, req.SessionToken, "")
 	if errors.Is(err, errAnswered) {
-		return store.User{}, store.Session{}, "", false
+		return store.User{}, store.Session{}, authn.Claims{}, false
 	}
 	if err != nil {
 		a.emitAuthnLogin(r, "failure", authnFields{Via: "session-token",
 			Harness: harnessLabel(req.Harness), Reason: "session token rejected"})
 		apiError(w, http.StatusUnauthorized, "session token rejected: re-enroll or restart the session")
-		return store.User{}, store.Session{}, "", false
+		return store.User{}, store.Session{}, authn.Claims{}, false
 	}
 	u, ses, ok := a.judgeSession(w, r, claims, "session refresh", harnessLabel(req.Harness))
-	return u, ses, claims.CNF, ok
+	return u, ses, claims, ok
 }
 
 // unreadSessionUserMsg is the 403 of a session whose user row could not be

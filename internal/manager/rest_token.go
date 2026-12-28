@@ -150,7 +150,8 @@ type tokenRefusal struct {
 
 func (e *tokenRefusal) Error() string { return e.text }
 
-// withServiceToken gives r the token cache of the grant st, which logs a
+// withServiceToken gives r what holds its own token under the grant st: a
+// signer for self_signed and a token cache for the others, which log a
 // stored key that cannot be read or sign, or that the grant secret would
 // send as the password, to log at Error. The token transport dials through
 // a second guard on the token address, with the HTTP/1.1 settings of the
@@ -158,6 +159,10 @@ func (e *tokenRefusal) Error() string { return e.text }
 // takes the loopback allowance r holds now, so the manager sets it first,
 // and Stop closes the guard's idle connections.
 func (r *RestRuntime) withServiceToken(st ServiceTokenSpec, log *slog.Logger) {
+	if st.SignsItself() {
+		r.tokens = &restSigner{name: r.name, spec: st, ring: r.ring, log: log, now: time.Now}
+		return
+	}
 	t := &restTokens{guard: dialGuard{AllowLoopback: r.AllowLoopback, name: r.name, url: st.TokenURL}, spec: st, ring: r.ring, log: log, now: time.Now, entries: map[[32]byte]*tokenEntry{}, keyRows: map[string]bool{}}
 	tr := t.guard.newTransport()
 	tr.Protocols, tr.ForceAttemptHTTP2 = r.transport.Protocols, false
@@ -295,6 +300,9 @@ func (t *restTokens) rejected(stored, token string) {
 	}
 }
 
+// close closes the idle connections to the token address.
+func (t *restTokens) close() { t.guard.transport.CloseIdleConnections() }
+
 // sweep removes the entries that serve nothing any more: no live token, no
 // fetch in flight and no pause left to remember. The caller holds t.mu.
 func (t *restTokens) sweep(now time.Time) {
@@ -323,7 +331,7 @@ func (t *restTokens) fetch(ctx context.Context, stored string) (string, time.Dur
 	}
 	name := t.guard.name
 	form := url.Values{}
-	if t.spec.Grant == "assertion" {
+	if t.spec.TakesKey() {
 		key, _, err := readSigningKey(stored)
 		if err != nil {
 			t.log.Error("manager: the private key stored for a server's own token cannot be read", "app", name, "err", err.Error())
@@ -354,7 +362,7 @@ func (t *restTokens) fetch(ctx context.Context, stored string) (string, time.Dur
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
-	if t.spec.Grant != "assertion" {
+	if !t.spec.TakesKey() {
 		req.SetBasicAuth(url.QueryEscape(t.spec.ClientID), url.QueryEscape(stored))
 	}
 	resp, err := t.client.Do(req)
@@ -493,42 +501,45 @@ func pausedErr(last error, left time.Duration) error {
 	return fmt.Errorf(tokenPaused, strings.TrimSuffix(last.Error(), "."), when)
 }
 
-// serviceCredential resolves a call to a service_token server onto the
-// token of the stored row the broker answers for the granting role: that
-// role's row, else the server's row, and never another role's. A row
-// stored for kind static refuses the call, and so does a row that looks
-// like a private key under grant secret, and nothing is fetched.
-// The credential names that row and carries the token, the row's secret
-// for the echo check and the cache that got it.
-func (m *Manager) serviceCredential(ctx context.Context, inst *instance, c Caller) (Resolved, error) {
+// serviceCredential answers what gets the token that a call to a
+// service_token server runs on, with the stored row the broker answers for
+// the granting role: that role's row, else the server's row, and never
+// another role's. A server that signs its own token reads its own row alone
+// (tokenRole). A row stored for kind static refuses the call, and so does
+// a row that looks like a private key under grant secret, and nothing is
+// fetched. The credential names that row and carries the token, the row's
+// secret for the echo check and the cache that got it.
+func (m *Manager) serviceCredential(inst *instance, c Caller) (*tokenFetch, error) {
 	rt, _ := inst.runtime.(*RestRuntime)
 	if rt == nil || rt.tokens == nil {
-		return Resolved{}, &serverFault{fmt.Errorf(tokenNoCache, inst.app.Name)}
+		return nil, &serverFault{fmt.Errorf(tokenNoCache, inst.app.Name)}
 	}
-	row, other := m.opts.Secrets.ForRole(inst.app.ID, c.GrantingRole, CredentialServiceToken)
+	role := inst.manifest.tokenRole(c.GrantingRole)
+	row, other := m.opts.Secrets.ForRole(inst.app.ID, role, CredentialServiceToken)
 	if row == nil && other != "" {
-		return Resolved{}, otherKind(inst, c, other)
+		return nil, otherKind(inst, c, other)
 	}
 	if row == nil {
-		return Resolved{}, m.missingCredential(inst, CredentialServiceToken, c.GrantingRole)
+		return nil, m.missingCredential(inst, CredentialServiceToken, role)
 	}
 	// The grant secret sends the row as the password, so a row that looks
 	// like a private key, such as one stored while the document asked for
 	// grant assertion, is refused here, where the role is known, before the
 	// cache is asked and could pause the row. The row is the role's unless
 	// it is the server's own.
-	if rt.tokens.spec.Grant != "assertion" && looksLikeKey(row.Value) {
-		role := c.GrantingRole
+	if cache, ok := rt.tokens.(*restTokens); ok && !cache.spec.TakesKey() && looksLikeKey(row.Value) {
 		if own, _ := m.opts.Secrets.ForRole(inst.app.ID, "", CredentialServiceToken); own != nil && own.ID == row.ID {
 			role = ""
 		}
-		return Resolved{}, rt.tokens.keyAsSecret(role)
+		return nil, cache.keyAsSecret(role)
 	}
-	token, err := rt.tokens.token(ctx, row.Value)
-	if err != nil {
-		return Resolved{}, err
-	}
-	return Resolved{Secret: &Secret{ID: row.ID, Value: token, stored: row.Value, issuer: rt.tokens}, Source: SourceShared}, nil
+	return &tokenFetch{get: func(ctx context.Context) (Resolved, error) {
+		token, err := rt.tokens.token(ctx, row.Value)
+		if err != nil {
+			return Resolved{}, err
+		}
+		return Resolved{Secret: &Secret{ID: row.ID, Value: token, stored: row.Value, issuer: rt.tokens}, Source: SourceShared}, nil
+	}}, nil
 }
 
 // republished refuses a call whose secret the cache of the runtime that
@@ -543,8 +554,9 @@ func (e *republished) Error() string {
 
 func (e *republished) Is(target error) bool { return target == ErrNotReady }
 
-// tokensOf answers the token cache of rt, nil for a runtime with none.
-func tokensOf(rt Runtime) *restTokens {
+// tokensOf answers what holds the own token of rt, nil for a runtime with
+// none.
+func tokensOf(rt Runtime) ownTokens {
 	if r, ok := rt.(*RestRuntime); ok {
 		return r.tokens
 	}

@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -84,6 +85,25 @@ func sessionKey(session string, secret *Secret) poolKey {
 	}
 	sum := sha256.Sum256([]byte(secret.Value))
 	return poolKey{session: session, cred: secret.ID, fp: hex.EncodeToString(sum[:8])}
+}
+
+// halt refuses every later call and answers the function that closes the
+// pooled sessions, which takes as long as the calls on them run. The two are
+// apart so that a caller with a lock can halt under it and close after.
+func (r *RemoteRuntime) halt() (closeSessions func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.stopped = true
+	pool := r.pool
+	r.pool = map[poolKey]*pooled{}
+	return func() {
+		var wg sync.WaitGroup
+		for _, p := range pool {
+			wg.Go(func() { _ = p.s.Close() })
+		}
+		wg.Wait()
+		r.transport.CloseIdleConnections()
+	}
 }
 
 // closeIdle drops every caller's session that runs no call and was last

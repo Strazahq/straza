@@ -319,6 +319,12 @@ const nonPersonPasswordRefused = "This account is an AI agent or a service accou
 // the sentence the page shows instead. Each refusal fires OnLoginFailed
 // once with the post-zeroing username and its reason.
 func (i *Issuer) judgePassword(r *http.Request, username, password string) (store.User, string) {
+	lookup := i.users.GetByUsernameAnyCase
+	if strings.EqualFold(username, i.LoginOnly) {
+		// This mount knows one exact row, so a user of the same name in
+		// another case never signs in here.
+		username, lookup = i.LoginOnly, i.users.GetByUsername
+	}
 	if i.LoginOnly != "" && username != i.LoginOnly {
 		// Refused before any lookup: on this mount no other row's hash is
 		// a credential, whatever set-password stored on it.
@@ -328,7 +334,8 @@ func (i *Issuer) judgePassword(r *http.Request, username, password string) (stor
 		return store.User{}, "This page signs in the account " + i.LoginOnly + " only. Everyone else signs in at your identity provider."
 	}
 
-	u, err := i.users.GetByUsername(r.Context(), username)
+	u, err := lookup(r.Context(), username)
+	username = u.Username
 	// A user without a password hash (SCIM-origin) can never use the local
 	// login page. bcrypt on a dummy hash keeps timing roughly uniform.
 	hash := u.PasswordHash

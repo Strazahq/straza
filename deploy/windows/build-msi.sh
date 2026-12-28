@@ -15,7 +15,9 @@ set -eu
 # The msitools build image, pinned by digest. alpine 3.24 ships msitools
 # 0.106, which container-build.sh pins again at the apk level.
 IMAGE="alpine@sha256:28bd5fe8b56d1bd048e5babf5b10710ebe0bae67db86916198a6eec434943f8b"
-DISK_LIMIT=${MSI_DISK_LIMIT:-88}
+
+# The free space the build asks for, in KiB: 5 GB. It needs a few hundred MB.
+FREE_FLOOR=$((5 * 1024 * 1024))
 
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../.." && pwd)
@@ -79,15 +81,26 @@ for f in "$repo/LICENSE" "$repo/LICENSE-APACHE" "$repo/NOTICE" "$notices"; do
 	fi
 done
 
-pct=$(df -P "$dist" 2>/dev/null | awk 'NR==2 { gsub("%","",$5); print $5 }' || echo 0)
-if [ "${pct:-0}" -ge "$DISK_LIMIT" ]; then
-	echo "build-msi.sh: the disk holding $dist is ${pct}% full, at or over the ${DISK_LIMIT}% limit, so the build stops. Free space, then run it again." >&2
-	exit 1
-fi
-
 name="straza_${version}_windows_amd64.msi"
 mkdir -p "$dist"
 dist_abs=$(cd "$dist" && pwd)
+
+# df reads only a folder that exists. The free space is the number before the
+# percentage, and not always the fourth: on Windows the disk's name can hold a
+# space.
+free=$(df -Pk "$dist_abs" 2>/dev/null |
+	awk 'NR==2 { for (i = NF; i > 1; i--) if ($i ~ /^[0-9]+%$/) { print $(i-1); exit } }')
+case $free in
+'' | *[!0-9]*)
+	echo "build-msi.sh: the free space of the disk holding $dist_abs cannot be read, so the build goes on without that check." >&2
+	;;
+*)
+	if [ "$free" -lt "$FREE_FLOOR" ]; then
+		echo "build-msi.sh: the disk holding $dist_abs has $((free / 1024)) MB free and the build asks for $((FREE_FLOOR / 1024)) MB, so it stops. Free some space there, then run it again." >&2
+		exit 1
+	fi
+	;;
+esac
 
 # Stage every source the container reads into one directory it mounts
 # read-only, so the container writes only to the output directory.

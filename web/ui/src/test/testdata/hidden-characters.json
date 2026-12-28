@@ -1,0 +1,53 @@
+{
+  "about": [
+    "The characters that nobody can see, one list for strazad and the console. Both write such a character as its escape wherever a person decides by a text.",
+    "internal/redact/hidden_test.go holds Neutralize to it, and web/ui/src/lib/hidden-characters.test.tsx holds the console's table and visible() to it, each over every code point.",
+    "hidden is the ranges of code points that are always escaped, first and last, in hex. It names the assigned characters and the ranges that Unicode keeps for characters that draw nothing. An unassigned code point is escaped too, by the Unicode version of whoever reads the text.",
+    "The line break and the tab are not hidden. Neither are the Arabic and Kaithi signs that count as format characters and that people read, such as U+06DD, the end of a verse.",
+    "selectors is the ranges of the characters that only choose the form of the character before them. One is escaped where it chooses nothing.",
+    "cases is texts and what both make of them."
+  ],
+  "hidden": [
+    ["0000", "0008"], ["000B", "001F"], ["007F", "009F"], ["00AD", "00AD"], ["034F", "034F"], ["061C", "061C"],
+    ["070F", "070F"], ["115F", "1160"], ["17B4", "17B5"], ["180E", "180E"], ["200B", "200F"], ["2028", "202E"],
+    ["2060", "206F"], ["2800", "2800"], ["3164", "3164"], ["D800", "F8FF"], ["FEFF", "FEFF"], ["FFA0", "FFA0"],
+    ["FFF0", "FFFC"], ["13430", "1343F"], ["1BCA0", "1BCA3"], ["1D173", "1D17A"], ["E0000", "E00FF"], ["E01F0", "E0FFF"],
+    ["F0000", "FFFFD"], ["100000", "10FFFD"]
+  ],
+  "selectors": [
+    ["180B", "180D"], ["180F", "180F"], ["FE00", "FE0F"], ["E0100", "E01EF"]
+  ],
+  "cases": [
+    { "what": "Latin, Greek and Cyrillic with accents", "text": "Příliš žluťoučký kůň, naïve Ωμέγα, жук é ½", "want": "Příliš žluťoučký kůň, naïve Ωμέγα, жук é ½" },
+    { "what": "Arabic with marks and digits", "text": "مَرْحَبًا بالعالم، ١٢٣", "want": "مَرْحَبًا بالعالم، ١٢٣" },
+    { "what": "Arabic signs that count as format characters", "text": "؀١٢ ؁٢٠٢٦ ۝٧", "want": "؀١٢ ؁٢٠٢٦ ۝٧" },
+    { "what": "Hebrew with points", "text": "שָׁלוֹם 12", "want": "שָׁלוֹם 12" },
+    { "what": "Thai with vowels and tone marks", "text": "สวัสดีชาวโลก น้ำ", "want": "สวัสดีชาวโลก น้ำ" },
+    { "what": "Hindi with conjuncts", "text": "नमस्ते, क्षत्रिय ज्ञान", "want": "नमस्ते, क्षत्रिय ज्ञान" },
+    { "what": "Korean in syllables and in single letters", "text": "한글 한", "want": "한글 한" },
+    { "what": "Chinese and Japanese with wide spaces", "text": "東京都\u3000渋谷区、ｶﾀｶﾅ", "want": "東京都\u3000渋谷区、ｶﾀｶﾅ" },
+    { "what": "an emoji with a skin tone, a flag and a heart", "text": "👍🏽 🇸🇰 ❤\uFE0F", "want": "👍🏽 🇸🇰 ❤\uFE0F" },
+    { "what": "a line break and a tab", "text": "a\n\tb", "want": "a\n\tb" },
+    { "what": "spaces of every width", "text": "a\u00A0b\u2003c\u202Fd", "want": "a\u00A0b\u2003c\u202Fd" },
+    { "what": "the replacement character", "text": "a\uFFFDb", "want": "a\uFFFDb" },
+    { "what": "a family, whose emoji are joined by a character nobody sees", "text": "👨\u200D👩\u200D👧", "want": "👨\\u200D👩\\u200D👧" },
+    { "what": "the flag of England, which spells its region in hidden letters", "text": "🏴\uDB40\uDC67\uDB40\uDC62\uDB40\uDC7F", "want": "🏴\\uDB40\\uDC67\\uDB40\\uDC62\\uDB40\\uDC7F" },
+    { "what": "Persian with a non-joiner", "text": "می\u200Cخواهم", "want": "می\\u200Cخواهم" },
+    { "what": "a keycap, whose selector stands after a digit", "text": "1\uFE0F⃣", "want": "1\\uFE0F⃣" },
+    { "what": "Mongolian with a selector after a letter of its own", "text": "ᠠ\u180Bᠨ", "want": "ᠠ\u180Bᠨ" },
+    { "what": "a Mongolian selector after a letter of another script", "text": "amount\u180B é\u180F", "want": "amount\\u180B é\\u180F" },
+    { "what": "a second Mongolian selector after the first", "text": "ᠠ\u180B\u180C", "want": "ᠠ\u180B\\u180C" },
+    { "what": "an ideograph with its selector", "text": "辻\uDB40\uDD00さん", "want": "辻\uDB40\uDD00さん" },
+    { "what": "a selector of the ideographs after another letter", "text": "a\uDB40\uDD00é\uDB40\uDD01", "want": "a\\uDB40\\uDD00é\\uDB40\\uDD01" },
+    { "what": "the object replacement character", "text": "amount\uFFFC", "want": "amount\\uFFFC" },
+    { "what": "the interlinear annotation characters", "text": "a\uFFF9b\uFFFAc\uFFFB", "want": "a\\uFFF9b\\uFFFAc\\uFFFB" },
+    { "what": "delete", "text": "a\u007Fb", "want": "a\\u007Fb" },
+    { "what": "private use characters", "text": "a\uE000b\uF8FF\uDB80\uDC00", "want": "a\\uE000b\\uF8FF\\uDB80\\uDC00" },
+    { "what": "a Khmer vowel that draws nothing", "text": "ក\u17B4", "want": "ក\\u17B4" },
+    { "what": "a deprecated format character", "text": "a\u206Ab", "want": "a\\u206Ab" },
+    { "what": "the Syriac abbreviation mark", "text": "am\u070Fount", "want": "am\\u070Fount" },
+    { "what": "a control of musical notation", "text": "a\uD834\uDD73b", "want": "a\\uD834\\uDD73b" },
+    { "what": "an unassigned code point", "text": "a\u0378b", "want": "a\\u0378b" },
+    { "what": "a selector after an escaped character", "text": "é\uFFFC\uFE0F", "want": "é\\uFFFC\\uFE0F" }
+  ]
+}

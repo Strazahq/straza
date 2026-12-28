@@ -1,6 +1,6 @@
 # Onboard an MCP server end to end
 
-This file takes one MCP server from nothing to a role whose sessions call its tools, with the calls that need a person held for that person. You write the server's manifest, its roles and the role's policy set as YAML files, check them against live state, and hand them to the person as one draft. The person publishes the draft, and Straza applies all of it in one step, with the policy set in force before the access row it gates, so no half-built setup is ever live. A published role reaches nobody until it is assigned, so the assignment comes last.
+This file takes one MCP server from nothing to a role whose sessions call its tools, with the calls that need a person held for that person. You write the server's manifest, its roles and the role's policy set as YAML files, check them against live state, and hand them to the person as one draft. The person publishes the draft, and Straza applies all of it in one step, with the policy set in force before the access row it gates, so no half-built setup is ever live. A published role reaches nobody until it is assigned, so the assignment comes last. For a server that the person's own harness starts, read only the section An MCP server that the harness starts itself.
 
 Every command here acts as an administrator on the server in `STRAZA_SERVER`, on the person's admin API token. You run the offline checks `strazactl spec validate` and `strazactl policy validate` yourself when `strazactl` is on your PATH. When your user holds `straza-draft-config`, submit the documents with `straza__draft_submit` and read the check with `straza__draft_status` instead. The person runs every command that reaches the server in their own terminal and shares the output: `strazactl policy simulate`, `strazactl drafts check`, `strazactl drafts show`, every export and list, `strazactl drafts create`, the secret of section 3, the phone enrollment of section 7 and every `assign`. The person publishes the draft in the console, as the SKILL.md section Reads, checks and changes says. The walks behind this file are https://docs.straza.ai/guides/serve-mcp-apps/add-a-server/index.md, https://docs.straza.ai/guides/serve-mcp-apps/credentials/index.md, https://docs.straza.ai/guides/serve-mcp-apps/caller-credentials/index.md and https://docs.straza.ai/guides/serve-mcp-apps/catalogs-per-role/index.md.
 
@@ -49,7 +49,7 @@ straza:
 | `remote` | `remote: {url, auth}` | Streamable HTTP to a server you run, health by MCP ping. `auth` defaults to `inject`, and `passthrough` is reserved and means no injection today. |
 | `command` | `command: {exec, args, env, workdir}` | A child process over stdio, restarted with backoff. |
 | `oci` | `oci: {image, sandbox, env}` | A container over stdio, with `sandbox` `default` or `none`. Refused at start where no container backend exists. |
-| `rest` | `rest: {baseUrl, headers, tools}` | A REST API that Straza calls itself, one HTTP request below `baseUrl` for each call of a tool the manifest lists. No process, no MCP session and no health ping. Takes the credential kind `none`, `static`, `token`, `oauth` or `service_token`, and an `inject` block only with `as: header`. Only a `rest` server takes `service_token`, which has no `inject` block and sends its token as `Authorization: Bearer`. |
+| `rest` | `rest: {baseUrl, headers, tools}` | A REST API that Straza calls itself, one HTTP request for each call of a tool the manifest lists. The request goes below `baseUrl`, or, for a tool with `request.address`, to an upload address that the API handed out. No process, no MCP session and no health ping. Takes the credential kind `none`, `static`, `token`, `oauth` or `service_token`, and an `inject` block only with `as: header`. Only a `rest` server takes `service_token`, which has no `inject` block and sends its token as `Authorization: Bearer`. |
 
 Validate it before it goes in the draft. The check runs offline and answers `github.yaml: app OK`:
 
@@ -77,8 +77,9 @@ The secret never enters a manifest, a chat, a `!` command or a file the agent wr
 | `static` | one shared identity for everyone with access | the administrator stores it once, and may override it per role |
 | `token` | each person, with their own pasted token | each person connects once |
 | `oauth` | each person, through their own sign-in at a provider | each person signs in once |
+| `service_token` | the server's own identity, on a `rest` server only | the administrator stores a client secret or a private key once |
 
-The `inject` block is required for every kind except `none`. `inject.as: header` is valid only for `remote` and `rest`, and `inject.as: env` only for `command` and `oci`. `template` must contain `{{secret}}`. A call with no usable secret for the caller is denied before anything leaves the gateway.
+The `inject` block is required for every kind except `none` and `service_token`. `inject.as: header` is valid only for `remote` and `rest`, and `inject.as: env` only for `command` and `oci`. `template` must contain `{{secret}}`. A call with no usable secret for the caller is denied before anything leaves the gateway.
 
 For a static secret, the person runs the command in their own terminal, and it asks for the value at a hidden prompt, so the secret never lands in a command line that shell history keeps:
 
@@ -89,15 +90,21 @@ strazactl apps secret set scout-tools --role scout-tools-readers
 
 The second form stores an override that only that role uses. A script fills `STRAZA_SECRET_VALUE` from a secret manager instead, and the command then reads it without a prompt. `--value` also exists, but it puts the secret in the process arguments, so do not suggest it.
 
+A server's own token, `kind: service_token`, takes the block `serviceToken` with a `grant`. With `secret` or `assertion`, Straza gets the token at `tokenUrl` with a client secret or a private key. With `self_signed`, for an API without a token address such as App Store Connect, Straza signs the token itself. That block names `keyId`, `issuer`, `subject` and `audience` as the API's documentation gives them, needs an issuer or a subject, and takes no `tokenUrl`, `clientId` or `scopes`. The person stores the key from its file in their own terminal. Such a server takes one key, so no role can have an override. https://docs.straza.ai/guides/serve-mcp-apps/rest-api-server/index.md shows the block, and https://docs.straza.ai/guides/serve-mcp-apps/send-a-file/index.md shows the three tools for an API that hands out an upload address.
+
+```sh
+STRAZA_SECRET_VALUE="$(cat AuthKey_ABC123DEFG.p8)" strazactl apps secret set app-store-connect
+```
+
 A per-person token, `kind: token`, is valid on a `remote` or a `rest` server. Each person connects from their own terminal, and the prompt hides the input:
 
 ```sh
 straza connect github
 ```
 
-The server tests the token once, except for a REST API server, which takes it untested, and keeps an encrypted copy. The person can also paste it on the Credentials tab of the self-service page at `/self-service/credentials`, and `--expires YYYY-MM-DD` records when it stops working. The manifest's `agents` field says what an agent with no token of its own runs on: nothing (`own`, the default), its sponsor's connection once the sponsor turned on **My agents may use this** on the Credentials tab (`sponsor`), or the server's shared static secret (`shared`). The person switches it in a browser, and an organization that wants it on by default switches it for users from a script with `strazactl connect <server> --user <name> --allow-agents`, on a token that holds `apps:write`. A sponsor sets a token for an agent they sponsor in the sponsored-agent rows of the same tab. strazad refuses a change to another user's connection from a session started on a machine, because an agent running as that person can use it. `examples/app-github-token.yaml` is the shape.
+The server tests the token once, except for a REST API server, which takes it untested, and keeps an encrypted copy. The person can also paste it under MCP servers on the self-service page at `/self-service/servers`, and `--expires YYYY-MM-DD` records when it stops working. The manifest's `agents` field says what an agent with no token of its own runs on: nothing (`own`, the default), its sponsor's connection once the sponsor turned on **My agents may use it** under MCP servers (`sponsor`), or the server's shared static secret (`shared`). The person switches it in a browser, and an organization that wants it on by default switches it for users from a script with `strazactl connect <server> --user <name> --allow-agents`, on a token that holds `apps:write`. A sponsor sets a token for an agent they sponsor on the agent's line of the same page. strazad refuses a change to another user's connection from a session started on a machine, because an agent running as that person can use it. `examples/app-github-token.yaml` is the shape.
 
-An oauth server needs its provider in the server configuration first, under `oauth.providers.<name>` with `clientId`, `clientSecretFile`, `authUrl`, `tokenUrl` and `scopes`, and strazad reads it at start, so the change needs a restart. The manifest then names that provider in `oauth: {provider, scopes}`. Each person runs `straza connect <server>`, which prints their credentials page; they sign in there in a browser. `agents: client_credentials` gives each agent a token of its own client at the provider instead.
+An oauth server needs its provider in the server configuration first, under `oauth.providers.<name>` with `clientId`, `clientSecretFile`, `authUrl`, `tokenUrl` and `scopes`, and strazad reads it at start, so the change needs a restart. The manifest then names that provider in `oauth: {provider, scopes}`. Each person runs `straza connect <server>`, which prints their MCP servers page; they sign in there in a browser. `agents: client_credentials` gives each agent a token of its own client at the provider instead.
 
 ## 4. The application role
 
@@ -110,6 +117,7 @@ metadata:
     name: github-readers
 spec:
     kind: application
+    description: Reads issues on GitHub
     server: github
     bindings:
         - app: github
@@ -270,7 +278,7 @@ Do not give that person an approver role and name it in `approve.roles`: they wo
 
 A phone needs three things: the Straza approver app, an enrollment, and an address it can reach. Push is a fourth, which brings the request to the phone while the app is closed.
 
-The person who decides enrolls their own phone, never you, because an enrolled phone decides holds in that person's name. No admin route or console screen enrolls a device for someone else, so the person does it on the self-service page while they are signed in as themself. They need the role `straza-enroll-mobile` from the IGA, or from `strazactl assign` on a standalone server. Then they open `/self-service/` on the server, sign in and choose Add a phone on the Devices tab. The enroll token is single use and expires in ten minutes.
+The person who decides enrolls their own phone, never you, because an enrolled phone decides holds in that person's name. No admin route or console screen enrolls a device for someone else, so the person does it on the self-service page while they are signed in as themself. They need the role `straza-enroll-mobile` from the IGA, or from `strazactl assign` on a standalone server. Then they open `/self-service/devices` on the server, sign in and choose Add a phone. The enroll token is single use and expires in ten minutes.
 
 ```sh
 strazactl assign straza-enroll-mobile --user alice
@@ -279,7 +287,7 @@ strazactl approvers list alice
 
 The person scans the QR in the app, which keeps its signing key in the phone's secure hardware. `strazactl approvers revoke <device-id>` retires a lost phone, and the person enrolls a new one the same way.
 
-The servers the sheet lists are the addresses the phone dials, and one must open from wherever the person stands. The standalone profile starts a phone listener on port 8443 with a certificate it made and the machine's LAN address, which works while the phone is on the same Wi-Fi. When that address is wrong, set `server.approverTLS.publicUrl` in the server configuration, or `STRAZA_APPROVER_TLS_PUBLIC_URL`, to an https address the phone can open, such as a VPN or tunnel hostname, restart strazad and mint again. Where no approver listener runs, as on the enterprise profile by default, a proxy that terminates TLS on a public hostname takes `server.approverPublicUrl` instead. The mint refuses when the server found no address at all, and when the certificate strazad made does not name the advertised address, as after a change of `publicUrl`. That second refusal says to delete the `approver-tls` directory under the data directory and restart strazad, and every phone enrolled before then enrolls again. A configured or loopback address is listed as it is, so have the person read the list: `127.0.0.1` or `localhost` there means the phone cannot reach the server, and the setting above must change before the person scans.
+The servers the sheet lists are the addresses the phone dials, and one must open from wherever the person stands. The standalone profile starts a phone listener on port 8443 with a certificate it made and the machine's LAN address, which works while the phone is on the same Wi-Fi. When that address is wrong, set `server.approverTLS.publicUrl` in the server configuration, or `STRAZA_APPROVER_TLS_PUBLIC_URL`, to an https address the phone can open, such as a VPN or tunnel hostname, restart strazad and mint again. Where no approver listener runs, as on the enterprise profile by default, a proxy that terminates TLS on a public hostname takes `server.approverPublicUrl` instead. The mint refuses when the server found no address at all, and when the certificate strazad made does not name the advertised address, as after a change of `publicUrl`. That second refusal says to delete the `approver-tls` directory under the data directory and restart strazad, and every phone enrolled before then enrolls again. Have the person revoke each old phone with `strazactl approvers revoke <device-id>` first, because a phone with build 39 or later of the app still counts as the one that allows new devices, and it can no longer answer. A configured or loopback address is listed as it is, so have the person read the list: `127.0.0.1` or `localhost` there means the phone cannot reach the server, and the setting above must change before the person scans.
 
 Push delivery is off until it is configured. Without it the app still finds a held call by polling every 15 seconds while it is open, so a person who is not looking misses the request and it expires. The hosted relay needs no vendor account and sends only a reference, never the command. strazad reads `straza.yaml` from the directory it starts in, or the file `--config` names, and every setting here also has an environment face:
 
@@ -293,7 +301,7 @@ approval:
 
 The environment faces are `STRAZA_APPROVAL_PUSH_RELAY_ENABLED` and `STRAZA_APPROVAL_PUSH_RELAY_TOKEN_FILE`, and a change takes a restart. The direct lanes are in the section "Choose how push reaches the phone" of https://docs.straza.ai/guides/approve/push-and-connectivity/index.md.
 
-A browser can stand in for a phone. `strazactl assign straza-enroll-browser --user alice` lets alice open `/self-service/` on the server, sign in, and choose Set up this browser on the Home or Devices tab. The card with that button also offers Add a phone to an account that holds `straza-enroll-mobile`.
+A browser can stand in for a phone. `strazactl assign straza-enroll-browser --user alice` lets alice open `/self-service/devices` on the server, sign in, and choose Use this browser. An account that holds `straza-enroll-mobile` finds Add a phone beside it.
 
 When a rule holds a call, a local tool is answered at once with a deny that names the reference and where a person decides, and the agent retries the exact same call once after the approval. An MCP call through the gateway is held open instead, up to 120 seconds, and then gets the same pending reason.
 
@@ -344,6 +352,46 @@ strazactl catalog preview --user alice --app github
 ```
 
 A new session sees the tools as `github__<tool>`, and a running session picks them up at its next check-in. `strazactl unassign github-devs --user alice` takes the role back, as the console's Users page and the IGA do. In an enterprise deployment the IGA usually owns assignments, and `identity.md` covers it.
+
+## An MCP server that the harness starts itself
+
+A person can add an MCP server to their own harness, such as one that the harness starts with `uvx`. Straza does not run that server, so it needs no manifest, no credential in Straza and no access row, and sections 1 to 3 do not apply. The hook on the person's machine decides its calls by the name the harness gives the server, and denies them until a rule allows them. In Claude Code, `mcp__elevenlabs__list_voices` is the tool `list_voices` of the server `elevenlabs`. The hook catches mistakes and does not protect the server.
+
+Write two documents. The first is an application role for policy rules only, so it leaves out `spec.server` and `spec.bindings`:
+
+```yaml
+apiVersion: straza.dev/v1beta1
+kind: Role
+metadata:
+    name: elevenlabs-users
+spec:
+    kind: application
+    description: Uses the elevenlabs MCP server that the person's own harness starts
+```
+
+The second is a PolicySet that matches this role and allows the tools the person names:
+
+```yaml
+apiVersion: straza.dev/v1beta1
+kind: PolicySet
+metadata:
+  name: elevenlabs-users-access
+  description: Tools of the elevenlabs server for the role elevenlabs-users
+spec:
+  priority: 100
+  match:
+    roles: [elevenlabs-users]
+  rules:
+    - id: allow-elevenlabs
+      events: [tool.pre]
+      tools: [mcp.call]
+      apps: [elevenlabs]
+      toolNames:
+        allow: ["list_voices", "text_to_speech"]
+      effect: allow
+```
+
+Submit both as one draft. The check refuses nothing and answers one risk and one warning, and both are expected. Under `risks`, `policy.local-allow` says "Rule allow-elevenlabs of elevenlabs-users-access allows list_voices and text_to_speech of elevenlabs, which Straza has not registered and denies by default." The person confirms that line when they publish. Under `warnings`, `ready.rule-names-nothing` says that `elevenlabs` "is not a registered server" and that the rule "matches only an MCP server that a person's own harness runs under that name", which is what you want here. `strazactl drafts check` prints the same two sentences as `widens` and `warning`. Do not register the server to clear them. Compare the name in `apps` with the name in the harness settings instead, because no check can see those settings. A tool that the rule does not name stays denied.
 
 ## The console does the same
 

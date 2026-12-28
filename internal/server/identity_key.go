@@ -15,8 +15,12 @@ import (
 	"github.com/strazahq/straza/internal/store"
 )
 
-// The answers of the key lanes of enroll and check-in.
+// The answers of the key lanes of enroll and check-in. unknownKeyMsg takes the
+// enroll command, and the login failure of the same refusal keeps the reason
+// keyNotEnrolledMsg.
 const (
+	unknownKeyMsg = "This server no longer knows this machine's key, so the machine must be enrolled again. " +
+		"Run %s on it, then open a new window of the coding tool."
 	keyNotEnrolledMsg   = "device not enrolled for this key"
 	oneCredentialMsg    = "a check-in carries one credential: a token in the body or a DPoP proof, not both"
 	counterWithTokenMsg = "a check-in with a counter is a key check-in, so it carries no token in the body. " +
@@ -374,12 +378,13 @@ func (a *App) checkinKey(w http.ResponseWriter, r *http.Request, req checkinRequ
 			". Sign a fresh proof with the key this machine enrolled.",
 			authnFields{Reason: "the DPoP proof did not verify"})
 	}
+	unknownKey := fmt.Sprintf(unknownKeyMsg, a.enrollCommand(""))
 	d, err := a.store.Devices().GetByID(r.Context(), req.DeviceID)
 	if err != nil && a.answerOutage(w, r, "key checkin", err) {
 		return none()
 	}
 	if err != nil || d.Status != "active" || d.KeyThumbprint == "" || d.KeyThumbprint != p.Thumbprint {
-		return refuse(http.StatusForbidden, keyNotEnrolledMsg, authnFields{Reason: keyNotEnrolledMsg})
+		return refuse(http.StatusForbidden, unknownKey, authnFields{Reason: keyNotEnrolledMsg})
 	}
 	// The proof is spent before anything acts on it, so a replay on any
 	// replica can neither move the counter nor reach the reuse path.
@@ -430,13 +435,13 @@ func (a *App) checkinKey(w http.ResponseWriter, r *http.Request, req checkinRequ
 			return outage(err)
 		}
 		if err != nil || cur.KeyThumbprint != d.KeyThumbprint || cur.KeyCounter < req.Counter {
-			return refuse(http.StatusForbidden, keyNotEnrolledMsg,
+			return refuse(http.StatusForbidden, unknownKey,
 				authnFields{User: u.Username, UserID: u.ID, Reason: keyNotEnrolledMsg})
 		}
 		d = cur
 	}
 	if !a.revokeReusedKey(r, d, req.Counter) {
-		return refuse(http.StatusForbidden, keyNotEnrolledMsg,
+		return refuse(http.StatusForbidden, unknownKey,
 			authnFields{User: u.Username, UserID: u.ID, Reason: keyNotEnrolledMsg})
 	}
 	apiError(w, http.StatusForbidden, keyReusedMsg)

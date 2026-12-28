@@ -163,10 +163,10 @@ type writeTx interface {
 // and the write cannot fail on a stale snapshot. database/sql begins only
 // deferred transactions, and the store's other transactions keep that, so
 // the run's own connection runs the statements of this one. Postgres takes
-// a transaction of database/sql.
-func (r *migrationRun) beginWrite(ctx context.Context) (writeTx, error) {
+// a transaction of database/sql at the isolation level.
+func (r *migrationRun) beginWrite(ctx context.Context, level sql.IsolationLevel) (writeTx, error) {
 	if r.s.d == dialectPostgres {
-		return r.conn.BeginTx(ctx, nil)
+		return r.conn.BeginTx(ctx, &sql.TxOptions{Isolation: level})
 	}
 	if _, err := r.conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return nil, err

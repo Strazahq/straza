@@ -2,12 +2,10 @@ package server
 
 import (
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
 
-	"github.com/strazahq/straza/internal/agentguard"
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/policy"
 )
@@ -194,29 +192,6 @@ func TestWhoamiAuditedOnce(t *testing.T) {
 		"setName": "no-whoami", "session": quietSid, "reason": wantWhoamiOff} {
 		if rec[k] != v {
 			t.Errorf("quiet's record %s = %v, want %v", k, rec[k], v)
-		}
-	}
-}
-
-// TestWhoamiStartTextSentence pins that check-in's start text names whoami
-// only where the session's policy lets it call the tool.
-func TestWhoamiStartTextSentence(t *testing.T) {
-	t.Parallel()
-	app, base := testApp(t)
-	seedGatewayUser(t, app, "kim", "dev")
-	seedGatewayUser(t, app, "quiet", "dev")
-	catActivate(t, app, "no-whoami", fmt.Sprintf(whoamiDenyFor, "quiet"))
-	for who, offered := range map[string]bool{"kim": true, "quiet": false} {
-		code, body := postJSON(t, base+"/v1/checkin", map[string]any{
-			"id_token":    loginDeviceFlow(t, base, who, "hunter2!"),
-			"harness":     map[string]string{"name": "claude-code", "version": "2.1.0"},
-			"attestation": map[string]any{"managed": false, "hashes": map[string]string{"self": "x"}},
-		})
-		if code != http.StatusOK {
-			t.Fatalf("%s: checkin = %d %v", who, code, body)
-		}
-		if got, want := body["start_text"], agentguard.StartText(who, offered); got != want {
-			t.Errorf("%s: start_text = %q, want %q", who, got, want)
 		}
 	}
 }

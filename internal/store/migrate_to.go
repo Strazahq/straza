@@ -20,8 +20,10 @@ var ErrSchemaUnchanged = errors.New("store: the database is at that migration al
 // with no migration applied, and a database older than the first migration
 // or ahead of the newest. A database already at version answers version and
 // ErrSchemaUnchanged. A step that fails is rolled back, and MigrateTo
-// answers the migration the database is at. On Postgres ctx bounds the wait
-// for another process's migration, and the steps run to their end.
+// answers the migration the database is at. A step down writes the audit
+// record of SetStepDownRecord in its transaction, and a step up writes
+// none. On Postgres ctx bounds the wait for another process's migration,
+// and the steps run to their end.
 func (s *sqlStore) MigrateTo(ctx context.Context, version uint) (uint, error) {
 	s.migrating.Lock()
 	defer s.migrating.Unlock()

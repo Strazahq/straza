@@ -45,6 +45,8 @@ Select a row to open the role's page.
 
 The head shows the name, a badge with the kind, such as `application role` and `owned by demo-tools` for a role that belongs to a server, and the description. A line under it names the last publish, such as `Last published by admin at 2026-10-06 20:05:31 UTC, in draft 11.`, because a change to a role goes through a draft, even one made in a single step.
 
+{{< shot name="role-access" caption="The head of an application role, with its kind, `owned by scout-tools`, the last publish and the tabs." >}}
+
 The tabs depend on the kind.
 
 | Kind | Tabs |
@@ -63,7 +65,7 @@ The buttons in the head follow the kind as well. An application role offers **Ed
 
 {{< shot name="role-edit-access" caption="A tool's row under **Choose per tool**, here `get-sum` of scout-tools-readers set to **Needs approval**." >}}
 
-The sheet is titled `Edit demo-tools-readers's access to demo-tools`. **Which tools** chooses what the access row stores: **Only the tools you tick**, **Every tool it has today**, or **Every tool, and tools added later**. **On a call** chooses what a call does: **Allow every call**, **Require approval for every call**, or **Choose per tool**, which puts `Allowed`, `Needs approval` and `Denied` on each tool's row. A sentence under the choices says the result in words, such as `Holders of demo-tools-readers reach 2 of 14 tools of demo-tools. No call needs approval from this role.`
+The sheet is titled `Edit demo-tools-readers's access to demo-tools`. **Which tools** chooses what the access row stores: **Only the tools you tick**, **Every tool it has today**, or **Every tool, and tools added later**. **On a call** chooses what a call does: **Allow every call**, **Require approval for every call**, or **Choose per tool**, which puts `Allowed`, `Needs approval` and `Denied` on each tool's row. `Denied` can be picked only under **Every tool, and tools added later**, because a tool left off a list is already out of reach. A sentence under the choices says the result in words, such as `Holders of demo-tools-readers reach 2 of 14 tools of demo-tools. No call needs approval from this role.`
 
 
 On a server that pins its objects, such as ghapp with its repositories, the sheet asks one more question under the tools, in the server's own words: **On which repos**. **Every repo** covers every repository the server lists, today and later, and its line gives today's count once Straza has listed them. **These repos** reads `Pick from ghapp's list. A repo added later stays out until you add it.` It opens the list Straza last fetched, with `Filter repos` to search it, and you tick each repository, so no name is ever typed. The picked ones show above the list, and **View as YAML** holds the access row as a role file writes it. While **These repos** is chosen, a tool that can reach every repository, such as `repo_list`, cannot be ticked, and its row says why. The role's **Access** tab then shows the answer in an **On which repos** column, such as `2 repos: Strazahq/pay-api and Strazahq/pay-web`. [Access per role]({{< relref "guides/serve-mcp-apps/catalogs-per-role.md#covers" >}}) explains both answers and what a draft refuses.
@@ -75,7 +77,7 @@ On a server that pins its objects, such as ghapp with its repositories, the shee
 
 {{< clicks "Roles" "developer" "Compose a role" >}}
 
-Pick a role in **Pick a role to compose**, then press **Compose role**. A business role composes application roles and the admin roles of MCP servers, so a person who needs several servers holds one role. The **Composes** tab lists what the role composes, with **Remove** on each row, and **What holders reach** lists the servers and tools that arrive through them, such as `2 tools via demo-tools-readers`. Holders gain or lose them within seconds, or at their next check-in without a connected push stream.
+Pick a role in **Pick a role to compose** and press **Save and publish** or **Save draft**. A business role composes application roles and the admin roles of MCP servers, so a person who needs several servers holds one role. The **Composes** tab lists them, each with **Remove**, and **What holders reach** lists the servers and tools that arrive through them, such as `2 tools via demo-tools-readers`. Holders gain or lose them within seconds, or at their next check-in without a connected push stream.
 
 ## Give the role to a person
 
@@ -113,7 +115,7 @@ The wizard asks one thing per step. For an application role the steps are **Kind
 : The wizard makes an application role on a server only. Add the server first, as [Add a server]({{< relref "guides/serve-mcp-apps/add-a-server.md" >}}) shows. An application role with no server, which policy rules match by name, comes from `strazactl roles create <name> --kind application`. A full administrator can also make one with its policy, as **A new role** in the New policy wizard of [Policies]({{< relref "guides/console/policies.md#build-a-policy-with-the-wizard" >}}).
 
 `Straza roles are not made here.`
-: The product makes `straza-admin` and the enroll roles. A delegated admin role comes from `strazactl roles create <name> --kind straza` and its line under `admin.roleAreas`.
+: The product makes `straza-admin`, `straza-global-mcp-admin`, `straza-draft-config` and the two enroll roles. A delegated admin role comes from `strazactl roles create <name> --kind straza` and its line under `admin.roleAreas`.
 
 `Names beginning with straza- are reserved for product-defined roles. Pick a name without the prefix.`
 : Choose a name that does not start with `straza-`.

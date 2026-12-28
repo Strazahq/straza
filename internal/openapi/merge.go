@@ -1,6 +1,9 @@
 package openapi
 
-import "reflect"
+import (
+	"cmp"
+	"reflect"
+)
 
 // merge merges the schema's own keywords with the schemas of its allOf and
 // its reference into one schema. The first title and description stay,
@@ -16,8 +19,10 @@ func (r *reader) merge(own converted, parts []converted) converted {
 	if len(mapOf(own.v)) == 0 && len(parts) == 1 {
 		p := parts[0]
 		p.notes |= own.notes
+		p.guessed = joinNames(own.guessed, p.guessed...)
 		p.readOnly = p.readOnly || own.readOnly
 		p.own = own.own
+		p.encoding, p.media = cmp.Or(own.encoding, p.encoding), cmp.Or(own.media, p.media)
 		return p
 	}
 	out := map[string]any{}
@@ -28,6 +33,7 @@ func (r *reader) merge(own converted, parts []converted) converted {
 		c.add(m, 0)
 		c.readOnly = c.readOnly || m.readOnly
 		c.dropped = append(c.dropped, m.dropped...)
+		c.encoding, c.media = cmp.Or(c.encoding, m.encoding), cmp.Or(c.media, m.media)
 		mm, ok := m.v.(map[string]any)
 		if !ok {
 			return converted{fail: reasonCombine}

@@ -6,7 +6,7 @@
 // shapes only) because a false positive destroys the utility of the text it
 // scrubs.
 //
-// The five shapes below are the single source of truth for every caller, and
+// The shapes below are the single source of truth for every caller, and
 // Shown narrows two of them for text a person reads before deciding. The
 // PEM matcher is intentionally NOT the whole story: redaction masks a COMPLETE
 // block (PEMBlock, below) while the leak DETECTOR matches a bare private-key
@@ -38,6 +38,8 @@ var (
 	AWSKey = regexp.MustCompile(`AKIA[0-9A-Z]{16}`)
 	// GitHubToken covers the ghp_/gho_/ghu_/ghs_/ghr_ token family.
 	GitHubToken = regexp.MustCompile(`gh[pousr]_[A-Za-z0-9]{20,}`)
+	// GitHubFineGrained is a fine-grained personal access token of GitHub.
+	GitHubFineGrained = regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{22,}`)
 	// BearerToken masks an Authorization: Bearer value.
 	BearerToken = regexp.MustCompile(`(?i)bearer\s+[A-Za-z0-9._~+/=-]{16,}`)
 	// PEMBlock matches a COMPLETE PEM block (BEGIN…END), so redaction masks the
@@ -46,6 +48,11 @@ var (
 	PEMBlock = regexp.MustCompile(`(?s)-----BEGIN [^-]+-----.*?-----END [^-]+-----`)
 	// StrazaToken matches a Straza scim/api token (wst_/wat_).
 	StrazaToken = regexp.MustCompile(`w(?:st|at)_[A-Za-z0-9_-]{20,}`)
+	// SignedAddress matches the parameter that signs an address, such as one
+	// an API hands out for an upload, which works as a password for whoever
+	// has the address. Its group is what a mask leaves in view: the ? or the &
+	// and the parameter's name.
+	SignedAddress = regexp.MustCompile(`(?i)([?&](?:X-Amz-Signature|X-Amz-Security-Token|X-Goog-Signature|Signature|sig)=)[A-Z0-9%+/=_.~-]{16,}`)
 )
 
 // Pattern is one labeled matcher in the redaction battery.
@@ -54,20 +61,26 @@ type Pattern struct {
 	Re    *regexp.Regexp
 }
 
+// Mask answers s with every match of the pattern written as Mark, behind the
+// group of the pattern when it has one.
+func (p Pattern) Mask(s string) string { return p.Re.ReplaceAllString(s, "${1}"+Mark) }
+
 // Patterns is the ordered redaction battery. The order is fixed, so the
 // output of Redact stays byte-stable.
 var Patterns = []Pattern{
 	{"AWS access key id", AWSKey},
 	{"GitHub token", GitHubToken},
+	{"GitHub fine-grained token", GitHubFineGrained},
 	{"bearer token", BearerToken},
 	{"PEM block", PEMBlock},
 	{"Straza token", StrazaToken},
+	{"signed address", SignedAddress},
 }
 
 // Redact masks every recognizable credential shape in s with Mark.
 func Redact(s string) string {
 	for _, p := range Patterns {
-		s = p.Re.ReplaceAllString(s, Mark)
+		s = p.Mask(s)
 	}
 	return s
 }
@@ -77,8 +90,10 @@ func Redact(s string) string {
 // because a mask must not hide part of a command from that person: a bearer
 // value is masked only when spaces or tabs alone stand between it and the
 // word bearer and it does not start with a hyphen, and an AWS key id that is
-// a label of a dotted name, such as a host name, stays. Audit records and
-// logs keep Redact, because nobody approves from them.
+// a label of a dotted name, such as a host name, stays. A signed address stays
+// whole, because a shell ends a command at an & and reads what follows as an
+// assignment, whose value the person must see. Audit records and logs keep
+// Redact, because nobody approves from them.
 func Shown(s string) string {
 	for _, p := range Patterns {
 		s = maskShown(s, p.Re)
@@ -91,13 +106,15 @@ var bearerShown = regexp.MustCompile(`(?i)bearer[ \t]+[A-Za-z0-9._~+/=][A-Za-z0-
 
 // maskShown answers s with the matches of re written as Mark, with the
 // narrower bearer and AWS key matchers of Shown in place of the shared
-// ones.
+// ones, and the matches of SignedAddress as they are.
 func maskShown(s string, re *regexp.Regexp) string {
 	switch re {
 	case BearerToken:
 		return bearerShown.ReplaceAllString(s, Mark)
 	case AWSKey:
 		return maskAWSKeys(s)
+	case SignedAddress:
+		return s
 	}
 	return re.ReplaceAllString(s, Mark)
 }
@@ -283,52 +300,63 @@ func SanitizeURLError(err error, redactURL func(string) string) error {
 	return &url.Error{Op: ue.Op, URL: redactURL(ue.URL), Err: ue.Err}
 }
 
-// offending reports whether r is a display-hostile code point that must be
-// escaped before the text is rendered verbatim in a mono block: a C0/C1 control
-// (except \n and \t, which are legitimate in JSON indent and multiline
-// commands), a bidi control, a zero-width/invisible mark, a line or paragraph
-// separator, or a character that draws only a blank. These let an agent
-// make the DISPLAYED call differ from the real one (ANSI rewrites, RLO
-// reordering, hidden joiners), defeating informed consent. Homoglyphs are
-// deliberately out of scope (the honesty line + audit carry that residual risk).
+// offending reports whether r is a character that a reader of the text cannot
+// see, so Neutralize writes it as its escape: every one that
+// unicode.IsGraphic refuses, such as a control, a direction mark, a tag, a
+// private use or an unassigned character, and the ones that count as graphic
+// and draw nothing or only a blank. They let an agent make the shown call
+// differ from the real one. A line break and a tab stay, since commands and
+// indented JSON hold them, and so does a sign that people read (readSign). A
+// look-alike letter is not judged here: the audit record keeps the call. The
+// console escapes the same characters (hidden_test.go names the shared list).
 func offending(r rune) bool {
 	switch {
 	case r == '\n' || r == '\t':
 		return false
-	case r < 0x20: // C0 controls (incl. ESC, CR)
+	case r == 0x2800 || r == 0xFFFC: // the Braille blank, the object replacement character
 		return true
-	case r >= 0x80 && r <= 0x9F: // C1 controls
-		return true
-	case r >= 0x202A && r <= 0x202E: // bidi embeddings/overrides
-		return true
-	case r >= 0x2066 && r <= 0x2069: // bidi isolates
-		return true
-	case r >= 0x2061 && r <= 0x2064: // invisible operators
-		return true
-	case r >= 0xE0000 && r <= 0xE007F: // tag characters
+	case unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r):
 		return true
 	}
-	switch r {
-	case 0x061C, 0x200E, 0x200F, // bidi marks (ALM, LRM, RLM)
-		0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF, // soft hyphen, zero-width / invisible
-		0x2028, 0x2029, // line and paragraph separators
-		0x034F, 0x180E, // combining grapheme joiner, Mongolian vowel separator
-		0x115F, 0x1160, 0x3164, 0xFFA0, 0x2800: // Hangul fillers, Braille blank
-		return true
-	}
-	return false
+	return !unicode.IsGraphic(r) && !readSign(r)
 }
 
-// variationSelector reports whether r is one of U+FE00 to U+FE0F, which
-// choose the form of the character before them. Neutralize escapes one after
-// an ASCII character, after an escape and at the start of the text, where it
-// draws nothing, and keeps one after any other character, so an emoji keeps
-// its form.
-func variationSelector(r rune) bool { return r >= 0xFE00 && r <= 0xFE0F }
+// readSign reports whether r is one of the few format characters that draw a
+// sign, such as the Arabic end of a verse. The Syriac abbreviation mark is
+// out, because it draws nothing after a letter of another script.
+func readSign(r rune) bool {
+	return unicode.Is(unicode.Prepended_Concatenation_Mark, r) && r != 0x070F
+}
+
+// variationSelector reports whether r is a character that only chooses the
+// form of the one before it.
+func variationSelector(r rune) bool {
+	return unicode.Is(unicode.Variation_Selector, r)
+}
+
+// selects reports whether the variation selector r chooses the form of last,
+// the character kept before it, which is 0 at the start of the text and
+// after an escape. A Mongolian one does so after a character of that script,
+// U+FE00 to U+FE0F after any character beyond ASCII, such as an emoji, and
+// one of the rest only after an ideograph. A selector after another one
+// chooses nothing, and a run of them behind an emoji can carry a whole text
+// that nobody sees, so Neutralize escapes every selector that does not
+// select.
+func selects(r, last rune) bool {
+	switch {
+	case last < utf8.RuneSelf || variationSelector(last):
+		return false
+	case r < 0xFE00:
+		return unicode.Is(unicode.Mongolian, last)
+	case r <= 0xFE0F:
+		return true
+	}
+	return unicode.Is(unicode.Han, last)
+}
 
 // Neutralize makes s safe to render verbatim in a mono block: every offending
 // code point (see offending) and every variation selector that draws nothing
-// (see variationSelector) becomes its uniform visible escape `\uXXXX`
+// (see selects) becomes its uniform visible escape `\uXXXX`
 // (uppercase 4-hex), above U+FFFF the two escapes of its UTF-16 surrogate
 // pair, as JSON reads them, and each byte of invalid UTF-8 becomes `\xNN`.
 // Benign text (including \n and \t) is untouched. The result is inert ASCII
@@ -340,25 +368,23 @@ func Neutralize(s string) string {
 	}
 	var b strings.Builder
 	b.Grow(len(s) + 8)
-	// afterASCII says that the character written last is ASCII, as the
-	// start of the text and every escape count.
-	afterASCII := true
+	last := rune(0) // the character kept last, see selects
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		switch {
 		case r == utf8.RuneError && size == 1:
 			fmt.Fprintf(&b, `\x%02X`, s[i])
-			afterASCII = true
-		case offending(r) || afterASCII && variationSelector(r):
+			last = 0
+		case offending(r) || variationSelector(r) && !selects(r, last):
 			if hi, lo := utf16.EncodeRune(r); hi != unicode.ReplacementChar {
 				fmt.Fprintf(&b, `\u%04X\u%04X`, hi, lo)
 			} else {
 				fmt.Fprintf(&b, `\u%04X`, r)
 			}
-			afterASCII = true
+			last = 0
 		default:
 			b.WriteString(s[i : i+size])
-			afterASCII = r < utf8.RuneSelf
+			last = r
 		}
 		i += size
 	}
@@ -366,13 +392,13 @@ func Neutralize(s string) string {
 }
 
 func needsNeutralize(s string) bool {
-	afterASCII := true
+	last := rune(0)
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
-		if (r == utf8.RuneError && size == 1) || offending(r) || afterASCII && variationSelector(r) {
+		if (r == utf8.RuneError && size == 1) || offending(r) || variationSelector(r) && !selects(r, last) {
 			return true
 		}
-		afterASCII = r < utf8.RuneSelf
+		last = r
 		i += size
 	}
 	return false

@@ -6,41 +6,67 @@ import (
 	"errors"
 )
 
+// lockName answers the username of the live user id and, on Postgres, locks
+// the row until tx ends, so two renames of one user run one after the other
+// and the second moves the sponsors from the name the first one wrote. A
+// rename locks the row before the name, in this order everywhere, so no two
+// wait for each other. SQLite has one writer at a time.
+func (r userRepo) lockName(ctx context.Context, tx *sql.Tx, id string) (string, error) {
+	read := `SELECT username FROM users WHERE id = $1 AND deleted_at IS NULL`
+	if r.s.d == dialectPostgres {
+		read += ` FOR UPDATE`
+	}
+	var name string
+	err := tx.QueryRowContext(ctx, r.s.q(read), id).Scan(&name)
+	return name, scanErr(err)
+}
+
 // UpdateRenaming writes every column of the live user u as Update does
 // and, when the write changes the username, points every live user whose
 // sponsor is the old username at the new one, all in one transaction. A
 // write that fails stores nothing and moves no sponsor. It answers the row
-// read back and the ids of the users whose sponsor it changed.
+// read back and the ids of the users whose sponsor it changed. An error that
+// leaves the commit open, or one of the read after it, answers them too,
+// with u as it was sent in place of the row read back. Its UpdatedAt is the
+// time this write stores, so a row that reads it holds this write and not
+// another one of the same values.
 func (r userRepo) UpdateRenaming(ctx context.Context, u User) (User, []string, error) {
-	query, args := r.updateStmt(u)
+	u.UpdatedAt = now()
+	query, args := r.updateStmt(u, u.UpdatedAt)
 	var repointed []string
+	sent := false // every statement ran, so only the commit is open
 	err := r.s.tx(ctx, func(tx *sql.Tx) error {
-		// The row is locked on Postgres, so two renames of one user run one
-		// after the other and the second moves the sponsors from the name
-		// the first one wrote. SQLite has one writer at a time.
-		read := `SELECT username FROM users WHERE id = $1 AND deleted_at IS NULL`
-		if r.s.d == dialectPostgres {
-			read += ` FOR UPDATE`
+		old, err := r.lockName(ctx, tx, u.ID)
+		if err != nil {
+			return err
 		}
-		var old string
-		if err := tx.QueryRowContext(ctx, r.s.q(read), u.ID).Scan(&old); err != nil {
-			return scanErr(err)
+		if old != u.Username {
+			if err := r.nameFree(ctx, tx, u.Username, u.ID); err != nil {
+				return err
+			}
 		}
 		res, err := tx.ExecContext(ctx, r.s.q(query), args...)
 		if err := mustAffect(res, r.s.mapErr(err)); err != nil {
 			return err
 		}
-		if old == u.Username {
-			return nil
+		if old != u.Username {
+			if repointed, err = r.repoint(ctx, tx, old, u.Username); err != nil {
+				return err
+			}
 		}
-		repointed, err = r.repoint(ctx, tx, old, u.Username)
-		return err
+		sent = true
+		return nil
 	})
-	if err != nil {
+	if err != nil && !sent {
 		return User{}, nil, err
 	}
-	updated, err := r.GetByID(ctx, u.ID)
-	return updated, repointed, err
+	if err == nil {
+		var updated User
+		if updated, err = r.GetByID(ctx, u.ID); err == nil {
+			return updated, repointed, nil
+		}
+	}
+	return u, repointed, err
 }
 
 // repoint points every live user whose sponsor is the username old at the
@@ -75,14 +101,18 @@ func (r userRepo) Rename(ctx context.Context, id, username string) (User, []stri
 	t := r.s.tArg(now())
 	var repointed []string
 	err := r.s.tx(ctx, func(tx *sql.Tx) error {
-		var old string
-		if err := tx.QueryRowContext(ctx, r.s.q(`SELECT username FROM users WHERE id = $1 AND deleted_at IS NULL`), id).Scan(&old); err != nil {
-			return scanErr(err)
+		old, err := r.lockName(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if old != username {
+			if err := r.nameFree(ctx, tx, username, id); err != nil {
+				return err
+			}
 		}
 		if _, err := tx.ExecContext(ctx, r.s.q(`UPDATE users SET username = $1, updated_at = $2 WHERE id = $3`), username, t, id); err != nil {
 			return r.s.mapErr(err)
 		}
-		var err error
 		repointed, err = r.repoint(ctx, tx, old, username)
 		return err
 	})

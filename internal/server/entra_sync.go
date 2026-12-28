@@ -80,16 +80,18 @@ const reasonEntraEnabled = "the account is enabled in Entra"
 // entraPeople is the server's part in what the Entra sync does to a
 // person. A create and a change write the records and the identity event
 // of every identity source, with the origin entra and no actor. A disable
-// runs the kill switch and removes the person's grants. Unlike a SCIM
-// deactivation it keeps the approver devices and machine keys, because no
-// newcomer can get the row: the sync finds a person by the Entra object id
-// and links no disabled account by its sign-in name, so an enable gives the
-// row back to the same person. An enable lifts the revocation such a
-// disable wrote and one an identity manager wrote before Entra took the
-// person over, so a lock an admin set stays.
+// runs the kill switch and removes the person's grants and local password,
+// and Leftovers removes those two from a person who is already disabled.
+// Unlike a SCIM deactivation a disable keeps the approver devices and
+// machine keys, because no newcomer can get the row: the sync finds a person
+// by the Entra object id and links no disabled account by its sign-in name,
+// so an enable gives the row back to the same person. An enable lifts the
+// revocation such a disable wrote and one an identity manager wrote before
+// Entra took the person over, so a lock an admin set stays.
 func (a *App) entraPeople() entrasync.People {
 	changed := func(ctx context.Context, u store.User, fields []string, reason string) {
 		a.resolver.Bump()
+		a.userFieldsChanged(ctx, u.ID, fields)
 		a.emitEventCtx(ctx, "straza.identity.updated", map[string]any{"id": u.ID, "origin": store.OriginEntra})
 		a.emitIdentityAudit(noActor(ctx), map[string]any{
 			"action": actionUserUpdate, "target": u.ID, "user": u.ID, "username": u.Username,
@@ -109,6 +111,13 @@ func (a *App) entraPeople() entrasync.People {
 				changed(ctx, u, []string{"status"}, reason)
 			}
 			return u, err
+		},
+		Leftovers: func(ctx context.Context, u store.User, reason string) store.User {
+			u, cleared := a.deprovisionInactive(noActor(ctx), u, reason)
+			if cleared {
+				changed(ctx, u, []string{"password"}, reason)
+			}
+			return u
 		},
 		Enable: func(ctx context.Context, userID string) (store.User, error) {
 			active := store.UserActive

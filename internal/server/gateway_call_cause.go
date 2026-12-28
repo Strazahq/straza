@@ -1,15 +1,21 @@
 package server
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"strings"
 	"syscall"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/strazahq/straza/internal/manager"
+	"github.com/strazahq/straza/internal/mcphold"
 )
 
 // certRefusal answers the certificate error in err with which the TLS
@@ -56,4 +62,62 @@ type streamReset struct {
 // Error makes streamReset an error, as errors.As needs of its target.
 func (e streamReset) Error() string {
 	return fmt.Sprintf("stream error: stream ID %d; code %d", e.StreamID, e.Code)
+}
+
+// sentenceOf answers the text of err without a final period, for a message
+// that ends the sentence itself.
+func sentenceOf(err error) string { return strings.TrimSuffix(err.Error(), ".") }
+
+// callOutcome answers the outcome and the errorClass of the outcome record
+// of a call that answered res and err under callCtx. It makes the tests of
+// callFailedMsg in their order, after a withheld reply, and then tells a
+// server that is not running and a JSON-RPC error the server sent apart
+// from any other failure. The errorClass is one word of a fixed list, never
+// text of the server, and empty unless the outcome is error or unknown.
+func callOutcome(callCtx context.Context, res *mcp.CallToolResult, err error) (string, string) {
+	switch {
+	case err == nil && res != nil && res.IsError:
+		return "tool_error", ""
+	case err == nil:
+		return "ok", ""
+	}
+	if fault := (*uploadFault)(nil); errors.As(err, &fault) {
+		return "error", fault.class
+	}
+	switch {
+	case errors.Is(err, manager.ErrCredentialEcho):
+		return "error", "reply_withheld"
+	case errors.As(err, new(*manager.AnswerTooLargeError)):
+		return "error", "answer_too_large"
+	case errors.Is(err, manager.ErrAnswerNoMemory):
+		return "error", "memory_full"
+	case errors.Is(err, manager.ErrMayHaveRun):
+		return "unknown", "no_answer"
+	case errors.As(err, new(*manager.BusyError)):
+		return "error", "busy"
+	case errors.As(err, new(*manager.SecretChangedError)):
+		return "error", "not_running"
+	case errors.As(err, new(*mcphold.InputRequiredError)):
+		return "error", "upstream_failed"
+	case errors.Is(callCtx.Err(), context.DeadlineExceeded):
+		return "timeout", ""
+	case callCtx.Err() != nil:
+		return "unknown", "cancelled"
+	}
+	if refused := (*manager.RefusedError)(nil); errors.As(err, &refused) {
+		switch refused.Status {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return "error", "credential_rejected"
+		case http.StatusTooManyRequests:
+			return "error", "rate_limited"
+		}
+		return "error", "refused"
+	}
+	switch {
+	case errors.Is(err, manager.ErrNotReady):
+		return "error", "not_running"
+	case manager.ServerAnswered(err):
+		return "error", "rpc_error"
+	}
+	return "error", "upstream_failed"
 }

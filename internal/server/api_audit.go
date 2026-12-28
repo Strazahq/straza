@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -29,8 +30,9 @@ import (
 // ?user=<id or username> lands in the
 // store the same way, so a quiet user's records stay in the newest window.
 // ?type= does too, as storeType expands it over the record types this server
-// writes. ?session=<id> matches within the page read. This is the admin
-// plane, where store reads are allowed.
+// writes. ?session=<id> matches within the page read. ?conversation=<id>
+// reads the calls of a recorded conversation instead (auditRecords). This is
+// the admin plane, where store reads are allowed.
 func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 	after := int64(0)
 	if v := r.URL.Query().Get("after"); v != "" {
@@ -42,55 +44,9 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 			limit = n
 		}
 	}
-	userFilter := r.URL.Query().Get("user")
-	typeFilter := r.URL.Query().Get("type")
 	sessionFilter := r.URL.Query().Get("session")
-	effect := r.URL.Query().Get("effect")
-	switch effect {
-	case "", "allow", "deny":
-	default:
-		apiError(w, http.StatusBadRequest, "effect must be allow or deny")
-		return
-	}
-	// A value that starts no record type matches no record, so none skips the read.
-	exact, types, none := storeType(typeFilter)
-	filter := store.AuditFilter{Q: strings.TrimSpace(r.URL.Query().Get("q")), Effect: effect, Type: exact, Types: types}
-	if userFilter != "" && !none {
-		// The value is an id or a username. Both spellings go to the store,
-		// the typed one as is and the other resolved when the user exists,
-		// so decision rows keyed by id and admin rows keyed by actor name
-		// both match.
-		filter.UserID, filter.Username = userFilter, userFilter
-		if u, err := a.store.Users().GetByUsername(r.Context(), userFilter); err == nil {
-			filter.UserID = u.ID
-		} else if u, err := a.store.Users().GetByID(r.Context(), userFilter); err == nil {
-			filter.Username = u.Username
-		}
-	}
-	var records []store.AuditRecord
-	var err error
-	// order=desc serves the newest page (`audit tail`); it is a window,
-	// not a cursor walk, so combining it with an explicit after= is
-	// ambiguous and refused rather than silently reinterpreted.
-	switch r.URL.Query().Get("order") {
-	case "", "asc":
-		if !none {
-			records, err = a.store.Audit().ListFiltered(r.Context(), filter, after, limit)
-		}
-	case "desc":
-		if r.URL.Query().Get("after") != "" {
-			apiError(w, http.StatusBadRequest, "order=desc does not combine with after")
-			return
-		}
-		if !none {
-			records, err = a.store.Audit().ListRecentFiltered(r.Context(), filter, limit)
-		}
-	default:
-		apiError(w, http.StatusBadRequest, "order must be asc or desc")
-		return
-	}
-	if err != nil {
-		a.fail(w, r, http.StatusInternalServerError, "list audit failed", err)
+	records, ok := a.auditRecords(w, r, after, limit)
+	if !ok {
 		return
 	}
 	usernames := map[string]string{} // user id -> username, memoized per request
@@ -107,6 +63,16 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 		}
 		usernames[id] = name
 		return name
+	}
+	// A bulk end of sessions names its user as the caller spelled it.
+	resolveTarget := func(target string) string {
+		if name := resolve(target); name != "" || target == "" {
+			return name
+		}
+		if u, err := a.store.Users().GetByUsername(r.Context(), target); err == nil {
+			usernames[target] = u.Username
+		}
+		return usernames[target]
 	}
 	out := make([]auditListRow, 0, len(records))
 	held := 0
@@ -146,10 +112,15 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		// About is the user an admin record was about, through the same
-		// memoized lookup, when that user still resolves and is not Who.
+		// memoized lookup, when that user still resolves and is not Who. A
+		// lock, an unlock and a bulk end of sessions name it as the target.
 		about := ""
 		if m.ceType == "straza.audit.admin" {
-			if about = resolve(m.user); about == username {
+			about = resolve(m.user)
+			if m.user == "" && slices.Contains(store.AuditTargetUserActions, m.action) {
+				about = resolveTarget(m.target)
+			}
+			if about == username {
 				about = ""
 			}
 		}
@@ -159,6 +130,7 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 				Username: username,
 			},
 			DecidedByUsername: resolve(m.decidedBy),
+			At:                rec.CallAt,
 			About:             about,
 		})
 	}
@@ -173,10 +145,10 @@ func (a *App) handleAuditList(w http.ResponseWriter, r *http.Request) {
 // ceFields are the parts of a CloudEvent the list enrichment reads: the
 // type, data.user (a user id on decision records, a username on authn
 // records), data.userId (the id authn records carry, spec/events rev 21),
-// data.session, the admin actor (rev 18) and data.decidedBy (approval
-// resolutions).
+// data.session, the admin actor (rev 18), action and target, and
+// data.decidedBy (approval resolutions).
 type ceFields struct {
-	ceType, user, userID, session, actor, decidedBy string
+	ceType, user, userID, session, actor, action, target, decidedBy string
 }
 
 // ceMeta extracts ceFields from a CloudEvent without trusting its shape. It
@@ -197,7 +169,7 @@ func ceMeta(ce string) ceFields {
 		return s
 	}
 	return ceFields{ceType: audit.TypeOf(ce), user: str(data, "user"), userID: str(data, "userId"), session: str(data, "session"),
-		actor: str(data, "actor"), decidedBy: str(data, "decidedBy")}
+		actor: str(data, "actor"), action: str(data, "action"), target: str(data, "target"), decidedBy: str(data, "decidedBy")}
 }
 
 // maxAuditBatch caps a single straza spool upload.
@@ -382,8 +354,12 @@ func (a *App) handleAuditBatch(w http.ResponseWriter, r *http.Request) {
 	// All-or-nothing on purpose: the client spool deletes its records on any
 	// 2xx without reading `accepted`, so a per-event skip could silently lose
 	// events under a store fault; a loud 503 keeps them spooled and retrying
-	// instead.
-	accepted, err := a.store.Outbox().InsertBatch(r.Context(), events)
+	// instead. The records of the refusals go in with it, so a client that
+	// deletes its spool on the answer has left both behind.
+	records, err := a.refusedUploads(claims, refused)
+	if err == nil {
+		_, err = a.store.Outbox().InsertBatch(r.Context(), append(events, records...))
+	}
 	if err != nil {
 		w.Header().Set("Retry-After", "30")
 		a.fail(w, r, http.StatusServiceUnavailable, "audit store unavailable; the spool retries", fmt.Errorf("audit batch insert (events=%d): %w", len(events), err))
@@ -398,7 +374,7 @@ func (a *App) handleAuditBatch(w http.ResponseWriter, r *http.Request) {
 	}
 	// Refusals are logged and counted only now that the batch is stored, so
 	// a batch answered 503 and retried reports each refusal once.
-	writeJSON(w, http.StatusOK, map[string]int{"accepted": accepted, "refused": a.reportSpoolRefusals(claims, refused)})
+	writeJSON(w, http.StatusOK, map[string]int{"accepted": len(events), "refused": a.reportSpoolRefusals(claims, refused)})
 }
 
 // spoolRefusal is why the batch route refused the spooled records that name
@@ -477,7 +453,7 @@ func (a *App) reportSpoolRefusals(c authn.Claims, refused []*namedVerdict) int {
 	for _, v := range refused {
 		total += v.count
 		a.log.Warn("audit batch: spooled records that name one session were refused because that session "+v.why.why+
-			". The client has already deleted them, because the upload was answered 200, so this line is their only trace, and count says how many it covers. "+v.why.next,
+			". The client has already deleted them, because the upload was answered 200, and the audit log has one record with their count, and count says how many it covers. "+v.why.next,
 			"count", v.count, "record", logCut(v.first), "session", c.Session, "user", c.Subject, "named_session", logCut(v.named))
 	}
 	a.metrics.AuditRefused(total)
@@ -548,21 +524,21 @@ func namedSession(m map[string]any) string {
 	return s
 }
 
-// normalizeClientCE stamps a decoded client audit event with a server-side id
-// (if absent, empty or not a string) and binds it to the given session and
-// the authenticated user, so a client cannot forge another principal's audit
-// trail. It removes userId, actor, actorId and actorVia, which no straza
-// client writes and which the audit list and its user filter read as who a
-// record names. Go's JSON decoding into a struct matches a key that differs
-// only by case or by a Unicode fold, such as U+017F for s, and takes the
-// last one, so every such variant of those keys, of user and session and of
-// the envelope keys the server owns is removed too. The caller picks the
-// session: the uploader's, or the earlier session the record names when
-// spooledSessionRefusal accepts it. Returns the outbox subject (== the
-// normalized CE type) and the CE JSON.
+// normalizeClientCE stamps a decoded client audit event with a server-side
+// id, when it has none, an empty one, one that is not a string or one of
+// refusedUploads, and binds it to the given session and the authenticated
+// user, so a client cannot forge another principal's audit trail. It removes
+// userId, actor, actorId and actorVia, which no straza client writes and
+// which the audit list and its user filter read as who a record names. Go's
+// JSON decoding into a struct matches a key that differs only by case or by
+// a Unicode fold, such as U+017F for s, and takes the last one, so every such
+// variant of those keys, of user and session and of the envelope keys the
+// server owns is removed too. The caller picks the session: the uploader's,
+// or the earlier session the record names when spooledSessionRefusal accepts
+// it. Returns the outbox subject (== the normalized CE type) and the CE JSON.
 func normalizeClientCE(m map[string]any, session, user string) (string, string) {
 	dropFolded(m, true, "specversion", "id", "type", "source", "time", "data")
-	if id, ok := m["id"].(string); !ok || id == "" {
+	if id, ok := m["id"].(string); !ok || id == "" || strings.HasPrefix(id, refusedUploadIDPrefix) {
 		m["id"] = uuid.NewString()
 	}
 	ceType, _ := m["type"].(string)

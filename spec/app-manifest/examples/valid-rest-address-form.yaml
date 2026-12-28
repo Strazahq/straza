@@ -1,0 +1,50 @@
+# A file that is one field of a form at an address the API hands out
+# (revision 18), beside two scalar fields that the answer holds too. The
+# address stands in a list of the answer, and the host is one exact name. The
+# API and its texts are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: upload_reserve
+          access: write
+          description: Reserves an upload for a ticket and answers the address and the fields of its form.
+          request: {method: POST, path: '/v1/tickets/{ticket}/uploads'}
+          params:
+            ticket: {in: path, type: integer, required: true, description: The number of the ticket.}
+        - name: upload_send
+          access: write
+          description: Sends a file to the address that upload_reserve answered.
+          request:
+            method: POST
+            encoding: multipart
+            address:
+              hosts: [files.example.net]
+              from:
+                upload_reserve: data.uploads[].url
+          body:
+            type: object
+            properties:
+              key: {type: string, maxLength: 200, description: The field key of the answer.}
+              part: {type: integer, description: The field part of the answer.}
+              file:
+                type: string
+                description: The file.
+                x-straza-file: {types: [image/*, application/pdf], maxBytes: 20971520}
+            required: [key, file]
+            additionalProperties: false
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

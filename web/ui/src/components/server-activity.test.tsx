@@ -210,7 +210,7 @@ describe("the Activity tab of a server's page", () => {
   });
 
   it("words the help of a REST API server's log", () => {
-    expect(LOG_HELP_REST).toBe("A REST API server has no process. This log holds each change of its state, such as a fault in its document, and each failure to get its token. Calls and refusals are in Audit.");
+    expect(LOG_HELP_REST).toBe("A REST API server has no process. This log holds each change of its state, such as a fault in its document, and each failure to get or sign its token. Calls and refusals are in Audit.");
   });
 
   it("hides the other lines behind a count under the Errors filter, and Show all brings them back", async () => {
@@ -265,7 +265,7 @@ describe("the Activity tab of a server's page", () => {
   const EMPTY: [string, string][] = [
     ["oci", "The runtime has not written anything yet."],
     ["command", "The runtime has not written anything yet."],
-    ["rest", "Nothing yet. A REST API server writes here when its state changes or its token cannot be fetched."],
+    ["rest", "Nothing yet. A REST API server writes here when its state changes or its token cannot be fetched or signed."],
   ];
   it.each(EMPTY)("says when the log of a %s server holds nothing yet", async (runtime, words) => {
     vi.mocked(appLogs).mockResolvedValue({ app: "github", lines: [], entries: [] });

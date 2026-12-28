@@ -50,34 +50,31 @@ func canonJSON(t *testing.T, raw string) string {
 	return jsonOf(t, tree)
 }
 
-// addToolTakes reports whether go-sdk Server.AddTool takes a tool whose
-// output schema is schema. AddTool panics on a schema it refuses, and the
-// panic leaves took false.
-func addToolTakes(schema any) (took bool) {
-	defer func() { _ = recover() }()
-	srv := mcp.NewServer(&mcp.Implementation{Name: "probe", Version: "1.0.0"}, nil)
-	srv.AddTool(&mcp.Tool{Name: "probe", InputSchema: map[string]any{"type": "object"}, OutputSchema: schema},
-		func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) { return nil, nil })
-	return true
-}
-
 // TestMCPProxyMirrorsToolFields pins what the harness lists for a gateway
 // tool: the title, the annotations and an object output schema as the
 // gateway sent them, no key for a field the gateway left out or sent as
-// null, and no outputSchema for a schema AddTool refuses. For each schema in
-// the form the bridge's client decoded it, a real go-sdk server shows that
-// the mirror keeps exactly the schemas AddTool takes.
+// null, and no outputSchema for a schema that MCP 2025-11-25 does not allow,
+// which is every one but an object of type "object". A tool with annotations
+// always lists readOnlyHint and idempotentHint, false when the gateway left
+// them out, which is what MCP says a missing one means.
 func TestMCPProxyMirrorsToolFields(t *testing.T) {
 	cases := []struct {
 		name, tool string
-		// gateway is the tool as the gateway lists it. harness is the tool
-		// the harness lists, or empty when it is the gateway's unchanged.
+		// gateway is the tool as the gateway lists it, and harness the one
+		// the harness lists.
 		gateway, harness string
+		keeps            bool // the mirror keeps the output schema
 	}{
 		{name: "title, annotations and an object output schema reach the harness", tool: "full",
 			gateway: `{"name":"full","title":"Add numbers","description":"adds","inputSchema":{"type":"object"},` +
 				`"annotations":{"title":"Adder","readOnlyHint":true,"openWorldHint":false},` +
-				`"outputSchema":{"type":"object","properties":{"sum":{"type":"number"}},"required":["sum"]}}`},
+				`"outputSchema":{"type":"object","properties":{"sum":{"type":"number"}},"required":["sum"]}}`,
+			harness: `{"name":"full","title":"Add numbers","description":"adds","inputSchema":{"type":"object"},` +
+				`"annotations":{"title":"Adder","readOnlyHint":true,"openWorldHint":false,"idempotentHint":false},` +
+				`"outputSchema":{"type":"object","properties":{"sum":{"type":"number"}},"required":["sum"]}}`, keeps: true},
+		{name: "a title alone gets both hints", tool: "titled",
+			gateway: `{"name":"titled","inputSchema":{"type":"object"},"annotations":{"title":"T"}}`,
+			harness: `{"name":"titled","inputSchema":{"type":"object"},"annotations":{"title":"T","readOnlyHint":false,"idempotentHint":false}}`},
 		{name: "null annotations and no output schema leave both keys out", tool: "bare",
 			gateway: `{"name":"bare","description":"plain","inputSchema":{"type":"object"},"annotations":null}`,
 			harness: `{"name":"bare","description":"plain","inputSchema":{"type":"object"}}`},
@@ -126,19 +123,15 @@ func TestMCPProxyMirrorsToolFields(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			listedTool := tc.harness
-			if listedTool == "" {
-				listedTool = tc.gateway
-			}
-			if got, want := mirrored[tc.tool], canonJSON(t, listedTool); got != want {
+			if got, want := mirrored[tc.tool], canonJSON(t, tc.harness); got != want {
 				t.Errorf("harness lists %s, want %s", got, want)
 			}
 			tl := fromGateway[tc.tool]
-			if tl == nil || tl.OutputSchema == nil {
-				return
+			if tl == nil {
+				t.Fatal("the bridge's client did not list the tool")
 			}
-			if kept, took := mirrorTool(tl).OutputSchema != nil, addToolTakes(tl.OutputSchema); kept != took {
-				t.Errorf("mirror keeps the output schema %T %v: %v, AddTool takes it: %v", tl.OutputSchema, tl.OutputSchema, kept, took)
+			if kept := mirrorTool(tl).OutputSchema != nil; kept != tc.keeps {
+				t.Errorf("mirror keeps the output schema %T %v: %v, want %v", tl.OutputSchema, tl.OutputSchema, kept, tc.keeps)
 			}
 		})
 	}

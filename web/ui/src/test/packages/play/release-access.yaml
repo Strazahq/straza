@@ -1,0 +1,125 @@
+apiVersion: straza.dev/v1beta1
+kind: PolicySet
+metadata:
+    description: Gates for the role play-alpha-release
+    name: play-alpha-release-access
+spec:
+    match:
+        roles:
+            - play-alpha-release
+    priority: 100
+    rules:
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - play-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: play-alpha-edit-commit-approve
+          mode: approve
+          reason: 'Straza: committing a Play edit for app.alpha, which sends its changes to review and then live, needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - edit_commit
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - play-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: play-alpha-track-update-production-approve
+          mode: approve
+          reason: 'Straza: changing the production releases of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - track_update_production
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - play-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: play-alpha-testers-patch-approve
+          mode: approve
+          reason: 'Straza: changing who may test app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - testers_patch
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - play-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: play-alpha-review-reply-approve
+          mode: approve
+          reason: 'Straza: a public reply to a review of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - review_reply
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - play-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: play-alpha-onetime-product-patch-approve
+          mode: approve
+          reason: 'Straza: changing an in-app product or its prices for app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - onetime_product_patch
+          tools:
+            - mcp.call
+        - approve:
+            class: ticket
+            deciders:
+                - sponsor
+            grantTTLSeconds: 86400
+            ticketTTLSeconds: 259200
+          apps:
+            - play-alpha
+          effect: allow
+          events:
+            - tool.pre
+          id: play-alpha-data-safety-set-approve
+          mode: approve
+          reason: 'Straza: replacing the Data safety answers of app.alpha needs a ticket that you approve on your phone. Make the same call again once it is approved.'
+          toolNames:
+            allow:
+                - data_safety_set
+          tools:
+            - mcp.call

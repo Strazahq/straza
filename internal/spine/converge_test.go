@@ -12,6 +12,7 @@ import (
 
 	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/events"
+	"github.com/strazahq/straza/internal/events/eventstest"
 )
 
 // TestConvergeConsumer pins the multi-pod convergence plumbing: control-plane
@@ -21,7 +22,7 @@ import (
 func TestConvergeConsumer(t *testing.T) {
 	ns, err := natsserver.NewServer(&natsserver.Options{
 		Host: "127.0.0.1", Port: -1,
-		JetStream: true, StoreDir: t.TempDir(),
+		JetStream: true, StoreDir: eventstest.Dir(t),
 		NoLog: true, NoSigs: true,
 	})
 	if err != nil {
@@ -152,7 +153,7 @@ func TestConvergeCatchesUpAfterItSubscribes(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ns, err := natsserver.NewServer(&natsserver.Options{
-				Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: t.TempDir(), NoLog: true, NoSigs: true,
+				Host: "127.0.0.1", Port: -1, JetStream: true, StoreDir: eventstest.Dir(t), NoLog: true, NoSigs: true,
 			})
 			if err != nil {
 				t.Fatal(err)

@@ -146,7 +146,7 @@ const (
 	CredToken = "token"
 	// CredServiceToken is the kind of a server's or a role's row on a
 	// server that gets its own token: the row is traded at the token
-	// address and never sent as it is.
+	// address or signs the token, and is never sent as it is.
 	CredServiceToken = "service_token"
 )
 
@@ -259,6 +259,7 @@ type Session struct {
 	ClientCommit      string // git commit of that build, cut to 64 bytes; "" for older clients and rows
 	Host              string // name of the machine the client named when the session started; "" for older clients and rows
 	Folder            string // folder the session started in, the home directory written as ~; "" for older clients and rows
+	Conversation      string // the coding tool's own id of the conversation, as the client claimed it when the session started; no decision reads it; "" when none
 	AttestationLevel  string // managed|advisory|none
 	AttestationHashes string // JSON object of measured hashes
 	Status            string // active|revoked|closed
@@ -359,6 +360,9 @@ type AuditRecord struct {
 	// CEType is the stored ce_type, audit.TypeOf(CE) when the record was
 	// filed, and nil while it is not filed yet.
 	CEType *string
+	// CallAt is when the tool call of the record was made. Only
+	// SessionCallRepo.Records sets it.
+	CallAt time.Time
 }
 
 // ConversationTurn is one captured prompt or reply (spec/events revision 5).
@@ -376,12 +380,24 @@ type ConversationTurn struct {
 	// spec/events revision 13): the class of agent, e.g. "researcher".
 	// Empty = the main agent's own lane.
 	AgentType string
+	// AgentID tells two delegates of one AgentType apart: the harness's own
+	// id of the delegate, as the client sent it. Empty = none was sent.
+	AgentID string
+	// AnswerAt is the byte offset in Content at which a reply's final answer
+	// begins, after the notes written during the work. 0 = Content is not
+	// split.
+	AnswerAt int
 	// BodyExternal marks a turn whose body lives in the configured
-	// body store, keyed by ContentHash. The row stores empty content (the
+	// body store, named by BodyHash. The row stores empty content (the
 	// caller persisted the body BEFORE inserting, and a row must only ever
 	// reference a durable body). The read path resolves it transparently.
 	BodyExternal bool
-	At           time.Time
+	// BodyHash is the SHA-256 of the stored bytes of an external body, which
+	// masking or the cap can make another text than ContentHash's. Empty for
+	// an inline body, and for an external one that an older strazad wrote,
+	// whose object is named by ContentHash.
+	BodyHash string
+	At       time.Time
 }
 
 // Approval is one human-approval record for a `mode: approve` rule. Created
@@ -501,6 +517,15 @@ type SigningKey struct {
 	RotatedAt  *time.Time
 }
 
+// The states of an approver device. Only an allowed one may approve. A
+// pending one waits to be allowed on a phone of its person, and an ended
+// one stopped waiting without being allowed.
+const (
+	ApproverAllowed = "allowed"
+	ApproverPending = "pending"
+	ApproverEnded   = "ended"
+)
+
 // ApproverDevice is a mobile approver enrolment: a hardware-bound ECDSA
 // P-256 signing key registered against a Straza user. The row IS the
 // credential: deleting it revokes the device, so use=approver token
@@ -523,6 +548,7 @@ type ApproverDevice struct {
 	PrevTokenID      string // id of the token TokenID replaced, accepted until TokenID's first use; empty when none
 	AppVersion       string // app version the device reported last; empty when none
 	AppBuild         int    // app build the device reported last; 0 when none
+	State            string // allowed|pending|ended; an insert without one stores allowed
 }
 
 // ApproverEnrollToken is a one-time, short-TTL enrolment credential the user

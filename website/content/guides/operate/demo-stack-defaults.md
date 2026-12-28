@@ -19,7 +19,7 @@ The landing page ends with its lab shortcuts, the choices that keep the demo sho
 |---|---|
 | Every password the landing page prints is committed to the repository. So are the Postgres logins, the midPoint service account, the seed-bootstrap account, the Keycloak client secret, objects-demo's two tokens and the Kibana secrets. | Stays. The hardened shape makes these logins reachable from the host only. |
 | Plain HTTP everywhere except the phone approver on 8443, whose certificate strazad makes itself. | Stays. The traffic travels only on the host's loopback and inside your SSH tunnel. [TLS and exposure]({{< relref "guides/operate/tls-and-exposure.md" >}}) covers a deployment that faces a network. |
-| The minimum attestation is `none`, so any install of the client gets a session. The enterprise default `managed` refuses a plain enrollment until a managed install has registered its hash. | Stays. Both shapes set `STRAZA_MIN_ATTESTATION=none`. |
+| The minimum attestation is `none`, so any install of the client gets a session. The enterprise default `managed` gives no session to a client that was not installed with `straza install --managed`. | Stays. Both shapes set `STRAZA_MIN_ATTESTATION=none`. |
 | Keycloak lets the seeder and joe's chat face sign in with a password, and joe's chat-face password is in his seed object. midPoint's Keycloak connector signs in as Keycloak's master admin. | Stays. The agents' own sessions ride Ed25519 keys made inside their service containers and never committed. |
 | The push relay is on, and ntfy.sh and the browser push services are allowed push targets. A push carries a reference to the request, never its content. | Stays. |
 | midPoint masters the Straza roles `straza-admin`, `straza-enroll-browser` and `straza-enroll-mobile`. | Stays, because this is the designed enterprise shape for production too. |
@@ -154,7 +154,7 @@ The long-running services form these groups:
 Each of the two service containers runs `straza service`, the Straza background service, from its agent's image under its own account, uid 64000. It keeps the agent's key in a volume that only it mounts, and it shares only the socket directory with its agent, so nothing the agent runs can read the key. The chat face `demo` has no service, because its gateway lane asks Keycloak for a realm and a client that this stack does not have.
 
 
-Everything listed as `Exited (0)` is a one-shot job that ran to completion while its dependents waited on it. A failed job therefore stops the boot instead of leaving a half-built stack.
+Apart from `kibana`, everything listed as `Exited (0)` is a one-shot job. A service that needs a job starts only after it succeeds. Nothing waits for `eval-seed` or `kibana-setup`, so when one fails, the stack runs without its data or dashboards.
 
 - The init jobs fix volume ownership, create the midPoint schema and pre-create the shadow partitions, because midPoint 4.10.3 created them in the wrong order on a fresh boot.
 - The connector jobs check the vendored Straza connector jar against its pinned checksum and build the Keycloak connector from source. A Straza jar that does not match the pin stops the boot.
@@ -164,7 +164,7 @@ Everything listed as `Exited (0)` is a one-shot job that ran to completion while
 - `eval-seed` is the seeder, which [Bring it up, down and back](#bring-it-up-down-and-back) describes.
 
 
-midPoint loads the Straza connector jar from the repository, pinned by checksum, and the seeder stops with an error when midPoint cannot discover it. The midPoint MCP server runs from its released image, `ghcr.io/strazahq/midpoint-mcp-server`, pinned by digest, so it needs no checkout. Its release workflow attests how the image was built, which this command checks. It exits 0 and prints nothing when the attestation holds, and `--format json` prints the attestation itself.
+midPoint loads the Straza connector jar from the repository, pinned by checksum, and the seeder stops with an error when midPoint cannot discover it. The midPoint MCP server runs from its released image, `ghcr.io/strazahq/midpoint-mcp-server`, pinned by digest, so it needs no checkout. Its release workflow attests how the image was built, which this command checks. It exits 0 when the attestation holds. In a terminal it also prints a summary, and `--format json` prints the attestation itself.
 
 {{< command terminal="Terminal" purpose="any machine with the GitHub CLI" >}}
 ```sh
@@ -179,7 +179,7 @@ exit 0
 ## The cast
 
 
-Every person and agent except two local accounts is born in midPoint and reaches Straza over SCIM, while the seeder drives the rest of the setup in this order:
+Every person and agent except two local accounts is born in midPoint, and those with a Straza role there reach Straza over SCIM. The seeder drives the rest of the setup in this order:
 
 1. It signs in the way the console does, as the transient `seed-bootstrap` user on a first boot and as alice on a re-run. It mints a full-scope admin API token named `eval-seed` for its own run, which expires two hours after the mint and is revoked when the seeder exits. Then it mints the admin API token that midPoint holds, named `midpoint`.
 2. Next it creates the Straza-born roles: the business roles `developer`, `operator` and `analyst`, the approver role `sec-approvers` and the Straza role `auditor`.
@@ -190,19 +190,19 @@ Every person and agent except two local accounts is born in midPoint and reaches
 7. Last, on a first boot, the seeder removes the admin role from `seed-bootstrap`, locks it in Straza and disables its Keycloak login.
 
 
-Sponsorship is the accountability edge. alice sponsors joe and sam, so when either raises a gated call, Straza sends the request to her in the console, on the self-service page and on her enrolled phone. joe is supervised and sam is autonomous, and an autonomous agent can never approve its own request.
+alice sponsors joe and sam, so when either raises a gated call, Straza sends the request to her in the console, on the self-service page and on her enrolled phone. joe is supervised and sam is autonomous, and an autonomous agent can never approve its own request.
 
 
 | Name | Who | Access from midPoint | Login |
 |---|---|---|---|
-| alice | employee, the accountable person, manager of dev-ops | `straza-admin`, `sec-approvers` and the enroll roles, sponsor of joe and sam | Keycloak, `alice` / `alice` |
-| ivan | employee, the second approver | `sec-approvers` and a Keycloak login, no tools | Keycloak, `ivan` / `Ev4l-St4ck!26` |
+| alice | employee, the accountable person, manager of dev-ops | `straza-admin`, `sec-approvers`, the enroll roles and the application roles `midpoint-self-service` and `midpoint-operations`, sponsor of joe and sam | Keycloak, `alice` / `alice` |
+| ivan | employee, the second approver | `sec-approvers`, the enroll roles and a Keycloak login, no tools | Keycloak, `ivan` / `Ev4l-St4ck!26` |
 | joe-java-developer-agent | supervised AI agent, the identity of the harness and the chat face | the `developer` business role, a Keycloak login, member of dev-ops | Ed25519 key for sessions, Keycloak password `Ev4l-St4ck!26` for the chat face |
 | sam-sre-agent | autonomous AI agent of the `agent-sam` container | the `operator` business role | Ed25519 key only, no password anywhere |
 | nina-data-analyst-agent, pam-personal-agent | an autonomous AI agent and carol's personal agent, both without roles | nothing until you assign a role in midPoint | none |
 | jana | employee, the new hire of the scripted demo | no roles by design | none |
-| carol | employee in dev-ops, the server admin of the demo | `AR:mcp-admin-demo-tools`, the role the `demo-tools` server names at its registration, and a Keycloak login | Keycloak, `carol` / `Ev4l-St4ck!26` |
-| dave | employee, the global MCP admin of the demo | `BR:Straza-global-mcp-admin-access`, which hands out `straza-global-mcp-admin` over every MCP server, and a Keycloak login | Keycloak, `dave` / `Ev4l-St4ck!26` |
+| carol | employee in dev-ops, the server admin of the demo | `AR:mcp-admin-demo-tools`, the role the `demo-tools` server names at its registration, the enroll roles and a Keycloak login | Keycloak, `carol` / `Ev4l-St4ck!26` |
+| dave | employee, the global MCP admin of the demo | `BR:Straza-global-mcp-admin-access`, which hands out `straza-global-mcp-admin` over every MCP server, the enroll roles and a Keycloak login | Keycloak, `dave` / `Ev4l-St4ck!26` |
 | erin, frank, grace, judy | employees in midPoint only, frank a manager | none | none |
 | heidi | external contractor | no roles | none |
 | mcp-service | technical account of the midPoint MCP server | two scoped midPoint roles, no superuser | midPoint REST only, password in the seed objects |
@@ -268,7 +268,7 @@ sam-sre-agent             active  scim    sam@agents.example.com          01a154
 seed-bootstrap            active  local   seed-bootstrap@example.invalid  01a1547a-327b-7c5b-87e4-ea07c76cba71
 ```
 
-Every person and agent with the origin `scim` was created in midPoint and provisioned from there. `break-glass` and `seed-bootstrap` are the two local accounts. On the walked stack `nina-data-analyst-agent` was also present, because a walk had assigned her the analyst role in midPoint.
+The origin `scim` marks an account that midPoint provisioned. On the walked stack `nina-data-analyst-agent` was also present, because a walk had assigned her the analyst role in midPoint.
 
 
 Four kinds of role appear. `developer`, `operator` and `analyst` are business roles that people and agents hold. Each composes application roles, and those application roles are what the active PolicySets match. An application role reaches one server and belongs to it, so the SERVER column names that server and midPoint shows the role as that server's role. `sec-approvers` decides approvals and holds no tools. A Straza role such as `auditor` carries rights inside Straza itself and no agent tools.
@@ -305,7 +305,7 @@ docker compose -f compose.yaml -f compose.loopback.yaml -f compose.siem.yaml -f 
 A seeder that dies is run again with `up eval-seed` on the same files, and it converges, because every step is idempotent. Roles answer that they are already present, the seeder's earlier tokens are revoked and minted again, and a PolicySet that exists is never touched. On a re-run the seeder signs in as alice, since `seed-bootstrap` is no longer an admin.
 
 
-State lives in fifteen named volumes with the demo overlay, and eleven without it. `down` without `-v` removes every container and keeps everything that matters:
+State lives in fifteen named volumes with the demo overlay, and eleven without it. `down` without `-v` removes every container and keeps these:
 
 - both Postgres stores and midPoint's home
 - strazad's data volume, with the key-encryption key, the approver TLS pair it made itself, the WebPush key and the relay token
@@ -313,7 +313,7 @@ State lives in fifteen named volumes with the demo overlay, and eleven without i
 - the Maven cache and the docs
 
 
-The next `up -d` brings the same stack back with the same certificate pin, so enrolled phones keep working. Keycloak is the exception. It runs in dev mode with no volume, so a recreate of the `keycloak` container loses every change made in its admin console and every login midPoint made there. The realm import brings back `alice` and `seed-bootstrap`, enabled. The other logins return once midPoint provisions them again, which a run of the seeder starts. `down -v --remove-orphans` wipes the volumes, and the next boot is a fresh boot with new keys and a new pin, so phones scan again.
+The next `up -d` brings the same stack back with the same certificate pin, so enrolled phones keep working. Keycloak and the siem overlay are the exceptions, because their services have no volume. The Elasticsearch index starts empty. A recreate of the `keycloak` container loses every change made in its admin console and every login midPoint made there. The realm import brings back `alice` and `seed-bootstrap`, enabled. The other logins return once midPoint provisions them again, which a run of the seeder starts. `down -v --remove-orphans` wipes the volumes, and the next boot is a fresh boot with new keys and a new pin, so phones scan again.
 
 ## Verify
 
@@ -330,7 +330,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8400/docs/
 200
 ```
 
-The last check is `agent-sam` reporting `(healthy)` in the listing of [What runs](#what-runs). Its healthcheck passes only while sam's governed heartbeat passes. The heartbeat runs every ten minutes, so a sam disabled in midPoint turns the container unhealthy within ten minutes, and enabling sam again heals it with no restart.
+The last check is `agent-sam` reporting `(healthy)` in the listing of [What runs](#what-runs). Its healthcheck passes only while sam's governed heartbeat passes. The heartbeat runs every ten minutes, so a sam disabled in midPoint turns the container unhealthy within ten minutes. The disable also removes sam's registered key, so the container heals once you enable sam and run `up eval-seed`.
 
 ## When something refuses
 
@@ -339,7 +339,7 @@ The last check is `agent-sam` reporting `(healthy)` in the listing of [What runs
 |---|---|---|
 | `Straza: approval ticket … is pending.` from `straza exec` | A ticket rule holds the command until a person decides | Decide it under **Approvals**, then run the same command again within the grant window |
 | The same sentence again, with a new reference, after an approval | The grant was used once already, or its hour passed | Approve the new ticket, then run the same command again |
-| `Straza: this user is disabled, so Straza refuses this request. Ask your IGA owner or a Straza administrator to enable the user. Refusing to run.` from `straza exec` | The agent is disabled in midPoint, and Straza refuses its session | Enable the agent in midPoint |
+| `Straza: this user is disabled, so Straza refuses this request. Ask your IGA owner or a Straza administrator to enable the user. Refusing to run.` from `straza exec`, and minutes later `client authentication failed` | The agent is disabled in midPoint, and Straza refuses its session | Enable the agent in midPoint, then run `up eval-seed` to register its key again |
 | `eval-seed` reads `Exited (1)` | The seeder hit a `FATAL` step | Read its log from the end, fix the cause it names, then run `up eval-seed` on the same files |
 | **Needs attention** on Overview says an audit sink holds undelivered events | The sink's target, Elasticsearch here, did not answer | Start Elasticsearch with the same files, then press **Replay** on its line |
 
@@ -373,7 +373,7 @@ docker compose -f deploy/compose/eval-stack/compose.yaml \
 ```
 {{< /command >}}
 
-Compose stops and removes every container, network and named volume of the project. The next `up` is a fresh boot.
+Compose stops and removes every container, network and named volume of the project.
 
 {{< details summary="How this page was checked" >}}
 

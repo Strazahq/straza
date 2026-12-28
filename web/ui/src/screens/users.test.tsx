@@ -10,7 +10,7 @@ import { LOAD_MORE, RELOAD_LIST, RELOAD_NOW } from "@/lib/role-words";
 import { navigate } from "@/lib/router";
 import { ALSO_DISABLED, ANY_ROLE, CLEAR_SPONSOR, KIND_TABS_LABEL, SEARCH_LABEL, SEARCH_PLACEHOLDER, countLine, emptyKind } from "@/lib/user-list-words";
 import { NOT_YET } from "@/lib/user-look";
-import { EMPTY_DIRECTORY, EMPTY_FILTERED, NEVER_SEEN, sponsorFilterWords, sponsorShow } from "@/lib/user-words";
+import { EMPTY_DIRECTORY, EMPTY_FILTERED, NEVER_SEEN, NOT_GOVERNED, NOT_GOVERNED_WHY, sponsorFilterWords, sponsorShow } from "@/lib/user-words";
 
 const DAY = 86400000;
 const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
@@ -326,6 +326,22 @@ describe("the Users screen", () => {
     // that still holds her draws her disabled, never active or locked.
     expect(words("fern")).toEqual(["disabled"]);
     expect(cell("fern", "status").querySelector("[data-locked]")).toBeNull();
+  });
+
+  it("marks an agent that cannot start a session beside its state, and no one else", async () => {
+    const bot = (username: string, extra: Partial<UserRow>): UserRow => ({ ...nina, id: "u-" + username, username, ...extra });
+    vi.mocked(listUsers).mockResolvedValue(page([
+      bot("cannot", { can_start_session: false }), bot("can", { can_start_session: true }), bot("older-server", {}),
+      bot("off", { can_start_session: false, status: "disabled" }), bot("held", { can_start_session: false, locks: [lock] }),
+      { ...ci, can_start_session: false }, alice,
+    ]));
+    mount();
+    await screen.findByRole("button", { name: "Open cannot" });
+    const chip = cell("cannot", "status").querySelector("[data-not-governed]") as HTMLElement;
+    expect([chip.textContent, chip.getAttribute("data-tone"), chip.getAttribute("title")]).toEqual([NOT_GOVERNED, "warn", NOT_GOVERNED_WHY]);
+    expect(["cannot", "can", "older-server", "off", "held", "ci-deployer", "alice"].map((u) => cell(u, "status").textContent)).toEqual([
+      "activenot governed", "active", "active", "disabled", "lockednot governed", "active", "active",
+    ]);
   });
 
   it("opens the user's page from a row", async () => {

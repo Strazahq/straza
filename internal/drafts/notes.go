@@ -149,10 +149,10 @@ func (c *check) unlistedTools(name string) (Finding, bool) {
 }
 
 // roleNotes answers the info lines of a role the draft puts: nobody holds
-// it, and its document names knowledge packs, which bind nothing.
+// it, now or from a later start, and its document names knowledge packs, which bind nothing.
 func (c *check) roleNotes(it Item) []Finding {
 	var out []Finding
-	if len(c.hA.byRole[it.Name]) == 0 {
+	if !c.heldEver(it.Name) {
 		out = append(out, note(codeNobodyHolds, ClassInfo, it.Object(), fmt.Sprintf("Nobody holds %s yet, so it reaches nothing until someone is assigned it.", it.Name)))
 	}
 	if f, ok := c.packsNote(it); ok {

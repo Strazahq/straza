@@ -21,8 +21,8 @@ import (
 
 // booking is one call of an AnswerCharge.
 type booking struct {
-	answer, printed int64
-	scan            bool
+	answer, printed, values int64
+	scan                    bool
 }
 
 // chargeLog is an AnswerCharge that records each booking and refuses one
@@ -33,10 +33,10 @@ type chargeLog struct {
 	refuse func(booking) bool
 }
 
-func (l *chargeLog) charge(answer, printed int64, scan bool) bool {
+func (l *chargeLog) charge(answer, printed, values int64, scan bool) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	b := booking{answer, printed, scan}
+	b := booking{answer, printed, values, scan}
 	l.calls = append(l.calls, b)
 	return l.refuse == nil || !l.refuse(b)
 }
@@ -167,15 +167,15 @@ func TestRestAnswerBooking(t *testing.T) {
 			early := 0
 			ctx := context.Background()
 			if row.charged {
-				ctx = WithAnswerCharge(ctx, func(answer, printed int64, scan bool) bool {
+				ctx = WithAnswerCharge(ctx, func(answer, printed, values int64, scan bool) bool {
 					if body.n < readFree {
 						early++
 					}
-					return log.charge(answer, printed, scan)
+					return log.charge(answer, printed, values, scan)
 				})
 			}
 			resp := &http.Response{StatusCode: row.status, Header: http.Header{}, Body: io.NopCloser(body)}
-			res, err := rt.answer(ctx, p, resp, false)
+			res, err := rt.answer(ctx, p, resp, restWay{})
 			switch row.want {
 			case "served":
 				if err != nil || len(strings.Join(restTexts(res), "")) != int(row.body) && row.body > 0 {
@@ -348,11 +348,11 @@ func TestRestCallAnswerCharge(t *testing.T) {
 				t.Errorf("the read booked %+v, want a booking exactly when the answer is over 4 KiB", reads)
 			}
 			if row.ended != "" {
-				if want := (booking{int64(len(row.ended)), printedLen(row.ended), row.cred}); last != want {
+				if want := (booking{int64(len(row.ended)), printedLen(row.ended), 0, row.cred}); last != want {
 					t.Errorf("the full price = %+v, want the error's text, %+v", last, want)
 				}
 			} else if res != nil {
-				if answer, printed := answerSize(res); last.answer != answer || last.printed != printed {
+				if answer, printed, _ := answerSize(res); last.answer != answer || last.printed != printed {
 					t.Errorf("the full price = %+v, want %d bytes and %d printed", last, answer, printed)
 				}
 			}
@@ -371,9 +371,9 @@ func TestRestAnswerChargeAtTheLimit(t *testing.T) {
 	t.Parallel()
 	mgr := restAnswerManager(t, false)
 	const fits = 256<<10 - 1
-	cost := func(answer, printed int64) int64 { return 2*answer + 3*printed }
+	cost := func(answer, printed, _ int64) int64 { return 2*answer + 3*printed }
 	budget := cost(answerSize(restResult(200, false, "", strings.Repeat("a", fits))))
-	charge := func(answer, printed int64, _ bool) bool { return cost(answer, printed) <= budget }
+	charge := func(answer, printed, values int64, _ bool) bool { return cost(answer, printed, values) <= budget }
 	ctx := WithAnswerCharge(context.Background(), charge)
 	rows := []struct {
 		name   string
@@ -427,11 +427,11 @@ func TestAnswerReaderBooksEachMessage(t *testing.T) {
 			log := &chargeLog{refuse: row.refuse}
 			starved, early := 0, 0
 			src := &countingReader{r: chunked{bytes.NewReader(row.in), size}}
-			ctx := WithAnswerCharge(context.Background(), func(answer, printed int64, scan bool) bool {
+			ctx := WithAnswerCharge(context.Background(), func(answer, printed, values int64, scan bool) bool {
 				if src.n < readFree {
 					early++
 				}
-				return log.charge(answer, printed, scan)
+				return log.charge(answer, printed, values, scan)
 			})
 			a := &answerReader{r: src, split: row.split, book: &answerBook{ctx: ctx, most: maxAnswerBytes + 1}, starved: func() { starved++ }}
 			n, err := io.Copy(io.Discard, a)

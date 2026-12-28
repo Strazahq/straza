@@ -1,0 +1,245 @@
+# Operations that offer more than one form of their body.
+openapi: 3.0.3
+info: {title: File Choice, version: 1.0.0}
+servers: [{url: 'https://api.example.com'}]
+paths:
+  /same:
+    post:
+      operationId: postSame
+      description: Posts a note.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {text: {type: string}}, required: [text]}
+          'multipart/form-data':
+            schema: {type: object, properties: {text: {type: string}, file: {type: string, format: binary}}, required: [text]}
+  /less:
+    post:
+      operationId: postLess
+      description: Creates a schema.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {name: {type: string}, columns: {type: array, items: {type: string}}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {file: {type: string, format: binary}}}
+          'text/csv':
+            schema: {type: string}
+  /lossy:
+    post:
+      operationId: postLossy
+      description: Posts a message.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {text: {type: string}, embeds: {type: array, items: {type: object}}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {text: {type: string}, embeds: {type: array, items: {type: object}}, file: {type: string, format: binary}}}
+  /no-file:
+    post:
+      operationId: postNoFile
+      description: Posts a note.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {text: {type: string}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {text: {type: string}}}
+  /metadata:
+    post:
+      operationId: postMetadata
+      description: Creates an entry.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {name: {type: string}}}
+          'application/octet-stream':
+            schema: {type: string, format: binary}
+  /text-too:
+    put:
+      operationId: putTextToo
+      description: Sets a preference.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {value: {type: string}}}
+          'text/plain':
+            schema: {type: string}
+  /json-file:
+    post:
+      operationId: postJsonFile
+      description: Adds a picture.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {image: {type: string, format: byte}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {image: {type: string, format: binary}}}
+  /union:
+    post:
+      operationId: postUnion
+      description: Posts one of two.
+      requestBody:
+        content:
+          'application/json':
+            schema: {oneOf: [{type: object, properties: {a: {type: string}}}, {type: object, properties: {b: {type: string}}}]}
+          'multipart/form-data':
+            schema: {type: object, properties: {file: {type: string, format: binary}}}
+  /union-both:
+    post:
+      operationId: postUnionBoth
+      description: Posts one of two.
+      requestBody:
+        content:
+          'application/json':
+            schema: {oneOf: [{type: object, properties: {a: {type: string}}}, {type: object, properties: {b: {type: string}}}]}
+          'multipart/form-data':
+            schema: {oneOf: [{type: object, properties: {a: {type: string}}}, {type: object, properties: {b: {type: string}}}]}
+  /form-too:
+    post:
+      operationId: postFormToo
+      description: Posts a note.
+      requestBody:
+        content:
+          'application/x-www-form-urlencoded':
+            schema: {type: object, properties: {text: {type: string}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {text: {type: string}, file: {type: string, format: binary}}}
+  /form-or-csv:
+    post:
+      operationId: postFormOrCsv
+      description: Adds records.
+      requestBody:
+        content:
+          'multipart/form-data':
+            schema: {type: object, properties: {file: {type: string, format: binary, description: The CSV file (max 10 MB).}}, required: [file]}
+          'text/csv':
+            schema: {type: string}
+  /needs-file:
+    post:
+      operationId: postNeedsFile
+      description: Posts a message.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {text: {type: string}}, required: [text]}
+          'multipart/form-data':
+            schema: {type: object, properties: {text: {type: string}, file: {type: string, format: binary}}, required: [text, file]}
+  /photo:
+    post:
+      operationId: postPhoto
+      description: Sends a photo.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {chat: {type: string}, photo: {type: string, description: The id or the address of a photo.}}, required: [chat]}
+          'multipart/form-data':
+            schema: {type: object, properties: {chat: {type: string}, photo: {type: string, format: binary}}, required: [chat]}
+  /things:
+    delete:
+      operationId: deleteThings
+      description: Deletes things.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {ids: {type: string}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {ids: {type: string}, file: {type: string, format: binary}}}
+  /no-schema:
+    post:
+      operationId: postNoSchema
+      description: Starts a job.
+      requestBody:
+        content:
+          'application/json': {}
+          'multipart/form-data':
+            schema: {type: object, properties: {file: {type: string, format: binary}}, required: [file]}
+  /no-schema-optional:
+    post:
+      operationId: postNoSchemaOptional
+      description: Starts a job.
+      requestBody:
+        content:
+          'application/json': {}
+          'multipart/form-data':
+            schema: {type: object, properties: {file: {type: string, format: binary}}}
+  /no-schema-raw:
+    post:
+      operationId: postNoSchemaRaw
+      description: Starts a job.
+      requestBody:
+        content:
+          'application/json': {}
+          'application/zip':
+            schema: {type: string, format: binary}
+  /form-needs-file:
+    put:
+      operationId: putFormNeedsFile
+      description: Changes a note.
+      requestBody:
+        content:
+          'application/x-www-form-urlencoded':
+            schema: {type: object, properties: {text: {type: string}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {text: {type: string}, file: {type: string, format: binary}}, required: [file]}
+  /refused-form:
+    post:
+      operationId: postRefusedForm
+      description: Posts a note.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {text: {type: string}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {text: {type: string}, _method: {type: string}, file: {type: string, format: binary}}}
+  /refused-extra:
+    patch:
+      operationId: patchRefusedExtra
+      description: Pings.
+      requestBody:
+        content:
+          'application/json': {}
+          'multipart/form-data':
+            schema: {type: object, properties: {file: {type: string, format: binary}}, additionalProperties: {type: string, patternProperties: {a: {type: string}}}}
+  /kinds:
+    post:
+      operationId: postKinds
+      description: Posts a note.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {anything: {description: Any value.}, count: {type: integer, minimum: 1}, draft: {type: boolean}, mode: {type: string, enum: [a, b]}, rate: {type: [number, 'null']}, text: {type: string, description: The text.}}, required: [text]}
+          'multipart/form-data':
+            schema: {type: object, properties: {anything: {description: Any value.}, count: {type: string}, draft: {type: string}, file: {type: string, format: binary}, mode: {type: string}, rate: {type: string}, text: {type: string}}, required: [text]}
+  /lists:
+    post:
+      operationId: postLists
+      description: Posts a note.
+      requestBody:
+        content:
+          'application/json':
+            schema: {type: object, properties: {tags: {type: array, items: {type: string}}}}
+          'multipart/form-data':
+            schema: {type: object, properties: {tags: {type: string}, file: {type: string, format: binary}}}
+  /related:
+    post:
+      operationId: postRelated
+      description: Creates a document.
+      requestBody:
+        content:
+          'multipart/related':
+            schema: {type: object, properties: {metadata: {type: object, properties: {name: {type: string}}, required: [name]}, media: {type: string, format: binary}}}
+  /related-two:
+    post:
+      operationId: postRelatedTwo
+      description: Creates a document.
+      requestBody:
+        content:
+          'multipart/related':
+            schema: {type: object, properties: {metadata: {type: object}, media: {type: string, format: binary}, other: {type: string}}}
+  /related-none:
+    post:
+      operationId: postRelatedNone
+      description: Creates a document.
+      requestBody:
+        content: {multipart/related: {}}

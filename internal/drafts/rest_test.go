@@ -152,7 +152,7 @@ func TestRestHostRisks(t *testing.T) {
 		{"a token address at a loopback name keeps the loopback note", nil, appItem("petstore"), moved(func(a *App) { a.TokenURL = "https://localhost:9443/token" }), []string{
 			"server.token-credential-host App/petstore (typed localhost) Straza will send petstore's secret to localhost, the token address, a host petstore has not used before. | login.petstore.example | secret localhost",
 			"server.token-new-host App/petstore (tick) The token address of petstore is at localhost, a host no server uses today. | login.petstore.example/oauth/token | localhost:9443/token",
-			"server.token-unusual-host App/petstore (typed localhost) The token address of petstore is at localhost, a loopback address that Straza's own requests should not reach. Straza dials a loopback address only where apps.allowLoopbackUpstreams is set. | - | localhost loopback"}},
+			"server.token-unusual-host App/petstore (typed localhost) The token address of petstore is at localhost, a loopback address that Straza's own requests should not reach. Straza does not dial a loopback address here, because apps.allowLoopbackUpstreams is not set, so the server would get no token. | - | localhost loopback"}},
 		{"a token address at a punycode name", nil, appItem("petstore"), moved(func(a *App) { a.TokenURL = "https://xn--mnchen-3ya.de/token" }), []string{
 			"server.token-credential-host App/petstore (typed xn--mnchen-3ya.de) Straza will send petstore's secret to xn--mnchen-3ya.de, the token address, a host petstore has not used before. | login.petstore.example | secret xn--mnchen-3ya.de",
 			"server.token-new-host App/petstore (tick) The token address of petstore is at xn--mnchen-3ya.de, a host no server uses today. | login.petstore.example/oauth/token | xn--mnchen-3ya.de/token",
@@ -173,7 +173,7 @@ func TestRestHostRisks(t *testing.T) {
 				"server.new-host App/graph (tick) graph will be reached at graph.example.com, a host no server uses today. | - | graph.example.com/v1.0"}},
 		{"a fixed header the routes mask on the same host", func(a *App) { a.MaskedHeaders = []string{"X-Tenant"} }, appItem("petstore"),
 			moved(func(a *App) { a.URL, a.MaskedHeaders = "https://api.petstore.example/v3", []string{"X-Tenant"} }), []string{
-				"server.new-host App/petstore (tick) The address of petstore moves to /v3 on the same host. | api.petstore.example/v2 | api.petstore.example/v3"}},
+				"server.new-host App/petstore (tick) The address of petstore moves to /v3 on the same host, and Straza sends petstore's own token there. | api.petstore.example/v2 | api.petstore.example/v3"}},
 		{"a service token turned into a token whose agents share the server's account", nil, appItem("petstore"), moved(func(a *App) {
 			a.Credential, a.Agents, a.TokenGrant, a.TokenURL, a.TokenScopes, a.InjectAs = CredentialToken, AgentsShared, "", "", nil, "header"
 		}), []string{

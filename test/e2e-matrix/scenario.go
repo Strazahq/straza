@@ -460,6 +460,11 @@ func (sc *scenario) validateApprover(st *step, needIdentity func() error) error 
 		if st.Within != 0 {
 			return errors.New("an approver decide takes no within, because its challenge is single use and a repeat would answer 409")
 		}
+		if v, named := st.Args["signedOut"]; named {
+			if _, ok := v.(bool); !ok {
+				return errors.New("approver decide signedOut must be true or false")
+			}
+		}
 	default:
 		return errors.New("approver.action must be enroll or decide")
 	}

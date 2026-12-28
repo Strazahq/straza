@@ -106,8 +106,8 @@ func newHelper(args []string, env map[string]string, stdin io.Reader, stdout, st
 // from CLAUDE_CODE_SESSION_ID, then CODEX_THREAD_ID, and the harness name
 // from the markers the hook reads (agentguard.DetectHarness), then from the
 // variable that named the session, then claude-code, as the MCP bridge
-// picks it. With no session the service uses the caller's newest live
-// session of that harness.
+// picks it. With no session the service picks one of that harness, as it
+// does for the bridge.
 func windowOf(env map[string]string) localapi.Harness {
 	w := localapi.Harness{Version: harnessVersion}
 	fallback := "claude-code"

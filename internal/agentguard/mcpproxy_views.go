@@ -17,6 +17,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/agentguard/localapi"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/version"
 )
 
@@ -52,12 +53,17 @@ func checkServerName(server string) error {
 
 // go-sdk's own error codes for failures inside the client, which it reports
 // as a *jsonrpc.Error although no server answered (internal/jsonrpc2/wire.go
-// in go-sdk): the client or server closing, and a transport rejection.
+// in go-sdk): the client closing, which only a peer on an older go-sdk still
+// sends, a connection closing, and a transport rejection.
 const (
 	sdkCodeClientClosing = -32003
 	sdkCodeServerClosing = -32004
 	sdkCodeRejected      = -32005
 )
+
+// gatewayCodeFailed is the JSON-RPC code of strazad's own sentence for a call
+// that failed.
+const gatewayCodeFailed = -32000
 
 // gatewayAnswered returns the JSON-RPC error the gateway itself sent in err,
 // or nil when err carries none or only one of go-sdk's local codes.
@@ -79,6 +85,17 @@ func gatewayAnswered(err error) *jsonrpc.Error {
 func catalogRefused(err error) bool {
 	rpcErr := gatewayAnswered(err)
 	return rpcErr != nil && rpcErr.Code == jsonrpc.CodeInvalidParams
+}
+
+// serverNotReady reports whether err is a catalog refusal that ends by itself:
+// the person has access to the server, and it waits for its secret, is paused
+// or does not run. strazad then adds the data notReady to the error, which a
+// strazad older than that does not.
+func serverNotReady(err error) bool {
+	var data struct {
+		NotReady bool `json:"notReady"`
+	}
+	return catalogRefused(err) && json.Unmarshal(gatewayAnswered(err).Data, &data) == nil && data.NotReady
 }
 
 // gatewayEndpoint returns the service route the proxy dials: the gateway's
@@ -103,7 +120,7 @@ func proxyServerOptions(server, instructions string) *mcp.ServerOptions {
 		return opts
 	}
 	caps := &mcp.ServerCapabilities{
-		Logging:   &mcp.LoggingCapabilities{},
+		Logging:   &mcp.LoggingCapabilities{}, //nolint:staticcheck // SA1019: logging is deprecated in the revision after mcphold.Revision
 		Resources: &mcp.ResourceCapabilities{ListChanged: true},
 	}
 	caps.AddExtension(uiExtension, nil)
@@ -121,7 +138,7 @@ func (p *mcpProxy) serve(cs *mcp.ClientSession) *mcp.Server {
 	p.csMu.Lock()
 	p.cs, p.instructions = cs, text
 	p.csMu.Unlock()
-	srv := mcp.NewServer(&mcp.Implementation{Name: "straza", Version: version.Version}, proxyServerOptions(p.server, text))
+	srv := mcphold.NewServer(&mcp.Implementation{Name: "straza", Version: version.Version}, proxyServerOptions(p.server, text))
 	p.attach(srv)
 	return srv
 }
@@ -177,11 +194,13 @@ func (p *mcpProxy) listAllViews(ctx context.Context) ([]*mcp.Resource, bool) {
 		}
 		var views []*mcp.Resource
 		var lastErr error
-		for v, err := range cs.Resources(ctx, nil) {
+		sendCtx, posted := markingPosted(ctx)
+		for v, err := range cs.Resources(sendCtx, nil) {
 			if err != nil {
 				lastErr = err
 				break
 			}
+			posted.Store(false) // a page arrived, and the next one is a request of its own
 			views = append(views, v)
 		}
 		rpcErr := gatewayAnswered(lastErr)
@@ -191,13 +210,14 @@ func (p *mcpProxy) listAllViews(ctx context.Context) ([]*mcp.Resource, bool) {
 		case rpcErr != nil && rpcErr.Code == jsonrpc.CodeMethodNotFound,
 			len(views) == 0 && catalogRefused(lastErr):
 			return nil, true
-		case sessionDeadErr(lastErr):
+		case sessionDeadErr(lastErr, posted):
 			if _, err := p.revive(ctx, cs); err != nil {
 				return nil, false
 			}
 			continue
 		}
 		if attempt+1 >= resyncListAttempts {
+			p.noteRefused(lastErr)
 			break
 		}
 		select {
@@ -264,26 +284,44 @@ func (p *mcpProxy) reconcileViews(views []*mcp.Resource) {
 	}
 }
 
+// viewAskedInput answers a read of the view %s that the server answered with a
+// request for more input.
+const viewAskedInput = "Straza: could not read the view %s through the gateway: the server asked for more input instead of answering it, and Straza does not pass such a request on"
+
 // readView answers a host's resources/read by reading the same URI through the
 // live gateway session and returning the gateway's result unchanged. A read
 // changes nothing, so after a session revival it is replayed whatever the
-// original failure was. A JSON-RPC error the gateway sent, such as a view the
-// caller may not see, passes through with its code and sentence. Any other
-// failure answers -32603 with the bridge's own sentence.
+// original failure was. After the gateway's 401 session state expired it is
+// sent once more on the same session, which stays open. A JSON-RPC error the
+// gateway sent, such as a view the caller may not see, passes through with
+// its code and sentence. Any other failure, and an answer that asks for input,
+// answers -32603 with the bridge's own sentence.
 func (p *mcpProxy) readView(ctx context.Context, req *mcp.ReadResourceRequest) (*mcp.ReadResourceResult, error) {
+	p.calls.Add(1)
+	defer p.calls.Add(-1)
 	params := &mcp.ReadResourceParams{URI: req.Params.URI}
 	cs := p.session()
 	if cs == nil {
 		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: p.notConnected()}
 	}
-	out, err := cs.ReadResource(ctx, params)
-	if err != nil && sessionDeadErr(err) {
+	sendCtx, posted := markingPosted(ctx)
+	out, err := cs.ReadResource(sendCtx, params)
+	if err != nil && ctx.Err() == nil && stateExpired(err) {
+		p.scheduleResync()
+		posted.Store(false)
+		out, err = cs.ReadResource(sendCtx, params)
+	}
+	if sessionDeadErr(err, posted) {
 		fresh, rerr := p.revive(ctx, cs)
 		if rerr != nil {
 			err = fmt.Errorf("%v; gateway reconnect also failed: %v", err, rerr)
 		} else {
 			out, err = fresh.ReadResource(ctx, params)
 		}
+	}
+	if err == nil && !mcphold.FinishedRead(out) {
+		// Returned as it is, the stdio server would read the view again.
+		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInternalError, Message: fmt.Sprintf(viewAskedInput, params.URI)}
 	}
 	if err == nil {
 		return out, nil

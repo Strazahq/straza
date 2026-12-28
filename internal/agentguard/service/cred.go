@@ -31,7 +31,9 @@ const (
 	waitingSentence        = "Straza is waiting for the server to confirm this machine's last check-in, which takes up to two minutes after a lost connection. Start the session again in a minute."
 	secondServiceSentence  = "Another Straza background service already uses this state directory, so this one stopped. Stop the other one first, or set a different STRAZA_HOME."
 	noSessionSentence      = "no active Straza session. Restart the session so straza can check in"
-	agentKeyChangedFormat  = "This machine's identity changed since it was enrolled, so Straza stopped using its key. " +
+	// refusedStartFormat takes the server's refusal of the window's last start.
+	refusedStartFormat    = "no active Straza session, because the last start was refused: %s"
+	agentKeyChangedFormat = "This machine's identity changed since it was enrolled, so Straza stopped using its key. " +
 		"Run `straza keygen --force --user %s`, have an admin register the new public key it prints, and then run `straza enroll --server <strazad url> --headless`."
 	agentSecretChangedFormat = "This machine's identity changed since it was enrolled, so Straza stopped using its key. " +
 		"Run `straza enroll --server <strazad url> --headless --user %s` to enroll the agent again."
@@ -75,11 +77,41 @@ func changedSentence(rec enrollment) string {
 	return onThisMachine(fmt.Sprintf(format, user), rec.ServerURL)
 }
 
-// revokedSentence is the deny reason of a session the server revoked.
+// revokedSentence is the deny reason of a session the server revoked, for a
+// caller that named its window, whose next session start checks in again.
 func revokedSentence(reason string) string {
 	return "session revoked (" + reason + "). Tool calls stay denied until a new session " +
 		"starts and checks in again. If only this session was revoked, that check-in starts a new session. " +
 		"If the device or user was disabled, the check-in is refused until an administrator re-enables it. " +
+		"Inform the user and stop."
+}
+
+// revokedNamelessSentence is revokedSentence for a caller of harness that
+// named no window, such as a git command in a plain terminal or `straza mcp`.
+// Such a caller starts no session by itself, so the sentence names what the
+// user does. `straza connect` in a terminal starts a claude-code session, so
+// only that harness reads of it.
+func revokedNamelessSentence(reason, harness string) string {
+	again := "by opening a new window of the harness"
+	if harness == "claude-code" {
+		again += " or by running `straza connect` in a terminal"
+	}
+	return revokedUntil(reason, again)
+}
+
+// revokedBridgeSentence is revokedNamelessSentence for the `straza mcp` of a
+// window. Only a session start of its own harness gives it a session again, so
+// the sentence does not name `straza connect`, whose session it never uses.
+func revokedBridgeSentence(reason string) string {
+	return revokedUntil(reason, "by opening a new window of the harness")
+}
+
+// revokedUntil is the sentence of a session revoked for reason for a caller
+// that cannot start one itself, with again as what the user does.
+func revokedUntil(reason, again string) string {
+	return "session revoked (" + reason + "). Nothing runs under it until a new session starts. " +
+		"If only this session was revoked, the user starts a new one " + again + ". " +
+		"If the device or user was disabled, that is refused until an administrator re-enables it. " +
 		"Inform the user and stop."
 }
 
@@ -93,6 +125,15 @@ const (
 	lostAnswerWait = 2 * time.Minute
 	// requestTimeout bounds every other strazad call.
 	requestTimeout = 30 * time.Second
+	// pingAfter is how long a connection to strazad may bring nothing before
+	// the service pings it, and pingWait how long it then waits for an answer
+	// before it closes the connection. Over HTTP/2 one connection carries the
+	// push streams, the audit uploads and the renewals, so one that died
+	// without a reset would keep all of them from strazad until the operating
+	// system gives it up. strazad's comment line every 25 seconds keeps a
+	// connection with a push stream from being pinged.
+	pingAfter = 30 * time.Second
+	pingWait  = 15 * time.Second
 )
 
 // credStore is the credential half of one service process. It holds the
@@ -112,12 +153,18 @@ type credStore struct {
 	// even when the caller stops waiting.
 	checkinTimeout time.Duration
 	// drainEvery is the period of the spool drain, and pushCheck how often
-	// an open push stream checks that its session has not lapsed.
-	drainEvery time.Duration
-	pushCheck  time.Duration
+	// an open push stream checks that its session has not lapsed. pushSilence
+	// is how long a push stream may bring nothing before it is opened again:
+	// two of the comment lines strazad sends every 25 seconds, and 10 seconds.
+	// pushSpread is the random part of the wait before that (pushWait).
+	drainEvery  time.Duration
+	pushCheck   time.Duration
+	pushSilence time.Duration
+	pushSpread  time.Duration
 	// host is this machine's host name as every check-in that starts a
 	// session carries it, read once, empty when it could not be read.
-	host string
+	host    string
+	repeats repeats
 
 	mu       sync.Mutex
 	accounts map[string]*account
@@ -161,8 +208,9 @@ func newCredentials(ctx context.Context, opts Options) (*credStore, error) {
 		opts: opts, log: log, ctx: run, cancel: cancel, lock: lock, machine: machine,
 		selfUID: ownUID(),
 		host:    hostName(os.Hostname()),
-		base:    http.DefaultTransport.(*http.Transport).Clone(),
+		base:    serverTransport(pingAfter, pingWait),
 		now:     time.Now, checkinTimeout: 10 * time.Second, drainEvery: 15 * time.Second, pushCheck: 5 * time.Second,
+		pushSilence: 60 * time.Second, pushSpread: 10 * time.Second,
 		accounts: map[string]*account{},
 	}
 	go func() {
@@ -170,6 +218,17 @@ func newCredentials(ctx context.Context, opts Options) (*credStore, error) {
 		s.close()
 	}()
 	return s, nil
+}
+
+// serverTransport returns the transport of the service's requests to
+// strazad. It closes an HTTP/2 connection that brought nothing for after and
+// then answers no ping within wait, and every request on it fails, so the
+// next one opens a new connection. HTTP/1.1 gives each stream a connection
+// of its own and has no ping.
+func serverTransport(after, wait time.Duration) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: after, PingTimeout: wait}
+	return t
 }
 
 // close stops every stream and drain, waits for the drains to end and
@@ -211,9 +270,21 @@ type account struct {
 	proofs   *proofTransport
 	snap     *heldSnapshot
 	sessions map[sessKey]*heldSession
+	tools    map[toolsKey]*toolList
+	stamped  time.Time // the last time stamp gave
 	agentTok cachedToken
 	failed   map[string]fetchFailure
 	drainErr string
+	// keyRefused is the server's sentence while its last answer to the key was
+	// a 403 (noteKeyAnswer).
+	keyRefused string
+	// refusedStarts holds, for at most maxWindows windows without a session,
+	// why strazad refused their last start (noteStart).
+	refusedStarts map[sessKey]refusedStart
+	// stale is set while the sessions file still shows a revoked session as
+	// live, because the service could neither write nor remove it. Each drain
+	// tries again.
+	stale bool
 	// checked is when a's snapshot was last checked with the server, and
 	// pulsing is set while a background check runs.
 	checked time.Time
@@ -232,7 +303,8 @@ func (s *credStore) account(uid string) *account {
 	a := &account{
 		uid: uid, dir: filepath.Join(s.opts.StateDir, "u", uid),
 		keyLock: newCtxLock(), fetchLock: newCtxLock(), nonces: &nonceCache{now: s.now}, kick: make(chan struct{}, 1),
-		sessions: map[sessKey]*heldSession{}, failed: map[string]fetchFailure{},
+		sessions: map[sessKey]*heldSession{}, tools: map[toolsKey]*toolList{}, failed: map[string]fetchFailure{},
+		refusedStarts: map[sessKey]refusedStart{},
 	}
 	a.spool = spool.NewSpool(filepath.Join(a.dir, spoolFile))
 	s.load(a)
@@ -337,7 +409,8 @@ func (a *account) ready() (enrollment, *agentguard.Client, error) {
 }
 
 // replace writes a new key and record for a and drops every session the
-// old key held, on disk too. The caller holds a.keyLock.
+// old key held, on disk too. The tool lists stay, because the bridges of the
+// open windows go on and list again only later. The caller holds a.keyLock.
 func (s *credStore) replace(a *account, rec enrollment, key ed25519.PrivateKey) error {
 	if err := os.MkdirAll(a.dir, 0o700); err != nil {
 		return err
@@ -351,7 +424,8 @@ func (s *credStore) replace(a *account, rec enrollment, key ed25519.PrivateKey) 
 	a.mu.Lock()
 	old := a.sessions
 	a.sessions, a.rec, a.changed, a.snap = map[sessKey]*heldSession{}, &rec, false, nil
-	a.agentTok = cachedToken{}
+	a.agentTok, a.keyRefused = cachedToken{}, ""
+	clear(a.refusedStarts)
 	a.setKey(s, key)
 	s.saveSessions(a)
 	a.mu.Unlock()
@@ -374,7 +448,7 @@ func (s *credStore) Status(c Caller) localapi.Status {
 		e := &localapi.Enrollment{
 			ServerURL: rec.ServerURL, Kind: rec.Kind, Username: rec.Username, DeviceID: rec.DeviceID,
 			KeyThumbprint: rec.KeyThumbprint, Custody: rec.Custody, SignedInAt: rec.SignedInAt,
-			MachineChanged: a.changed,
+			MachineChanged: a.changed, KeyRefused: a.keyRefused,
 		}
 		if s.now().Before(rec.WaitUntil) {
 			e.WaitUntil = rec.WaitUntil
@@ -382,9 +456,14 @@ func (s *credStore) Status(c Caller) localapi.Status {
 		st.Enrollment = e
 	}
 	for _, hs := range a.sessions {
+		// Calls decided on the held policy run on for its offline grace.
+		stop := hs.s.PolicyDeadline
+		if !stop.IsZero() && a.snap != nil {
+			stop = stop.Add(time.Duration(a.snap.maxAge) * time.Second)
+		}
 		st.Sessions = append(st.Sessions, localapi.SessionStatus{
 			Harness: hs.s.Harness, SessionID: hs.s.ID, User: hs.s.User, SnapshotID: hs.s.SnapshotID,
-			ExpiresAt: hs.s.ExpiresAt, Push: hs.pushState(), Revoked: hs.revoked, PolicyRefused: hs.s.PolicyRefused,
+			ExpiresAt: hs.s.ExpiresAt, Push: hs.pushState(), Revoked: hs.revoked, PolicyRefused: hs.s.PolicyRefused, PolicyDeadline: stop,
 			Attestation: hs.s.Attestation, AttestedAt: hs.s.IssuedAt,
 		})
 	}

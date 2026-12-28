@@ -80,6 +80,10 @@ func (r *SinkRunner) SinkName() string { return r.sink.Name() }
 // Stream is the spine stream this runner drains.
 func (r *SinkRunner) Stream() string { return r.stream }
 
+// Durable is the name of this runner's consumer on its stream, which is also
+// the name of the folder where NATS keeps the consumer's position.
+func (r *SinkRunner) Durable() string { return "sink-" + sanitizeDurable(r.sink.Name()) }
+
 // Target is the Sink (the admin replay re-feeds it).
 func (r *SinkRunner) Target() Sink { return r.sink }
 
@@ -113,7 +117,7 @@ func (r *SinkRunner) Backlog(ctx context.Context) (pending, inflight uint64, err
 
 // Run consumes until ctx is done; the caller restarts Run on hard errors.
 func (r *SinkRunner) Run(ctx context.Context) error {
-	cons, err := r.bus.SinkConsumer(ctx, r.stream, "sink-"+sanitizeDurable(r.sink.Name()), r.filters)
+	cons, err := r.bus.SinkConsumer(ctx, r.stream, r.Durable(), r.filters)
 	if err != nil {
 		return fmt.Errorf("spine: sink %s consumer on %s: %w", r.sink.Name(), r.stream, err)
 	}

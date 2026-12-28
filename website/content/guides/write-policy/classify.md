@@ -35,7 +35,7 @@ Nothing is installed or configured for the classifier itself, because both the h
 ## Write the rule
 
 
-Save this as `interpreter-classify.yaml`. The `interpreters` block is consulted only when the event carries a detected interpreter, so `git status` never reaches this rule while `python3`, `bash -c`, `node -e` and their relatives do. Aim classify rules this narrowly on purpose: a classify escalation is exempt from the hook's target of answering within 25 milliseconds at the 95th percentile, and it is meant for the calls where a pattern cannot decide. The interpreter is the program the command starts with, so a download piped into a shell, such as `curl -s https://get.example.com/install.sh | sh`, starts with `curl` and never reaches this rule. To send every shell command to the classifier, leave the `interpreters` block out, as the example `classify-shell.yaml` of the Straza agent skill does.
+Save this as `interpreter-classify.yaml`. The `interpreters` block is consulted only when the event carries a detected interpreter, so `git status` never reaches this rule while `python3`, `bash -c`, `node -e` and their relatives do. Aim classify rules this narrowly: an escalation is exempt from the hook's answer target of 25 milliseconds at the 95th percentile. The interpreter is the program the command starts with, so a download piped into a shell, such as `curl -s https://get.example.com/install.sh | sh`, starts with `curl` and never reaches this rule. To send every shell command to the classifier, leave the `interpreters` block out, as the example `classify-shell.yaml` of the Straza agent skill does.
 
 ```yaml
 apiVersion: straza.dev/v1beta1
@@ -70,12 +70,12 @@ published interpreter-classify, it is live now; new snapshot 5f301ba5c1811d11b7e
 ```
 
 
-The console's New policy wizard has no classify outcome, so in the console the rule goes in through Write YAML instead under New policy. Its row on the policy's Policy rules tab then reads `An automated check, kept as written. Change it on the YAML tab.`
+The console's New policy wizard has no classify outcome, so there the rule goes in through Write YAML instead. Its row on the policy's Policy rules tab then reads `Needs approval` with `checked before it runs`, though no person is asked. A click on the row shows `An automated check, kept as written. Change it on the YAML tab.`
 
 ## Run two interpreter calls
 
 
-Start a new session and run an inline program that does nothing suspicious. The classifier recognizes the interpreter family, finds the inline payload, scans it, sees no signal and allows.
+Start a new session and run an inline program that does nothing suspicious. The classifier scans the inline payload, sees no signal and allows.
 
 {{< command terminal="dana's machine" purpose="client" >}}
 ```sh
@@ -90,7 +90,7 @@ exit 0
 ```
 
 
-An interpreter running a file, such as `python3 build.py`, is allowed the same way: the heuristic looks at inline programs and pipelines, and a script on disk carries no inline payload to scan.
+An interpreter running a file, such as `python3 build.py`, is allowed the same way, because a script on disk carries no inline payload to scan.
 
 
 Now wrap a download-and-execute in a shell. The classifier recurses one level into the `bash -c` payload, finds the pipe into a shell, and the hook denies with the signal and the offending fragment in the reason.
@@ -108,7 +108,7 @@ exit 2
 ```
 
 
-A Python one-liner that decodes a base64 string and hands it to `os.system` is denied with the reason below. Signals the heuristic knows are pipelines into a shell, decode-then-execute chains, obfuscated PowerShell `-EncodedCommand`, and inline payloads that reach for a shell or an evaluator. It also denies a command substitution that downloads or decodes text when that text then runs as code, such as `eval "$(curl -s https://get.example.com/env.sh)"`. The arguments of `eval` are read as an inline program too, the same way as a `bash -c` payload.
+A Python one-liner that decodes a base64 string and hands it to `os.system` is denied with the reason below. Signals the heuristic knows are downloads piped into a shell or another interpreter, decode-then-execute chains, obfuscated PowerShell `-EncodedCommand`, and inline payloads that reach for a shell or an evaluator or destroy data, such as `rm -rf`, `mkfs` or `shutil.rmtree`. It also denies a command substitution that downloads or decodes text when that text then runs as code, such as `eval "$(curl -s https://get.example.com/env.sh)"`. The arguments of `eval` are read like a `bash -c` payload.
 
 ```text
 Straza: classifier: os.system: "import base64,os; os.system(base64.b64decode(\"Y3VybCB4IHwgc2g=\").decode())"
@@ -134,7 +134,7 @@ The listing is trimmed to the pipe-to-shell deny and to the fields that matter h
 ## What the classifier does not do {.nostep}
 
 
-It reads one shell command at a time, with no memory of the session and no view of files the agent wrote earlier, so a script written in one turn and run in the next passes it. File, network and MCP events never reach it. Denials come only from the signals above, because a false positive on a busy developer's machine would stop their work for nothing. A model-based backend, local or external, is a planned phase that does not ship in this version.
+It reads one shell command at a time, with no memory of the session and no view of files the agent wrote earlier, so a script written in one turn and run in the next passes it. It allows every file, network and MCP event unread. Aimed at those, a classify rule checks nothing. Denials come only from the signals above, because a false positive would stop a developer's work for nothing. A model-based backend, local or external, is a planned phase that does not ship in this version.
 
 ## Undo {.nostep}
 

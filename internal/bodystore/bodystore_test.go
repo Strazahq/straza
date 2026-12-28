@@ -13,6 +13,11 @@ func TestKeyMapping(t *testing.T) {
 		{"straza", "sha256:abc"}:   "straza/sha256/abc",
 		{"straza/", "sha256:abc"}:  "straza/sha256/abc",
 		{"cell-eu/x", "sha256:ff"}: "cell-eu/x/sha256/ff",
+		// A named body sits one directory below the older objects, so a
+		// policy or a lifecycle rule on their directory covers it.
+		{"", BodyName("sha256:abc")}:         "sha256/body/abc",
+		{"straza/", BodyName("sha256:abc")}:  "straza/sha256/body/abc",
+		{"cell-eu/x", BodyName("sha256:ff")}: "cell-eu/x/sha256/body/ff",
 	}
 	for in, want := range cases {
 		if got := key(in[0], in[1]); got != want {

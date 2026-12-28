@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DraftPrincipal } from "./api";
 import { objectsMove } from "./drafts-access";
-import { changeCounts, confirmBlocks } from "./drafts-model";
+import { confirmBlocks } from "./drafts-model";
 import {
   ackWords,
   agoPill,
@@ -14,7 +14,6 @@ import {
   doorPill,
   doorWords,
   fromClient,
-  goLive,
   groupLine,
   holderCount,
   keepDraft,
@@ -55,7 +54,7 @@ import {
   widenCount,
   yamlName,
 } from "./drafts-words";
-import { COVERAGE, CUT_RISK, DETAIL, HOST_RISK, OWN_REACH_RISK, REACH_RISK } from "@/test/drafts-fixture";
+import { COVERAGE, CUT_RISK, HOST_RISK, OWN_REACH_RISK, REACH_RISK } from "@/test/drafts-fixture";
 
 // The sentences of the Drafts area that are built from values: each one a
 // full sentence in the console's own words.
@@ -83,15 +82,6 @@ describe("who drafted it", () => {
 });
 
 describe("the sentences of the page", () => {
-  it("counts what goes live", () => {
-    const counts = changeCounts(DETAIL.draft.items);
-    expect(goLive(counts)).toBe("Publishing adds 1 MCP server, 1 role and 1 policy, changes 1 MCP server, 2 roles and 1 policy and removes 1 MCP server.");
-    expect(goLive([{ kind: "App", what: "removed", n: 1 }])).toBe("Publishing removes 1 MCP server.");
-    expect(goLive([{ kind: "PolicySet", what: "off", n: 1 }])).toBe("Publishing turns off 1 policy.");
-    expect(goLive([{ kind: "PolicySet", what: "on", n: 1 }])).toBe("Publishing turns on 1 policy.");
-    expect(goLive([{ kind: "Role", what: "changed", n: 1 }])).toBe("Publishing changes 1 role.");
-  });
-
   // Each case is the risks of one confirm block and how the page says the
   // publish dialog asks for it, split around the text set as code.
   const grouped = (key: string, typed: string) => ({ ...HOST_RISK, key, typed, object: "App/" + typed, group: HOST_RISK.code });

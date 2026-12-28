@@ -1,6 +1,6 @@
 ---
 title: Claude Code
-description: Claude Code on this machine hands every tool call to your Straza policy, and you have seen a destructive command denied with a reason.
+description: Claude Code on this machine hands every tool call to your Straza policy, and you have seen a sample command denied with a reason.
 summary: >-
   Claude Code passes every tool call to `straza hook`, and the Straza background service
   decides it against a signed policy snapshot before the tool runs. A user-mode install is
@@ -11,7 +11,7 @@ weight: 10
 draft: false
 tested:
   version: v1.1.0-117-g106081a8
-  platform: An Alpine 3.20 container against a standalone server, as the local user alice enrolled by the device flow, where the SessionStart, deny, allow and no-session payloads and the managed-attestation refusal were fired and the hook entries were read from the server's rendered managed config, while straza install, both managed steps and straza uninstall were not run because this box never runs straza install, and the demo stack's guardrails reason was read from its seed policy and the agent-sam log instead of fired, because the demo stack takes no writes
+  platform: An Alpine 3.20 container against a standalone server, as the local user alice enrolled by the device flow, where the SessionStart, deny, allow and no-session payloads and the managed-attestation refusal were fired and the hook entries were read from the server's rendered managed config, while straza install, both managed steps and straza uninstall were not run because this box never runs straza install. On 2026-12-23 the call of the sample command ran in an Alpine 3.20 container against a standalone server that held the demo stack's guardrails
   date: 2026-10-06
   except: straza install, the managed install and straza uninstall, which were not run
 applies_to: both
@@ -22,7 +22,7 @@ keywords: claude code hooks enroll install harness
 ---
 
 
-You wire Claude Code to Straza on the workstation where it runs. At the end, Claude Code hands every tool call to Straza before it runs it, and you have seen a destructive command denied with a reason.
+You wire Claude Code to Straza on the workstation where it runs. At the end, Claude Code hands every tool call to Straza before it runs it, and you have seen a sample command denied with a reason.
 
 
 Before Claude Code runs a tool, it passes the call to `straza hook`. The hook hands it to `straza service`, the Straza background service on the machine, which decides the call against a signed policy snapshot it holds, with no network call in the common case. Its answer is an allow, or a deny with a reason that the model reads back.
@@ -41,7 +41,7 @@ Enroll the machine once, as [Enroll a machine]({{< relref "guides/govern-an-agen
 ## Install the hook wiring
 
 
-Run the installer as yourself, on the machine where Claude Code runs. It takes no server address. The hooks reach `straza service`, which keeps the server that `straza enroll --server` named.
+Run the installer as yourself. It takes no server address. The hooks reach `straza service`, which keeps the server that `straza enroll --server` named.
 
 {{< command terminal="Terminal" purpose="on the agent's machine" >}}
 ```sh
@@ -51,7 +51,7 @@ straza install claude-code
 
 {{< see >}}A line that starts `installed Straza hooks for claude-code into` and a line that starts `registered Straza MCP server for claude-code in`, each naming the file it changed.{{< /see >}}
 
-The installer merges the Straza hook entries into `~/.claude/settings.json` and registers the `straza mcp` gateway server in `~/.claude.json`. On Linux and macOS it also sets three git entries in the `env` table of the settings file, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`, which point git in the processes Claude Code starts at the host file of `straza service`, and the managed install below sets the same entries in its managed settings file. On Windows only the managed install sets them, because git there needs the MSI's `git-remote-straza.exe`, and a git folder named before the service's own state folder exists could be created by any local user. The host file of `straza service` is `/run/straza-service/git/hosts.conf` on Linux, `/opt/straza/run/git/hosts.conf` on macOS and `C:\ProgramData\straza-service\git\hosts.conf` on Windows, the path that `GIT_CONFIG_VALUE_0` names. Everything else in both files stays as it was. [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md#how-git-reaches-straza" >}}) says what the git entries do. Restart Claude Code so it loads the new settings.
+The installer merges the Straza hook entries into `~/.claude/settings.json` and registers the `straza mcp` gateway server in `~/.claude.json`. On Linux and macOS it also sets three git entries in the `env` table of the settings file, `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0` and `GIT_CONFIG_VALUE_0`, which point git in the processes Claude Code starts at the host file of `straza service`, and the managed install below sets them in its managed settings file. On Windows only the managed install sets them, because git there needs the MSI's `git-remote-straza.exe`, and a git folder named before the service's own state folder exists could be created by any local user. Everything else in both files stays as it was. [Git through Straza]({{< relref "guides/serve-mcp-apps/git-through-straza.md#how-git-reaches-straza" >}}) explains the git entries and names that file. Restart Claude Code so it loads the new settings.
 
 
 {{< details summary="What the installer writes" >}}
@@ -74,7 +74,7 @@ The PreToolUse entry sets `onFailure` to `block`. Claude Code 2.1.295 and later 
 {{< /details >}}
 
 
-The command above is the user-mode install. A shared or locked-down machine takes the managed install instead. So does any machine whose server runs the enterprise profile, because an enterprise server refuses a user-mode session by default. Either install works against a standalone server and the demo stack.
+The command above is the user-mode install. A shared or locked-down machine takes the managed install instead. So does any machine whose server runs the enterprise profile, because an enterprise server refuses a user-mode session by default. The managed install first needs the [Straza package]({{< relref "guides/operate/install.md" >}}), or the MSI on Windows. Either install works against a standalone server and the demo stack.
 
 {{< command terminal="Terminal" purpose="as an administrator" >}}
 ```sh
@@ -82,14 +82,14 @@ sudo straza install --managed --server https://straza.example.com claude-code
 ```
 {{< /command >}}
 
-`--server` names the server that the root-owned layout pins for every user of the machine, and the install refuses to run without it. Use your own address in place of the example. Each person still enrolls once as themselves, so every call is decided and audited as the person who made it. The background service reads that server from the managed layout when a person enrolls, so after an administrator points the layout at another server, each person runs `straza enroll` again, as [Move a machine to another server]({{< relref "guides/govern-an-agent/enroll-a-machine.md#move-a-machine-to-another-server" >}}) shows. It reads the snapshot keys the layout pins each time it fetches a new policy and when it starts.
+`--server` names the server that the root-owned layout pins for every user of the machine, and the install refuses to run without it. Each person still enrolls once as themselves, so every call is decided and audited as the person who made it. The background service reads that server from the managed layout when a person enrolls, so after an administrator points the layout at another server, each person runs `straza enroll` again, as [Move a machine to another server]({{< relref "guides/govern-an-agent/enroll-a-machine.md#move-a-machine-to-another-server" >}}) shows.
 
 | Install | Who can change the wiring | Sessions attest as |
 |---|---|---|
 | User mode | You | `advisory` |
-| Managed | An administrator only, because the files are root-owned | `managed`, when the server holds the hashes of its files |
+| Managed | An administrator only, because the files are root-owned | `managed`, when the server holds the hash of its hook wiring |
 
-A user-mode hook is advisory, because an agent that can run any command can also turn the hook off. A managed install is root-owned, and any change to its files changes the hashes the server checks at every check-in. Policy can then deny anything less than `managed` to a sensitive role. [Attestation levels]({{< relref "guides/govern-an-agent/enroll-a-machine.md#attestation-levels" >}}) explains how the server sets the level.
+A user-mode hook is advisory, because an agent that can run any command can also turn the hook off. A managed install is root-owned, and any change to its hook wiring changes the hash the server checks at every check-in. Policy can then deny anything less than `managed` to a sensitive role. [Attestation levels]({{< relref "guides/govern-an-agent/enroll-a-machine.md#attestation-levels" >}}) explains how the server sets the level.
 
 
 {{< note title="A managed install takes over Claude Code's MCP servers" >}}
@@ -112,9 +112,9 @@ printf %s '{"hook_event_name":"SessionStart"}' | straza hook --harness claude-co
 ```
 {{< /command >}}
 
-{{< see >}}Exit code 0, and a `systemMessage` with `Straza governance active:` followed by your identity, roles, server, policy snapshot and attestation.{{< /see >}}
+{{< see >}}Exit code 0, and a `systemMessage` with `Straza active:` followed by your username and the host of the server.{{< /see >}}
 
-The same answer carries the banner the model reads at the start of each session. [What the agent reads back]({{< relref "guides/govern-an-agent/what-the-agent-reads-back.md" >}}) quotes it in full.
+The same answer carries the sentence the model reads at the start of each session. [What the agent reads back]({{< relref "guides/govern-an-agent/what-the-agent-reads-back.md" >}}) quotes it in full.
 
 {{< fails >}}
 `attestation level "advisory" is below the required level "managed"`
@@ -124,23 +124,23 @@ The same answer carries the banner the model reads at the start of each session.
 ## Check a deny and an allow
 
 
-Send the hook a `Bash` call of a destructive command, the way Claude Code sends it.
+Send the hook a `Bash` call of a sample command, the way Claude Code sends it.
 
 {{< command terminal="Terminal" purpose="on the agent's machine" >}}
 ```sh
-printf %s '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"rm -rf /tmp/x"}}' | straza hook --harness claude-code
+printf %s '{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"echo straza-should-block-this"}}' | straza hook --harness claude-code
 ```
 {{< /command >}}
 
 {{< see >}}A deny with the policy's reason, and exit code 2. The decision goes to stdout for Claude Code, and the reason goes to stderr for you.{{< /see >}}
 
 ```text
-{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: destructive command denied by the agent guardrails"}}
-Straza: destructive command denied by the agent guardrails
+{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Straza: sample command denied by the agent guardrails"}}
+Straza: sample command denied by the agent guardrails
 ```
 
 
-That reason comes from the demo stack's guardrails policy. On a standalone server, the seeded `standalone-starter` PolicySet denies the same command for every identity, with the reason `Straza starter policy: this sample rule denies commands that start with rm -rf. Delete files individually, or an admin can edit the standalone-starter PolicySet.`
+That reason comes from the demo stack's guardrails policy. On standalone, the seeded `standalone-starter` PolicySet gives one that starts `Straza starter policy:`. On another server, send one your policy denies.
 
 
 Now send a safe command.
@@ -167,7 +167,7 @@ A standalone server allows it too, because its default allows a local tool that 
 ## Remove the wiring {.nostep}
 
 
-Run `straza uninstall claude-code` to remove the hook entries and the MCP registration. It takes back only what Straza wrote and leaves the rest of your settings untouched. A managed install comes off with `sudo straza uninstall --managed claude-code`.
+Run `straza uninstall claude-code` to remove the hook entries, the git entries and the MCP registration. Your other settings stay. From a backup, restore any git entries the installer's `NOTE` named. An administrator unwires a managed install with `sudo straza uninstall --managed claude-code`. Two files stay until the administrator deletes them: `managed-mcp.json`, which keeps out users' own MCP servers, and the managed config, `/etc/straza/config.yaml` on Linux and macOS, which still pins the server.
 
 ## When a hook seems silent {.nostep}
 
@@ -180,7 +180,7 @@ When the server cannot be reached, the service keeps deciding for the offline gr
 ## When Claude Code adds a tool {.nostep}
 
 
-When a Claude Code release adds a tool that this Straza client does not know yet, the hook sends the tool as `other` with its own name and its input. Its audit record keeps that input as sent in `arguments`, as every tool's record does, so it can hold a secret the tool takes. An enterprise server denies it with a reason that names the tool and the rule that allows it, and a standalone server allows it by default. An admin allows, holds or denies exactly that tool with a rule of `tools: [other]` and `toolNames: {allow: [<name>]}`, with no Straza release, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows. A later Straza release puts the tool into its kind, and the rule keeps governing it.
+When a Claude Code release adds a tool that neither this Straza client nor your strazad knows yet, the hook sends the tool as `other` with its own name and its input. Its audit record keeps up to 8 KiB of that input as sent in `arguments`, as every harness tool's record does, so it can hold a secret the tool takes. An enterprise server denies it with a reason that names the tool and the rule that allows it, and a standalone server allows it by default. An admin allows, holds or denies exactly that tool with a rule of `tools: [other]` and `toolNames: {allow: [<name>]}`, with no Straza release, as [Harness tools by name]({{< relref "reference/policyset-grammar.md#harness-tools-by-name" >}}) shows. A later strazad puts the tool into its kind, and the rule keeps governing it.
 
 {{< details summary="Write the rule in the console" >}}
 

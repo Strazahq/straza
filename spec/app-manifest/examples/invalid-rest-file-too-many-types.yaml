@@ -1,0 +1,38 @@
+# INVALID: the mark lists 33 types, and it takes at most 32 (revision 16).
+# The API and its texts are made up for this example.
+apiVersion: straza.dev/v1beta1
+kind: App
+metadata:
+  name: tickets
+server:
+  name: example/tickets
+  version: "1.0.0"
+straza:
+  runtime:
+    kind: rest
+    rest:
+      baseUrl: https://tickets.example.com
+      tools:
+        - name: file_add
+          access: write
+          description: Adds a file to a ticket.
+          request: {method: POST, path: /v1/files}
+          body:
+            type: object
+            properties:
+              file:
+                type: string
+                x-straza-file:
+                  types:
+                    [image/x1, image/x2, image/x3, image/x4, image/x5, image/x6, image/x7, image/x8,
+                     image/x9, image/x10, image/x11, image/x12, image/x13, image/x14, image/x15, image/x16,
+                     image/x17, image/x18, image/x19, image/x20, image/x21, image/x22, image/x23, image/x24,
+                     image/x25, image/x26, image/x27, image/x28, image/x29, image/x30, image/x31, image/x32,
+                     image/x33]
+                  maxBytes: 1048576
+  credential:
+    kind: static
+    inject:
+      as: header
+      name: Authorization
+      template: "Bearer {{secret}}"

@@ -15,11 +15,16 @@ export type QrDrawing = {
 // QUIET is the quiet zone in modules, the minimum the QR standard names.
 export const QUIET = 4;
 
+// loadQr asks for the encoder. The sheet does it when it opens and before it
+// creates a code, because strazad answers a page of an older version with a
+// module that reloads it, and that would take a code off the screen.
+export const loadQr = () => import("@/vendor/qrcodegen.js");
+
 // qrDrawing encodes text at medium error correction. It answers null when
 // the text does not fit a QR code, so the caller can say so instead of
 // drawing nothing.
 export async function qrDrawing(text: string): Promise<QrDrawing | null> {
-  const mod = await import("@/vendor/qrcodegen.js");
+  const mod = await loadQr();
   const lib = mod.default;
   let qr: InstanceType<typeof lib.QrCode>;
   try {

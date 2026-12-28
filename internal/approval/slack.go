@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -137,8 +136,8 @@ func (sc *slackChannel) requestBlocks(rec Record) []map[string]any {
 	approveTok, _ := sc.svc.MintDecisionToken(rec.ID, string(StateApproved), rec.ExpiresAt)
 	denyTok, _ := sc.svc.MintDecisionToken(rec.ID, string(StateDenied), rec.ExpiresAt)
 	fields := []map[string]any{
-		{"type": "mrkdwn", "text": "*Requester:*\n" + slackEscape(rec.Username)},
-		{"type": "mrkdwn", "text": "*Action:*\n" + slackEscape(rec.Summary)},
+		{"type": "mrkdwn", "text": slackText("*Requester:*\n", rec.Username, slackFieldMax)},
+		{"type": "mrkdwn", "text": slackText("*Action:*\n", rec.Summary, slackFieldMax)},
 	}
 	blocks := []map[string]any{
 		{"type": "header", "text": map[string]any{"type": "plain_text", "text": "Approval requested"}},
@@ -149,20 +148,24 @@ func (sc *slackChannel) requestBlocks(rec Record) []map[string]any {
 	// record). Hard-clamped to stay under Block Kit's 3000-char section limit.
 	// A call whose content Slack does not show gets a line in its place.
 	noContent := slackNoContent(rec)
-	preview, clamped := "", false
+	clamped := false
 	if rec.ArgsPreview != "" && !noContent {
-		preview, clamped = slackClampPreview(rec.ArgsPreview)
-		blocks = append(blocks, map[string]any{
-			"type": "section",
-			"text": map[string]any{"type": "mrkdwn", "text": "*Call parameters (preview):*\n```" + preview + "```"},
-		})
+		var previews []string
+		previews, clamped = slackPreviews(rec.ArgsPreview)
+		for i, preview := range previews {
+			text := "```" + preview + "```"
+			if i == 0 {
+				text = "*Call parameters (preview):*\n" + text
+			}
+			blocks = append(blocks, map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": text}})
+		}
 	} else if rec.ArgsPreview != "" {
 		blocks = append(blocks, map[string]any{"type": "section", "text": map[string]any{"type": "mrkdwn", "text": slackNoContentLine}})
 	}
 	if sc.includeJustification && rec.Justification != "" {
 		blocks = append(blocks, map[string]any{
 			"type": "section",
-			"text": map[string]any{"type": "mrkdwn", "text": "*Agent's stated reason (unverified):*\n" + slackEscape(rec.Justification)},
+			"text": map[string]any{"type": "mrkdwn", "text": slackText("*Agent's stated reason (unverified):*\n", rec.Justification, slackSectionMax)},
 		})
 	}
 	// Honesty line beneath BOTH (ordering hierarchy), plus a truncation footnote.
@@ -220,8 +223,8 @@ func (sc *slackChannel) reconcile(rec Record) {
 		"blocks": []map[string]any{
 			{"type": "header", "text": map[string]any{"type": "plain_text", "text": "Approval requested"}},
 			{"type": "section", "fields": []map[string]any{
-				{"type": "mrkdwn", "text": "*Requester:*\n" + slackEscape(rec.Username)},
-				{"type": "mrkdwn", "text": "*Action:*\n" + slackEscape(rec.Summary)},
+				{"type": "mrkdwn", "text": slackText("*Requester:*\n", rec.Username, slackFieldMax)},
+				{"type": "mrkdwn", "text": slackText("*Action:*\n", rec.Summary, slackFieldMax)},
 			}},
 			{"type": "context", "elements": []map[string]any{
 				{"type": "mrkdwn", "text": note + when},
@@ -532,45 +535,17 @@ func slackEscape(s string) string {
 	return r.Replace(s)
 }
 
-// slackPreviewMax hard-clamps the preview text embedded in a Slack code block so
-// it stays under Block Kit's 3000-char section limit even after the 2 KiB store
-// cap plus fencing and escaping.
-const slackPreviewMax = 2800
-
-// slackFenceRun matches a run of three or more backticks, which closes a fence.
-var slackFenceRun = regexp.MustCompile("`{3,}")
-
-// slackClampPreview prepares a stored args preview for a Slack code block: escape
-// the mrkdwn specials, put a space between the backticks of every run of three
-// or more and between the fence and a backtick at either end, so no backtick
-// closes the fence or meets it, then clamp to slackPreviewMax runes. It
-// reports whether the clamp cut. The preview is already redacted and
-// display-safe (neutralized) at storage time.
-func slackClampPreview(s string) (string, bool) {
-	s = slackFenceRun.ReplaceAllStringFunc(slackEscape(s), func(run string) string { return strings.Join(strings.Split(run, ""), " ") })
-	if strings.HasPrefix(s, "`") {
-		s = " " + s
-	}
-	if strings.HasSuffix(s, "`") {
-		s += " "
-	}
-	if r := []rune(s); len(r) > slackPreviewMax {
-		return string(r[:slackPreviewMax-1]) + "…", true
-	}
-	return s, false
-}
-
-// decideErrorText renders a Decide error as short approver-facing text.
+// decideErrorText renders a Decide error as short approver-facing text,
+// without its final period, which the caller writes.
 func decideErrorText(err error) string {
+	var who refusal
 	switch {
 	case err == nil:
 		return ""
-	case errors.Is(err, ErrSelfApproval):
-		return "you may not approve your own request"
-	case errors.Is(err, ErrNotApprover):
-		return "you are not an authorized approver"
+	case errors.As(err, &who):
+		return strings.TrimSuffix(who.Error(), ".")
 	case errors.Is(err, ErrUnsignedOwnDecision):
-		return "this is your own request, so Slack cannot decide it. Confirm it on your enrolled phone, or under Requests on the self-service page in a browser you have set up to approve"
+		return "this is your own request, so Slack cannot decide it. Confirm it on your enrolled phone, or under Approvals on the self-service page (/self-service/approvals) in a browser you have set up to approve"
 	case errors.Is(err, ErrConflict):
 		return "already decided the other way"
 	case errors.Is(err, ErrExpired):

@@ -1,18 +1,22 @@
 import * as React from "react";
 import { ChevronRightIcon, PencilIcon } from "lucide-react";
-import { Chip, Pill, Tag } from "@/components/chip";
+import { Chip, Pill, Tag, ToolChip } from "@/components/chip";
+import { FilePills } from "@/components/file-pills";
+import { HelpTip } from "@/components/help-tip";
+import { PATH_WRAP, PathText } from "@/components/path-text";
 import { Segmented } from "@/components/segmented";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Code, ERROR, Fold } from "@/components/wizard/parts";
+import { FILE, fileLimits, requestWords } from "@/lib/file-words";
 import {
-  type FileUpdate, type ImportTool, type KeyChange, type LeftOutOp, type Member, type Selection, type ToolEdit, applied, changesData, keysOf, membersOf, ticksProblem, toolProblems, withEdit,
+  type AddressFrom, type FileUpdate, type ImportTool, type KeyChange, type LeftOutOp, type Member, type RestHeader, type Selection, type ToolEdit, addressFrom, addressProblem, applied, changesData, keysOf, membersOf, ticksProblem, toolProblems, withEdit,
   withTick,
 } from "@/lib/rest-model";
 import {
-  ACCESS_FILTER, ACCESS_GROUP, AT_MOST, CHANGED_IN_FILE, DESC_INPUT, FILTER_PH, FIXED_DROPPED, FIXED_KEPT, HEAD, INCOMPLETE, INCOMPLETE_COMMAND, KEY_CHANGE, KEY_HEAD, NAME_INPUT, NOT_IN_FILE,
-  NO_FIXED, OVER_LIMIT, PARAMS_BUTTON, PARAM_DESC_INPUT, READ_OFF, REQUIRED, TAG_ANY, TOOLS_LINE, UPDATED, USE, USE_WORDS, accessOf, leftOutFold, noteWord, tickedWords,
+  ACCESS_FILTER, ACCESS_GROUP, ADDRESS, AT_MOST, CHANGED_IN_FILE, DESC_INPUT, FILTER_PH, FIXED_DROPPED, FIXED_KEPT, HEAD, INCOMPLETE, INCOMPLETE_COMMAND, KEY_CHANGE, KEY_HEAD, NAME_INPUT, NOT_IN_FILE,
+  NO_FIXED, OVER_LIMIT, PARAMS_BUTTON, PARAM_DESC_INPUT, READ_OFF, REQUIRED, TAG_ANY, TOOLS_LINE, UPDATED, USE, USE_WORDS, accessOf, leftOutFold, noteHelp, noteWord, tickedWords,
 } from "@/lib/rest-words";
 import { EDITOR_HEAD, NO_DESCRIPTION, NO_TOOL_MATCHES, toolTick } from "@/lib/role-words";
 import { cn } from "@/lib/utils";
@@ -41,6 +45,9 @@ export type RestToolsTableProps = {
   // narrow says the table stands in the 920 px Change tools sheet, where
   // the Request column is 150 px so What it does keeps its room.
   narrow?: boolean;
+  // headers are the server's fixed headers. Straza sends them with every
+  // call, so no note says that one of them is not sent.
+  headers?: RestHeader[];
   // updates holds the update a newer file offers each stored tool it holds
   // otherwise, updated the keys the admin updated, and onUpdate asks for
   // an update or its undo, all on the Change tools sheet.
@@ -70,7 +77,7 @@ const [INCOMPLETE_LEAD] = INCOMPLETE.split(INCOMPLETE_COMMAND);
 // text and is only ever drawn as text. Each row is memoized with callbacks
 // that never change, so a tick or a keystroke renders its own row and none
 // of the others. A name two ticked tools share renders both.
-export function RestToolsTable({ tools, leftOut, incomplete, selection, onSelection, server, checked, notInFile, hideTickLine, narrow, updates, updated, onUpdate }: RestToolsTableProps) {
+export function RestToolsTable({ tools, leftOut, incomplete, selection, onSelection, server, checked, notInFile, hideTickLine, narrow, headers, updates, updated, onUpdate }: RestToolsTableProps) {
   const id = React.useId();
   const keys = React.useMemo(() => keysOf(tools), [tools]);
   const tags = React.useMemo(() => [...new Set(tools.flatMap((t) => t.tags))], [tools]);
@@ -111,12 +118,15 @@ export function RestToolsTable({ tools, leftOut, incomplete, selection, onSelect
       named.set(name, (named.get(name) ?? 0) + 1);
     }
     if (acc === "read" || acc === "write" || acc === "destructive") counts[acc]++;
-    if (words && !name.toLowerCase().includes(words) && !(t.tool.request.method + " " + t.tool.request.path).toLowerCase().includes(words)) return;
+    if (words && !name.toLowerCase().includes(words) && !requestWords(t.tool.request).toLowerCase().includes(words)) return;
     if (access !== "all" && acc !== access) return;
     if (wanted !== null && !t.tags.includes(wanted)) return;
     shown.push(i);
   });
   const over = ticksProblem(ticked) === OVER_LIMIT;
+  // One text, so a row that is memoized sees no change where there is none.
+  const sent = (headers ?? []).map((h) => h.name.toLowerCase()).join(" ");
+  const fromOf = (tool: ImportTool["tool"]) => (tool.request.address ? JSON.stringify(addressFrom(tool, tools, selection)) : "");
 
   return (
     <div className="flex flex-col gap-3">
@@ -188,6 +198,9 @@ export function RestToolsTable({ tools, leftOut, incomplete, selection, onSelect
                 update={updates?.get(keys[i])}
                 updated={!!updated?.has(keys[i])}
                 server={server}
+                sent={sent}
+                from={fromOf(tools[i].tool)}
+                exists={!!narrow}
                 onTick={onTick}
                 onEdit={onEdit}
                 onUpdate={onUpdateRow}
@@ -202,7 +215,7 @@ export function RestToolsTable({ tools, leftOut, incomplete, selection, onSelect
           <div className="flex flex-col gap-2 px-3 py-2.5">
             {leftOut.map((l, i) => (
               <div key={i} data-left-out className="flex flex-wrap items-center gap-1.5">
-                <Tag className="whitespace-normal break-all">{(l.method ? l.method + " " : "") + l.path}</Tag>
+                <Tag className={PATH_WRAP}><PathText>{(l.method ? l.method + " " : "") + l.path}</PathText></Tag>
                 <span className="text-dense text-text-2">{l.reason}</span>
               </div>
             ))}
@@ -230,10 +243,22 @@ type RowProps = {
   update: FileUpdate | undefined;
   updated: boolean;
   server: string;
+  // sent are the names of the server's fixed headers, and exists says the
+  // server is published, for the help of a note.
+  sent: string;
+  exists: boolean;
+  // from is the tools whose answers hold the address this tool sends a file
+  // to, an AddressFrom list as JSON, and "" for a tool with a path.
+  from: string;
   onTick: (key: string, on: boolean) => void;
   onEdit: (key: string, edit: ToolEdit) => void;
   onUpdate: (key: string, on: boolean) => void;
 };
+
+// MEMBER is the grid of one parameter: its name, its pills and its words.
+// ADDRESS_LABEL is the label of a line under the parameter address.
+const MEMBER = "grid grid-cols-[minmax(120px,max-content)_auto_minmax(0,1fr)] items-center gap-2";
+const ADDRESS_LABEL = "text-caption leading-6 font-semibold text-muted-foreground";
 
 // memberEdit is the edit of the description of one parameter or body
 // member.
@@ -246,20 +271,52 @@ const memberEdit = (m: Member, description: string): ToolEdit =>
 // stored tool a newer file changes carries one chip under its name, and
 // under its row, open without a click, the switch between the stored
 // request and the file's, the keys the file adds and removes, and its
-// parameters when it is open.
-const ToolRow = React.memo(function ToolRow({ id, rowKey, item, edit, on, twin, say, absent, update, updated, server, onTick, onEdit, onUpdate }: RowProps) {
+// parameters when it is open. A tool that sends a file to an address opens
+// to the argument address too, with where it may be, and says under
+// its request when one of those is not ticked.
+const ToolRow = React.memo(function ToolRow({ id, rowKey, item, edit, on, twin, say, absent, update, updated, server, sent, exists, from, onTick, onEdit, onUpdate }: RowProps) {
   const [open, setOpen] = React.useState(false);
   const tool = applied(item.tool, edit);
   const problems = toolProblems(tool, server, twin);
   const members = membersOf(tool);
+  const address = tool.request.address;
+  const sources: AddressFrom[] = from ? JSON.parse(from) : [];
+  // What is missing for the address comes from a tick of another row, so it
+  // is said at once.
+  const addressSay = on ? addressProblem(sources) : "";
   const shown = (s: string) => (on && say ? s : "");
   const nameSay = shown(problems.name), descSay = shown(problems.description), accessSay = shown(problems.access);
   const label = tool.name || item.tool.name;
   const method = tool.request.method;
+  // The headers a note names stay out once the server sends them.
+  const about = (note: string) => (item.names?.[note] ?? []).filter((n) => note !== "header-not-sent" || !sent.split(" ").includes(n.toLowerCase()));
+  const notes = item.notes.filter((n) => n !== "header-not-sent" || about(n).length > 0);
   const list = open && (
     <div className="flex flex-col gap-1.5" data-members-of={rowKey}>
+      {address && (
+        <div className={MEMBER} data-member={ADDRESS.name} data-address>
+          <span className="flex min-w-0 items-center"><Tag>{ADDRESS.name}</Tag></span>
+          <span className="flex items-center gap-1.5"><Pill data-member-pill>{REQUIRED}</Pill></span>
+          <span data-member-text className="px-1.5 text-dense text-text-2">{ADDRESS.says}</span>
+          <dl className="col-span-2 col-start-2 m-0 grid grid-cols-[max-content_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5">
+            <dt className={ADDRESS_LABEL}>{ADDRESS.at}</dt>
+            <dd className="m-0 flex flex-wrap gap-1.5">{(address.hosts || []).map((h) => <Tag key={h} className="whitespace-normal break-all" data-address-host>{h}</Tag>)}</dd>
+            {sources.length > 0 && <dt className={ADDRESS_LABEL}>{ADDRESS.from}</dt>}
+            {sources.length > 0 && (
+              <dd className="m-0 flex flex-col gap-1.5">
+                {sources.map((f, i) => (
+                  <span key={i} className="flex min-h-6 flex-wrap items-center gap-1.5" data-address-from>
+                    <ToolChip>{f.name}</ToolChip>
+                    <code className={cn(CODE, "break-all")}>{f.place}</code>
+                  </span>
+                ))}
+              </dd>
+            )}
+          </dl>
+        </div>
+      )}
       {members.map((m) => (
-        <div key={m.place + ":" + m.name} data-member={m.name} className="grid grid-cols-[minmax(120px,max-content)_auto_minmax(0,1fr)] items-center gap-2">
+        <div key={m.place + ":" + m.name} data-member={m.name} className={MEMBER}>
           <span className="flex min-w-0 items-center"><Tag className="whitespace-normal break-all">{m.name}</Tag></span>
           <span className="flex items-center gap-1.5">
             <Pill data-member-pill>{m.where}</Pill>
@@ -277,6 +334,7 @@ const ToolRow = React.memo(function ToolRow({ id, rowKey, item, edit, on, twin, 
               className={cn(CELL_IN, "text-dense text-ellipsis text-text-2 md:text-dense")}
             />
           )}
+          <FilePills limits={m.files} word={FILE} className="col-span-2 col-start-2" />
         </div>
       ))}
     </div>
@@ -285,12 +343,13 @@ const ToolRow = React.memo(function ToolRow({ id, rowKey, item, edit, on, twin, 
     <>
       <TableRow data-rest-tool={rowKey} data-on={on || undefined} className={cn(on ? "bg-accent-bg" : "opacity-70")}>
         <TableCell className="px-2 pt-2.5 align-top">
-          <input type="checkbox" aria-label={toolTick(label)} checked={on} onChange={(e) => onTick(rowKey, e.target.checked)} className="size-3.5 align-middle accent-[var(--link)]" />
+          <input type="checkbox" aria-label={toolTick(label)} checked={on} onChange={(e) => onTick(rowKey, e.target.checked)}
+            aria-invalid={addressSay ? true : undefined} aria-describedby={addressSay ? id + "-address" : undefined} className="size-3.5 align-middle accent-[var(--link)]" />
         </TableCell>
         <TableCell className="align-top whitespace-normal">
           <div className="flex min-w-0 flex-col items-start gap-[3px]">
             <div className="flex w-full min-w-0 items-center gap-0.5">
-              {members.length > 0 ? (
+              {members.length > 0 || address ? (
                 <button
                   type="button"
                   aria-expanded={open}
@@ -315,7 +374,15 @@ const ToolRow = React.memo(function ToolRow({ id, rowKey, item, edit, on, twin, 
               />
             </div>
             {nameSay && <p id={id + "-name"} data-say="name" className={cn(ERROR, "m-0 pl-[22px]")}>{nameSay}</p>}
-            {item.notes.map((n, i) => <Chip key={i} tone="plain" icon={PencilIcon} className="ml-[22px]" data-note>{noteWord(n)}</Chip>)}
+            {notes.map((n, i) => {
+              const help = noteHelp(n, { names: about(n), encoding: (update?.tool ?? tool).request.encoding, exists });
+              return (
+                <span key={i} className="ml-[22px] flex items-center gap-1">
+                  <Chip tone="plain" icon={PencilIcon} data-note>{noteWord(n)}</Chip>
+                  {help && <HelpTip label={noteWord(n)} text={help} />}
+                </span>
+              );
+            })}
             {absent && <Chip tone="plain" className="ml-[22px]" data-not-in-file>{NOT_IN_FILE}</Chip>}
             {update && <Chip tone={updated ? "accent" : "plain"} className="ml-[22px]" data-update-chip>{updated ? UPDATED : CHANGED_IN_FILE}</Chip>}
           </div>
@@ -346,7 +413,9 @@ const ToolRow = React.memo(function ToolRow({ id, rowKey, item, edit, on, twin, 
           {accessSay && <p data-say="access" className={cn(ERROR, "m-0")}>{accessSay}</p>}
         </TableCell>
         <TableCell className="align-top whitespace-normal">
-          <Tag className="whitespace-normal break-all">{method + " " + tool.request.path}</Tag>
+          <Tag className={PATH_WRAP}><PathText>{requestWords(tool.request)}</PathText></Tag>
+          {addressSay && <p id={id + "-address"} data-say="address" className={cn(ERROR, "m-0")}>{addressSay}</p>}
+          <FilePills limits={fileLimits(tool.body)} className="mt-1.5" />
         </TableCell>
       </TableRow>
       {update && (
@@ -409,7 +478,7 @@ function KeyTable({ keys, updated }: { keys: KeyChange[]; updated: boolean }) {
         <TableBody>
           {keys.map((k, i) => (
             <TableRow key={i} data-key-change={k.change} className="even:bg-transparent hover:bg-transparent">
-              <TableCell className="whitespace-normal"><Tag className="whitespace-normal break-all" data-key>{k.name}</Tag></TableCell>
+              <TableCell className="whitespace-normal"><Tag className="whitespace-normal break-all" data-key>{k.name}</Tag><FilePills limits={k.files} word={FILE} className="mt-1" /></TableCell>
               <TableCell className="whitespace-normal"><Pill data-where>{k.where}</Pill></TableCell>
               <TableCell><Chip tone={k.change === "added" ? "accent" : "warn"}>{KEY_CHANGE[k.change]}</Chip></TableCell>
               <TableCell className="whitespace-normal">

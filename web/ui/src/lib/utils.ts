@@ -1,11 +1,11 @@
 import { clsx, type ClassValue } from "clsx";
 import { extendTailwindMerge } from "tailwind-merge";
 
-// twMerge knows the six text sizes of index.css as font sizes. Without them
+// twMerge knows the seven text sizes of index.css as font sizes. Without them
 // it reads text-caption as a text colour and drops one of two classes. It
 // knows rounded-pill as a radius, so a caller's rounded-md replaces it.
 const twMerge = extendTailwindMerge({
-  extend: { theme: { text: ["caption", "dense", "body", "section", "title", "stat"], radius: ["pill"] } },
+  extend: { theme: { text: ["caption", "dense", "body", "read", "section", "title", "stat"], radius: ["pill"] } },
 });
 
 // cn merges Tailwind class lists the shadcn way: clsx for conditionals,

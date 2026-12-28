@@ -1,14 +1,17 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/store"
 )
 
 // TestConsoleConfigEndpoint pins the /v1/admin/config contract:
@@ -180,7 +183,7 @@ func TestConsoleConfigAppsStatus(t *testing.T) {
 func TestConsoleOverviewEndpoint(t *testing.T) {
 	t.Parallel()
 	app, base := testApp(t)
-	user := seedIdentity(t, app) // bootstrap admin + kim = 2 users; roles dev+reader
+	user := seedIdentity(t, app) // admin, break-glass and kim; roles dev+reader
 	idToken := loginDeviceFlow(t, base, "kim", "hunter2!")
 	grantAdmin(t, app, user.ID)
 
@@ -194,18 +197,37 @@ func TestConsoleOverviewEndpoint(t *testing.T) {
 		t.Fatalf("checkin = %d %v", code, checkin)
 	}
 	app.denylist.revokeUser("some-former-user")
+	// Beside them a disabled user, a deleted one, and two closed sessions.
+	ctx := context.Background()
+	if _, err := app.store.Users().Create(ctx, store.User{Username: "on-leave", Status: store.UserDisabled}); err != nil {
+		t.Fatal(err)
+	}
+	gone, err := app.store.Users().Create(ctx, store.User{Username: "gone"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.store.Users().SoftDelete(ctx, gone.ID, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		row, err := app.store.Sessions().Create(ctx, store.Session{UserID: user.ID, HarnessName: "h", HarnessVersion: "1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := app.store.Sessions().SetStatus(ctx, row.ID, store.SessionClosed); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	var ov map[string]any
 	if code := adminReq(t, "GET", base+"/v1/admin/overview", idToken, nil, &ov); code != http.StatusOK {
 		t.Fatalf("overview = %d", code)
 	}
-	users, _ := ov["users"].(map[string]any)
-	if users["total"].(float64) < 2 || users["active"].(float64) < 2 {
-		t.Errorf("users = %v", users)
-	}
-	sessions, _ := ov["sessions"].(map[string]any)
-	if sessions["active"].(float64) < 1 {
-		t.Errorf("sessions = %v", sessions)
+	want := map[string]map[string]any{"users": {"total": 4.0, "active": 3.0}, "sessions": {"total": 3.0, "active": 1.0}}
+	for table, counts := range want {
+		if !reflect.DeepEqual(ov[table], counts) {
+			t.Errorf("%s = %v, want %v", table, ov[table], counts)
+		}
 	}
 	if deny, _ := ov["denylist"].(map[string]any); deny["entries"].(float64) != 1 {
 		t.Errorf("denylist = %v", deny)

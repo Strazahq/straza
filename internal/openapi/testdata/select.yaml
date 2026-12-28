@@ -15,4 +15,4 @@ paths:
     get: {operationId: listInvoicesX, description: Lists other invoices., tags: [other]}
   /users:
     get: {operationId: listUsers, description: Lists users., tags: [users]}
-    put: {operationId: putUsers, description: Replaces users from a file., tags: [users], requestBody: {content: {multipart/form-data: {schema: {type: object}}}}}
+    put: {operationId: putUsers, description: Replaces users from a file., tags: [users], requestBody: {content: {application/xml: {}}}}

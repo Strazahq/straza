@@ -7,10 +7,12 @@ identity, the client platform, and the measured hashes of every artifact the
 client-side decision depends on. Levels computed by the server:
 
 - `managed` means the check-in claims a managed install (`managed: true`) and
-  **verifies** against the expected-hash registry (see below).
-- `advisory` means measurements are present but unverified: an unmanaged
-  (user-mode) install, or a managed claim for which the registry holds no
-  applicable rows.
+  no measurement contradicts the expected-hash registry (see below).
+- `advisory` means measurements are present and nothing verifies them: the
+  install is unmanaged (user-mode), or it is managed, the server publishes a
+  managed configuration for its harness, and the registry holds no
+  applicable row of its hook configuration. A check-in of a human client is
+  `advisory` at best.
 - `none` means no measured hashes, **or tamper evidence**: a managed claim
   whose measurements mismatch or omit a registered artifact.
 
@@ -29,16 +31,23 @@ platform-scoped registry rows.
 
 1. No hashes → `none`.
 2. `managed: false` → `advisory` (user-mode installs are advisory at best).
-3. `managed: true`: select registry rows whose `harness` is empty or equals
-   the check-in harness, and whose `platform` is empty or equals the payload
-   platform. Group the selected rows by artifact: each group is that
-   artifact's **allowed set** (multiple rows per artifact support upgrade
-   windows).
-   - No selected rows → `advisory` (nothing to verify against).
+   The human clients (`console`, `self-service`) run no install, so a
+   check-in under one of their names is `advisory` too, whatever it claims
+   and whatever rows exist.
+3. `managed: true` under any other harness name: select registry rows whose
+   `harness` is empty or equals the check-in harness, and whose `platform`
+   is empty or equals the payload platform. Group the selected rows by
+   artifact: each group is that artifact's **allowed set** (multiple rows
+   per artifact support upgrade windows).
    - Every selected artifact must be present in the payload with a hash from
      its allowed set; a mismatch **or a missing measurement** → `none`.
-   - Otherwise → `managed`. Extra unregistered measurements are recorded but
-     ignored.
+   - No row of its hook configuration (`hooks.<harness>`) is selected, and
+     the server publishes a managed configuration for this harness: the row
+     is missing or was retired, so the level is `advisory`, also when a
+     `self` or a `config` row matches.
+   - Otherwise → `managed`. For any other harness with no selected rows the
+     administrator registered nothing, so nothing contradicts the claim.
+     Extra unregistered measurements are recorded but ignored.
 4. Attestation is session-scoped: fixed at session start, never re-derived
    from a refresh payload.
 5. Renewal: when the check-in authenticated with a
@@ -72,9 +81,14 @@ minimum receives **no session token**, with an actionable reason.
 
 Registry rows are managed via `/v1/admin/attestation-hashes` (see
 `pkg/api/openapi.yaml`). The server registers the hooks rows of its own
-harness-config render at every boot; an administrator adds a row by hand
-only for a local render the server never published (`strazactl attestation
-add`, the line `straza install --managed` prints in that one case).
+harness-config render at every boot. An administrator adds a row by hand
+(`strazactl attestation add`) for a local render the server never published,
+where `straza install --managed` prints the line to run, or to pin a binary
+or a configuration, and from then on the row is enforced. A row with a
+harness judges that name alone, and the client names its own harness, so a
+pin leaves the harness empty and then judges every client on its platform.
+When the last row of the hook configuration of a harness that the server
+publishes is retired, its check-ins rate `advisory` and not `managed`.
 
 A check-in whose `harness.name`, `harness.version` or `client.version`
 holds more than 256 bytes is refused with 400 and a sentence that names the
@@ -105,6 +119,19 @@ them only in the sessions answers of the admin API, and no event carries
 them. A `host` over 256 bytes, a `folder` over 1024 bytes, or a NUL
 character in either is refused with 400 at the same point and in the same
 way as the bounds above, on every lane, a refresh included.
+
+A check-in may name the conversation its session belongs to. `conversation`
+is the coding tool's own id of it, so that the sessions of one long
+conversation can be shown together. A straza client sends it when it starts
+a session and when it checks in again for the same window. It leaves it out
+when the coding tool named none, and when the id is over 256 bytes, holds a
+control character or is not valid UTF-8. The server records it on the
+session a check-in starts and ignores it on a refresh. Nothing verifies it
+and no decision reads it, and a reader joins by it only sessions of the
+same user. The server treats a value over 256 bytes, with a control
+character or with invalid UTF-8 as absent and starts the session. It does
+not refuse it as it refuses a `host` or a `folder`, because a coding tool
+chooses the id and no person can correct it.
 
 ## Key lane
 
@@ -464,6 +491,44 @@ Changes to this artifact follow the additive-change rule in the spec README:
 schema + fixtures + CHANGELOG + version bump in the same PR.
 
 ## Changelog
+- **v1beta1** (2026-12-23, an install without rows): a managed claim with
+  no applicable row in the registry rates `managed` when the server
+  publishes no managed configuration for its harness, where it rated
+  `advisory` before (verification algorithm step 3). An agent that runs no
+  hooks, such as `exec-wrapper` or `python-sdk`, therefore needs no row by
+  hand on a managed install. A harness with a published configuration
+  (spec/harness-config) rates `advisory` when no row of its hook
+  configuration applies, so retiring its last one refuses its clients where
+  the server requires `managed`. That is stricter than before in one case:
+  with a matching `self` or `config` row and no row of its hook
+  configuration, such a harness rated `managed` and now rates `advisory`. A
+  row that applies and does not match still gives `none`. A check-in under
+  `console` or `self-service` rates `advisory` at best, where a row that
+  matched its claim rated it `managed` before. The check-in payload, the
+  values of the level and the examples are unchanged. A server of an
+  earlier revision rates a check-in without rows `advisory`. An
+  administrator who wants the refusal back registers a `self` row without a
+  harness, and from then on another binary rates `none` under every harness
+  name on that platform, so each binary in use there needs its row. A
+  `self` row for one harness name judges that name alone. The client names
+  its own harness. A process on a managed machine can therefore name one
+  without hooks and be rated `managed`, also where the hash of another
+  harness's hooks was changed or retired. The level describes the install.
+  It is no defense against the person who uses the machine (derived from
+  this document and the server's verifyAttestation, not captured from a
+  live wire: [doc]).
+- **v1beta1** (2026-12-22, conversation): the request may carry
+  `conversation`, the coding tool's own id of the conversation the session
+  belongs to, at most 256 bytes. The server records it on the session a
+  check-in starts, ignores it on a refresh, and sends it as `conversation`
+  in the sessions answers of the admin API (openapi 0.210.0). Nothing
+  verifies it, no decision reads it and no event carries it. The server
+  treats a longer value, one with a control character and one that is not
+  valid UTF-8 as absent and starts the session. Additive: older clients
+  send no such field, an older server ignores it, and the earlier examples
+  replay as before. The example `checkin-valid-conversation.json` pins a
+  check-in with the field (derived from this document, not captured from a
+  live wire: [doc]).
 - **v1beta1** (2026-11-15, machine and folder): the request may carry
   `host`, the host name of the machine the straza service runs on, at most
   256 bytes, and `folder`, the folder the session started in with the home

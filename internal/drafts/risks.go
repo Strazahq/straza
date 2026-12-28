@@ -26,6 +26,8 @@ const (
 	codeSharedAccount  = "server.shared-account"
 	codeToolChanged    = "server.tool-changed"
 	codeHeadersChanged = "server.headers-changed"
+	codeSendsFiles     = "server.sends-files"
+	codeFilesWider     = "server.files-wider"
 	codeSecretSent     = "server.secret-sent" // #nosec G101 -- a finding code, not a credential
 	codeStrazaReach    = "role.straza-reach"
 	codeUngated        = "access.ungated"
@@ -46,30 +48,34 @@ const (
 	codeAgentGuardrail = "agent.guardrail"
 	codeAgentOwnReach  = "agent.own-reach"
 	// The risks of a service_token server's token address, apart from those
-	// of its base address.
+	// of its base address, and of a token that a private key signs.
 	codeTokenCredentialHost = "server.token-credential-host" // #nosec G101 -- a finding code, not a credential
 	codeTokenUnusualHost    = "server.token-unusual-host"    // #nosec G101 -- a finding code, not a credential
 	codeTokenPlainHTTP      = "server.token-plain-http"      // #nosec G101 -- a finding code, not a credential
 	codeTokenNewHost        = "server.token-new-host"        // #nosec G101 -- a finding code, not a credential
+	codeTokenSigned         = "server.token-signed"          // #nosec G101 -- a finding code, not a credential
+	codeTokenIdentity       = "server.token-identity"        // #nosec G101 -- a finding code, not a credential
 )
 
 // typedRisks are the risks a publisher acknowledges by typing the risk's
 // Typed text, because republishing the old state cannot undo them: code
 // on the Straza host, a credential sent to a host the server has not
 // used, calls sent over plain http where the server used https, a host
-// strazad should not reach, the last three also for a token address, a
-// secret sent itself where only something made with it went, a
+// strazad should not reach, the last three also for a token address, where
+// agent machines send their git requests and pushes, a
+// stored secret that goes to a host or a process it does not go to today, a
 // credential shared with agents, wider OAuth or service token
 // scopes, whose tokens stay valid when the scopes narrow again, reach into
 // a Straza role, a held role gaining a tool that runs with no gate or that
 // its requester may approve, recording turned on, a Rego module, a server
 // removal, an agent's change of a set that binds it and an agent's
 // widening of its own reach. Every other risk is a tick, and
-// policy.guardrail-changed is typed where its set applies to the proposer.
+// policy.guardrail-changed and policy.require-looser are typed where their
+// set applies to the proposer.
 var typedRisks = map[string]bool{
 	codeRunsCode: true, codeCredentialHost: true, codePlainHTTP: true, codeUnusualHost: true, codeAgentsCred: true, codeScopesWider: true,
 	codeStrazaReach: true, codeUngated: true, codeSelfApproval: true, codeRecordingOn: true, codeRego: true, codeRemoval: true, codeAgentGuardrail: true,
-	codeAgentOwnReach: true, codeTokenCredentialHost: true, codeTokenPlainHTTP: true, codeTokenUnusualHost: true, codeSecretSent: true,
+	codeAgentOwnReach: true, codeTokenCredentialHost: true, codeTokenPlainHTTP: true, codeTokenUnusualHost: true, codeSecretSent: true, codeGitAddress: true,
 }
 
 // agentsSponsor is the agents value that lets an agent without a
@@ -97,7 +103,7 @@ func (c *check) risks(rows []gainRow) []Finding {
 	if agentDraft(c.d, c.in.Proposer) && !c.unreviewed() {
 		out = append(out, c.ownReach()...)
 	}
-	out = append(out, coversRisks(c.v.Objects)...)
+	out = append(out, c.coversRisks()...)
 	out = append(out, c.roleRisks()...)
 	out = append(out, c.serverRisks()...)
 	out = append(out, c.policyRisks()...)
@@ -116,7 +122,8 @@ const maxFoldedSentences = 20
 // Its rows are the rows of every part, sorted by server and tool as the
 // verdict's gains of one role are, each once, and its rule, server and
 // tools are those of its parts where every part names the same, and none
-// otherwise.
+// otherwise. Where the parts of a group sentence name two rules or more,
+// its sentence and its rules are those collapse answers.
 func foldRisks(parts []Finding) []Finding {
 	var out []Finding
 	at := map[string]int{}
@@ -124,17 +131,18 @@ func foldRisks(parts []Finding) []Finding {
 	// A set beside each list of sentences finds a repeated sentence without
 	// reading the list, so the fold grows in step with its parts.
 	var seen []map[string]bool
+	var groups []collapse
 	for _, p := range parts {
 		key := p.Code + "\n" + p.Object
 		i, ok := at[key]
 		if !ok {
 			i = len(out)
 			at[key] = i
-			p.Rows = slices.Clone(p.Rows)
+			p.Rows, p.Lines = slices.Clone(p.Rows), slices.Clone(p.Lines)
 			out, before, after = append(out, p), append(before, nil), append(after, nil)
-			sentences, seen = append(sentences, nil), append(seen, map[string]bool{})
+			sentences, seen, groups = append(sentences, nil), append(seen, map[string]bool{}), append(groups, collapse{})
 		} else {
-			out[i].Rows = append(out[i].Rows, p.Rows...)
+			out[i].Rows, out[i].Lines = append(out[i].Rows, p.Rows...), append(out[i].Lines, p.Lines...)
 			if out[i].Rule != p.Rule || out[i].Server != p.Server || !slices.Equal(out[i].Tools, p.Tools) {
 				out[i].Rule, out[i].Server, out[i].Tools = "", "", nil
 			}
@@ -143,13 +151,19 @@ func foldRisks(parts []Finding) []Finding {
 			seen[i][p.Sentence] = true
 			sentences[i] = append(sentences[i], p.Sentence)
 		}
+		groups[i].add(p)
 		before[i], after[i] = append(before[i], p.Before), append(after[i], p.After)
 		if p.Ack == AckTyped {
 			out[i].Ack, out[i].Typed = AckTyped, p.Typed
 		}
 	}
 	for i := range out {
-		out[i].Sentence = foldedSentence(sentences[i])
+		if sentence, rules, ok := groups[i].line(); ok {
+			out[i].Sentence, out[i].Rules = sentence, rules
+		} else {
+			out[i].Sentence = foldedSentence(sentences[i])
+		}
+		out[i].groupSentence, out[i].ruleID = "", ""
 		out[i].Before, out[i].After = joinParts(before[i]), joinParts(after[i])
 		slices.SortFunc(out[i].Rows, func(x, y ToolRow) int {
 			return cmp.Or(strings.Compare(x.Server, y.Server), strings.Compare(x.Tool, y.Tool))
@@ -185,8 +199,8 @@ func joinParts(parts []string) string {
 // server, and the gate words the sentence names.
 type toolKey struct{ code, role, server, words string }
 
-// gainRisks answers the risks who gains shows, for each row that describes
-// a holder now: a tool that will run with no gate, a newly gated tool, a
+// gainRisks answers the risks who gains shows, for each row whose role
+// somebody holds, now or from a later start: a tool that will run with no gate, a newly gated tool, a
 // looser gate, a deny gone, a tool its requester may approve, and a tool
 // of the built-in straza app opened, each with the server and tool of every
 // row it covers.
@@ -205,7 +219,7 @@ func gainRisks(rows []gainRow) []Finding {
 		b, a := row.b, row.a
 		reached := a.outcome == OutcomeRuns || a.outcome == OutcomeApproval
 		switch {
-		case row.HolderCount == 0:
+		case !row.held:
 		case row.Server == nativeApp:
 			if outcomeRank[b.outcome] == 0 && reached {
 				add(toolKey{code: codeNativeOpened, role: row.Role, server: nativeApp}, row.Tool)
@@ -473,7 +487,7 @@ func globWords(tools []string) string {
 // roleRisks answers the risks of the roles after the draft: a Straza role
 // newly reached, whether or not anyone holds the role yet, because the
 // identity manager can assign it at any time, and for a role someone holds,
-// an implication added, a row that newly reaches every tool of a server,
+// now or from a later start, an implication added, a row that newly reaches every tool of a server,
 // and a row on a server nobody has listed that is new there or whose
 // matchers come to admit more names, where who gains cannot name the tools.
 func (c *check) roleRisks() []Finding {
@@ -485,7 +499,7 @@ func (c *check) roleRisks() []Finding {
 				out = append(out, risk(codeStrazaReach, object, r, strazaReachSentence(r, ro), "", x))
 			}
 		}
-		if len(c.hA.byRole[r]) == 0 {
+		if !c.heldEver(r) {
 			continue
 		}
 		for _, x := range c.after.Implies[r] {
@@ -561,7 +575,7 @@ func (c *check) todaysToolsRisks() []Finding {
 			}
 			for _, r := range sortedKeys(c.after.Access) {
 				acc := c.after.Access[r]
-				if acc.Server != s || !everyTool(acc.Tools) || len(c.hA.byRole[r]) == 0 || !appliesTo(a.Spec.Match, policy.Subject{Roles: c.closureA(r)}) {
+				if acc.Server != s || !everyTool(acc.Tools) || !c.heldEver(r) || !appliesTo(a.Spec.Match, policy.Subject{Roles: c.closureA(r)}) {
 					continue
 				}
 				words := strings.Join(sortedCopy(acc.Tools), ", ")

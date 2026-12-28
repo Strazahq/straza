@@ -21,17 +21,21 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/strazahq/straza/internal/drafts"
+	"github.com/strazahq/straza/internal/mcphold"
 	"github.com/strazahq/straza/internal/version"
 )
 
 // The sentences of a contact that did not answer. A reason comes
 // from the closed list below and never quotes a byte the server sent.
+// contactRevision takes a mcphold.RevisionError, whose revision is one of the
+// SDK's own list.
 const (
 	contactAddressRefusal = "Straza does not contact %s: it resolves to %s, %s address, where a request from strazad reaches strazad's own host or its cloud's metadata. " +
 		"Publish the server if you mean it, or give it an address outside those ranges."
 	contactFailed          = "Straza contacted %s and it did not answer as an MCP server: %s. Check the address in the draft."
 	contactNeedsCredential = "Straza contacted %s and it did not answer as an MCP server: it answered with HTTP %d, which asks for a credential, and Straza contacts a proposed server without one. " +
 		"Publish the server and store its credential to read its tools."
+	contactRevision = "Straza contacted %s, and %s."
 	contactRedirect = "Straza contacted %s and it answered with a redirect, which Straza does not follow, because a credential must go only where the draft says."
 )
 
@@ -136,8 +140,11 @@ func (d contactDialer) contact(ctx context.Context, address string) (contactAnsw
 	ctx, cancel := context.WithTimeout(ctx, d.timeout)
 	defer cancel()
 	run.ctx = ctx
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "strazad-contact", Version: version.Version}, nil).Connect(ctx,
-		&mcp.StreamableClientTransport{Endpoint: u.String(), HTTPClient: client, DisableStandaloneSSE: true, MaxRetries: -1}, nil)
+	session, err := mcphold.Connect(ctx, &mcp.Implementation{Name: "strazad-contact", Version: version.Version}, nil,
+		&mcp.StreamableClientTransport{Endpoint: u.String(), HTTPClient: client, DisableStandaloneSSE: true, MaxRetries: -1})
+	if refusal := (*mcphold.RevisionError)(nil); errors.As(err, &refusal) {
+		return got, &contactFault{status: http.StatusBadGateway, outcome: outcomeFailed, sentence: fmt.Sprintf(contactRevision, host, refusal)}
+	}
 	if err != nil {
 		return got, run.fault(ctx, reasonNotInitialize)
 	}

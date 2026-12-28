@@ -26,6 +26,7 @@ import (
 
 	"github.com/strazahq/straza/internal/automint"
 	"github.com/strazahq/straza/internal/config"
+	"github.com/strazahq/straza/internal/events/eventstest"
 	"github.com/strazahq/straza/internal/logging"
 )
 
@@ -538,7 +539,7 @@ func TestEnrollTokenNoPinBehindIngress(t *testing.T) {
 // qr_payload's "pin" all equal an independently computed SPKI fingerprint.
 func TestEnrollTokenTLSPin(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	dir := eventstest.Dir(t)
 	certPEM, keyPEM := selfSignedCertPEM(t)
 	certFile := filepath.Join(dir, "tls.crt")
 	keyFile := filepath.Join(dir, "tls.key")
