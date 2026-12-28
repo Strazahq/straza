@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/strazahq/straza/internal/authn"
+	"github.com/strazahq/straza/internal/config"
 	"github.com/strazahq/straza/internal/store"
 )
 
@@ -21,8 +22,7 @@ func TestAnAgentWithoutAClientTokenAsksNobody(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	idp := startEntraIdP(t)
-	app, base, _ := testAppCounting(t, withEntraProvider(idp))
-	app.cfg.Approval.GatewayHoldSeconds = 1
+	app, base, _ := testAppCounting(t, withEntraProvider(idp), func(c *config.Config) { c.Approval.GatewayHoldSeconds = 1 })
 	seedGatewayUser(t, app, "alice", "dev")
 	boss := seedGatewayUser(t, app, "boss", "bosses")
 	sam := seedAgent(t, app, "sam", "alice", "dev")
